@@ -69,7 +69,13 @@ logging receipt before hardware loads. Units then perform the stages without
 manual module commands. This is an attended development startup; host-free
 startup is a separate gate and must not be claimed from these runs.
 
-## Gated runbook
+## Historical qualification procedure, November 14
+
+These steps record the procedure used for those two boots. The private
+writers were specific to that handset and are consumed; they are not a
+template for a new writer. For future development flashes use the project's
+guarded flash command under an attended plan. If it cannot stop at a required
+verification point, stop the procedure there.
 
 1. **Offline / low risk.** Run the revised control tests, syntax/unit checks
    and project policy; verify the private profile against signed source,
@@ -98,9 +104,9 @@ startup is a separate gate and must not be claimed from these runs.
    hardware. Keep historical pins/masks, AUTO_WRITE=no, package hold, ZRAM
    policy, boot-success mask and paired root-marker semantics. Stop on any
    partial staging or unsafe file. Undo restores precisely that snapshot.
-5. **Fresh revised B budget / attended B-image risk.** Prepare a NEW consumed-
-   once Fastboot writer for the exact revised full image set, using the
-   private B-only writer described below, which returns to Fastboot after the writes.
+5. **Fresh revised B budget / attended B-image risk.** The trial used a separate
+   one-use private writer for the exact revised full image set. It returned
+   to Fastboot after the writes, as recorded below.
    Require actual B1/B2, original A flags and known-good historical recovery.
    Independently verify natural B3 after flash before one current-B boot.
    Do not repurpose the historical recovery launcher for candidate images.
@@ -307,8 +313,7 @@ a slot or writes metadata directly. The revised runtime tests were pending at st
 
 The attended writer verified actual B2 and original A flags, flashed the exact
 revised B set once, independently verified natural B3, and sent one current-B
-boot. The revised kernel returned as boot
-`bf8a76f2-0ca2-492c-9921-1ebfa8e14864`. Its root verifier refused before any
+boot. The revised kernel's root verifier refused before any
 hardware load: the live command line contains two copies each of
 `clk_ignore_unused` and `pd_ignore_unused`, while the initial verifier expected
 one. The packed DT and vendor header each carry these holds; the generic boot
