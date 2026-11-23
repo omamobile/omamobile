@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Revised Bluejay daily-carry baseline
 
+`B1`, `B2` and `B3` mean one, two and three boot attempts left on slot B;
+`[V]` marks a fact checked against the saved evidence.
+
 November 14 baseline: corrected attended startup passed two fresh
 automatic boots on signed kernel `720a495233734e4328a09c33c095d72a8291e1c4`,
 release `7.3.0-rc6-omamobile-bluejay-review-20261111`. The first boot was B2;
@@ -341,10 +344,19 @@ The independent historical recovery was unconsumed at the end of November 14.
 
 ## November 15 recovery and gauge read
 
-After an accidental unplug, the owner rebooted from the November 14 B1
-boundary. Linux returned on B with zero retries and the root check stopped
-startup before loading hardware. The saved B images and nine protected
-hashes matched. The owner then used the buttons to reach Fastboot.
+After the accidental unplug, reconnecting the cable did not restore USB.
+The MAX77759 opens its data switch on unplug; without a Type-C driver to
+close it again, the link was likely lost for that boot. The owner rebooted
+after losing the link, without flashing the known-good images first: this
+went against step 6 and used B's last try. **If USB is lost at B1, do not
+reboot normally. Hold Volume Down + Power to reach Fastboot by the buttons
+and flash the known-good B set before any boot.**
+
+Linux returned on B with zero retries and the root check stopped startup
+before loading hardware. The saved B images and nine protected partition
+hashes matched: `boot_a`, `vendor_boot_a`, `dtbo_a`, `efs`, `efs_backup`,
+`modem_userdata`, `persist`, `modem_a` and `modem_b`. The owner then used
+the buttons to reach Fastboot, where A was already selected.
 
 | Observation | Selected slot | A successful / unbootable / retries | B successful / unbootable / retries |
 | --- | --- | --- | --- |
@@ -397,7 +409,11 @@ units completed with no failed unit or pending stage, and the owner confirmed
 a visible screen and working touch.
 
 A separate observation on that B2 boot read CGain once through the original
-driver. It returned 0x0400 (1024) against 0x03de (990) in the selected stock
+driver. The reader checked the regmap name and primed and verified the offset
+cache from its `range` metadata. On this exact layout, one nine-byte `pread`
+at byte offset 414 in the debugfs `registers` file returned the single line
+`2e: 0400`; the reader did not dump the register bank.
+That is 0x0400 (1024) against 0x03de (990) in the selected stock
 ATL model. The observation made no register writes. It establishes a
 configuration difference. Current accuracy, battery health, charging and
 host-free startup remained unqualified at this checkpoint.
