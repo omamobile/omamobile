@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 # extract-vendor-firmware: stage device-specific firmware from the owner's
 # own image. Pixel factory images support cheetah, panther, lynx, raven,
-# tegu, komodo, husky, akita and kodiak. Dipper takes vendor, modem and Bluetooth
-# partition roots, and enchilada images of those partitions (-d).
+# tegu, komodo, husky, akita, kodiak and sargo. Dipper takes vendor, modem and
+# Bluetooth partition roots, and enchilada images of those partitions (-d).
 #
 # Proprietary firmware is not ours to redistribute, so Omamobile never
 # ships it. This stages files from the user's own image and renames them to
@@ -66,6 +66,21 @@
 #   modem/image/venus.{mdt,bNN}                 -> qcom/venus-5.2/
 #   modem/image/mba.mbn                         -> qcom/sdm845/Xiaomi/dipper/mba.mbn
 #   bluetooth/image/crnv21.bin                  -> qca/Xiaomi/dipper/crnv21.bin
+#
+# The Pixel 3a (-d sargo, Qualcomm SDM670) takes its files from the vendor
+# partition of its factory image, under the names the SDM670 device trees
+# request (qcom/sdm670/sargo/; upstream's sdm670-google-sargo.dts names only
+# the GPU's zap shader so far). The split ELFs keep their .bNN segments
+# beside the .mdt, renamed .mbn, as dipper's do; every one in the image is
+# copied. Not yet run on a real image (device/sargo/NOTES.md):
+#
+#   vendor/firmware/{a615_zap,ipa_fws}.mdt      -> qcom/sdm670/sargo/*.mbn
+#   vendor/firmware/{a615_zap,ipa_fws}.bNN      -> beside the matching .mbn
+#   vendor/firmware/{adsp,cdsp,venus,wlanmdsp}.mbn -> qcom/sdm670/sargo/
+#   vendor/firmware/{adspr,adspua,cdspr,modemuw}.jsn -> qcom/sdm670/sargo/
+#
+# The modem's own mba.mbn and modem.mbn are not in the vendor partition (they
+# are on the phone's modem partition) and are not staged here.
 #   bluetooth/image/crbtfw21.tlv                -> qca/crbtfw21.tlv
 #
 # The OnePlus 6 (-d enchilada) takes images of its own modem (FAT, the
@@ -297,7 +312,8 @@ usage() {
 Usage: extract-vendor-firmware [-d DEV] [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
 
   SOURCE   Google factory zip (<device>-*-factory-*.zip), the image-<device>-*.zip
-           inside it, or a raw/sparse vendor.img. For dipper, a local backup
+           inside it, or a raw/sparse vendor.img (sargo: the Pixel 3a's own
+           factory image). For dipper, a local backup
            directory containing vendor/, modem/ and bluetooth/ partition copies.
            For enchilada, a directory holding the modem, bluetooth and vendor
            partition images as P.img (a stock image's) or P_a.img (the phone's,
@@ -305,7 +321,7 @@ Usage: extract-vendor-firmware [-d DEV] [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
   -o DIR   staging root to write into (default: ./out/vendor-firmware); a
            successful run replaces this script's earlier outputs there
   -w DIR   scratch directory for the ~1 GB vendor.img (default: a temp dir in \$TMPDIR)
-  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada
+  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, sargo, dipper or enchilada
   -r RADIO komodo: add Wi-Fi and Bluetooth for G6BB_V27_KM4 (BCM4390 B1)
            only if you have identified this module on your phone. Without -r
            only cs40l26.wmfw is staged, replacing any earlier output
@@ -537,7 +553,26 @@ case $DEVICE_OPT in
       "bluetooth/image/crnv21.bin|qca/OnePlus/enchilada/crnv21.bin"
       "bluetooth/image/crbtfw21.tlv|qca/crbtfw21.tlv"
     ) ;;
-  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada)" ;;
+  sargo)
+    # Pixel 3a: the remote processors', GPU zap shader's and IPA's files
+    # (the header); the split ELFs' .bNN segments are added once the image
+    # is open, below. The GPU's microcode (a630_sqe.fw, a630_gmu.bin) comes
+    # from linux-firmware.
+    DEVICE=sargo
+    WIFI_CHIP="" BT_CHIP=""
+    MAP=(
+      "firmware/a615_zap.mdt|qcom/sdm670/sargo/a615_zap.mbn"
+      "firmware/ipa_fws.mdt|qcom/sdm670/sargo/ipa_fws.mbn"
+      "firmware/adsp.mbn|qcom/sdm670/sargo/adsp.mbn"
+      "firmware/cdsp.mbn|qcom/sdm670/sargo/cdsp.mbn"
+      "firmware/venus.mbn|qcom/sdm670/sargo/venus.mbn"
+      "firmware/wlanmdsp.mbn|qcom/sdm670/sargo/wlanmdsp.mbn"
+      "firmware/adspr.jsn|qcom/sdm670/sargo/adspr.jsn"
+      "firmware/adspua.jsn|qcom/sdm670/sargo/adspua.jsn"
+      "firmware/cdspr.jsn|qcom/sdm670/sargo/cdspr.jsn"
+      "firmware/modemuw.jsn|qcom/sdm670/sargo/modemuw.jsn"
+    ) ;;
+  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, sargo, dipper or enchilada)" ;;
 esac
 [[ $DEVICE == komodo || -z $RADIO ]] || die "-r is for komodo only"
 [[ $DEVICE == husky || -z $SKU ]] || die "-s is for husky only"
@@ -810,6 +845,24 @@ if [[ $DEVICE == enchilada ]]; then
   get_file() { [[ -s "$src/$1" ]] && cp -- "$src/$1" "$2"; }
 fi
 
+# sargo's split ELFs: every .bNN segment of each .mdt the map names, read
+# from a copy of /vendor/firmware (qcom_mdt_load requests them beside the
+# .mbn it was asked for)
+if [[ $DEVICE == sargo ]]; then
+  get_dir firmware "$WORK/vendor-fw" ||
+    die "/vendor/firmware is missing from this image or could not be copied"
+  for name in a615_zap ipa_fws; do
+    segments=0
+    for src in "$WORK/vendor-fw/firmware/$name".b[0-9][0-9]; do
+      [[ -f $src ]] || continue
+      segments=$((segments + 1))
+      MAP+=("firmware/${src##*/}|qcom/sdm670/sargo/${src##*/}")
+    done
+    ((segments > 0)) || die "/vendor/firmware/$name has no .bNN segment in this image"
+  done
+  rm -rf "$WORK/vendor-fw"
+fi
+
 # The new generation: everything below is written into $new, which starts
 # empty, so no file from an earlier run can stand in for a missing one.
 mkdir -p "$OUT"
@@ -837,8 +890,8 @@ done
 
 # The AoC's sensor registry (which sensors this board has, their buses and
 # settings), read by omamobile-sensor-proxy; without it only virtual sensors.
-# No AoC staged for akita, lynx, komodo, dipper or enchilada.
-if [[ $DEVICE != akita && $DEVICE != lynx && $DEVICE != komodo && -z $OWN_PARTS ]]; then
+# No AoC staged for akita, lynx, komodo, sargo, dipper or enchilada.
+if [[ $DEVICE != akita && $DEVICE != lynx && $DEVICE != komodo && $DEVICE != sargo && -z $OWN_PARTS ]]; then
   reg="$new/usr/share/omamobile/sensors"
   get_dir etc/sensors/registry "$reg" ||
     die "/vendor/etc/sensors/registry is missing from this image or could not be copied"
@@ -909,6 +962,15 @@ fi
 if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == husky || $DEVICE == akita || $DEVICE == kodiak ]]; then
   for f in cs40l26.bin cs40l26-svc.bin cs40l26-dvl.bin; do
     [[ "$(head -c4 "$dest/$f")" == WMDR ]] || die "$f is not a WMDR coefficient file"
+  done
+fi
+
+# sargo's firmware and split-ELF headers are ELF files (the .bNN segments
+# are raw and the .jsn files JSON, so neither is checked)
+if [[ $DEVICE == sargo ]]; then
+  for f in a615_zap ipa_fws adsp cdsp venus wlanmdsp; do
+    [[ "$(od -An -c -N4 "$dest/qcom/sdm670/sargo/$f.mbn" | tr -d ' ')" == '177ELF' ]] ||
+      die "/vendor/firmware/$f is not an ELF file"
   done
 fi
 
@@ -1015,6 +1077,8 @@ elif [[ $DEVICE == lynx ]]; then
   say "Wi-Fi and Bluetooth: linux-firmware's (Qualcomm WCN6855), nothing from this image"
 elif [[ $DEVICE == enchilada ]]; then
   say "Mapped OnePlus 6 firmware: ${#SPLIT[@]} split Qualcomm images with their segments, mba, wlanmdsp and Bluetooth's rampatch and NVM"
+elif [[ $DEVICE == sargo ]]; then
+  say "Mapped Pixel 3a firmware and the split zap shader and IPA segments"
 else
 say "Wi-Fi firmware: ${ver:-unknown version}"
 fi
