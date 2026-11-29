@@ -89,8 +89,10 @@ Pin every command with `-s "$FASTBOOT_SERIAL"`; keep every image and
 capture off the repository.
 
 A0. **Before.** The maintainer's yes on this section. `tools/nv-backup -d
-    sargo --check` against the backup of 2026-11-25 passes (every NV
-    partition the same). Risk: none.
+    sargo --check <BACKUP-2026-11-25>`, the directory of the 2026-11-25
+    backup (kept off the repository), passes: every NV partition the
+    same. Then anything on the Arch root worth keeping is copied off the
+    phone, because A5 may lose it (see there). Risk: none.
 
 A1. **The build.** `fastboot getvar all` recorded: `product: sargo`,
     `unlocked: yes`, `version-bootloader: b4s4-0.4-8048689`,
@@ -106,13 +108,21 @@ A2. **The list.** `unzip -l` on the inner `image-sargo-sp2a.220505.008.zip`,
     (`<name>.img` → `<name>_a`), and for each `fastboot getvar
     has-slot:<name>` (yes) and `fastboot getvar is-logical:<name>_a` (no).
     Left out: `system_other.img` (fastboot writes it to the other slot),
-    `android-info.txt`, and any metadata-only image. Stop: an image whose
-    partition has no slot, or is logical (it would need fastbootd; ask
-    first). Risk: none.
+    `android-info.txt`, and any metadata-only image. Expected: `system`,
+    `vendor` and `product` answer `is-logical: yes`. The 3a shipped with
+    Android 9 and got dynamic partitions as a retrofit, so those three are
+    logical partitions laid over the physical ones, written only through
+    fastbootd. That is the stop below, so
+    this section is expected to stop here for them until the maintainer
+    decides how they are written. Stop: an image whose partition has no
+    slot, or is logical (it would need fastbootd; ask first). Risk: none.
 
 A3. **Compare before writing.** From the running system on slot B (one of
     its tries), read every listed `_a` partition through the guard, which
-    keeps them read-only: its SHA-256 over the image's unsparsed size
+    keeps them read-only. That is the guard in slot B's initramfs from the
+    hand install of 2026-11-24, this port's earlier eMMC guard (NOTES.md,
+    "the eMMC guard on the phone"), not #1072's; the record names which
+    guard it was and quotes its kmsg lines. For each: its SHA-256 over the image's unsparsed size
     (`simg2img` for a sparse image), and a copy of `boot_a` and `vbmeta_a`
     as they are now, kept off the repository as the rollback. Expected from
     NOTES.md: `dtbo_a` matches, and `boot_a` and `vbmeta_a` differ (the
@@ -129,20 +139,29 @@ A4. **Write.** In fastboot (`reboot-to bootloader` from slot B, or the
     `userdata` untouched).
 
 A5. **A stock boot.** `fastboot --set-active=a`, `fastboot reboot`.
-    `userdata` holds the Arch root, not Android's data, so stock is expected
-    (not tried) to stop in recovery ("Cannot load Android system") and
-    offer a factory data reset: **don't take it**; choose "Reboot to
-    bootloader" there. Reaching that screen from slot A's own chain (the
-    unlocked-bootloader warning, then Android's recovery) is the pass for
-    the way back. A full boot to Android would need `userdata` wiped, which
-    loses the Arch root; that is the maintainer's choice, and it would then
-    be reinstalled through `tools/install-phone` once slot B has its §3.1
-    entry. Stop: a boot loop (buttons, then `fastboot --set-active=b`).
-    Risk: low.
+    `userdata` holds the Arch root, not Android's data. Stock may stop in
+    recovery ("Cannot load Android system"), which most likely offers only
+    "Try again" and "Factory data reset": **choose neither**; hold Volume
+    Down + Power for about 20 s to reach fastboot. But stock may also not
+    stop at any prompt: on the Pixel 9a, stock on slot A overwrote
+    `userdata` before anyone could choose anything (AGENTS.md, boot chain
+    notes), and whether the 3a does the same with an Arch root there isn't
+    known. So this step may lose the Arch root without asking; A0 copied
+    off what is worth keeping. Reaching the recovery screen from slot A's
+    own chain (the unlocked-bootloader warning, then Android's recovery) is
+    the proposed pass for the way back; whether the pass is that screen or
+    a full Android boot with `userdata` wiped is the maintainer's choice.
+    Either way, Omamobile would then be reinstalled through
+    `tools/install-phone` once slot B has its §3.1 entry. Stop: the
+    recovery screen (choose neither option; Volume Down + Power about 20 s
+    for fastboot), Android's setup starting, or a boot loop (buttons, then
+    `fastboot --set-active=b`). Risk: medium (`userdata`, the Arch root,
+    may be erased by stock; slot B's images and the NV partitions are not
+    touched).
 
 A6. **Back to slot B, and a fresh backup.** `fastboot --set-active=b`,
     `fastboot reboot`; from Linux, `tools/nv-backup -d sargo DIR` into a new
-    directory, and `--check` against the 2026-11-25 backup (the NV
+    directory, and `--check <BACKUP-2026-11-25>` (the NV
     partitions the same; `devinfo` may differ, it holds the slot flags).
     Both slots' flags before and after go into NOTES.md's table. Risk: none.
 
