@@ -625,11 +625,13 @@ says "sargo: the Pixel 3a XL's vendor partition" "error: vendor partition is for
 sed -i 's/=bonito$/=sargo/' "$t/sargo/build.prop"
 
 # --- From a release bundle ------------------------------------------------------
-# tools/make-bundle ships this tool without tools/lib/, and phone-provision runs
-# that copy: alone in a folder it must still read its arguments and extract
-# every device that needs no library; sargo, which does, says what is missing
+# tools/make-bundle ships this tool with lib/out-dir.sh and nothing else of
+# tools/lib/, and phone-provision runs that copy: there it must still read its
+# arguments and extract every device that needs no other library; sargo,
+# which does, says what is missing
 b=$t/bundle/tools n=$failed
-mkdir -p "$b" && cp "$EVF" "$b/extract-vendor-firmware"
+mkdir -p "$b/lib" && cp "$EVF" "$b/extract-vendor-firmware"
+lib=${EVF%/*}/lib/out-dir.sh; [[ ! -f $lib ]] || cp "$lib" "$b/lib/"
 "$b/extract-vendor-firmware" -h > "$t/log" 2>&1 && grep -q '^Usage: extract-vendor-firmware' "$t/log" ||
   { cat "$t/log"; fail "bundle: -h prints the usage from a folder holding the tool alone"; }
 if EVF=$b/extract-vendor-firmware run "$t/v1" "$t/ext4.img" -o "$t/bundle-out"; then
