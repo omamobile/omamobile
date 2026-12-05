@@ -30,6 +30,70 @@ Lef's phone (the Kioxia unit), slot B. The kernel was a local test build, not th
 - **A replug the rescue can't get out of** [V] (2026-11-26, the same saved journal): after an unplug at 20:44:58, VBUS came back at 20:45:09 with the switch closed (0x09) and the UDC in `default`. The desktop logged "unable to enumerate USB device" on each try (that host log wasn't saved). Two more replugs (20:48, 20:59) left it in `default` (the last read was at 20:59:29), until the phone was restarted at 21:12. The rescue on main only looks at the switch and VBUS, so nothing on main handles this. #1107's third commit reconnects the gadget through the UDC's `soft_connect`. That write was tried by hand once, at 21:14, after the restart and on a working link: the UDC went to `not attached` and back to `configured`, and the desktop enumerated the phone again. It has never run on a gadget stuck in `default`, and #1107's reconnect hasn't met a real stuck plug yet.
 - **What the matrix takes from this**: Storage is on by default (the guard in the initramfs, the udev rule in the device package; CONTRIBUTING §3.2). On this phone the guard held in the U2 probe (only the six allowlisted partitions writable, `/dev/sda` removed) and the guard row of `tools/phone-smoke` passed on a signed development-channel install made with `tools/install-phone` (U4), both on [2026-10-31](#2026-10-31-a-second-phone-kioxia-256-gb-ufs-40); on the published kernel the same row passed on Brett's phone ([2026-11-13](#2026-11-13-display-gpu-and-cpu-dvfs-on-merged-omamobile)); and the partition-by-partition check above ran on a local test kernel. So Storage moves to works. USB net stays testing: the replugs above ran the udev-event rescue, not main's, and the stuck plug is what #1107 is for. It moves once #1107 is merged and a replug has run on main's package.
 
+## 2026-11-21: power off with the RTC fix, and upower at a critical battery
+
+Colin's phone, `omamobile` at `d832a9890f63` (`7.3.0-rc6-omamobile-push1-gd832a9890f63`), the
+last commit of [linux-omamobile#262](https://github.com/derekross/linux-omamobile/pull/262)
+and nothing after it: built in WSL, written to slot B with `bin/omamobile flash`, modules
+from `bin/omamobile modules-push`. The device tree, `dtbo`, `init_boot` and `vendor_boot`
+images are byte for byte the ones of `82f31d3a7`, which the phone ran before. Slot B read 2
+tries before each run and was never marked successful; every start from off spent one.
+
+- **The precondition** [V]: the RTC regmap (`firmware:power-management:pmic-1-rtc`) reads
+  `0x02` `0e` and `0x03` `0f` on `82f31d3a7` (2026-11-20) and again on this kernel after every
+  start. The bootloader arms WTSR at every start and the kernel clears it only at power off,
+  so these bytes do not show the fix.
+- **Power off by hand, cable out** [V]: `systemctl poweroff` over Wi-Fi at 14:59:50 (MST).
+  The journal ends at 14:59:56 and `journalctl --list-boots` has no boot until Power was held
+  at 16:04:20, 1 h 4 min later.
+- **Power off by upower, cable out** [V]: a runtime-only upower config in `/run`: the drop-in's
+  two settings, then a later file with `PercentageLow=99`, `PercentageCritical=98` and
+  `PercentageAction=97`, so only `CriticalPowerAction=PowerOff` is the drop-in's and its `3`
+  did not act (`/etc` untouched). The phone was at 100 % and the cable was pulled. The last
+  read before was 98 % at 17:25:14 and the first after the restart was 97 %; at 17:25:41
+  logind logged `poweroff requested from client PID … ('upowerd')`, then "The system will
+  power off now!", and the journal stopped at 17:25:43. The phone was dark and did not answer;
+  the next boot is at 17:46:38, when Power was held (21 min). `GetCriticalAction` read
+  `PowerOff` while the config was armed and `Sleep` again after that start.
+- **upower reads percentages as whole numbers** [V, source and this unit]: upower 1.91.5's
+  `up_config_get_double()` (`src/up-config.c`) keeps the value in an `int`. A first run with
+  99.8, 99.5 and 99.0 read as 99, 99 and 99, which are not descending, so upower reset all
+  three to 20, 5 and 2 and the warning level stayed `none` at 99 %. With 99, 98 and 97 it read
+  `low` at 99 %, `critical` at 98 % and acted at 97 %. The drop-in's 3 is a whole number.
+- **The package on the phone** [V]: built on the phone from this change with
+  `tools/phone-install-package` and installed with `pacman -U` (0.1.16 to 0.1.22; the only
+  other change in that range that installs files is the `omarchy-trace` Plymouth theme, #945
+  for #266, installed but not the active theme). The drop-in is the committed file byte for
+  byte, `pacman -Qkk` reports 0 altered files, and `GetCriticalAction` read `Sleep` before and
+  `PowerOff` after `systemctl restart upower`. The phone was not restarted.
+- **The kernel check** [V for the read, 2026-11-24; the unit not run on the phone]: Derek
+  asked on #997 for the package to check the running kernel, since 8 Pro owners flash their
+  own. linux-omamobile#262 adds no log line, sysfs file or module parameter, and its files are
+  built in. Its first commit widens the RTC regmap's write table from `CTRL..UPDATE` to
+  `CTRL..WTSR`, and `regmap_access_show()` prints that from the driver's tables, reading no
+  PMIC register. On this kernel, `head -8` of
+  `/sys/kernel/debug/regmap/firmware:power-management:pmic-1-rtc/access` read `y y y n` for
+  00 to 03, `y n y n` for 04 and 05, `y y y n` for 06 and 07 (28 lines). Without the commit 02
+  and 03 read `y n y n` (from the source, not seen on a phone). 0.1.39's
+  `omamobile-upower-critical` places the drop-in only when 02 and 03 are writable, and
+  removes it on any other answer.
+- **upower acts on the battery's own reading** [V for the reading, not tested at 3 %]: the
+  charger driver is blacklisted, so upower sees only the battery. With the cable in at full
+  charge the battery read `Discharging` at times, with the current within 7 mA of zero (the
+  watcher log, 17:04 to 17:09). So on a weak port at 3 % this file could power the phone off
+  while it is plugged in, as the 7 Pro's would (device/cheetah/SUSPEND-PLAN.md 6.6).
+- **A real 3 %** [V, the phone's journal; added 2026-12-04]: with this kernel and 0.1.22's
+  drop-in, upower powered the phone off at 3 % three times: 2026-11-26 09:14, before the
+  battery model (it stayed off until it was plugged in, 2 h 29 min later), and 2026-11-27
+  23:15 and 2026-11-29 20:50, with the ATL model from
+  [linux-omamobile#301](https://github.com/derekross/linux-omamobile/pull/301). Each time
+  logind logged `poweroff requested from client … ('upowerd')` and systemd powered off
+  cleanly.
+- **Not tested:** this file on a kernel without linux-omamobile#262 (the restart at 3 % is
+  expected from #578, not run); power off with the cable in on this unit (Somnius ran it for
+  linux-omamobile#262); what plugging in the off phone does (the 7 Pro starts a dark
+  charging boot for that, `omamobile-charger.target`; husky has none); akita and tegu.
+
 ## 2026-11-18: the torch tile and a held volume key, the third phone
 
 Colin's phone, published `omamobile` at `82f31d3a7` (the kernel). The two packages
