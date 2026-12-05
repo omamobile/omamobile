@@ -119,5 +119,17 @@ install -Dm644 device.conf \
   "$destination/usr/share/omamobile/device.conf"
 install -Dm644 etc/omamobile-mirrorlist \
   "$destination/etc/pacman.d/omamobile-mirrorlist"
+# The upower drop-in is not staged in /etc: omamobile-upower-critical copies
+# it there before upower starts, only on a kernel with linux-omamobile#262.
+install -Dm644 etc/upower-critical.conf \
+  "$destination/usr/share/omamobile/device-husky/upower-critical.conf"
+install -Dm755 bin/omamobile-upower-critical "$destination/usr/bin/omamobile-upower-critical"
+install -Dm644 vendor/systemd/system/omamobile-upower-critical.service \
+  "$destination/usr/lib/systemd/system/omamobile-upower-critical.service"
+install -d "$destination/usr/lib/systemd/system/upower.service.wants"
+ln -sfn ../omamobile-upower-critical.service \
+  "$destination/usr/lib/systemd/system/upower.service.wants/omamobile-upower-critical.service"
+install -Dm644 libalpm/90-omamobile-upower-critical.hook \
+  "$destination/usr/share/libalpm/hooks/90-omamobile-upower-critical.hook"
 install -Dm644 LICENSE "$destination/usr/share/licenses/omamobile-device-husky/LICENSE"
 install -Dm644 version "$destination/usr/share/omamobile/device-husky/version"
