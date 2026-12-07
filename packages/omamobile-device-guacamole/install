@@ -33,8 +33,10 @@ ln -sfn /dev/null "$destination/etc/systemd/system/systemd-firstboot.service"
 # misaligned both ways: MIC-PLAN M7)
 install -Dm644 wireplumber/51-omamobile-guacamole-audio.conf \
   "$destination/usr/share/wireplumber/wireplumber.conf.d/51-omamobile-guacamole-audio.conf"
-# The cameras' software ISP runs on the CPU (CAMERA-PLAN C8)
+# The cameras' software ISP runs on the Adreno 640 GPU, and omacam uses the
+# OnePlus 7 Pro's 4-lens table.
 install -Dm644 libcamera/configuration.yaml "$destination/usr/share/libcamera/configuration.yaml"
+install -Dm644 guacamole.toml "$destination/usr/share/omacam/guacamole.toml"
 install -Dm644 etc/omamobile-mirrorlist "$destination/etc/pacman.d/omamobile-mirrorlist"
 # GNSS through the modem's QMI LOC (omamobile-gnss reads the opt-in), and
 # GeoClue's ModemManager GPS source off (it only ever sees $PQ sentences)

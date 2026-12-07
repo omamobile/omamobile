@@ -345,6 +345,7 @@ for f in usr/bin/omamobile-guacamole-bt-addr \
     usr/lib/omamobile/guacamole/omamobile-guacamole-popup usr/lib/systemd/system/omamobile-guacamole-popup.service \
     usr/lib/omamobile/guacamole/omamobile-guacamole-modem-recovery \
     usr/lib/udev/rules.d/70-omamobile-dma-heap.rules usr/share/libcamera/configuration.yaml \
+    usr/share/omacam/guacamole.toml \
     usr/lib/omamobile/guacamole/omamobile-guacamole-sensors-root usr/lib/omamobile/guacamole/omamobile-guacamole-sensors-ready \
     usr/lib/systemd/system/omamobile-guacamole-sensors.service usr/lib/udev/rules.d/81-omamobile-guacamole-sensors.rules; do
   [[ -e $stage/$f ]] || { echo "not ok - install misses $f"; exit 1; }
@@ -391,12 +392,17 @@ grep -c 'debugfs -c ' libexec/omamobile-guacamole-sensors-root >/dev/null &&
 [[ -f $stage/usr/share/omamobile/mobile-network-modemmanager && -f $stage/usr/share/omamobile/call-proximity ]] ||
   { echo "not ok - the shell's opt-ins (ModemManager page, call proximity) not staged"; exit 1; }
 echo "ok - staged install"
-# The cameras: the CPU debayer (the GPU one gives zero frames on this GPU),
-# and the user's session may allocate the ISP's buffers
+# The cameras: GPU software ISP on Adreno 640, user access only to the
+# scatter-gather `system` DMA-BUF heap (leaving `reserved` CMA root-only avoids
+# -EBUSY fragmentation on 48-65 MiB buffers), and the 4-lens table for omacam
 grep -cx '    mode: gpu' libcamera/configuration.yaml >/dev/null || { echo "not ok - libcamera software ISP mode"; exit 1; }
-grep -c 'SUBSYSTEM=="dma_heap".*GROUP="video".*TAG+="uaccess"' vendor/udev/rules.d/70-omamobile-dma-heap.rules >/dev/null ||
-  { echo "not ok - dma-heap access"; exit 1; }
-echo "ok - camera software ISP"
+grep -c '^SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660", TAG+="uaccess"$' vendor/udev/rules.d/70-omamobile-dma-heap.rules >/dev/null &&
+  ! grep -v '^#' vendor/udev/rules.d/70-omamobile-dma-heap.rules | grep -E 'reserved|default_cma_region' >/dev/null ||
+  { echo "not ok - dma-heap access must expose only the system heap"; exit 1; }
+grep -cx 'device = "guacamole"' "$stage/usr/share/omacam/guacamole.toml" >/dev/null &&
+  [[ $(grep -c '^\[\[lens\]\]$' "$stage/usr/share/omacam/guacamole.toml") == 4 ]] ||
+  { echo "not ok - omacam guacamole.toml must declare all 4 lenses"; exit 1; }
+echo "ok - camera software ISP, system DMA-BUF heap, and 4-lens table"
 # Fingerprint: the compat driver loads only the two trusted apps, and the
 # unit never restarts (QSEE keeps an app until a reboot)
 grep -cx 'options qcom_qseecom_compat app_allowlist=gfp9558,keymaster64 .*' vendor/modprobe.d/omamobile-fp-guacamole.conf >/dev/null ||

@@ -177,6 +177,23 @@ Rebuilt kernel/modules with `kernel-camera.config` + `kernel-voice.config`
   `dtb_idx=0`, `dtbo_a` untouched), `/dev/sde11` readback SHA-256 matched
   bit-for-bit, 0 failed units, all 4 remoteprocs running.
 
+**2026-12-07, live camera verification (`libcamera 0.7.2-4.24` from #934 + `system` DMA-BUF heap + `guacamole.toml`):**
+- With published `libcamera 0.7.2-4.23` (lacking #934's `0058` sensor helpers),
+  `IPASoft` failed to create sensor helpers for all four sensors and pinned
+  auto-exposure to minimum (`14-35 us`, `AnalogueGain 0.0`), yielding flat dark
+  grey frames. Installing `libcamera 0.7.2-4.24` (with #934 patch `0058`)
+  restored AE, AWB, 10-bit black-level subtraction (`4096`), and contrast AF
+  across all four cameras.
+- With `70-omamobile-dma-heap.rules` exposing `reserved` (384 MiB contiguous
+  CMA), `libcamera` selected `/dev/dma_heap/reserved` first and failed with
+  `-EBUSY` (`EINVAL` in `omacam`) on multi-frame 12-16 MP allocations once CMA
+  fragmented. Restricting user access to `/dev/dma_heap/system` only and
+  staging `guacamole.toml` fixed all three rear cameras as an unprivileged
+  user: IMX586 `1x` (`1992x1500` preview @ 60+ fps, `3992x3000` still @ 30 fps),
+  IMX481 `0.6x` (`4648x3496` @ 30 fps), S5K3M5 `3x` (`4200x3120` @ 30 fps), and
+  IMX471 front pop-up (`1920x1088` @ 58 fps, mainline driver's single cropped
+  mode).
+
 ### `tools/phone-smoke` (2026-12-07, native `boot_a` boot)
 
 Kernel `7.3.0-rc6-omamobile-push1-g24c711dab870-dirty`, 2026-12-07T15:52Z:

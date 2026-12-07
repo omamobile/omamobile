@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: MIT
 # libcamera's software ISP (and so PipeWire's libcamera plugin, which runs in
 # the user's WirePlumber) allocates its output buffers from the DMA-BUF heaps.
-# They are root-only by default, so without this a user session saw the
-# cameras but got no debayered stream ("Could not open any dma-buf provider":
-# device/cheetah/CAMERA-PLAN.md CAM5.4, and on this phone
-# device/guacamole/CAMERA-PLAN.md C8). Give the video group and the seat's user
-# the general heaps; the camera and display pools stay the kernel's.
-SUBSYSTEM=="dma_heap", KERNEL=="system|reserved|default_cma_region", GROUP="video", MODE="0660", TAG+="uaccess"
+# Give the video group and the seat's user only the scatter-gather `system`
+# heap. Leaving `reserved` and `default_cma_region` root-only prevents
+# libcamera from choosing the 384 MiB contiguous CMA pool first, which
+# fragments under multi-frame 12-16 MP allocations (-EBUSY / EINVAL in omacam).
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660", TAG+="uaccess"
