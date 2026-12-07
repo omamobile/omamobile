@@ -1,0 +1,216 @@
+<!-- SPDX-License-Identifier: MIT -->
+# OnePlus 7 Pro (guacamole): first boot of Omamobile
+
+**Status (2026-12-07): running natively from `boot_a` on a OnePlus 7 Pro
+(`GM1913`, EU/EEA, SM8150, 8 GB RAM, 256 GB UFS), with stock `dtbo_a`
+untouched.** Display (`1440x3120@90Hz`), Adreno 640 GPU (Mesa Freedreno,
+`FD_MESA_DEBUG=sysmem`), S6SY761 touchscreen, power/volume keys, alert slider,
+AW8697 haptics, Wi-Fi (`WCN3990`, `ath10k_snoc`), Bluetooth (`WCN3998`,
+`omamobile-guacamole-bt-addr`), battery/charging (`bq27411` + `pm8150b-charger`),
+stereo speakers + microphones + ADSP `VoiceMMode1`, rear dual-LED torch, all
+four cameras (IMX586 48 MP main, S5K3M5 8 MP telephoto, IMX481 16 MP ultrawide,
+IMX471 16 MP pop-up front + stepper motor daemon), ModemManager + IPA
+(`qrtr0`, `rmnet_ipa0`, `rmtfs -r -P -s`, `tqftpserv`), and SLPI sensors +
+Semtech SX9324 SAR (`hexagonrpcd` from dedicated `vendor_a`, no `super`
+partition) are verified on hardware. Results are recorded under
+[Results](#results).
+
+This port builds directly on the OnePlus 7T Pro (`hotdog`, SM8150) port
+([#931](https://github.com/derekross/omamobile/pull/931),
+[linux-omamobile#282](https://github.com/derekross/linux-omamobile/pull/282),
+`johannSo/linux-omarchy-mobile` `omamobile-hotdog-pr/01-board` through
+`19-voice` + `10-qrtr` + `11-glink`) and the shared Qualcomm packages
+([#1215](https://github.com/derekross/omamobile/pull/1215)). The companion
+kernel branch with the `guacamole` bindings and board DTS (`d4ed3ead8`,
+`00dbf4ae4`) is published at
+[paulofilip3/linux-omamobile `omamobile-guacamole`](https://github.com/paulofilip3/linux-omamobile/tree/omamobile-guacamole)
+until `linux-omamobile#282` lands `sm8150-oneplus-common.dtsi`.
+
+## 1. How guacamole differs from hotdog (and Pixel)
+
+| | OnePlus 7T Pro (`hotdog`) | OnePlus 7 Pro (`guacamole`) |
+| --- | --- | --- |
+| SoC | SM8150+ (Snapdragon 855+, 2.96 GHz prime) | SM8150 (Snapdragon 855, 2.84 GHz prime), Adreno 640 |
+| Bootloader base | OxygenOS 10 | OxygenOS 11 (`GM1913_21_211210` rollback required to unlock bootloader — OxygenOS 12 blocks `fastboot oem unlock`) |
+| `dtbo_a` | Erased (`fastboot erase dtbo_a`) | **Untouched**: [`overlays/abl-exact-dtb.dtso`](overlays/abl-exact-dtb.dtso) satisfies OOS 11 ABL's exact-DTB match mask (`0xd0540006`: foundry `qcom,msm-id`, `qcom,board-id`, `oem,project-id`, `oem,hw-id`, `qcom,pmic-id`), so ABL skips applying stock's Android `dtbo_a` (`androidboot.dtb_idx=0`, no `dtbo_idx`) |
+| Dynamic partitions | `super` partition holding `vendor_a` | **Classic A/B — no `super` partition**: dedicated `vendor_a` (`sde16`), `modem_a` (`sde4`), `bluetooth_a` (`sde5`), `dsp_a` (`sde9`), `boot_a` (`sde11`), `dtbo_a` (`sde18`), `userdata` (`sda19`) |
+| SLPI sensors root | Reads `vendor_a` via read-only `losetup` into `super` | `omamobile-guacamole-sensors-root` reads `vendor_a` directly via `debugfs -c` (read-only, no `losetup`) |
+| Battery capacity | 4085 mAh | 4000 mAh (`3900000` uAh nominal / `3940000` uAh design) |
+| Slots | Slot A only; never switch slots | Slot A only; never switch slots (same Qualcomm A/B GPT-attribute slot model; `CONTRIBUTING.md` §3.1 entry pending) |
+
+**OOS 11 ABL exact-DTB match (`abl-exact-dtb.dtso`).**
+Stock OxygenOS 11 `boot.img` carries generic SoC DTBs (`qcom,board-id = <0 0>`)
+and relies on `dtbo_a` (58 overlays, e.g. `MTP 18821 18831 21 22` with
+`oem,project-id = <0x4985 0x498f>`, `oem,hw-id = <0x15 0x16>`). When a mainline
+DTB lacks exact-match properties, ABL tries to overlay stock's downstream Android
+`dtbo_a` onto it, fails in `ufdt_apply_overlay`, and returns to fastboot without
+resetting TrustZone (causing subsequent `fastboot boot` commands in the same
+fastboot session to fail with `Load Error` until `fastboot reboot bootloader`).
+Supplying the exact-match root properties via `overlays/abl-exact-dtb.dtso`
+triggers ABL's `Exact DTB match found. DTBO search is not required` path, so
+stock `dtbo_a` never needs to be erased and the upstream kernel DTS remains
+schema-clean.
+
+**Slots and storage guard.**
+- On `main`, [`device.conf`](device.conf) stays gated at `BOOT_METHOD=ram-only`
+  (`BOOT_IMAGES=""`, `UFS_RW=""`) until `qcom-abl-v2`
+  ([#1102](https://github.com/derekross/omamobile/pull/1102)) merges. The live
+  images tested below were packed on top of `#1102` with
+  `BOOT_METHOD=qcom-abl-v2`, `BOOT_IMAGES=boot`, and `UFS_RW=userdata`.
+- `UFS_RW=userdata`: the initramfs removes `/dev/sda` and marks all 115 other
+  partitions across `sda`-`sdf` read-only (`ro=1`). Linux writes no boot
+  partition (`bin/omamobile flash`, `push`, and `fastboot` refuse
+  `BOOT_METHOD=qcom-abl-v2`).
+- `NV_PARTS` in [`device.conf`](device.conf) lists all 12 calibration/EFS
+  partitions (`modemst1`, `modemst2`, `fsg`, `fsc`, `oem_stanvbk`,
+  `oem_dycnvbk`, `mdm_oem_stanvbk`, `mdm_oem_dycnvbk`, `mdm1m9kefs1..3`,
+  `persist`) plus `NV_BACKUP_EXTRA="param devinfo"` for `tools/nv-backup -d guacamole`.
+- `rmtfs` runs read-only (`-r -P -s`), `tqftpserv>=1.3` runs sandboxed to
+  `/var/lib/tqftpserv`, and `omamobile-guacamole-sar` defaults to report-only
+  (`OMAMOBILE_SAR_BACKOFF=yes` in `/etc/omamobile/sar.conf` to opt in).
+- Never switch slots (`--set-active`, `qbootctl`) or write `sde` GPT
+  attributes from Linux. After `fastboot flash boot_a`, ABL sets
+  `slot-successful:a: no` and `slot-retry-count:a: 7` (slot B is untouched);
+  keep reboots few until the `CONTRIBUTING.md` §3.1 entry for slot-A Qualcomm
+  phones is decided.
+
+## 2. Recovery by the buttons
+
+- **Fastboot:** unplug the USB cable, hold **Power** (~15 s) until off, then
+  hold **Volume Up + Volume Down + Power** until **Fastboot Mode** appears, then
+  reconnect USB.
+- **Rollback to stock OxygenOS 11:** from fastboot, flash the verified stock
+  `boot_a` copy saved off-repo (`fastboot flash boot_a stock-oos11-boot.img`).
+  Because `dtbo_a` was never erased, no `dtbo_a` restore is needed.
+
+## 3. Build and install runbook
+
+Build (host, no phone):
+
+```sh
+export DEVICE=guacamole KERNEL_DIR=/path/to/linux KERNEL_OUT=/path/to/out-guacamole
+bin/omamobile kernel && bin/omamobile modules && bin/omamobile initramfs
+CMDLINE_APPEND=omamobile.initramfs bin/omamobile images   # H1 RAM-only test image
+tools/fetch-published out/guacamole/published
+rm -f out/guacamole/published/{mesa,vulkan-panfrost,vulkan-mesa-implicit-layers}-*
+tools/build-packages --local guacamole --import out/guacamole/published \
+  packages/qrtr packages/pd-mapper packages/rmtfs packages/tqftpserv \
+  packages/hexagonrpc packages/modemmanager packages/omamobile-device-guacamole
+tools/build-rootfs --local guacamole --allow-missing "mesa vulkan-panfrost vulkan-mesa-implicit-layers"
+```
+
+Firmware is extracted off-repo from the owner's own OxygenOS 11 partitions
+(`modem_a`, `bluetooth_a`, `dsp_a`, `vendor_a`) — PIL-squashed `*.mbn` + `*.jsn`
++ `modem_pr/` under `qcom/sm8150/oneplus/guacamole/`, Adreno `a630_sqe.fw` /
+`a630_gmu.bin` / `a640_gmu.bin` under `qcom/`, `crbtfw21.tlv` + `crnv21.*` under
+`qca/`, and `ath10k/WCN3990/hw1.0/{board-2.bin,firmware-5.bin}` (packing the
+unit's `bdwlan.b*` entries with `variant=oneplus_guacamole`). Camera tables
+(`imx586-main.bin`, `imx481-wide.bin`) are extracted from `vendor_a` with
+`tools/hotdog-camera-tables` (from [#931](https://github.com/derekross/omamobile/pull/931)).
+
+- **H0:** `fastboot getvar all` (`product:msmnile`, `unlocked:yes`, `current-slot:a`, `slot-successful:a:yes`).
+- **H1:** `fastboot boot` the `omamobile.initramfs` image; verify `ufs-ro`
+  (115/116 partitions read-only, only `sda19` `userdata` writable, `/dev/sda`
+  removed) and take SHA-256-verified read-only backups of `persist`, `param`,
+  `devinfo`, `modemst1`, `modemst2`, `fsg`, `fsc`, `mdm1m9kefs*`,
+  `oem_stanvbk`, `oem_dycnvbk`, `mdm_oem_*`, and `sde` GPT off-repo.
+- **H2:** `device/guacamole/prepare-userdata`, convert to sparse (`img2simg`),
+  `fastboot flash userdata`, delete the temporary userdata image.
+- **H3:** `fastboot boot` the Arch image (without `omamobile.initramfs`);
+  verify root resize, `omamobile-firstboot`, Hyprland/Omarchy lock screen, and
+  `tools/phone-smoke`.
+- **H4:** `fastboot flash boot_a` only an image that passed H3; verify native
+  boot (`androidboot.mode=normal`), SHA-256 readback of `/dev/sde11`, and
+  `tools/phone-smoke`.
+
+## Results
+
+**2026-12-07, H0 (OxygenOS 11 rollback + unlock):**
+OxygenOS 12 (`GM1913_11_H.40`) refused `fastboot oem unlock` ("Device cannot be
+unlocked for technical reason"). Rolled back to official EU OxygenOS 11
+(`GM1913_21_211210`), unlocked cleanly; fastboot reported `product: msmnile`,
+`unlocked: yes`, `current-slot: a`, `slot-successful:a: yes`,
+`slot-retry-count:a: 7`. Pass.
+
+**2026-12-07, H1 (RAM boot, initramfs, `7.3.0-rc6-omamobile-push1-g24c711dab870-dirty`):**
+- First try without `abl-exact-dtb`: ABL accepted the header-v2 image
+  (`Booting OKAY`) and bounced back to fastboot after `ufdt_apply_overlay`
+  failed against stock `dtbo_a`; TrustZone's milestone call prevented a second
+  `fastboot boot` until `fastboot reboot bootloader`.
+- Second try with `overlays/abl-exact-dtb.dtso`: **pass** with `dtbo_a`
+  untouched. `androidboot.dtb_idx=0` (no `dtbo_idx`), Linux console on the
+  1440x3120 AMOLED panel (`backlight 1023/1023`), USB CDC-NCM gadget
+  (`1d6b:0104`) + SSH up in seconds, `rpmh 18200000.rsc: RSC v1.7: reads disabled`,
+  `ufshcd-qcom`: ICE v3.1.79. Guard: 116 partitions, only `sda19` (`userdata`)
+  writable (`ro=0`), all 115 others `ro=1`, `/dev/sda` removed. All 15 unique
+  EFS/calibration partitions and `sde` GPT backed up off-repo and SHA-256
+  verified against the live phone.
+
+**2026-12-07, H2 + H3 (base `abl-exact-dtb` image, `7.3.0-rc6-omamobile-push1-g24c711dab870-dirty`):**
+`fastboot flash userdata` (12 sparse chunks, 287.9 s, temporary image deleted).
+RAM-booted into Arch Linux ARM: root grown to 224 GB (213 GB free),
+`omamobile-firstboot` finished cleanly, **0 failed system units and 0 failed
+user units**, Hyprland + Omarchy lock screen up at `1440x3120@90.00Hz` with
+`FD_MESA_DEBUG=sysmem`. All 4 remoteprocs (`slpi`, `modem`, `cdsp`, `adsp`)
+running. Wi-Fi scanned 24 APs (`ath10k_snoc`), Bluetooth `hci0` powered on with
+locally administered address, ModemManager saw `qrtr0` + `rmnet_ipa0`
+(`sim-missing`, no SIM installed), stereo speakers UCM loaded, SLPI sensors live
+(`ssccli` accelerometer, ambient light, magnetometer/compass, and Semtech
+SX9324 SAR reading `far`). All 14 EFS/persist partitions verified bit-for-bit
+unchanged against the H1 backup (only `param` changed for ABL's boot counter).
+
+**2026-12-07, H3 + H4 (full camera/mic/torch/popup/voice build, `7.3.0-rc6-omamobile-push1-g24c711dab870-dirty`):**
+Rebuilt kernel/modules with `kernel-camera.config` + `kernel-voice.config`
+(1,805 modules) and packed `abl-exact-dtb` + `mic`, `torch`, `popup`, `voice`,
+`camera`, `camera-main`, `camera-af` overlays.
+- First RAM boot after a warm `systemctl reboot --reboot-argument=bootloader`
+  hit a UFS PHY calibration timeout (`qcom-qmp-ufs-phy 1d87000.phy: phy
+  initialization timed-out`) inside `ufshcd_async_scan`, staying safely in
+  initramfs; recovered via cold button-fastboot.
+- Second RAM boot from cold fastboot: **pass**. `white:torch`, `pwmchip0`,
+  `omamobile-guacamole-popup.service`, `Built-in Audio Voice microphone`,
+  `VoiceMMode1`, 16 video / 4 media nodes, and all 4 cameras in `cam -l`
+  (IMX586, S5K3M5, IMX481, IMX471) active with 0 failed units.
+- **H4 (`fastboot flash boot_a`):** flashed the exact H3-verified image
+  (`1.52 s`, `slot-successful:a: yes -> no`, `slot-retry-count:a: 7`). Native
+  standalone boot succeeded (`androidboot.mode=normal`, `slot_suffix=_a`,
+  `dtb_idx=0`, `dtbo_a` untouched), `/dev/sde11` readback SHA-256 matched
+  bit-for-bit, 0 failed units, all 4 remoteprocs running.
+
+### `tools/phone-smoke` (2026-12-07, native `boot_a` boot)
+
+Kernel `7.3.0-rc6-omamobile-push1-g24c711dab870-dirty`, 2026-12-07T15:52Z:
+
+| Check | Result | Detail |
+| --- | --- | --- |
+| boot (required) | not ok | slot `a` (known: `qcom-abl-v2` boots from slot A) |
+| storage guard (required) | ok | 116 partitions; only `userdata` writable |
+| root (required) | ok | ext4 on `userdata`, 213G free |
+| kernel health (required) | ok | no oops or BUG; 0 WARN |
+| systemd units | ok | none failed |
+| USB gadget (required) | ok | bound to `a600000.usb` |
+| display | ok | `card1-DSI-1` connected, `1440x3120` (90 Hz) |
+| GPU | ok | render node on `msm_dpu` |
+| session (required) | ok | Hyprland and the Omarchy shell running |
+| lock | ok | PAM file present, shell lock working |
+| touch | ok | `s6sy761` |
+| buttons | ok | Volume keys (+ Alert slider, `pm8941_pwrkey`) |
+| Wi-Fi | ok | `wlan0` on `ath10k_snoc` |
+| Bluetooth | ok | `hci0`, powered true |
+| battery | ok | `bq27411` + `pm8150b-charger` (61%, 30 °C) |
+| sound cards | ok | `Pro` (stereo speakers, Voice microphone, `VoiceMMode1`) |
+| sensors | ok | AmbientLight, Proximity (+ Accelerometer, Magnetometer/Compass, SX9324 SAR) |
+| cameras | ok | 4 listed by `libcamera` (IMX586, S5K3M5, IMX481, IMX471) |
+| thermal | ok | hottest zone 54 °C |
+
+## Open items
+
+- SIM/cellular call, SMS, and mobile data testing with a physical SIM card
+  inserted (ModemManager + `qrtr0` + `rmnet_ipa0` + `VoiceMMode1` already
+  probe cleanly).
+- Optical fingerprint chroot (`omamobile-fp-guacamole-chroot`) testing with
+  NDK-built bridge binaries (`device/guacamole/fingerprint/`).
+- Investigating the warm-reboot UFS PHY calibration timeout seen once after a
+  software reboot to bootloader, and the `arm-smmu` context faults logged during
+  the full-overlay boot.
+- `CONTRIBUTING.md` §3.1 slot-A policy decision (shared with `hotdog` #931).
