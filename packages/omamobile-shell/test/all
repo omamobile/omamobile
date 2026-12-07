@@ -1314,6 +1314,16 @@ if [[ -n $lua ]]; then
   done
   rm -rf "$dk"
   pass "phone.lua on Omarchy 4.5: Alt + Space and the migration's F9 are for hardware keyboards; the owner's own F9 is left alone"
+  op=$(mktemp -d)
+  mkdir -p "$op/plain/.config/hypr" "$op/own/.config/hypr" "$op/commented/.config/hypr"
+  printf 'o.bind("SUPER + X", "x", "y")\n' > "$op/plain/.config/hypr/bindings.lua"
+  printf 'o.rebind("SUPER + SHIFT + SLASH", "My passwords", "keepassxc")\n' > "$op/own/.config/hypr/bindings.lua"
+  printf '%s\n' '-- o.rebind("SUPER + SHIFT + SLASH", "My passwords", "keepassxc")' > "$op/commented/.config/hypr/bindings.lua"
+  for sc in installed:plain own:own commented:commented absent:plain; do
+    out=$(SCENARIO=${sc%%:*} HOME=$op/${sc##*:} "$lua" test/phone-1password.lua) || { grep -v '^ok' <<<"$out"; rm -rf "$op"; fail "phone.lua 1Password hotkey (${sc%%:*})"; }
+  done
+  rm -rf "$op"
+  pass "phone.lua: 1Password hotkey routes through omamobile-launch unless the owner bound it"
 else
   pass "phone.lua window rules # SKIP no lua"
 fi
