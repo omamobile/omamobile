@@ -29,9 +29,15 @@ chmod +x "$t/bin/gsettings" "$t/bin/fcitx5-remote" "$t/bin/osk-restart" "$t/bin/
 mkdir -p "$t/run"
 : > "$t/mozc.conf"
 printf "[('xkb', 'us'), ('xkb', 'jp')]\n" > "$t/sources"
+# omamobile-keyboard-languages (the real one) finds gsettings on PATH: the
+# fake, or with GS a failing one
+mkdir -p "$t/gs-ok" "$t/gs-fail"; ln -s "$t/bin/gsettings" "$t/gs-ok/gsettings"
+printf '#!/bin/bash\nexit 1\n' > "$t/gs-fail/gsettings"; chmod +x "$t/gs-fail/gsettings"
+printf '#!/bin/bash\nexec python3 -B %q "$@"\n' "$PWD/bin/omamobile-keyboard-languages" > "$t/bin/keyboard-languages"
+chmod +x "$t/bin/keyboard-languages"
 run() {
-  HOME=$t/home XDG_CONFIG_HOME=$t/home/.config XDG_DATA_HOME=$t/home/.local/share IME_LOG=$t/log IME_SOURCES=$t/sources OMAMOBILE_SYSTEMCTL=$t/bin/systemctl \
-    OMAMOBILE_GSETTINGS=${GS:-$t/bin/gsettings} OMAMOBILE_FCITX5_REMOTE=$t/bin/fcitx5-remote \
+  PATH=${GS:-$t/gs-ok}:$PATH OMAMOBILE_KEYBOARD_LANGUAGES=$t/bin/keyboard-languages HOME=$t/home XDG_CONFIG_HOME=$t/home/.config XDG_DATA_HOME=$t/home/.local/share IME_LOG=$t/log IME_SOURCES=$t/sources OMAMOBILE_SYSTEMCTL=$t/bin/systemctl \
+    OMAMOBILE_GSETTINGS=${GS:-$t/gs-ok}/gsettings OMAMOBILE_FCITX5_REMOTE=$t/bin/fcitx5-remote \
     OMAMOBILE_MOZC_ADDON=${MOZC:-$t/mozc.conf} OMAMOBILE_IME_OSK_RESTART=${OSK_RESTART-$t/bin/osk-restart} IME_OSK=$t/osk \
     OMAMOBILE_IME_OSK_STOP=$t/bin/osk-stop IME_ORDER=$t/order OMAMOBILE_IME_SETTLE=0 \
     XDG_RUNTIME_DIR=$t/run OMAMOBILE_IME_OSK_WAIT=0 OMAMOBILE_IME_REMOTE_WAIT=${REMOTE_WAIT:-0} bin/omamobile-ime "$@"
@@ -74,8 +80,8 @@ grep -qx -- '--user stop omamobile-ime.service omarchy-fcitx5.service' "$t/log" 
 [[ $(cat "$k/us_wide.yaml") == mine ]] || fail "off keeps a layout of the user's own"
 grep -q "jp+romaji" "$t/sources" && fail "off removes Japanese (romaji) from the keyboard's languages"
 [[ $(cat "$t/sources") == "[('xkb', 'us'), ('xkb', 'jp')]" ]] || fail "off keeps the other languages"
-# Removed from the front, the next language becomes current; alone, none is left.
-for case in "[('xkb', 'jp+romaji'), ('xkb', 'de')]:[('xkb', 'de')]" "[('xkb', 'jp+romaji')]:@a(ss) []"; do
+# Removed from the front, the next language becomes current; alone, US.
+for case in "[('xkb', 'jp+romaji'), ('xkb', 'de')]:[('xkb', 'de')]" "[('xkb', 'jp+romaji')]:[('xkb', 'us')]"; do
   printf '%s\n' "${case%%:*}" > "$t/sources"
   run off >/dev/null
   [[ $(cat "$t/sources") == "${case#*:}" ]] || fail "off turns ${case%%:*} into ${case#*:}, not $(cat "$t/sources")"
@@ -83,8 +89,7 @@ done
 # A failing gsettings doesn't stop off halfway: it warns, and still stops
 # fcitx5 and gives squeekboard the input method back.
 run on >/dev/null; : > "$t/log"; : > "$t/osk"
-printf '#!/bin/bash\nexit 1\n' > "$t/bin/gsettings-fail"; chmod +x "$t/bin/gsettings-fail"
-err=$(GS=$t/bin/gsettings-fail run off 2>&1 >/dev/null) || fail "off fails when gsettings does"
+err=$(GS=$t/gs-fail run off 2>&1 >/dev/null) || fail "off fails when gsettings does"
 grep -q "couldn't take Japanese" <<<"$err" || fail "off warns when the language can't be removed"
 grep -qx -- '--user stop omamobile-ime.service omarchy-fcitx5.service' "$t/log" || fail "off stops fcitx5 even when gsettings fails"
 [[ $(wc -l < "$t/osk") == 1 ]] || fail "off restarts squeekboard even when gsettings fails"

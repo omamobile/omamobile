@@ -32,6 +32,7 @@ FCITX=$CONF/fcitx5
 SYSTEMCTL=${OMAMOBILE_SYSTEMCTL:-systemctl}
 MOZC=${OMAMOBILE_MOZC_ADDON:-/usr/share/fcitx5/addon/mozc.conf}
 GSETTINGS=${OMAMOBILE_GSETTINGS:-gsettings}
+LANGS=${OMAMOBILE_KEYBOARD_LANGUAGES:-omamobile-keyboard-languages}
 REMOTE=${OMAMOBILE_FCITX5_REMOTE:-fcitx5-remote}
 # How long session waits for squeekboard, and for fcitx5 to answer, in seconds
 OSK_WAIT=${OMAMOBILE_IME_OSK_WAIT:-20}
@@ -121,28 +122,21 @@ apply() {
   return 1
 }
 
-# Add Japanese (romaji) to the keyboard's languages, last, if it isn't there.
-add_language() {
-  local now
-  now=$("$GSETTINGS" get $SCHEMA sources)
-  grep -q "'jp+romaji'" <<<"$now" && return 0
-  if [[ $now == *"('"* ]]; then
-    "$GSETTINGS" set $SCHEMA sources "${now%]}, ('xkb', 'jp+romaji')]"
-  else
-    "$GSETTINGS" set $SCHEMA sources "[('xkb', 'us'), ('xkb', 'jp+romaji')]"
-  fi
-}
-
-# Take Japanese (romaji) out of the keyboard's languages again: without the
-# IME it is the US keyboard under a Japanese name. If it was the current one
-# (the first), the next language becomes current.
+# Japanese (romaji) in the keyboard's languages goes through
+# omamobile-keyboard-languages, the list's one writer: "add" puts it last
+# without switching, "remove" takes it out again (without the IME it is the
+# US keyboard under a Japanese name). If it was the current one (the first),
+# the next language becomes current. "remove" never takes the last language,
+# so Japanese alone gets US in first.
+add_language() { "$LANGS" add jp+romaji; }
 remove_language() {
-  local now new
+  local now
   now=$("$GSETTINGS" get $SCHEMA sources) || return 1
   grep -q "'jp+romaji'" <<<"$now" || return 0
-  new=$(sed -E "s/\('xkb', 'jp\+romaji'\)(, )?//g; s/, \]/]/" <<<"$now")
-  [[ $new == *"('"* ]] || new="@a(ss) []"
-  "$GSETTINGS" set $SCHEMA sources "$new"
+  if [[ $now == "[('xkb', 'jp+romaji')]" ]]; then
+    "$LANGS" add us || return 1
+  fi
+  "$LANGS" remove jp+romaji
 }
 
 # With the IME on squeekboard never learns a field is a terminal, so English
