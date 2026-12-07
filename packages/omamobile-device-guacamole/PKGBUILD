@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-device-guacamole
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile support for the OnePlus 7 Pro (guacamole): storage guard, USB networking, modem (rmtfs, tqftpserv, ModemManager), call audio, Bluetooth address, sound profile, alert slider, fingerprint, pop-up camera, GNSS through the modem, suspend, light, proximity and SAR (SLPI sensors)"
+arch=(aarch64)
+url="https://github.com/derekross/omamobile"
+# The package's own files are MIT; the Bluetooth address helper is
+# Apache-2.0.
+license=(MIT Apache-2.0)
+# The modem's file services are the shared rmtfs and tqftpserv packages;
+# this package runs them with the 7 Pro's own units and flags. tqftpserv
+# 1.3 refuses an empty path component, which 1.2 let through as an absolute
+# path outside its read-write directory.
+depends=(bash systemd systemd-libs util-linux bluez-utils python modemmanager python-gobject alsa-lib alsa-utils e2fsprogs rmtfs 'tqftpserv>=1.3' hexagonrpc libssc iio-sensor-proxy iw)
+backup=(etc/pacman.d/omamobile-mirrorlist etc/pam.d/omarchy-lock-fingerprint etc/geoclue/conf.d/92-omamobile-guacamole.conf)
+optdepends=('mmsd-tng: MMS through ModemManager (packaged with the MMS pull request, #936; start it in the session with systemctl --user enable mmsd-tng)'
+            'feedbackd: the alert slider sets its profile (Silent, Vibrate, Ring)'
+            'fprintd: fingerprint unlock through PAM'
+            'omamobile-gnss: Location (GNSS) through the modem (QMI LOC)'
+            'libfprint: the Omamobile build, with the omamobile_udfps driver')
+# The fingerprint programs are bionic (NDK) binaries tested as built:
+# makepkg's strip (binutils) must not rewrite them
+options=(!strip !debug)
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  "$startdir/install" "$pkgdir"
+}

@@ -1,0 +1,103 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# OnePlus 7 Pro: build the directory hexagonrpcd serves to the SLPI's
+# sensors PD, from this phone's own partitions (device/guacamole/SENSORS-PLAN.md).
+#
+# The sensors PD (Qualcomm's Snapdragon Sensor Core on the SLPI) reads its
+# sensor registry, the sensor driver configs and its DSP libraries from the
+# phone over FastRPC at every start; with nothing serving them it stalls and
+# its watchdog restarts the SLPI. hexagonrpcd -R serves this layout:
+#   sensors/registry/   persist:/sensors/registry/registry (stock's parsed
+#                       registry with this phone's ALS and proximity
+#                       calibration)
+#   sensors/config/     vendor_X:/etc/sensors/config (the JSON configs)
+#   sensors/sns_reg.conf  vendor_X:/etc/sensors/sns_reg_config
+#   dsp/sdsp/           dsp_X:/sdsp (the SLPI's shared objects)
+#   socinfo/            what /sys/devices/soc0 says on stock (MTP, 339, 2.2)
+#   project_info/project_name  OnePlus's project number (18821), which the
+#                       firmware's sensor drivers read from /sys/project_info
+#                       to pick per-project behaviour; ABL passes it as
+#                       androidboot.project_name
+#
+# Everything is read, nothing written: persist, dsp_X and vendor_X are read
+# with debugfs on their read-only block devices (never mounted; unlike the
+# 7T Pro, the 7 Pro has dedicated vendor_a/vendor_b partitions and no super).
+# The storage guard keeps all three read-only; this refuses to run if one is
+# not. The copy holds this phone's calibration: it stays under
+# /var/lib/omamobile/sensors (0700) and is never shipped or committed.
+#
+#   omamobile-guacamole-sensors-root           build it if it is missing
+#   omamobile-guacamole-sensors-root --force   build it again
+set -euo pipefail
+
+base=/var/lib/omamobile/sensors
+root=$base/root
+layout=2   # bump when the served layout changes: an older root is rebuilt
+[[ ${1:-} == --force || $(cat "$root/.complete" 2>/dev/null) != "$layout" ]] || exit 0
+
+die() { echo "omamobile-guacamole-sensors-root: $*" >&2; exit 1; }
+part() {
+  local f
+  f=$(grep -lx "PARTNAME=$1" /sys/class/block/*/uevent 2>/dev/null | head -1) || true
+  [[ -n $f ]] || die "no partition named $1"
+  f=${f%/uevent}
+  [[ $(cat "$f/ro") == 1 ]] || die "$1 (${f##*/}) is not read-only: refusing"
+  echo "/dev/${f##*/}"
+}
+
+slot=$(sed -n 's/.*androidboot.slot_suffix=\(_[ab]\).*/\1/p' /proc/cmdline)
+slot=${slot:-_a}
+persist=$(part persist)
+dsp=$(part "dsp$slot")
+vendor=$(part "vendor$slot")
+
+umask 077
+mkdir -p "$base"
+new=$(mktemp -d "$base/.root.XXXXXX")
+cleanup() {
+  rm -rf "$new"
+}
+trap cleanup EXIT
+mkdir -p "$new/sensors" "$new/dsp" "$new/socinfo" "$new/x"
+
+debugfs -c -R "rdump /sensors/registry/registry $new/x" "$persist" >/dev/null 2>&1
+[[ -d $new/x/registry ]] || die "persist has no /sensors/registry/registry"
+mv "$new/x/registry" "$new/sensors/registry"
+
+debugfs -c -R "rdump /sdsp $new/dsp" "$dsp" >/dev/null 2>&1
+[[ -d $new/dsp/sdsp ]] || die "dsp$slot has no /sdsp"
+
+debugfs -c -R "rdump /etc/sensors $new/x" "$vendor" >/dev/null 2>&1
+[[ -d $new/x/sensors/config && -f $new/x/sensors/sns_reg_config ]] || die "vendor$slot has no /etc/sensors"
+mv "$new/x/sensors/config" "$new/sensors/config"
+mv "$new/x/sensors/sns_reg_config" "$new/sensors/sns_reg.conf"
+rm -rf "$new/x"
+
+# Stock's /sys/devices/soc0, which the registry's JSON filters read
+# (hw_platform, soc_id). Mainline's soc0 has soc_id and revision; the
+# platform is SMEM's (8 = MTP on this phone), read from qcom_socinfo.
+soc=/sys/devices/soc0
+plat=$(cat /sys/kernel/debug/qcom_socinfo/hardware_platform 2>/dev/null || echo 8)
+case $plat in
+  8) plat=MTP ;;
+  *) die "unknown hardware platform $plat (stock's JSON filters expect MTP, 8)" ;;
+esac
+printf '%s\n' "$plat" > "$new/socinfo/hw_platform"
+printf '%s\n' "$(cat "$soc/soc_id")" > "$new/socinfo/soc_id"
+printf '%s\n' "$(cat "$soc/revision")" > "$new/socinfo/revision"
+printf 'Unknown\n' > "$new/socinfo/platform_subtype"
+printf '%s\n' "$(cat /sys/kernel/debug/qcom_socinfo/hardware_platform_subtype 2>/dev/null || echo 0)" > "$new/socinfo/platform_subtype_id"
+printf '%s\n' "$(cat /sys/kernel/debug/qcom_socinfo/platform_version 2>/dev/null || echo 65536)" > "$new/socinfo/platform_version"
+
+mkdir -p "$new/project_info"
+project=$(sed -n 's/.*androidboot\.project_name=\([0-9A-Za-z]*\).*/\1/p' /proc/cmdline)
+[[ -n $project ]] || die "no androidboot.project_name on the command line"
+printf '%s\n' "$project" > "$new/project_info/project_name"
+
+echo "$layout" > "$new/.complete"
+rm -rf "$root.old"
+[[ ! -e $root ]] || mv "$root" "$root.old"
+mv "$new" "$root"
+rm -rf "$root.old"
+trap - EXIT
+echo "omamobile-guacamole-sensors-root: $(ls "$root/sensors/registry" | wc -l) registry files, $(ls "$root/sensors/config" | wc -l) configs, $(ls "$root/dsp/sdsp" | wc -l) DSP files"
