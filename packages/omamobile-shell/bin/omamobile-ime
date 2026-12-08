@@ -73,6 +73,19 @@ restart_squeekboard() {
   HYPRLAND_INSTANCE_SIGNATURE=$sig hyprctl dispatch "hl.dsp.exec_cmd(\"uwsm-app -- $osk\")" >/dev/null
 }
 
+# fcitx5-remote prints 0 and exits 0 when it can't reach fcitx5 (1 or 2 once
+# it can), so wait for its answer, not its status: a keyboard started before
+# fcitx5 is up takes the input method, and fcitx5 asks for it only once.
+wait_fcitx5() {
+  local _
+  for _ in $(seq 0 $((REMOTE_WAIT * 5))); do
+    [[ $("$REMOTE" 2>/dev/null) == [12] ]] && return 0
+    sleep 0.2
+  done
+  echo "omamobile-ime: fcitx5 didn't answer in $REMOTE_WAIT s" >&2
+  return 1
+}
+
 # fcitx5's profile: two groups, English (the US keyboard) and Japanese (Mozc
 # alone, so it converts as soon as the group is chosen). A group is global,
 # unlike activating Mozc, which reaches only the focused field (none while
@@ -182,7 +195,7 @@ case ${1:-} in
           restart_squeekboard' EXIT
     us_layouts "" terminal/
     "$SYSTEMCTL" --user restart omarchy-fcitx5.service
-    for _ in $(seq $((REMOTE_WAIT * 5))); do "$REMOTE" >/dev/null 2>&1 && break; sleep 0.2; done
+    wait_fcitx5 || true
     sleep "${OMAMOBILE_IME_SETTLE:-1}"
     restart_squeekboard
     trap - EXIT
@@ -208,6 +221,7 @@ case ${1:-} in
     # keyboard away again.
     if [[ ! -e $RESTARTED ]]; then
       for _ in $(seq $((OSK_WAIT * 5))); do { pgrep -u "$(id -u)" -x squeekboard || pgrep -u "$(id -u)" -x tactus; } >/dev/null && break; sleep 0.2; done
+      wait_fcitx5 || true
       restart_squeekboard
       : > "$RESTARTED"
     fi

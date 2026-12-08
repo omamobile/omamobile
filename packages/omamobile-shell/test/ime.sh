@@ -22,7 +22,7 @@ cat > "$t/bin/gsettings" <<'SH'
 [[ $1 == monitor && -n ${IME_MONITOR:-} ]] && echo "sources: changed"
 exit 0
 SH
-printf '#!/bin/bash\necho "remote $*" >> "$IME_LOG"\n[[ -z ${IME_REMOTE_FAIL:-} ]]\n' > "$t/bin/fcitx5-remote"
+printf '#!/bin/bash\necho "remote $*" >> "$IME_LOG"\n[[ $# == 0 ]] && echo "${IME_REMOTE_STATE:-1}"\n[[ -z ${IME_REMOTE_FAIL:-} ]]\n' > "$t/bin/fcitx5-remote"
 printf '#!/bin/bash\necho restart >> "$IME_OSK"\necho osk-start >> "$IME_ORDER"\n' > "$t/bin/osk-restart"
 printf '#!/bin/bash\necho osk-stop >> "$IME_ORDER"\n' > "$t/bin/osk-stop"
 chmod +x "$t/bin/gsettings" "$t/bin/fcitx5-remote" "$t/bin/osk-restart" "$t/bin/osk-stop"
@@ -93,6 +93,16 @@ err=$(GS=$t/gs-fail run off 2>&1 >/dev/null) || fail "off fails when gsettings d
 grep -q "couldn't take Japanese" <<<"$err" || fail "off warns when the language can't be removed"
 grep -qx -- '--user stop omamobile-ime.service omarchy-fcitx5.service' "$t/log" || fail "off stops fcitx5 even when gsettings fails"
 [[ $(wc -l < "$t/osk") == 1 ]] || fail "off restarts squeekboard even when gsettings fails"
+# fcitx5-remote prints 0 (and exits 0) until fcitx5 is up: on waits for its
+# answer before squeekboard comes back, and says when it never comes.
+: > "$t/log"; : > "$t/osk"
+run on >/dev/null 2>"$t/err"
+[[ $(grep -cx 'remote ' "$t/log") == 1 && ! -s $t/err ]] || fail "on asks fcitx5 once when it answers: $(cat "$t/err")"
+: > "$t/log"; : > "$t/osk"
+err=$(IME_REMOTE_STATE=0 REMOTE_WAIT=1 run on 2>&1 >/dev/null) || fail "on fails when fcitx5 is slow to answer"
+(( $(grep -cx 'remote ' "$t/log") > 1 )) || fail "on keeps asking while fcitx5-remote prints 0"
+grep -q "didn't answer" <<<"$err" || fail "on says fcitx5 didn't answer"
+[[ $(wc -l < "$t/osk") == 1 ]] || fail "on starts the keyboard again when fcitx5 doesn't answer"
 # A failing on (fcitx5 doesn't start) doesn't leave the keyboard stopped:
 # squeekboard is started again, with a word why.
 : > "$t/order"
@@ -117,6 +127,7 @@ run bogus 2>/dev/null && fail "unknown commands refused"
 
 # Mozc only while the keyboard's language (the first source) is Japanese
 # (romaji); jp and jp+kana can't reach fcitx5 (too many keycodes).
+: > "$t/run/omamobile-ime-osk-restarted"
 for case in "us:-g English" "jp+romaji:-g Japanese" "jp:-g English" "jp+kana:-g English" "de:-g English"; do
   printf "[('xkb', '%s'), ('xkb', 'jp')]\n" "${case%%:*}" > "$t/sources"; : > "$t/log"
   run session
