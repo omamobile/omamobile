@@ -34,6 +34,7 @@ MOZC=${OMAMOBILE_MOZC_ADDON:-/usr/share/fcitx5/addon/mozc.conf}
 GSETTINGS=${OMAMOBILE_GSETTINGS:-gsettings}
 LANGS=${OMAMOBILE_KEYBOARD_LANGUAGES:-omamobile-keyboard-languages}
 REMOTE=${OMAMOBILE_FCITX5_REMOTE:-fcitx5-remote}
+BUSCTL=${OMAMOBILE_BUSCTL:-busctl}
 # How long session waits for squeekboard, and for fcitx5 to answer, in seconds
 OSK_WAIT=${OMAMOBILE_IME_OSK_WAIT:-20}
 REMOTE_WAIT=${OMAMOBILE_IME_REMOTE_WAIT:-10}
@@ -75,11 +76,16 @@ restart_squeekboard() {
 
 # fcitx5-remote prints 0 and exits 0 when it can't reach fcitx5 (1 or 2 once
 # it can), so wait for its answer, not its status: a keyboard started before
-# fcitx5 is up takes the input method, and fcitx5 asks for it only once.
+# fcitx5 is up takes the input method, and fcitx5 asks for it only once. And
+# ask it only once fcitx5 owns its bus name: a call to the name with no owner
+# starts a second fcitx5 through D-Bus activation, without --replace.
+on_bus() {
+  [[ $("$BUSCTL" --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.fcitx.Fcitx5 2>/dev/null) == "b true" ]]
+}
 wait_fcitx5() {
   local _
   for _ in $(seq 0 $((REMOTE_WAIT * 5))); do
-    [[ $("$REMOTE" 2>/dev/null) == [12] ]] && return 0
+    on_bus && [[ $("$REMOTE" 2>/dev/null) == [12] ]] && return 0
     sleep 0.2
   done
   echo "omamobile-ime: fcitx5 didn't answer in $REMOTE_WAIT s" >&2
@@ -130,7 +136,7 @@ language() { "$GSETTINGS" get $SCHEMA sources | grep -o "'xkb', '[^']*'" | sed -
 apply() {
   local group=English
   [[ $(language) == jp+romaji ]] && group=Japanese
-  "$REMOTE" -g "$group" && return 0
+  on_bus && "$REMOTE" -g "$group" && return 0
   echo "omamobile-ime: fcitx5 didn't take the $group group" >&2
   return 1
 }

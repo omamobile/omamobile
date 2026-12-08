@@ -25,7 +25,8 @@ SH
 printf '#!/bin/bash\necho "remote $*" >> "$IME_LOG"\n[[ $# == 0 ]] && echo "${IME_REMOTE_STATE:-1}"\n[[ -z ${IME_REMOTE_FAIL:-} ]]\n' > "$t/bin/fcitx5-remote"
 printf '#!/bin/bash\necho restart >> "$IME_OSK"\necho osk-start >> "$IME_ORDER"\n' > "$t/bin/osk-restart"
 printf '#!/bin/bash\necho osk-stop >> "$IME_ORDER"\n' > "$t/bin/osk-stop"
-chmod +x "$t/bin/gsettings" "$t/bin/fcitx5-remote" "$t/bin/osk-restart" "$t/bin/osk-stop"
+printf '#!/bin/bash\necho "b ${IME_FCITX5_OWNED:-true}"\n' > "$t/bin/busctl"
+chmod +x "$t/bin/gsettings" "$t/bin/fcitx5-remote" "$t/bin/busctl" "$t/bin/osk-restart" "$t/bin/osk-stop"
 mkdir -p "$t/run"
 : > "$t/mozc.conf"
 printf "[('xkb', 'us'), ('xkb', 'jp')]\n" > "$t/sources"
@@ -37,7 +38,7 @@ printf '#!/bin/bash\nexec python3 -B %q "$@"\n' "$PWD/bin/omamobile-keyboard-lan
 chmod +x "$t/bin/keyboard-languages"
 run() {
   PATH=${GS:-$t/gs-ok}:$PATH OMAMOBILE_KEYBOARD_LANGUAGES=$t/bin/keyboard-languages HOME=$t/home XDG_CONFIG_HOME=$t/home/.config XDG_DATA_HOME=$t/home/.local/share IME_LOG=$t/log IME_SOURCES=$t/sources OMAMOBILE_SYSTEMCTL=$t/bin/systemctl \
-    OMAMOBILE_GSETTINGS=${GS:-$t/gs-ok}/gsettings OMAMOBILE_FCITX5_REMOTE=$t/bin/fcitx5-remote \
+    OMAMOBILE_GSETTINGS=${GS:-$t/gs-ok}/gsettings OMAMOBILE_FCITX5_REMOTE=$t/bin/fcitx5-remote OMAMOBILE_BUSCTL=$t/bin/busctl \
     OMAMOBILE_MOZC_ADDON=${MOZC:-$t/mozc.conf} OMAMOBILE_IME_OSK_RESTART=${OSK_RESTART-$t/bin/osk-restart} IME_OSK=$t/osk \
     OMAMOBILE_IME_OSK_STOP=$t/bin/osk-stop IME_ORDER=$t/order OMAMOBILE_IME_SETTLE=0 \
     XDG_RUNTIME_DIR=$t/run OMAMOBILE_IME_OSK_WAIT=0 OMAMOBILE_IME_REMOTE_WAIT=${REMOTE_WAIT:-0} bin/omamobile-ime "$@"
@@ -103,6 +104,14 @@ err=$(IME_REMOTE_STATE=0 REMOTE_WAIT=1 run on 2>&1 >/dev/null) || fail "on fails
 (( $(grep -cx 'remote ' "$t/log") > 1 )) || fail "on keeps asking while fcitx5-remote prints 0"
 grep -q "didn't answer" <<<"$err" || fail "on says fcitx5 didn't answer"
 [[ $(wc -l < "$t/osk") == 1 ]] || fail "on starts the keyboard again when fcitx5 doesn't answer"
+# Nor is fcitx5-remote called while no fcitx5 owns the name (D-Bus would
+# start another one).
+: > "$t/log"
+IME_FCITX5_OWNED=false REMOTE_WAIT=1 run on >/dev/null 2>&1
+grep -cx 'remote ' "$t/log" >/dev/null && fail "on calls fcitx5-remote with no fcitx5 on the bus"
+: > "$t/log"
+IME_FCITX5_OWNED=false run session 2>/dev/null
+grep -c '^remote' "$t/log" >/dev/null && fail "the follower calls fcitx5-remote with no fcitx5 on the bus"
 # A failing on (fcitx5 doesn't start) doesn't leave the keyboard stopped:
 # squeekboard is started again, with a word why.
 : > "$t/order"
