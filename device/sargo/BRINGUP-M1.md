@@ -162,8 +162,10 @@ A5. **A stock boot.** `fastboot --set-active=a`, `fastboot reboot`.
 A6. **Back to slot B, and a fresh backup.** `fastboot --set-active=b`,
     `fastboot reboot`; from Linux, `tools/nv-backup -d sargo DIR` into a new
     directory, and `--check <BACKUP-2026-11-25>` (the NV
-    partitions the same; `devinfo` may differ, it holds the slot flags).
-    Both slots' flags before and after go into NOTES.md's table. Risk: none.
+    partitions the same; `devinfo` may differ, it changes with the
+    bootloader's state). The slot flags are not in `devinfo` on this phone
+    but in GPT attributes, read with `fastboot getvar all`; both slots'
+    flags before and after go into NOTES.md's table. Risk: none.
 
 After this, slot B's §3.1 entry (the GPT mark) can be proposed on its own.
 
