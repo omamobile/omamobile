@@ -52,6 +52,26 @@ owner's go:
   26.3.1-3 (signatures checked), and the vendor firmware from
   `tools/extract-vendor-firmware -d sargo`.
 
+## 2026-11-30: turning the modem off (a rule)
+
+**The modem is turned off by keeping it from starting and rebooting,
+never by stopping the remote processor in a running system.** Where the
+0.1.3 start below is installed, that is `systemctl mask
+omamobile-sargo-modem` and a reboot; with this pull request's start by
+hand, it is a reboot without starting it (the modprobe blacklist keeps it
+down).
+
+On a second Pixel 3a, with the modem up, stopping `tqftpserv`, then
+`rmtfs`, then writing `stop` to `/sys/class/remoteproc/remoteproc0/state`
+ended in an abrupt reset about thirty seconds later: that boot's journal
+stops dead, with none of the shutdown units
+([#1070](https://github.com/derekross/omamobile/pull/1070#issuecomment-7292966741)).
+Masking the unit and rebooting brought the phone up with no remoteproc,
+no `rmtfs`, no `tqftpserv` and no `wlan0`, which is the state
+`tools/nv-backup` wants. `androidboot.bootreason` reads `watchdog` after
+clean `systemctl reboot`s on that phone too, so it tells nothing about
+this reset.
+
 ## 2026-11-25: two packaged modem boots (a 0.1.3 that is not in this PR)
 
 Kept as a record for #502, which decides the packages: the start below was
