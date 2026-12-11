@@ -58,8 +58,11 @@ owner's go:
 never by stopping the remote processor in a running system.** Where the
 0.1.3 start below is installed, that is `systemctl mask
 omamobile-sargo-modem` and a reboot; with this pull request's start by
-hand, it is a reboot without starting it (the modprobe blacklist keeps it
-down).
+hand, it is a reboot without starting it. What keeps the modem down on
+that reboot is a modprobe blacklist made by hand on the owner's phone
+(`/etc/modprobe.d/omamobile-sargo-modem-bringup.conf`, in the bring-up
+entry below). The package doesn't ship one: make the file before relying
+on a reboot.
 
 On a second Pixel 3a, with the modem up, stopping `tqftpserv`, then
 `rmtfs`, then writing `stop` to `/sys/class/remoteproc/remoteproc0/state`
@@ -74,12 +77,14 @@ this reset.
 
 ## 2026-11-25: two packaged modem boots (a 0.1.3 that is not in this PR)
 
-Kept as a record for #502, which decides the packages: the start below was
-packaged as `omamobile-device-sargo` 0.1.3 on the owner's branch, tried on
-two boots, then taken out of the device's pull request, which stays at
-0.1.2 with the modem started by hand. Whether the modem starts at boot by
-default is the maintainer's call. None of it is on the phone's slot B now
-except what the bring-up entry below lists.
+Kept as a record for the modem's start unit. `qrtr`, `rmtfs` and
+`tqftpserv` have since come in as shared packages with #1215 (#502, which
+was to decide them, is closed). The start below was packaged as
+`omamobile-device-sargo` 0.1.3 on the owner's branch, tried on two boots,
+then taken out of the device's pull request, which stays at 0.1.2 with the
+modem started by hand. Whether the modem starts at boot by default is the
+maintainer's call. None of it is on the phone's slot B now except what the
+bring-up entry below lists.
 
 Kernel `7.3.0-rc6-omamobile-push1-gcf6151c19800`, the one of the bring-up
 entry below. On two boots in a row from `boot_b` the modem and Wi-Fi came
@@ -467,12 +472,16 @@ card probes).
    the shared config, or the phone keeps a development kernel.
 3. This phone's CONTRIBUTING.md §3.1 entry (slot B's GPT mark), then
    `flash`/`push` and the installer for `android-v2`.
-4. The fuel gauge, Bluetooth and modem branches into linux-omamobile:
-   linux-omamobile #302 (fuel gauge), #303 (UART6 and Bluetooth) and #304
-   (modem and Wi-Fi), in review.
-5. The modem and Wi-Fi as packages: `qrtr`, `rmtfs` and `tqftpserv`
-   (#502, the maintainer's decision), then a start unit that keeps rmtfs on
-   RAM copies and orders the services after the modem (or a fix for the
-   name service's announce), and the Wi-Fi MAC from the bootloader. Whether
-   the modem starts at boot by default is the maintainer's call. The modem
-   firmware and the board file are in `tools/extract-vendor-firmware`.
+4. The fuel gauge and modem branches into linux-omamobile:
+   linux-omamobile #302 (fuel gauge) and #304 (modem and Wi-Fi), in
+   review. #303 (UART6 and Bluetooth) is merged.
+5. The modem and Wi-Fi as packages: the shared `qrtr`, `rmtfs` and
+   `tqftpserv` (#1215), with this phone's own rmtfs unit or a drop-in that
+   resets `ExecStart=`. The shared `rmtfs.service` carries the S20 FE's
+   setup (`-r -v -P -o /var/lib/rmtfs`, reading the partitions through
+   links); here rmtfs serves RAM copies under `/run`, never with `-P`. Then
+   a start unit that makes those copies and orders the services after the
+   modem (or a fix for the name service's announce), and the Wi-Fi MAC from
+   the bootloader. Whether the modem starts at boot by default is the
+   maintainer's call. The modem firmware and the board file are in
+   `tools/extract-vendor-firmware`.
