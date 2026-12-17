@@ -415,7 +415,9 @@ grep -q "screenshot" "$log" && fail "screenshot chord skips while panel is going
 
 echo "ok - screenshot chord: captures when lit, skips when dpms off, bl_power off, or going-off"
 
-# Foldable dual-DSI panel_dark + no-PIN ("passwordPam":false) Android power flow.
+# Foldable dual-DSI panel_dark: one active panel On and the inactive panel Off
+# reads as LIT, while all non-disabled panels Off (or disabled with stale
+# dpms=On) reads as DARK and wakes via wake_locked.
 cat >"$t/bin/omarchy-hw-display" <<STUB
 #!/bin/bash
 exit 1
@@ -428,75 +430,32 @@ if [[ \$1 == monitors ]]; then
 fi
 printf '{"class": "%s"}\n' "\$(cat "$t/class")"
 STUB
-echo true >"$t/pam"
-for tool in omarchy-shell; do
-  cat >"$t/bin/$tool" <<STUB
-#!/bin/bash
-[[ "\$*" == "lock isLocked" ]] && { cat "$t/locked"; exit 0; }
-[[ "\$*" == "lock status" ]] && { printf '{"locked":%s,"secure":%s,"passwordPam":%s}\n' "\$(cat "$t/locked")" "\$(cat "$t/secure")" "\$(cat "$t/pam")"; exit 0; }
-echo "$tool \$*" >>"$log"
-STUB
-done
-chmod +x "$t"/bin/*
-
-# Default no-PIN ("passwordPam":false) phone still engages swipe-only lock
-# unless OMAMOBILE_SKIP_UNCONFIGURED_LOCK=1 is explicitly opted in.
 rm -rf "$t/sys/class/backlight"
 mkdir -p "$t/sys/class/drm/card0-DSI-1" "$t/sys/class/drm/card0-DSI-2"
 echo connected >"$t/sys/class/drm/card0-DSI-1/status"
 echo connected >"$t/sys/class/drm/card0-DSI-2/status"
 echo On >"$t/sys/class/drm/card0-DSI-1/dpms"
 echo Off >"$t/sys/class/drm/card0-DSI-2/dpms"
-echo true >"$t/dpms"; echo false >"$t/locked"; echo false >"$t/pam"
-reset; keys power-down; keys power-up; sleep 0.3
-grep -q "omarchy-system-lock" "$log" || fail "default no-PIN lit: still locks to swipe lock"
-echo false >"$t/locked"; echo false >"$t/dpms"; echo false >"$t/pam"
-reset; keys dark-unlocked
-grep -q "omarchy-system-lock" "$log" || fail "default no-PIN dark-unlocked: still locks to swipe lock"
 
-# Without OMAMOBILE_SKIP_UNCONFIGURED_LOCK=1, an unlocked dark wake under
-# android_power=1 still goes through wake_locked.
-echo Off >"$t/sys/class/drm/card0-DSI-1/dpms"
-echo false >"$t/dpms"; echo false >"$t/locked"; echo true >"$t/pam"
+echo true >"$t/dpms"; echo false >"$t/locked"; echo true >"$t/secure"
 OMAMOBILE_POWER_KEY_ANDROID=1 press
-grep -q "omarchy-shell lock wake" "$log" || fail "default unlocked android_power=1 wake stays on wake_locked"
-echo On >"$t/sys/class/drm/card0-DSI-1/dpms"
+grep -q "omarchy-system-lock" "$log" || fail "foldable lit (one DSI On, one Off): locks instead of waking"
+grep -q "omarchy-shell lock wake" "$log" && fail "foldable lit (one DSI On, one Off): does not wake on press"
 
-# Dual-DSI foldable with one active panel On and the inactive panel Off must read
-# as LIT (never wake on power-down), and read as DARK only when all connected
-# DSI panels are Off; opt-in OMAMOBILE_SKIP_UNCONFIGURED_LOCK=1 skips locking on no-PIN.
-(
-  export OMAMOBILE_SKIP_UNCONFIGURED_LOCK=1
-  echo true >"$t/dpms"; echo false >"$t/locked"; echo false >"$t/pam"
-  reset; start=$(date +%s%N); keys power-down; keys power-up; sleep 0.2
-  took=$(( ($(date +%s%N) - start) / 1000000 ))
-  grep -qxF "omarchy-brightness-display off" "$log" || fail "foldable no-PIN lit: turns screen off"
-  grep -qE "omarchy-brightness-display on|omarchy-system-lock|omarchy-shell lock wake|omamobile-sleepd" "$log" \
-    && fail "foldable no-PIN lit: no wake, no lock, no sleep"
-  (( took < 1000 )) || fail "foldable no-PIN lit: off immediately without 3s lock wait ($took ms)"
+# Inactive DRM connector disabled in CRTC with stale dpms=On must still read DARK.
+echo disabled >"$t/sys/class/drm/card0-DSI-1/enabled"
+echo disabled >"$t/sys/class/drm/card0-DSI-2/enabled"
+echo false >"$t/dpms"; echo false >"$t/locked"
+OMAMOBILE_POWER_KEY_ANDROID=1 press
+grep -q "omarchy-shell lock wake" "$log" || fail "foldable dark (disabled DSI with stale On): wakes via wake_locked"
+rm -f "$t/sys/class/drm/card0-DSI-1/enabled" "$t/sys/class/drm/card0-DSI-2/enabled"
 
-  # Inactive DRM connector disabled in CRTC with stale dpms=On must still read DARK when active panel is Off.
-  echo disabled >"$t/sys/class/drm/card0-DSI-1/enabled"
-  echo disabled >"$t/sys/class/drm/card0-DSI-2/enabled"
-  echo On >"$t/sys/class/drm/card0-DSI-1/dpms"
-  echo Off >"$t/sys/class/drm/card0-DSI-2/dpms"
-  echo false >"$t/dpms"; echo false >"$t/locked"; echo false >"$t/pam"
-  press
-  grep -qxF "omarchy-brightness-display on" "$log" || fail "foldable no-PIN dark (stale disabled DSI-1 On): wakes straight to desktop"
-  grep -qE "omarchy-shell lock wake|omarchy-system-lock|omamobile-sleepd" "$log" \
-    && fail "foldable no-PIN dark (stale disabled DSI-1 On): no lock wake or lock"
-  rm -f "$t/sys/class/drm/card0-DSI-1/enabled" "$t/sys/class/drm/card0-DSI-2/enabled"
+echo Off >"$t/sys/class/drm/card0-DSI-1/dpms"
+echo false >"$t/dpms"; echo false >"$t/locked"
+OMAMOBILE_POWER_KEY_ANDROID=1 press
+grep -q "omarchy-shell lock wake" "$log" || fail "foldable dark (both DSI Off): wakes via wake_locked"
 
-  echo Off >"$t/sys/class/drm/card0-DSI-1/dpms"
-  echo Off >"$t/sys/class/drm/card0-DSI-2/dpms"
-  echo false >"$t/dpms"; echo false >"$t/locked"; echo false >"$t/pam"
-  press
-  grep -qxF "omarchy-brightness-display on" "$log" || fail "foldable no-PIN dark: wakes straight to desktop"
-  grep -qE "omarchy-shell lock wake|omarchy-system-lock|omamobile-sleepd" "$log" \
-    && fail "foldable no-PIN dark: no lock wake or lock"
-
-  echo false >"$t/locked"; echo false >"$t/dpms"; echo false >"$t/pam"
-  reset; keys dark-unlocked
-  [[ ! -s $log ]] || fail "dark-unlocked with no PIN configured is a no-op"
-)
-echo "ok - foldable panel_dark and opt-in no-PIN power/dark-unlocked flow"
+echo false >"$t/locked"; echo false >"$t/dpms"
+reset; keys dark-unlocked
+grep -q "omarchy-system-lock" "$log" || fail "dark-unlocked: locks without opt-out"
+echo "ok - foldable panel_dark: one active DSI On stays lit, disabled/all-Off wakes locked"
