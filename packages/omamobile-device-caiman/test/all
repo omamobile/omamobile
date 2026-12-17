@@ -70,6 +70,7 @@ for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-u
   usr/bin/omamobile-caiman-graphics-start usr/lib/systemd/system/omamobile-caiman-graphics.service \
   usr/bin/omamobile-caiman-graphics-confirm usr/lib/systemd/system/omamobile-caiman-graphics-confirm.service \
   usr/lib/systemd/system/omamobile-caiman-graphics-confirm.timer \
+  usr/bin/omamobile-caiman-wifi-start usr/lib/systemd/system/omamobile-caiman-wifi.service \
   usr/bin/omamobile-bootctl usr/bin/omamobile-boot-success \
   usr/lib/systemd/system/omamobile-boot-success.service usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
   usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
@@ -77,9 +78,9 @@ for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-u
   etc/pacman.d/omamobile-mirrorlist; do
   [[ -e $tmp/root/$f ]] || fail "stages $f"
 done
-[[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-boot-success.service omamobile-caiman-usb-rescue.service " ]] \
-  || fail "enables only boot-success and usb-rescue"
-pass "stages its files and enables only boot-success and usb-rescue"
+[[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-boot-success.service omamobile-caiman-usb-rescue.service omamobile-caiman-wifi.service " ]] \
+  || fail "enables only usb-rescue and wifi"
+pass "stages its files and enables only usb-rescue and wifi"
 
 bash test/graphics-start
 pass "graphics-start is opt-in and hang-safe"
@@ -91,6 +92,13 @@ grep -q 'omamobile-caiman-display-card' "$tmp/root/usr/share/uwsm/env.d/omamobil
   || fail "the session reads the display card file"
 grep -q '^blacklist gs_decon$' vendor/modprobe.d/omamobile-caiman-guards.conf \
   || fail "gs_decon stays blacklisted: only the graphics start loads it"
+bash test/wifi-start
+pass "wifi-start is hang-safe and has an opt-out"
+grep -q '^ConditionPathExists=!/etc/omamobile/caiman-no-wifi$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-wifi.service" \
+  || fail "the wifi unit is gated on the opt-out file"
+for m in phy_zuma_pcie pcie_gs201 brcmfmac; do
+  grep -q "^blacklist $m\$" vendor/modprobe.d/omamobile-caiman-guards.conf || fail "$m stays blacklisted: only the wifi start loads it"
+done
 for u in service timer; do
   grep -q '^ConditionPathExists=/etc/omamobile/caiman-gs-decon$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-graphics-confirm.$u" \
     || fail "the confirm $u is gated on the opt-in file"

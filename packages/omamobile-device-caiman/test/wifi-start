@@ -1,0 +1,98 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-caiman-wifi-start in a scratch root: the marker is down and synced
+# before the first modprobe, a failed load is skipped and clears the marker, a
+# leftover marker keeps Wi-Fi off until --retry, the opt-out file and a missing
+# prerequisite load nothing. modprobe, sync and sleep are fakes.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+script=$PWD/bin/omamobile-caiman-wifi-start
+fail() { printf 'not ok - wifi-start: %s\n' "$1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export OMAMOBILE_CAIMAN_ROOT=$tmp/root TEST_LOG=$tmp/calls TEST_ROOT=$tmp/root
+r=$tmp/root
+marker=$r/var/lib/omamobile/caiman-wifi-started
+export TEST_MARKER=$marker
+host=$r/proc/device-tree/soc/pcie@13120000
+pool=$r/proc/device-tree/reserved-memory/wifi-dma-pool
+fw=$r/usr/lib/firmware/updates/brcm/brcmfmac4390b1-pcie.google,zumapro-caiman.bin
+mkdir -p "$tmp/bin" "$host" "$pool" "$r/usr/lib/firmware/updates/brcm" "$r/etc/omamobile" "$r/sys/class/net" "$r/sys/bus/pci/devices"
+printf 'okay\0' > "$host/status"; : > "$fw"
+export PATH=$tmp/bin:$PATH
+cat > "$tmp/bin/modprobe" <<'XEOF'
+#!/bin/bash
+set -euo pipefail
+test -s "$TEST_MARKER"
+grep -qx synced "$TEST_LOG"
+[[ ${FAIL_MODULE:-} != "$1" ]] || { echo "$*" >> "$TEST_LOG"; exit 1; }
+case $1 in
+  pcie_gs201) [[ ${NO_ENDPOINT:-} ]] || mkdir -p "$TEST_ROOT/sys/bus/pci/devices/0000:01:00.0"; mkdir -p "$TEST_ROOT/sys/module/pcie_gs201" ;;
+  brcmfmac) [[ ${NO_IFACE:-} ]] || mkdir -p "$TEST_ROOT/sys/class/net/wlp1s0" ;;
+esac
+echo "$*" >> "$TEST_LOG"
+XEOF
+printf '#!/bin/bash\necho synced >> "$TEST_LOG"\n' > "$tmp/bin/sync"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/sleep"
+chmod +x "$tmp/bin/"*
+reset() {
+  : > "$TEST_LOG"
+  rm -rf "$marker" "$r/sys/module" "$r/sys/class/net/"* "$r/sys/bus/pci/devices/"* "$r/etc/omamobile/caiman-no-wifi"
+}
+loads() { grep -v '^synced$' "$TEST_LOG" | tr '\n' ',' | sed 's/,$//'; }
+
+# Default: the host pair, then brcmfmac, in order; the marker is gone after
+reset
+out=$("$script")
+[[ $(loads) == "phy_zuma_pcie,pcie_gs201,brcmfmac" ]] || fail "loads: $(loads)"
+[[ $out == *"up: Wi-Fi (wlp1s0)"* && ! -e $marker ]] || fail "summary or marker: $out"
+
+# Opt-out file: nothing loads
+reset; : > "$r/etc/omamobile/caiman-no-wifi"
+out=$("$script")
+[[ -z $(loads) && ! -e $marker && $out == *"left alone"* ]] || fail "opt-out loaded: $(loads)"
+
+# Missing prerequisites: nothing loads
+for p in "$fw" "$pool"; do
+  reset; mv "$p" "$tmp/hidden"
+  out=$("$script")
+  [[ -z $(loads) && ! -e $marker && $out == *"nothing to do"* ]] || fail "missing ${p##*/} loaded: $(loads)"
+  mv "$tmp/hidden" "$p"
+done
+reset; printf 'disabled\0' > "$host/status"
+out=$("$script")
+[[ -z $(loads) && $out == *"nothing to do"* ]] || fail "a disabled host loaded: $(loads)"
+printf 'okay\0' > "$host/status"
+
+# A failed host module: skipped, marker cleared, brcmfmac not tried
+reset
+out=$(FAIL_MODULE=phy_zuma_pcie "$script") && fail "a failed load exits 0"
+[[ ! -e $marker && $(loads) == "phy_zuma_pcie" && $out == *"phy_zuma_pcie failed"* ]] || fail "failed host: $out"
+
+# No endpoint on the link: brcmfmac is not tried
+reset
+out=$(NO_ENDPOINT=1 "$script") && fail "no endpoint exits 0"
+[[ ! -e $marker && $(loads) == "phy_zuma_pcie,pcie_gs201" && $out == *"no Wi-Fi endpoint"* ]] || fail "no endpoint: $out"
+
+# brcmfmac fails, or brings up no interface
+reset
+out=$(FAIL_MODULE=brcmfmac "$script") && fail "a failed brcmfmac exits 0"
+[[ ! -e $marker && $out == *"brcmfmac failed"* ]] || fail "failed brcmfmac: $out"
+reset
+out=$(NO_IFACE=1 "$script") && fail "no interface exits 0"
+[[ ! -e $marker && $out == *"no interface"* ]] || fail "no interface: $out"
+
+# A leftover marker keeps it off until --retry
+reset
+printf '%s wifi\n' "$(date -Is)" > "$marker"
+out=$("$script")
+[[ -s $marker && -z $(loads) && $out == *"--retry"* ]] || fail "a leftover marker did not hold"
+"$script" --retry >/dev/null
+[[ ! -e $marker && $(loads) == "phy_zuma_pcie,pcie_gs201,brcmfmac" ]] || fail "--retry did not start again: $(loads)"
+
+# Already loaded this boot
+reset; mkdir -p "$r/sys/module/pcie_gs201"
+out=$("$script")
+[[ -z $(loads) && $out == *"already started"* ]] || fail "a loaded host was retried"
+
+"$script" --bogus >/dev/null 2>&1 && fail "a bad argument is accepted"
+echo 'ok - wifi-start: marker first, failures skipped, opt-out and --retry work'

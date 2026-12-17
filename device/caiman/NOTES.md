@@ -194,3 +194,14 @@ and `stats` `frame_done` advances, and resets the sysctls. Otherwise the marker
 stays and the next boot stays on simpledrm (`--retry` after reading the log).
 The recovery has to live in the system: caiman's ABL ignores the boot.img
 cmdline on `fastboot boot`, so a one-shot kernel argument cannot do it.
+
+## Wi-Fi at boot
+
+`omamobile-caiman-wifi` runs by default, independent of the display flag.
+With the `wifi` overlay (PCIe host `13120000` okay, `wifi-dma-pool`) and the
+BCM4390 B1 firmware staged it loads `phy_zuma_pcie`, `pcie_gs201`, waits for
+`0000:01:00.0` (about 1 s), then `brcmfmac` (`wlp1s0` in about 2 s). The same
+sequence worked by hand on the phone. The modules stay blacklisted; the marker
+`/var/lib/omamobile/caiman-wifi-started` is synced before the first load, and a
+leftover one skips Wi-Fi for that boot (`omamobile-caiman-wifi-start --retry`).
+`/etc/omamobile/caiman-no-wifi` turns it off.
