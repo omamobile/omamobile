@@ -134,9 +134,37 @@ and `sdd` and `sdd1` read `ro=1` again.
 After one boot the gadget read `configured` but macOS never brought its NCM
 link up, and after a replug the phone left the bus; the kernel logged no
 dwc3 or Type-C event. tegu's usb-rescue, renamed, is in the package for that.
+Replug test with it running: the gadget still read `configured`, the
+watcher found `USBSW_CTRL 0x00` with VBUS present and wrote `0x09` back,
+and SSH over the same link-local address answered on the first try.
 
 **Idle and heat.** The phone runs warmer than on stock. `cpuidle`'s driver
 is `none` (no idle states in the DT), schedutil holds the clusters at 1.7,
 0.65 and 1.9 GHz with almost nothing running, and llvmpipe composites on the
 CPU. Five minutes after boot: big and mid 43 °C, little and GPU 42 °C,
 thermal zones on step_wise.
+
+## GPU (panthor) through the `gpu` overlay, 2026-12-17
+
+The board DTS had `&gpu` and its OPP table disabled and no `&cmu_g3d` at
+all, so the GPU had no clock provider and no platform device.
+`overlays/gpu.dtso` turns on `cmu_g3d`, `gpu` and the OPP table with
+tegu's 13 levels; only `vendor_kernel_boot` changed (pushed to slot B over
+SSH). With panthor still blacklisted, `1f000000.gpu` appeared and nothing
+was deferred. `modprobe panthor` then:
+
+    Mali-G715 id 0xb8a2 major 0x1 minor 0x3 status 0x0
+    shader_present=0x1110055 l2_present=0x1 tiler_present=0x1
+    CSF FW using interface v2.8.0
+    Initialized panthor 1.9.0 for 1f000000.gpu on minor 1
+
+plus `_opp_set_regulators: no regulator (mali) found`, harmless as on
+cheetah (ACPM owns the voltage). devfreq lists 150-890 MHz, simple_ondemand;
+the GPU runtime-suspends and resumes on its own.
+
+Hyprland on simpledrm then renders on it through Mesa's kmsro (mesa 26.2.4,
+no Mesa change): aquamarine says `Renderer: Mali-G715 MC7 (Panfrost)` (GLES
+3.2 is refused, 3.0 used). Idle temperatures dropped from 43 to 38-40 °C.
+Smoother than llvmpipe, still far from stock: every frame is a linear
+buffer that simpledrm copies with the CPU (14.6 MB a full frame, no page
+flip), at 60 Hz. The fix is the real display controller (`gs_decon`).

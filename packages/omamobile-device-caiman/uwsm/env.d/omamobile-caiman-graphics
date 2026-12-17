@@ -1,14 +1,24 @@
 # SPDX-License-Identifier: MIT
-# Sourced by uwsm (POSIX shell). No GPU or display controller driver yet:
-# the session draws on simpledrm (the bootloader's framebuffer) with llvmpipe.
-for caiman_card in /dev/dri/card[0-9]*; do
-  if [ -c "$caiman_card" ]; then
-    export AQ_DRM_DEVICES="$caiman_card"
+# Sourced by uwsm (POSIX shell). The session scans out on simpledrm (the
+# bootloader's framebuffer); with panthor's render node Mesa's kmsro renders
+# on the GPU, without it llvmpipe does. panthor's card is no KMS device, so
+# the display card is picked by driver, not by number.
+for caiman_card in /sys/class/drm/card[0-9]*; do
+  case "$caiman_card" in *-*) continue ;; esac
+  if [ "$(basename "$(readlink -f "$caiman_card/device/driver")")" = simple-framebuffer ] &&
+     [ -c "/dev/dri/${caiman_card##*/}" ]; then
+    export AQ_DRM_DEVICES="/dev/dri/${caiman_card##*/}"
     break
   fi
 done
 unset caiman_card
-export LIBGL_ALWAYS_SOFTWARE=1
-export GALLIUM_DRIVER=llvmpipe
-export QT_QUICK_BACKEND=software
-unset QSG_RHI_BACKEND
+if [ -c /dev/dri/renderD128 ]; then
+  export LIBGL_ALWAYS_SOFTWARE=0
+  unset GALLIUM_DRIVER QT_QUICK_BACKEND
+  export QSG_RHI_BACKEND=opengl
+else
+  export LIBGL_ALWAYS_SOFTWARE=1
+  export GALLIUM_DRIVER=llvmpipe
+  export QT_QUICK_BACKEND=software
+  unset QSG_RHI_BACKEND
+fi
