@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # extract-vendor-firmware: stage device-specific firmware from the owner's
 # own image. Pixel factory images support cheetah, panther, lynx, raven,
-# tegu, komodo, husky, akita and kodiak. Dipper takes vendor, modem and Bluetooth
+# tegu, komodo, caiman, husky, akita and kodiak. Dipper takes vendor, modem and Bluetooth
 # partition roots, and enchilada images of those partitions (-d).
 #
 # Proprietary firmware is not ours to redistribute, so Omamobile never
@@ -153,6 +153,10 @@
 # and BCM.hcd belong to other revisions, and the Bluetooth destination
 # carries no revision. Select this set only for an independently identified
 # G6BB V27 module. The image alone cannot identify the installed radio.
+#
+# The Pixel 9 Pro (-d caiman, <board> is "google,zumapro-caiman") takes only
+# the radio set, and needs -r G6BB_V27_CM4: the komodo files above under
+# caiman's board name, its BCM_200.hcd carrying G6BB_V27_CM4.
 #
 # The Pixel 8 Pro (-d husky; <board> is "google,zuma-husky"): Wi-Fi, Bluetooth
 # and haptics:
@@ -305,8 +309,9 @@ Usage: extract-vendor-firmware [-d DEV] [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
   -o DIR   staging root to write into (default: ./out/vendor-firmware); a
            successful run replaces this script's earlier outputs there
   -w DIR   scratch directory for the ~1 GB vendor.img (default: a temp dir in \$TMPDIR)
-  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada
-  -r RADIO komodo: add Wi-Fi and Bluetooth for G6BB_V27_KM4 (BCM4390 B1)
+  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, caiman, husky, akita, kodiak, dipper or enchilada
+  -r RADIO komodo: add Wi-Fi and Bluetooth for G6BB_V27_KM4 (BCM4390 B1);
+           caiman: required, G6BB_V27_CM4
            only if you have identified this module on your phone. Without -r
            only cs40l26.wmfw is staged, replacing any earlier output
   -s SKU   husky: the hardware SKU (androidboot.hardware.sku), which picks the NVRAM
@@ -416,13 +421,18 @@ case $DEVICE_OPT in
       "firmware/cs40l26-dvl.bin|cs40l26-dvl.bin"
       "firmware/cs40l26-calib.wmfw|cs40l26-calib.wmfw"
     ) ;;
-  komodo)
-    BOARD="google,zumapro-komodo"
-    DEVICE="komodo"
+  komodo|caiman)
+    BOARD="google,zumapro-$DEVICE_OPT"
+    DEVICE=$DEVICE_OPT
     WIFI_CHIP="" BT_CHIP=""
-    MAP=("firmware/cs40l26.wmfw|cs40l26.wmfw")
+    if [[ $DEVICE == komodo ]]; then
+      MAP=("firmware/cs40l26.wmfw|cs40l26.wmfw") want=G6BB_V27_KM4
+    else
+      MAP=() want=G6BB_V27_CM4
+      [[ -n $RADIO ]] || die "caiman stages only the radio set: pass -r $want"
+    fi
     if [[ -n $RADIO ]]; then
-      [[ $RADIO == G6BB_V27_KM4 ]] || die "unsupported Komodo radio (expected G6BB_V27_KM4)"
+      [[ $RADIO == "$want" ]] || die "unsupported $DEVICE radio (expected $want)"
       FW_BASE="brcmfmac4390b1-pcie"
       WIFI_CHIP="4390b1"
       BT_CHIP="BCM4390B1"
@@ -537,9 +547,9 @@ case $DEVICE_OPT in
       "bluetooth/image/crnv21.bin|qca/OnePlus/enchilada/crnv21.bin"
       "bluetooth/image/crbtfw21.tlv|qca/crbtfw21.tlv"
     ) ;;
-  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada)" ;;
+  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, caiman, husky, akita, kodiak, dipper or enchilada)" ;;
 esac
-[[ $DEVICE == komodo || -z $RADIO ]] || die "-r is for komodo only"
+[[ $DEVICE == komodo || $DEVICE == caiman || -z $RADIO ]] || die "-r is for komodo and caiman only"
 [[ $DEVICE == husky || -z $SKU ]] || die "-s is for husky only"
 # The camera data flow (tools/extract-camera-data) exists for cheetah only
 [[ $DEVICE == cheetah || -z $CAMERA_APEX ]] || die "-c is cheetah's (no camera support for $DEVICE yet)"
@@ -837,8 +847,8 @@ done
 
 # The AoC's sensor registry (which sensors this board has, their buses and
 # settings), read by omamobile-sensor-proxy; without it only virtual sensors.
-# No AoC staged for akita, lynx, komodo, dipper or enchilada.
-if [[ $DEVICE != akita && $DEVICE != lynx && $DEVICE != komodo && -z $OWN_PARTS ]]; then
+# No AoC staged for akita, lynx, komodo, caiman, dipper or enchilada.
+if [[ $DEVICE != akita && $DEVICE != lynx && $DEVICE != komodo && $DEVICE != caiman && -z $OWN_PARTS ]]; then
   reg="$new/usr/share/omamobile/sensors"
   get_dir etc/sensors/registry "$reg" ||
     die "/vendor/etc/sensors/registry is missing from this image or could not be copied"
@@ -863,7 +873,7 @@ if [[ -z $OWN_PARTS && -n $WIFI_CHIP ]]; then
     die "BCM.hcd is not a ${BT_NAME:-$BT_CHIP} Bluetooth patch"
   grep -aq '^NVRAMRev=' "$brcm/$FW_BASE.$BOARD.txt" ||
     die "bcmdhd.cal does not look like a Broadcom text NVRAM"
-  if [[ $DEVICE == komodo ]]; then
+  if [[ $DEVICE == komodo || $DEVICE == caiman ]]; then
     grep -aqF "$RADIO" "$brcm/BCM.$BOARD.hcd" ||
       die "BCM_200.hcd is missing the $RADIO board string"
     grep -aqF G6BB "$brcm/$FW_BASE.$BOARD.txt" && grep -aqF 4390B1 "$brcm/$FW_BASE.$BOARD.txt" ||
@@ -995,7 +1005,7 @@ fi
 ver= bt=""
 if [[ -z $OWN_PARTS && -n $WIFI_CHIP ]]; then
   ver=$(grep -ao 'Version=[0-9.]* ([^)]*)' "$brcm/$FW_BASE.$BOARD.bin" | sed -n 1p)
-  if [[ $DEVICE == komodo ]]; then
+  if [[ $DEVICE == komodo || $DEVICE == caiman ]]; then
     bt="$BT_CHIP $RADIO"
   else
     [[ -z $BT_CHIP ]] || bt=$(grep -ao "$BT_CHIP[^[]*" "$brcm/BCM.$BOARD.hcd" | sed -n 1p)
