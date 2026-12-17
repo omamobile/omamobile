@@ -74,7 +74,23 @@ runs in command mode: a console needs `SIMPLEFB_TRIG_CON="0x19470030 0x3061"`
 and a `simple-framebuffer` node, as on akita. No `/dev/fb0` yet: the board
 DTS has no such node, and `exynos-drm` is a module the initramfs doesn't load.
 
-## Still open
+## Second boot (M1, slot B): console and touch
 
-- Splash size: base confirmed above; 1280x2856x4 = `0xdf2000` still
-  assumed from DECON's first mode.
+With a `simple-framebuffer` node (1280x2856, stride 5120, `a8r8g8b8`) over
+`framebuffer@fac00000` and `SIMPLEFB_TRIG_CON="0x19470030 0x3061"`, the init
+draws on the panel: `/dev/fb0` is `simpledrmdrmfb`, virtual size 1280,2856.
+The full-screen console confirms the splash size `0xdf2000`.
+
+Touch: `synaptics-tcm spi0.0: S3908GA1B0-15.0, TouchComm v1`, 12800x28560,
+10 objects; input device "Synaptics TouchComm Touchscreen".
+
+`arch: cannot mount /dev/sda34` is expected: userdata still holds stock's
+f2fs, no Omamobile root is installed yet.
+
+Observed on the host and the phone:
+
+- `reboot-to bootloader` over SSH hung the phone (SSH gone, gadget still
+  enumerated, no fastboot); after a long black screen ABL fell back to stock
+  on slot A. Reflash from there with `omamobile flash --from-slot-a`.
+- The gadget's link-local IPv6 address changed between boots. IPv4 to
+  172.16.42.1 from macOS still gets no ARP reply; SSH works over link-local.
