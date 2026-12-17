@@ -17,6 +17,13 @@ if [[ -f ../omamobile-device-cheetah/src/reboot-to.c ]]; then
            vendor/systemd/system/omamobile-boot-success.service; do
     cmp -s "$f" "../omamobile-device-cheetah/$f" || fail "$f drifted from the cheetah package"
   done
+  # usb-rescue is tegu's (same MAX77779 at 0x25 on 108d0000.i2c), renamed
+  totegu() { sed -e 's/caiman/tegu/g; s/CAIMAN/TEGU/g; s/Pixel 9 Pro/Pixel 9a/g' -e 's#(seen on tegu: device/tegu/NOTES.md#(device/tegu/NOTES.md#'; }
+  for pair in bin/omamobile-caiman-usb-rescue:bin/omamobile-tegu-usb-rescue src/caiman-tcpc-switch.c:src/tegu-tcpc-switch.c \
+              test/usb-rescue:test/usb-rescue \
+              vendor/systemd/system/omamobile-caiman-usb-rescue.service:vendor/systemd/system/omamobile-tegu-usb-rescue.service; do
+    cmp -s <(totegu < "${pair%%:*}") "../omamobile-device-tegu/${pair#*:}" || fail "${pair%%:*} drifted from the tegu package"
+  done
   cmp -s vendor/udev/rules.d/10-omamobile-storage.rules ../omamobile-device-cheetah/vendor/udev/rules.d/10-omamobile-storage.rules \
     || fail "the storage rule drifted from the cheetah package"
   cmp -s <(sed -n '/^# --- the \[omamobile\] channel/,$p' omamobile-device-caiman.install) \
@@ -54,14 +61,18 @@ out=$("$tmp/build/omamobile-bootctl" mark-successful "$tmp/devinfo314" b --i-und
 grep -q 'refusing to write' <<<"$out" || fail "an unverified 3.14 layout was not refused"
 pass "bootctl plans one byte on devinfo 3.19 and refuses 3.14"
 
+bash test/usb-rescue
+pass "usb-rescue closes the data switch only when it should"
+
 ./install "$tmp/root" "$tmp/build"
-for f in usr/bin/reboot-to usr/bin/omamobile-bootctl usr/bin/omamobile-boot-success \
+for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-usb-rescue \
+  usr/lib/systemd/system/omamobile-caiman-usb-rescue.service usr/bin/omamobile-bootctl usr/bin/omamobile-boot-success \
   usr/lib/systemd/system/omamobile-boot-success.service usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
   usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
   usr/lib/modprobe.d/omamobile-caiman-guards.conf usr/share/uwsm/env.d/omamobile-caiman-graphics \
   etc/pacman.d/omamobile-mirrorlist; do
   [[ -e $tmp/root/$f ]] || fail "stages $f"
 done
-[[ $(find "$tmp/root" -path '*.wants/*') == "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-boot-success.service" ]] \
-  || fail "enables only omamobile-boot-success"
-pass "stages its files and enables only omamobile-boot-success"
+[[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-boot-success.service omamobile-caiman-usb-rescue.service " ]] \
+  || fail "enables only boot-success and usb-rescue"
+pass "stages its files and enables only boot-success and usb-rescue"

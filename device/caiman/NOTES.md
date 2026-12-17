@@ -94,3 +94,49 @@ Observed on the host and the phone:
   on slot A. Reflash from there with `omamobile flash --from-slot-a`.
 - The gadget's link-local IPv6 address changed between boots. IPv4 to
   172.16.42.1 from macOS still gets no ARP reply; SSH works over link-local.
+
+## M2: Omarchy root on userdata, slot B, 2026-12-17
+
+The M2 root image (`omamobile-device-caiman` plus the published packages)
+was written to `userdata` (`sda34`) over SSH from the initramfs (`dd` from a
+gzip stream, read back by SHA-256), because fastboot by the buttons was
+unreliable on this unit. It boots to sddm, autologin, Hyprland under uwsm on
+simpledrm with llvmpipe: 1280x2856@60, scale 2.67, touch as `event1`,
+`systemctl is-system-running` = running. The first boot grows the root to
+460G.
+
+**Slot fallback costs userdata.** As on tegu, ABL gives slot B three tries
+after `fastboot --set-active=b` and spends one on every boot while B isn't
+marked successful. At zero it boots stock on slot A, and stock formats
+`userdata` (it happened once here: the next slot B boot said
+`arch: cannot mount /dev/sda34`). A `reboot -f` from the initramfs shell
+spends a try too.
+
+**devinfo is version 3.19** (`sdd1`, 8 KiB, magic `DEVI`). The slot bytes at
+0x30 and 0x34 decode exactly to `fastboot getvar`:
+
+| Slot | Bytes | Decoded | getvar |
+|---|---|---|---|
+| a | `02 1a 00 00` | successful, fastboot-ok, retry 2 | successful yes, retry 2 |
+| b | `02 14 00 00` | active, retry 2 | current b, successful no, retry 2 |
+
+So the package builds cheetah's `omamobile-bootctl` with
+`OMAMOBILE_DEVINFO_EXTRA_MINOR=19` and ships `omamobile-boot-success`.
+The unit is staged but not enabled at boot (no wants link), pending the
+maintainer's decision on a devinfo write from a device package.
+Its first run on the test phone, by hand, planned and wrote one byte, `0x35: 14 -> 16`;
+the partition's SHA-256 afterwards equals the backup's with that byte set,
+and `sdd` and `sdd1` read `ro=1` again.
+
+**USB data switch.** The Type-C chip is tegu's: I2C reads at 0x25 on
+`108d0000.i2c` (`i2c-0`) give `0x00=0x56 0x01=0x04 0x02=0x79` (MAX77779),
+`0x1e=0x0d` (VBUS present), `0x93=0x09` (switch closed); no driver binds it.
+After one boot the gadget read `configured` but macOS never brought its NCM
+link up, and after a replug the phone left the bus; the kernel logged no
+dwc3 or Type-C event. tegu's usb-rescue, renamed, is in the package for that.
+
+**Idle and heat.** The phone runs warmer than on stock. `cpuidle`'s driver
+is `none` (no idle states in the DT), schedutil holds the clusters at 1.7,
+0.65 and 1.9 GHz with almost nothing running, and llvmpipe composites on the
+CPU. Five minutes after boot: big and mid 43 °C, little and GPU 42 °C,
+thermal zones on step_wise.

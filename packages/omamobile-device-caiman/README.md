@@ -18,7 +18,7 @@ bring-up overlays in `device/caiman/overlays` are applied by the descriptor's
 | `bin/omamobile-caiman-charge-guard`, `charge-limit.conf` + units and udev rule | `/usr/bin`, `/usr/lib/systemd/system` | Stops charging by battery temperature, and declares the charge limit on the max77779 charger |
 | `bin/omamobile-caiman-usb-rescue` + `src/caiman-tcpc-switch.c` | `/usr/bin` | Tegu's data-switch rescue for the same MAX77779 |
 | `bin/omamobile-caiman-aoc-start` + unit, `vendor/modprobe.d/omamobile-caiman-aoc.conf` | `/usr/bin`, `/usr/lib/systemd/system` | Starts the AoC at boot, hang-safe, so the sensor proxy finds the sensors |
-| `vendor/systemd/system-sleep/omamobile-caiman-{cpuidle,wifi,mif}`, `sleep.conf.d` | `/usr/lib/systemd/system-sleep` | Sleeps in s2idle with the deeper idle states off, unloads brcmfmac across the sleep and holds MIF low for it |
+| `vendor/systemd/system-sleep/omamobile-caiman-{cpuidle,wifi}`, `sleep.conf.d` | `/usr/lib/systemd/system-sleep` | Sleeps in s2idle with the deeper idle states off, unloads brcmfmac across the sleep |
 | `bin/omamobile-boot-success`, `src/omamobile-bootctl.c`, `src/reboot-to.c` | `/usr/bin` | Cheetah's: marks the booted slot successful (staged, not enabled: device/caiman/NOTES.md), and `reboot-to` |
 
 Nothing here writes outside slot B and `userdata`, and nothing hang-prone is

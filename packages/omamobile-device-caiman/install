@@ -1,16 +1,16 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Stage omamobile-device-caiman into DESTDIR. Enables only boot-success (a
-# vendor wants link): no GPU, display controller, AoC, Wi-Fi or modem start
+# Stage omamobile-device-caiman into DESTDIR. Enables only boot-success and
+# usb-rescue (vendor wants links): no GPU, display controller, AoC, Wi-Fi or modem start
 # yet (M2, simpledrm only).
-#   ./install DESTDIR [BUILDDIR]   (BUILDDIR holds omamobile-bootctl and reboot-to)
+#   ./install DESTDIR [BUILDDIR]   (BUILDDIR holds the compiled C tools)
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 destination=${1:?Usage: ./install DESTDIR [BUILDDIR]}
 build=${2:-build}
 [[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
 for file in bin/*; do install -Dm755 "$file" "$destination/usr/bin/${file##*/}"; done
-for tool in omamobile-bootctl reboot-to; do install -Dm755 "$build/$tool" "$destination/usr/bin/$tool"; done
+for tool in omamobile-bootctl caiman-tcpc-switch reboot-to; do install -Dm755 "$build/$tool" "$destination/usr/bin/$tool"; done
 while IFS= read -r -d '' file; do
   install -Dm644 "$file" "$destination/usr/lib/${file#vendor/}"
 done < <(find vendor -type f -print0)
