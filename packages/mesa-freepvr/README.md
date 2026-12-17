@@ -30,15 +30,15 @@ existing `mesa`, `vulkan-panfrost`, or `vulkan-mesa-implicit-layers` packages.
 ## Pinned Source & Archive Verification
 
 - **Repository:** `https://github.com/freesilicon/mesa`
-- **Pinned commit:** `5465d18b8a1aefa828963bb98934a9d3122c1b44` (`feat/pvr-volcanic-dxt-48-1536` + PR `#36`)
-- **Archive URL:** `https://github.com/freesilicon/mesa/archive/5465d18b8a1aefa828963bb98934a9d3122c1b44.tar.gz`
-- **Verified size:** `47185968` bytes (captured `2026-12-16`)
-- **SHA-256:** `c6da1123e9b2d0fca5d587a35fdb7451b5a7b425645e531efe98abe98f5cb9a5`
-- **BLAKE2 (`b2sums`):** `e311a265258fbf884d5b214b1ed23dd295a4f3f77304e5d4044922b1beec50aa64f1ca6a4179067320291cfc6cad2d1cf828a68d73e889c6e17026b1248d7d05`
+- **Pinned commit:** `bf64e9dd4041a1690873e6e3b2c20436651caafe` (`feat/pvr-volcanic-dxt-48-1536`, including `#56`, `#57`, `#58`)
+- **Archive URL:** `https://github.com/freesilicon/mesa/archive/bf64e9dd4041a1690873e6e3b2c20436651caafe.tar.gz`
+- **Verified size:** `47450279` bytes (captured `2026-12-17`)
+- **SHA-256:** `b764e660b3313df1a8a841097aabeb9d83860d97764739f02856a2462cadcdb9`
+- **BLAKE2 (`b2sums`):** `2c3bb28ebb3aa5c6f2a722c3850815469c1aab8dea650803e5a73880c89fed3098d4d07f57c6d94341c1bfc5edeff578e4b520e52a096e870d27b4fd39197e9d`
 
 If GitHub regenerates tarball metadata across time, re-verify by cloning
-commit `5465d18b8a1aefa828963bb98934a9d3122c1b44` from `freesilicon/mesa`
-and confirming `git rev-parse '5465d18b8a1aefa828963bb98934a9d3122c1b44^{tree}'`
+commit `bf64e9dd4041a1690873e6e3b2c20436651caafe` from `freesilicon/mesa`
+and confirming `git rev-parse 'bf64e9dd4041a1690873e6e3b2c20436651caafe^{tree}'`
 and all source diff contents before updating sums.
 
 ## Hardware Scope & Coexistence
