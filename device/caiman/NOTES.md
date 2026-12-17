@@ -34,9 +34,31 @@ A/B, dynamic partitions. Boot set per slot: `boot init_boot vendor_boot
 vendor_kernel_boot dtbo`, plus `vbmeta vbmeta_system vbmeta_vendor`. Same
 names as tegu, so tegu's `BOOT_IMAGES` and `UFS_RW` apply unchanged.
 
+## Live device tree (stock, root)
+
+| Fact | Value | Source |
+|---|---|---|
+| Model | `ZUMA PRO CAIMAN MP board based on ZUMA PRO` | live DT |
+| Panel | `google,gs-cm4` (`panel-gs-cm4.ko`), DSI `19440000.drmdsim` | live DT, dmesg |
+| Panel modes | 1280x2856 and 960x2142 at 120 Hz; DECON starts at 1280x2856, Android then switches to 960x2142 | dmesg |
+| Touch | Synaptics S3908 (`synaptics,tcm-spi`) on `spi20` CS0, 10 MHz, mode 0 | live DT |
+| Touch IRQ / reset | gpn0 pin 0 level-low / gpp1 pin 1 active-low | live DT |
+| Touch supplies | avdd S2MPG14 LDO4M, vdd LDO25M | live DT |
+| `abl@f8800000` | size `0x1000000` (tegu carries `0x2000000`) | live DT |
+| Splash | no `splash`/`framebuffer` node; `0xfac00000` is plain System RAM under Android | live DT, `/proc/iomem` |
+
+Touch wiring matches tegu's `touchscreen@0` (same bus, pins and rails), and
+mainline's `syna,s3908` driver covers it. No mainline driver for the cm4
+panel, so first light is ABL's simple-framebuffer.
+
+`pkvm_guest_firmware`, `sec_pt` and `sec_dram` are in the live DT but not in
+`zumapro-reserved-memory.dtsi`: ABL adds them at boot.
+
 ## Still open
 
-- Framebuffer carve-out address and size: not in the factory DTBs under a
-  `framebuffer`/`splash` name; needs the live DT and `/proc/iomem` (root).
-- `reserved-memory` diff against tegu: from the live DT.
-- Touch IC, bus and GPIOs: live DT and Google's `zumapro-caimito-common.dtsi`.
+- Splash base and size. Assumed `0xfac00000` (husky, akita, tegu and komodo
+  all scan out there) and 1280x2856x4 = `0xdf2000` (DECON's first mode).
+  Under Android DECON already scans Android's buffers, so the check is on
+  our first boot with the logo still up: DPP0 `RDMA_BASEADDR_P0`
+  (0x19900040), DECON0 `GLOBAL_CON` (0x19470020) and `TRIG_CON`
+  (0x19470030), one read each, as on akita.
