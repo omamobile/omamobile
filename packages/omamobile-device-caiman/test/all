@@ -1,0 +1,38 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Tests for omamobile-device-caiman: scripts parse, the package stages what it
+# says, and shared files match the packages they come from. Do not execute reboot-to.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+for script in build install bin/* test/*; do bash -n "$script" || fail "$script parses"; done
+sh -n uwsm/env.d/omamobile-caiman-graphics || fail "the uwsm env.d file parses as POSIX shell"
+pass "scripts parse"
+
+if [[ -f ../omamobile-device-cheetah/src/reboot-to.c ]]; then
+  cmp -s src/reboot-to.c ../omamobile-device-cheetah/src/reboot-to.c || fail "reboot-to.c drifted from the cheetah package"
+  cmp -s vendor/udev/rules.d/10-omamobile-storage.rules ../omamobile-device-cheetah/vendor/udev/rules.d/10-omamobile-storage.rules \
+    || fail "the storage rule drifted from the cheetah package"
+  cmp -s <(sed -n '/^# --- the \[omamobile\] channel/,$p' omamobile-device-caiman.install) \
+    <(sed -n '/^# --- the \[omamobile\] channel/,$p' ../omamobile-device-tegu/omamobile-device-tegu.install) \
+    || fail "the channel block drifted from the tegu package"
+  pass "shared files match"
+fi
+if [[ -f ../../device/caiman/device.conf ]]; then
+  cmp -s device.conf ../../device/caiman/device.conf || fail "device.conf differs from device/caiman/device.conf"
+  pass "device.conf matches the descriptor"
+fi
+
+./build "$tmp/build" >/dev/null
+./install "$tmp/root" "$tmp/build"
+for f in usr/bin/reboot-to usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
+  usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
+  usr/lib/modprobe.d/omamobile-caiman-guards.conf usr/share/uwsm/env.d/omamobile-caiman-graphics \
+  etc/pacman.d/omamobile-mirrorlist; do
+  [[ -e $tmp/root/$f ]] || fail "stages $f"
+done
+[[ -z $(find "$tmp/root" -path '*.wants/*') ]] || fail "enables no unit"
+pass "stages its files and enables no unit"

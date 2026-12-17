@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Sourced by uwsm (POSIX shell). No GPU or display controller driver yet:
+# the session draws on simpledrm (the bootloader's framebuffer) with llvmpipe.
+for caiman_card in /dev/dri/card[0-9]*; do
+  if [ -c "$caiman_card" ]; then
+    export AQ_DRM_DEVICES="$caiman_card"
+    break
+  fi
+done
+unset caiman_card
+export LIBGL_ALWAYS_SOFTWARE=1
+export GALLIUM_DRIVER=llvmpipe
+export QT_QUICK_BACKEND=software
+unset QSG_RHI_BACKEND
