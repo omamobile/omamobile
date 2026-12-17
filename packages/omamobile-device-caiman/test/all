@@ -13,7 +13,10 @@ sh -n uwsm/env.d/omamobile-caiman-graphics || fail "the uwsm env.d file parses a
 pass "scripts parse"
 
 if [[ -f ../omamobile-device-cheetah/src/reboot-to.c ]]; then
-  cmp -s src/reboot-to.c ../omamobile-device-cheetah/src/reboot-to.c || fail "reboot-to.c drifted from the cheetah package"
+  for f in src/reboot-to.c src/omamobile-bootctl.c bin/omamobile-boot-success LICENSE.Apache-2.0 \
+           vendor/systemd/system/omamobile-boot-success.service; do
+    cmp -s "$f" "../omamobile-device-cheetah/$f" || fail "$f drifted from the cheetah package"
+  done
   cmp -s vendor/udev/rules.d/10-omamobile-storage.rules ../omamobile-device-cheetah/vendor/udev/rules.d/10-omamobile-storage.rules \
     || fail "the storage rule drifted from the cheetah package"
   cmp -s <(sed -n '/^# --- the \[omamobile\] channel/,$p' omamobile-device-caiman.install) \
@@ -27,12 +30,38 @@ if [[ -f ../../device/caiman/device.conf ]]; then
 fi
 
 ./build "$tmp/build" >/dev/null
+
+# devinfo 3.19 with caiman's slot bytes: mark-successful b plans only 0x35
+mkdevinfo() {
+  python3 - "$1" "$2" <<'PY'
+import struct, sys
+buf = bytearray(8192)
+buf[0:4] = b"DEVI"
+struct.pack_into("<HH", buf, 4, 3, int(sys.argv[2]))
+buf[0x30:0x34] = bytes([2, 0x1a, 0, 0])
+buf[0x34:0x38] = bytes([2, 0x14, 0, 0])
+open(sys.argv[1], "wb").write(buf)
+PY
+}
+mkdevinfo "$tmp/devinfo" 19
+cp "$tmp/devinfo" "$tmp/devinfo.orig"
+plan=$("$tmp/build/omamobile-bootctl" mark-successful "$tmp/devinfo" b 2>&1 || true)
+grep -q '0x35: 14 -> 16' <<<"$plan" || fail "3.19 mark-successful plans 0x35: 14 -> 16"
+[[ $(grep -cE "^  0x[0-9a-f]+: " <<<"$plan") == 1 ]] || fail "3.19 mark-successful plans exactly one byte"
+cmp -s "$tmp/devinfo" "$tmp/devinfo.orig" || fail "a dry run writes nothing"
+mkdevinfo "$tmp/devinfo314" 14
+out=$("$tmp/build/omamobile-bootctl" mark-successful "$tmp/devinfo314" b --i-understand 2>&1 || true)
+grep -q 'refusing to write' <<<"$out" || fail "an unverified 3.14 layout was not refused"
+pass "bootctl plans one byte on devinfo 3.19 and refuses 3.14"
+
 ./install "$tmp/root" "$tmp/build"
-for f in usr/bin/reboot-to usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
+for f in usr/bin/reboot-to usr/bin/omamobile-bootctl usr/bin/omamobile-boot-success \
+  usr/lib/systemd/system/omamobile-boot-success.service usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
   usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
   usr/lib/modprobe.d/omamobile-caiman-guards.conf usr/share/uwsm/env.d/omamobile-caiman-graphics \
   etc/pacman.d/omamobile-mirrorlist; do
   [[ -e $tmp/root/$f ]] || fail "stages $f"
 done
-[[ -z $(find "$tmp/root" -path '*.wants/*') ]] || fail "enables no unit"
-pass "stages its files and enables no unit"
+[[ $(find "$tmp/root" -path '*.wants/*') == "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-boot-success.service" ]] \
+  || fail "enables only omamobile-boot-success"
+pass "stages its files and enables only omamobile-boot-success"
