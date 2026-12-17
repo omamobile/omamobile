@@ -8,7 +8,6 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Readable.js" as Readable
-import "SwitcherLink.js" as SwitcherLink
 import "SwitcherModel.js" as SwitcherModel
 
 // Recent apps, after Android: every open window as a card with a live
@@ -42,14 +41,6 @@ Item {
   readonly property string pluginId: (manifest && manifest.id) || "omamobile.switcher"
 
   property bool opened: false
-  property bool cardDragging: false
-  property bool captureReady: false
-
-  Timer {
-    id: captureSettle
-    interval: 60
-    onTriggered: root.captureReady = root.opened
-  }
 
   // Newest first, like Android's recents.
   readonly property var windows: {
@@ -62,26 +53,12 @@ Item {
   function open(payloadJson) {
     opened = true
     confirmClear = false
-    cardDragging = false
-    captureReady = false
-    captureSettle.restart()
   }
   function close() {
     opened = false
     confirmClear = false
-    cardDragging = false
-    captureReady = false
-    captureSettle.stop()
     closeActions()
   }
-
-  function summon(payloadJson) {
-    if (shell && typeof shell.summon === "function") shell.summon(pluginId, payloadJson || "{}")
-    else open(payloadJson || "{}")
-  }
-
-  Component.onCompleted: SwitcherLink.publish(root)
-  Component.onDestruction: SwitcherLink.withdraw(root)
 
   function dismiss() {
     if (shell && typeof shell.hide === "function") shell.hide(pluginId)
@@ -257,32 +234,11 @@ Item {
     return appName(toplevel)
   }
 
-  function appIcon(toplevel) {
-    if (!toplevel) return ""
-    var id = String(toplevel.appId || "")
-    var entry = DesktopEntries.byId ? DesktopEntries.byId(id) : null
-    if (!entry && id) {
-      var list = DesktopEntries.applications.values || []
-      var lower = id.toLowerCase()
-      for (var i = 0; i < list.length; i++) {
-        var candidate = list[i]
-        if (candidate && candidate.id && String(candidate.id).toLowerCase() === lower) {
-          entry = candidate
-          break
-        }
-      }
-    }
-    if (!entry || !entry.icon) return ""
-    if (shell && shell.appLibrary && typeof shell.appLibrary.iconSource === "function")
-      return shell.appLibrary.iconSource(entry.icon)
-    return Quickshell.iconPath(entry.icon, true)
-  }
-
   readonly property color foreground: Commons.Color.menu.text
   readonly property int touch: Math.max(44, Style.space(44))
 
   // Target internal phone/foldable panels (`DSI-*`, `eDP-*`, `LVDS-*`) so
-  // external HDMI/DP monitors never open the switcher unless opted in via
+  // external HDMI/DP monitors never open a phone overlay unless opted in via
   // OMAMOBILE_ALL_SCREENS=1; offscreen/headless harnesses fall back to [screens[0]].
   readonly property var panelScreens: {
     var all = Quickshell.screens
@@ -308,12 +264,18 @@ Item {
       visible: root.opened
       anchors { top: true; bottom: true; left: true; right: true }
       exclusionMode: ExclusionMode.Ignore
-      color: Commons.Color.menu.background
+      color: "transparent"
       WlrLayershell.namespace: "omamobile-switcher"
       WlrLayershell.layer: WlrLayer.Overlay
       WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
       onVisibleChanged: if (visible) cards.centreOn(0)
+
+      Rectangle {
+        anchors.fill: parent
+        color: Commons.Color.menu.background
+        opacity: 0.94
+      }
 
       // Tapping empty space goes back to whatever was on screen.
       MouseArea {
@@ -352,18 +314,13 @@ Item {
         height: Math.round(parent.height * 0.68)
 
         orientation: ListView.Horizontal
-        interactive: !root.cardDragging
         spacing: Style.space(18)
         snapMode: ListView.SnapToItem
         highlightRangeMode: ListView.StrictlyEnforceRange
         preferredHighlightBegin: (width - cardWidth) / 2
         preferredHighlightEnd: (width + cardWidth) / 2
         boundsBehavior: Flickable.StopAtBounds
-        pixelAligned: true
-        flickDeceleration: 3000
-        maximumFlickVelocity: 2400
-        highlightMoveDuration: 150
-        cacheBuffer: cardWidth * 4
+        highlightMoveDuration: 180
         model: root.windows
 
         // A card is always centred, its neighbours peeking in at the sides: a
@@ -441,103 +398,23 @@ Item {
 
             width: parent.width
             height: parent.height - title.height - Style.space(8)
-            y: Math.round(title.height + Style.space(8) + drag.lift)
+            y: title.height + Style.space(8) + drag.lift
             radius: Style.cornerRadius
             clip: true
             color: Commons.Color.background
             border.width: 2
             border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.25)
-            visible: !card.closing
-            opacity: card.closing ? 0 : 1
-
-            // Fallback placeholder while capturing SHM preview or if screencopy is unavailable.
-            Column {
-              anchors.centerIn: parent
-              width: parent.width - Style.space(32)
-              spacing: Style.space(12)
-              visible: !preview.hasContent
-
-              readonly property string iconUrl: root.appIcon(slot.modelData)
-              readonly property string label: root.appName(slot.modelData) || "?"
-
-              Image {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(72, Math.max(48, Style.space(64)))
-                height: width
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
-                visible: parent.iconUrl.length > 0
-                source: parent.iconUrl
-              }
-
-              Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: Math.min(72, Math.max(48, Style.space(64)))
-                height: width
-                radius: Math.min(Style.cornerRadius, width * 0.3)
-                visible: parent.iconUrl.length === 0
-                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
-
-                Text {
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: parent.parent.label.charAt(0).toUpperCase()
-                  color: root.foreground
-                  font.family: Style.font.family
-                  font.pixelSize: Math.round(parent.height * 0.45)
-                  font.weight: Font.Bold
-                }
-              }
-
-              Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                textFormat: Text.PlainText
-                text: parent.label
-                elide: Text.ElideRight
-                maximumLineCount: 1
-                color: root.foreground
-                font.family: Style.font.family
-                font.pixelSize: Style.font.subtitle
-                font.weight: Font.DemiBold
-              }
-
-              Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                textFormat: Text.PlainText
-                text: slot.modelData && slot.modelData.title ? String(slot.modelData.title) : ""
-                visible: text.length > 0 && text !== parent.label
-                elide: Text.ElideRight
-                maximumLineCount: 1
-                color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.65)
-                font.family: Style.font.family
-                font.pixelSize: Readable.px(Style.font.caption + 2)
-              }
-            }
+            opacity: 1 - Math.min(0.8, Math.abs(drag.lift) / height)
 
             ScreencopyView {
-              id: preview
               anchors.fill: parent
               anchors.margins: card.border.width
-              // Capture a single snapshot once the switcher surface has settled
-              // (live: true thrashed SHM on software rendering and failed mid-transition).
-              captureSource: root.opened && root.captureReady && !root.closingAll && !card.closing ? slot.modelData : null
-              live: false
-              smooth: !cards.moving && !cards.flicking && !root.cardDragging
-              opacity: hasContent ? 1 : 0
-              onCaptureSourceChanged: captureRetry.attempts = 0
-            }
-
-            Timer {
-              id: captureRetry
-              property int attempts: 0
-              interval: 120
-              running: root.opened && root.captureReady && !root.closingAll && !card.closing && !root.cardDragging && !cards.moving && !cards.flicking && !preview.hasContent && attempts < 3
-              onTriggered: {
-                attempts += 1
-                preview.captureFrame()
-              }
+              // No live copy of a window that is about to be closed: with the copy
+              // still running, the compositor ended it with the window and the
+              // shell's next request was a protocol error, which took the whole
+              // shell down (it restarted, home screen and all).
+              captureSource: root.opened && !root.closingAll && !card.closing ? slot.modelData : null
+              live: true
             }
 
             // Tap to switch; hold for "Show with…" and "Move to its own screen".
@@ -551,33 +428,11 @@ Item {
               id: drag
               target: null
               xAxis.enabled: false
-              dragThreshold: 8
               property real lift: 0
-              property real lastY: 0
-              property double lastT: 0
-              property real velocityY: 0
-              onActiveTranslationChanged: {
-                if (!active) return
-                var now = Date.now()
-                var dt = Math.max(1, now - lastT)
-                var newLift = Math.min(0, activeTranslation.y)
-                velocityY = ((newLift - lastY) / dt) * 1000
-                lastY = newLift
-                lastT = now
-                lift = newLift
-                if (newLift < -6) root.cardDragging = true
-              }
+              onActiveTranslationChanged: lift = Math.min(0, activeTranslation.y)
               onActiveChanged: {
-                if (active) {
-                  if (card.closing) return
-                  springBack.stop()
-                  lastY = 0
-                  lastT = Date.now()
-                  velocityY = 0
-                  return
-                }
-                root.cardDragging = false
-                if (lift < -card.height * 0.22 || (lift < -24 && velocityY < -500)) {
+                if (active) return
+                if (lift < -card.height * 0.25) {
                   closeOut.start()
                 } else {
                   springBack.start()
@@ -591,20 +446,20 @@ Item {
               duration: Style.duration(160); easing.type: Easing.OutCubic
             }
 
-            // Animate the card off screen while keeping its frozen preview, then
-            // detach ScreencopyView cleanly before closing the window without snapping back.
+            // The card's copy stops first and the window is asked to close after
+            // the card has flown off, 160 ms later. A window that stays (an app
+            // asking about unsaved work) gets its copy back.
             property bool closing: false
             SequentialAnimation {
               id: closeOut
-              NumberAnimation { target: drag; property: "lift"; to: -card.height * 1.2; duration: Style.duration(160); easing.type: Easing.InCubic }
               ScriptAction { script: card.closing = true }
-              PauseAnimation { duration: 20 }
-              ScriptAction { script: { slot.modelData.close(); stillThere.restart() } }
+              NumberAnimation { target: drag; property: "lift"; to: -card.height * 1.2; duration: Style.duration(160); easing.type: Easing.InCubic }
+              ScriptAction { script: { slot.modelData.close(); drag.lift = 0; stillThere.restart() } }
             }
             Timer {
               id: stillThere
               interval: 1500
-              onTriggered: { card.closing = false; drag.lift = 0 }
+              onTriggered: card.closing = false
             }
           }
         }

@@ -121,10 +121,7 @@ Item {
     // asks again) keeps the model: a new array resets the grid and rebuilds
     // every cell, a visible flash under a sliding drawer.
     var same = entries.length === apps.length
-    for (var j = 0; same && j < entries.length; j++) {
-      same = entries[j] === apps[j] ||
-        (entries[j] && apps[j] && entries[j].id === apps[j].id && entries[j].name === apps[j].name)
-    }
+    for (var j = 0; same && j < entries.length; j++) same = entries[j] === apps[j]
     if (!same) apps = entries
   }
 
@@ -210,10 +207,8 @@ Item {
     try { payload = JSON.parse(payloadJson || "{}") } catch (e) { payload = ({}) }
     var gesture = payload.gesture === true
     query = typeof payload.query === "string" ? payload.query : ""
-    if (!gesture || apps.length === 0) refreshApps()
+    refreshApps()
     opened = true
-    warm = false
-    warmTimer.stop()
     focusInputOnShow = payload.focus === true
     focusDrawer()
     settleTo(true, gesture ? gestureSpeed : 0)
@@ -230,8 +225,6 @@ Item {
     query = ""
     homeSwipe = false
     pulling = false
-    warm = false
-    warmTimer.stop()
     settleTo(false, gestureSpeed)
     gestureSpeed = 0
   }
@@ -383,11 +376,9 @@ Item {
   }
 
   function settled(open) {
-    // Refresh app list and icons after the slide-up settles so the animation never stalls mid-flight.
-    if (open) {
-      refreshApps()
-      if (appLibrary) appLibrary.refreshIcons()
-    }
+    // New icons (an app installed since): after the slide, so the grid
+    // doesn't rebuild under it.
+    if (open && appLibrary) appLibrary.refreshIcons()
   }
 
   function focusDrawer() {
@@ -403,8 +394,6 @@ Item {
   function gestureBegin() {
     if (opened) return false
     settle.stop()
-    warm = false
-    warmTimer.stop()
     pulling = false
     homeSwipe = true
     return true
@@ -469,9 +458,10 @@ Item {
           onActiveTranslationChanged: swipeY = activeTranslation.y
           onActiveChanged: {
             if (active) swipeY = 0
-            // In-process when Switcher is loaded, CLI fallback otherwise.
+            // Through the CLI, like Omarchy's background does: a plugin may
+            // only summon panels it owns, and the switcher is its own plugin.
             else if (swipeY < -24)
-              root.showRecents()
+              Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.switcher", "{}"])
           }
         }
 
@@ -624,12 +614,6 @@ Item {
   }
   readonly property var voice: voiceLink.item ? voiceLink.item.voice : null
 
-  Loader {
-    id: switcherLink
-    source: Qt.resolvedUrl("../omamobile.switcher/SwitcherLinkClient.qml")
-  }
-  readonly property var switcher: switcherLink.item ? switcherLink.item.switcher : null
-
   // A hold on the pill (over an app) or the search pill (the home screen):
   // the voice bar, listening, with a haptic tick as the hold takes, as
   // Android's assistant gesture does (feedbackd's button-pressed, so the
@@ -673,11 +657,8 @@ Item {
   }
 
   function showRecents() {
-    if (root.switcher && typeof root.switcher.summon === "function") {
-      root.switcher.summon("{}")
-      return
-    }
-    // Fallback for harnesses without SwitcherLink loaded (and isolated tests).
+    // Through the CLI, like the dock's swipe: a plugin may only summon
+    // panels it owns, and the switcher is its own plugin.
     Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.switcher", "{}"])
   }
 
@@ -760,7 +741,7 @@ Item {
   // ---------------------------------------------------------------- drawer
 
   // Target internal phone/foldable panels (`DSI-*`, `eDP-*`, `LVDS-*`) so
-  // external HDMI/DP monitors never open a phone drawer unless opted in via
+  // external HDMI/DP monitors never open a phone overlay unless opted in via
   // OMAMOBILE_ALL_SCREENS=1; offscreen/headless harnesses fall back to [screens[0]].
   readonly property var panelScreens: {
     var all = Quickshell.screens
@@ -1302,7 +1283,6 @@ Item {
       target: null
       xAxis.enabled: false
       property real swipeY: 0
-      property real lastY: 0
       property bool recents: false
       onActiveTranslationChanged: {
         swipeY = activeTranslation.y
@@ -1310,22 +1290,15 @@ Item {
         // there left the drawer half open over the next app.
         if (recents || root.opened) return
         if (swipeY < -120) {
+          recents = true
           hold.stop()
-          swipe.recents = true
           root.showRecents()
-          return
-        }
-        if (swipeY < -48) {
-          if (Math.abs(swipeY - lastY) > 16 || !hold.running) {
-            lastY = swipeY
-            hold.restart()
-          }
-        } else {
-          hold.stop()
+        } else if (swipeY < -24) {
+          hold.restart()
         }
       }
       onActiveChanged: {
-        if (active) { swipeY = 0; lastY = 0; recents = false; return }
+        if (active) { swipeY = 0; recents = false; return }
         hold.stop()
         console.log("omamobile-home-indicator: swipe", Math.round(swipeY), recents ? "recents" : "", "(" + swipeArea.strip + ")")
         if (!recents && swipeY < -24 && root.opened) {
@@ -1344,7 +1317,7 @@ Item {
 
     Timer {
       id: hold
-      interval: 180
+      interval: 350
       onTriggered: {
         if (!swipe.active || swipe.recents || root.opened) return
         swipe.recents = true
@@ -1381,7 +1354,6 @@ Item {
       height: width
       fillMode: Image.PreserveAspectFit
       asynchronous: true
-      retainWhileLoading: true
       // Decode at physical pixels so PNG icons stay sharp at scale 3.
       sourceSize.width: width * Screen.devicePixelRatio
       sourceSize.height: height * Screen.devicePixelRatio

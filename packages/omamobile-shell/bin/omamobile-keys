@@ -74,10 +74,10 @@ lock_configured() {
 }
 
 wake_screen() {
-  if locked; then
-    wake_locked
-  else
+  if [[ ${OMAMOBILE_SKIP_UNCONFIGURED_LOCK:-0} == 1 ]] && ! locked; then
     wake_unlocked
+  else
+    wake_locked
   fi
 }
 

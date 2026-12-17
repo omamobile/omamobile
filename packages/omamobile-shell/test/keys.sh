@@ -454,6 +454,14 @@ echo false >"$t/locked"; echo false >"$t/dpms"; echo false >"$t/pam"
 reset; keys dark-unlocked
 grep -q "omarchy-system-lock" "$log" || fail "default no-PIN dark-unlocked: still locks to swipe lock"
 
+# Without OMAMOBILE_SKIP_UNCONFIGURED_LOCK=1, an unlocked dark wake under
+# android_power=1 still goes through wake_locked.
+echo Off >"$t/sys/class/drm/card0-DSI-1/dpms"
+echo false >"$t/dpms"; echo false >"$t/locked"; echo true >"$t/pam"
+OMAMOBILE_POWER_KEY_ANDROID=1 press
+grep -q "omarchy-shell lock wake" "$log" || fail "default unlocked android_power=1 wake stays on wake_locked"
+echo On >"$t/sys/class/drm/card0-DSI-1/dpms"
+
 # Dual-DSI foldable with one active panel On and the inactive panel Off must read
 # as LIT (never wake on power-down), and read as DARK only when all connected
 # DSI panels are Off; opt-in OMAMOBILE_SKIP_UNCONFIGURED_LOCK=1 skips locking on no-PIN.
