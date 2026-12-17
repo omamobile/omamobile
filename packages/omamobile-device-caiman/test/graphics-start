@@ -1,0 +1,100 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-caiman-graphics-start in a scratch root: off without the opt-in
+# file, the stage comes from it, the marker is down and synced before gs_decon
+# loads, a failed load is skipped and clears the marker, a leftover marker
+# keeps the display off until --retry. modprobe, sync and sleep are fakes.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+script=$PWD/bin/omamobile-caiman-graphics-start
+fail() { printf 'not ok - graphics-start: %s\n' "$1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export OMAMOBILE_CAIMAN_ROOT=$tmp/root TEST_LOG=$tmp/calls TEST_ROOT=$tmp/root
+r=$tmp/root
+marker=$r/var/lib/omamobile/caiman-graphics-started
+export TEST_MARKER=$marker
+devices=$r/sys/bus/platform/devices
+mkdir -p "$tmp/bin" "$devices/1f000000.gpu" "$devices/19470000.display-controller" \
+  "$r/sys/bus/platform/drivers/panthor" "$r/sys/bus/platform/drivers/gs-decon" "$r/etc/omamobile" "$r/dev/dri/by-path"
+export PATH=$tmp/bin:$PATH
+cat > "$tmp/bin/modprobe" <<'XEOF'
+#!/bin/bash
+set -euo pipefail
+test -s "$TEST_MARKER"
+grep -qx synced "$TEST_LOG"
+[[ ${FAIL_MODULE:-} != "$1" ]] || { echo "$*" >> "$TEST_LOG"; exit 1; }
+case $1 in
+  panthor) ln -sfn "$TEST_ROOT/sys/bus/platform/drivers/panthor" "$TEST_ROOT/sys/bus/platform/devices/1f000000.gpu/driver" ;;
+  gs_decon) ln -sfn "$TEST_ROOT/sys/bus/platform/drivers/gs-decon" "$TEST_ROOT/sys/bus/platform/devices/19470000.display-controller/driver"
+            mkdir -p "$TEST_ROOT/dev/dri"; : > "$TEST_ROOT/dev/dri/card1"
+            ln -sfn "$TEST_ROOT/dev/dri/card1" "$TEST_ROOT/dev/dri/by-path/platform-19470000.display-controller-card" ;;
+esac
+echo "$*" >> "$TEST_LOG"
+XEOF
+printf '#!/bin/bash\necho synced >> "$TEST_LOG"\n' > "$tmp/bin/sync"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/sleep"
+chmod +x "$tmp/bin/"*
+reset() {
+  : > "$TEST_LOG"
+  rm -rf "$marker" "$devices/1f000000.gpu/driver" "$devices/19470000.display-controller/driver" \
+    "$r/sys/module" "$r/run" "$r/dev/dri/card1" "$r/dev/dri/by-path/"* "$r/etc/omamobile/caiman-gs-decon"
+}
+loads() { grep -v '^synced$' "$TEST_LOG" | tr '\n' ',' | sed 's/,$//'; }
+
+# No opt-in file: nothing loads, simpledrm stays
+reset
+out=$("$script")
+[[ -z $(loads) && ! -e $marker && $out == *"stays on simpledrm"* ]] || fail "no opt-in file still loaded: $(loads)"
+
+# Empty file: stage 2, and the session gets the display's card
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+out=$("$script")
+[[ $(loads) == "panthor,gs_dsim_cmd,gs_decon stage=2 fbdev=0" ]] || fail "stage 2 loads: $(loads)"
+[[ ! -e $marker && $out == *"up: GPU, display (stage 2)"* ]] || fail "stage 2 summary: $out"
+[[ $(cat "$r/run/omamobile-caiman-display-card") == /dev/dri/card1 ]] || fail "no display card file"
+
+# Stages 0 and 1: no DRM device, so no card file
+for s in 0 1; do
+  reset; echo "$s" > "$r/etc/omamobile/caiman-gs-decon"
+  out=$("$script")
+  [[ $(loads) == *"gs_decon stage=$s fbdev=0" && $out == *"display (stage $s)"* ]] || fail "stage $s: $(loads)"
+  [[ ! -e $r/run/omamobile-caiman-display-card ]] || fail "stage $s wrote a card file"
+done
+
+# A bad stage loads nothing
+reset; echo 7 > "$r/etc/omamobile/caiman-gs-decon"
+out=$("$script")
+[[ -z $(loads) && $out == *"not 0, 1 or 2"* ]] || fail "a bad stage loaded: $(loads)"
+
+# A failed gs_decon: exit 1, marker cleared, no card file
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+out=$(FAIL_MODULE=gs_decon "$script") && fail "a failed load exits 0"
+[[ ! -e $marker && $out == *"failed: display"* && ! -e $r/run/omamobile-caiman-display-card ]] || fail "failed gs_decon: $out"
+
+# panthor fails: the display still comes up
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+out=$(FAIL_MODULE=panthor "$script") && fail "a failed GPU exits 0"
+[[ $(loads) == *"gs_decon stage=2 fbdev=0" && $out == *"up: display (stage 2)"* ]] || fail "failed panthor: $out"
+
+# No display controller: nothing to do
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+mv "$devices/19470000.display-controller" "$tmp/decon"
+out=$("$script")
+[[ -z $(loads) && $out == *"no display controller"* ]] || fail "no decon: $(loads)"
+mv "$tmp/decon" "$devices/19470000.display-controller"
+
+# A leftover marker keeps it off until --retry
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+printf '%s display\n' "$(date -Is)" > "$marker"
+out=$("$script")
+[[ -s $marker && -z $(loads) && $out == *"--retry"* ]] || fail "a leftover marker did not hold"
+"$script" --retry >/dev/null
+[[ ! -e $marker && $(loads) == *"gs_decon stage=2"* ]] || fail "--retry did not start again"
+
+# Already loaded this boot
+reset; : > "$r/etc/omamobile/caiman-gs-decon"; mkdir -p "$r/sys/module/gs_decon"
+out=$("$script")
+[[ -z $(loads) && $out == *"already started"* ]] || fail "a loaded gs_decon was retried"
+
+"$script" --bogus >/dev/null 2>&1 && fail "a bad argument is accepted"
+echo 'ok - graphics-start: opt-in file and stage, marker first, failures skipped, --retry works'

@@ -1,0 +1,114 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Bring up caiman's real display (gs_decon) and the GPU, hang-safe. Off by
+# default: the unit only runs when /etc/omamobile/caiman-gs-decon exists, and
+# its content is the gs_decon stage (0 log the bootloader's state, 1 also
+# count frame interrupts, 2 the DRM device that takes the screen from
+# simpledrm; empty means 2). Without the file the session stays on simpledrm.
+# gs_decon is blacklisted for autoload (modprobe.d/omamobile-caiman-guards.conf),
+# so this script is the only thing that loads it, after a marker has been
+# written and synced. A load or bind that returns but fails is logged and
+# skipped; only a step that never comes back keeps the marker: the next boot
+# leaves the display alone and says so, and after reading the previous boot's
+# log, "omamobile-caiman-graphics-start --retry" starts again.
+#   omamobile-caiman-graphics-start [--retry]
+# OMAMOBILE_CAIMAN_ROOT: a scratch root for the package tests (fake /sys).
+set -uo pipefail
+
+root=${OMAMOBILE_CAIMAN_ROOT:-}
+if [[ -n $root ]]; then
+  [[ $root == /* && $root != / && -d $root ]] || exit 2
+fi
+state=$root/var/lib/omamobile
+marker=$state/caiman-graphics-started
+flag=$root/etc/omamobile/caiman-gs-decon
+gpu=$root/sys/bus/platform/devices/1f000000.gpu
+decon=$root/sys/bus/platform/devices/19470000.display-controller
+
+log() { echo "omamobile-caiman-graphics: $*"; }
+loaded() { [[ -d $root/sys/module/$1 ]]; }
+# Wait for a device to bind to a driver: device dir, driver name, quarter seconds.
+bound() {
+  local i
+  for ((i = 0; i < $3; i++)); do
+    [[ $(readlink -f "$1/driver" 2>/dev/null) == */$2 ]] && return 0
+    sleep 0.25
+  done
+  return 1
+}
+
+case ${1:-} in
+  '') ;;
+  --retry) rm -f "$marker" ;;
+  *) log "usage: omamobile-caiman-graphics-start [--retry]"; exit 2 ;;
+esac
+
+if [[ ! -e $flag ]]; then
+  log "$flag is absent; the session stays on simpledrm"
+  exit 0
+fi
+stage=$(tr -d '[:space:]' < "$flag" 2>/dev/null)
+stage=${stage:-2}
+if [[ $stage != [012] ]]; then
+  log "$flag says '$stage', not 0, 1 or 2; nothing to do"
+  exit 0
+fi
+if [[ -e $marker ]]; then
+  log "the last start ($(cat "$marker" 2>/dev/null)) never finished; the display stays on simpledrm this boot."
+  log "after checking the previous boot's log, retry with: omamobile-caiman-graphics-start --retry"
+  exit 0
+fi
+if [[ ! -e $decon ]]; then
+  log "no display controller in this DTB; nothing to do"
+  exit 0
+fi
+# Once per boot: a loaded driver is never unloaded or retried (AGENTS.md).
+if [[ ${1:-} != --retry ]] && loaded gs_decon; then
+  log "already started this boot"
+  exit 0
+fi
+
+mkdir -p "$state" "$root/run"
+phase() { printf '%s %s\n' "$(date -Is)" "$1" > "$marker"; sync -f "$marker" 2>/dev/null || sync; }
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+up=
+failed=
+skip() { log "$2; skipped"; failed+="${failed:+, }$1"; }
+
+# udev normally loads panthor from its node first (it is not blacklisted here);
+# the modprobe is then a no-op, and the display does not depend on it.
+if [[ -e $gpu ]]; then
+  phase gpu
+  if ! modprobe panthor; then
+    skip GPU "panthor failed (see dmesg)"
+  elif ! bound "$gpu" panthor 60; then
+    skip GPU "the GPU did not bind to panthor (see dmesg)"
+  else
+    up+="GPU"
+  fi
+fi
+
+phase display
+# gs_dsim_cmd autoloads from its node and sends nothing until allow_tx is on,
+# which this start never writes yet: the panel stays at the bootloader's mode.
+modprobe gs_dsim_cmd 2>/dev/null || true
+if ! modprobe gs_decon stage="$stage" fbdev=0; then
+  skip display "gs_decon stage=$stage failed (see dmesg)"
+elif ! bound "$decon" gs-decon 60; then
+  skip display "the display controller did not bind to gs-decon (see dmesg)"
+else
+  up+="${up:+, }display (stage $stage)"
+  if (( stage == 2 )); then
+    # whichever card number it got (the GPU takes one too)
+    card=$(readlink -f "$root/dev/dri/by-path/platform-19470000.display-controller-card" 2>/dev/null || true)
+    [[ -n $card ]] && printf '%s\n' "${card#"$root"}" > "$root/run/omamobile-caiman-display-card"
+  fi
+fi
+
+finish
+log "up: ${up:-nothing}"
+if [[ -n $failed ]]; then
+  log "failed: $failed (these loads returned, so the marker is clear; --retry tries them again)"
+  exit 1
+fi
+exit 0

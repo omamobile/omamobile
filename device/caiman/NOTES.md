@@ -168,3 +168,20 @@ no Mesa change): aquamarine says `Renderer: Mali-G715 MC7 (Panfrost)` (GLES
 Smoother than llvmpipe, still far from stock: every frame is a linear
 buffer that simpledrm copies with the CPU (14.6 MB a full frame, no page
 flip), at 60 Hz. The fix is the real display controller (`gs_decon`).
+
+## Real display (gs_decon), opt-in
+
+The board DTS leaves `decon0` disabled; the panel overlay enables it with
+DSIM0, and gs_decon removes simpledrm by aperture at stage 2.
+gs_decon stays blacklisted (modprobe by name ignores it).
+`omamobile-caiman-graphics-start` loads it, marker first; the unit runs
+only when `/etc/omamobile/caiman-gs-decon` exists, its content the stage:
+
+| stage | does |
+| --- | --- |
+| 0 | logs DECON/DPP0 state, read only |
+| 1 | also counts frame interrupts (sysfs `stats`), starts the trigger |
+| 2 | registers the DRM device, takes the screen from simpledrm (default) |
+
+Stage 2 writes `/run/omamobile-caiman-display-card`; the uwsm env uses it,
+else the simpledrm card. Not run on the phone yet.

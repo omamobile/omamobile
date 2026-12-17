@@ -3,14 +3,28 @@
 # bootloader's framebuffer); with panthor's render node Mesa's kmsro renders
 # on the GPU, without it llvmpipe does. panthor's card is no KMS device, so
 # the display card is picked by driver, not by number.
-for caiman_card in /sys/class/drm/card[0-9]*; do
-  case "$caiman_card" in *-*) continue ;; esac
-  if [ "$(basename "$(readlink -f "$caiman_card/device/driver")")" = simple-framebuffer ] &&
-     [ -c "/dev/dri/${caiman_card##*/}" ]; then
-    export AQ_DRM_DEVICES="/dev/dri/${caiman_card##*/}"
-    break
-  fi
-done
+# The display controller's card, when omamobile-caiman-graphics-start brought
+# gs_decon up (stage 2), whichever number it got; else the simpledrm card.
+if [ -r /run/omamobile-caiman-display-card ]; then
+  read -r caiman_card < /run/omamobile-caiman-display-card
+  case "$caiman_card" in
+    /dev/dri/card[0-9]*)
+      if [ -c "$caiman_card" ]; then
+        export AQ_DRM_DEVICES="$caiman_card"
+      fi
+      ;;
+  esac
+fi
+if [ -z "${AQ_DRM_DEVICES:-}" ]; then
+  for caiman_card in /sys/class/drm/card[0-9]*; do
+    case "$caiman_card" in *-*) continue ;; esac
+    if [ "$(basename "$(readlink -f "$caiman_card/device/driver")")" = simple-framebuffer ] &&
+       [ -c "/dev/dri/${caiman_card##*/}" ]; then
+      export AQ_DRM_DEVICES="/dev/dri/${caiman_card##*/}"
+      break
+    fi
+  done
+fi
 unset caiman_card
 if [ -c /dev/dri/renderD128 ]; then
   export LIBGL_ALWAYS_SOFTWARE=0
