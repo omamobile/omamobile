@@ -9,10 +9,11 @@ while its display is dark (patches/omarchy/0029), so the double tap seen
 here is the only touch that wakes it.
 
 Runs for every user's graphical session (omamobile-doubletap.service); the
-user is in the input group, so it reads the touchscreen's evdev node
-without grabbing it (the shell and the fingerprint bridge keep reading it).
-The touchscreen is the first input device with INPUT_PROP_DIRECT, BTN_TOUCH
-and ABS_MT_POSITION_X, whatever its driver; with none it waits for one.
+user is in the input group, so it reads every direct multi-touch screen's
+evdev node without grabbing it (supporting foldables with cover + inner panels;
+the shell and the fingerprint bridge keep reading them). Matched devices have
+INPUT_PROP_DIRECT, BTN_TOUCH and ABS_MT_POSITION_X, whatever their driver; with
+none it waits for one.
 
 In a pocket, as Android does: when the phone has a proximity sensor
 (iio-sensor-proxy's net.hadess.SensorProxy, HasProximity; omamobile-sensors
@@ -64,11 +65,12 @@ def has(mask, bit):
     return bool(mask >> bit & 1)
 
 
-def find_touchscreen(sysfs="/sys"):
-    """The /dev/input node of the first direct (on-screen) multi-touch
-    device, or None."""
+def find_touchscreens(sysfs="/sys"):
+    """All /dev/input nodes with INPUT_PROP_DIRECT, BTN_TOUCH and
+    ABS_MT_POSITION_X, ordered by event number."""
     def number(path):
         return int(path.rsplit("event", 1)[1])
+    nodes = []
     for event in sorted(glob.glob(sysfs + "/class/input/event*"), key=number):
         caps = event + "/device/"
         try:
@@ -78,8 +80,15 @@ def find_touchscreen(sysfs="/sys"):
         except (OSError, ValueError):
             continue
         if has(props, INPUT_PROP_DIRECT) and has(keys, BTN_TOUCH) and has(abs_, ABS_MT_POSITION_X):
-            return "/dev/input/" + os.path.basename(event)
-    return None
+            nodes.append("/dev/input/" + os.path.basename(event))
+    return nodes
+
+
+def find_touchscreen(sysfs="/sys"):
+    """The /dev/input node of the first direct (on-screen) multi-touch
+    device, or None."""
+    nodes = find_touchscreens(sysfs)
+    return nodes[0] if nodes else None
 
 
 def x_range(fd):
@@ -132,9 +141,11 @@ def dsi_dpms_paths(sysfs="/sys"):
 
 
 def screen_dark(sysfs="/sys", paths=None):
-    """Whether the panel is off: a DSI connector's DPMS isn't On (the state
-    omamobile-sensor-proxy sends the AoC). With no DSI connector it can't
-    tell, and says dark: the claim is then only made on touches."""
+    """Whether the panel is off: no DSI connector's DPMS is On (the state
+    omamobile-sensor-proxy sends the AoC). On foldables with two panels, one
+    inactive panel reads Off while the active one reads On, so dark requires
+    all DSI connectors to be non-On. With no DSI connector it can't tell, and
+    says dark: the claim is then only made on touches."""
     states = []
     for path in (dsi_dpms_paths(sysfs) if paths is None else paths):
         try:
@@ -142,7 +153,7 @@ def screen_dark(sysfs="/sys", paths=None):
                 states.append(f.read().strip())
         except OSError:
             pass
-    return not states or any(s != "On" for s in states)
+    return not states or all(s != "On" for s in states)
 
 
 class Proximity:
@@ -233,9 +244,10 @@ def poll_timeout(was_dark, claimed):
     return DARK_IDLE_POLL if (was_dark and not claimed) else DARK_POLL
 
 
-def watch(fd, prox):
+def watch(fds, prox):
+    fd_list = [fds] if isinstance(fds, int) else list(fds)
     try:
-        taps = DoubleTap(DIST_MAX * x_range(fd))
+        detectors = {fd: DoubleTap(DIST_MAX * x_range(fd)) for fd in fd_list}
         last_touch = 0.0
         dpms_paths = dsi_dpms_paths()
         can_tell = bool(dpms_paths)
@@ -251,27 +263,34 @@ def watch(fd, prox):
             # Nothing to read for a moment: the proximity claim ends after
             # RELEASE_AFTER of no touches, and the screen is looked at again.
             poll = poll_timeout(was_dark, prox.claimed_at is not None)
-            if not select.select([fd], [], [], poll)[0]:
+            ready = select.select(fd_list, [], [], poll)[0]
+            if not ready:
                 if prox.claimed_at is not None and time.monotonic() - last_touch >= RELEASE_AFTER:
                     prox.release()
                 continue
-            data = os.read(fd, EVENT.size * 64)
-            if not data:
-                return
-            for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
-                sec, usec, type_, code, value = EVENT.unpack_from(data, i)
-                if type_ == EV_KEY and code == BTN_TOUCH and value == 1:
-                    last_touch = time.monotonic()
-                    if prox.claimed_at is None and screen_dark(paths=dpms_paths):
-                        prox.claim()
-                if taps.feed(sec + usec / 1e6, type_, code, value):
-                    if prox.near():
-                        print("omamobile-doubletap: proximity near, double tap ignored", flush=True)
-                    else:
-                        wake()
+            for fd in ready:
+                data = os.read(fd, EVENT.size * 64)
+                if not data:
+                    return
+                taps = detectors[fd]
+                for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                    sec, usec, type_, code, value = EVENT.unpack_from(data, i)
+                    if type_ == EV_KEY and code == BTN_TOUCH and value == 1:
+                        last_touch = time.monotonic()
+                        if prox.claimed_at is None and screen_dark(paths=dpms_paths):
+                            prox.claim()
+                    if taps.feed(sec + usec / 1e6, type_, code, value):
+                        if prox.near():
+                            print("omamobile-doubletap: proximity near, double tap ignored", flush=True)
+                        else:
+                            wake()
     finally:
         prox.release()
-        os.close(fd)
+        for fd in fd_list:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def main():
@@ -286,24 +305,30 @@ def main():
             said = text
 
     while True:
-        path = find_touchscreen()
-        if not path:
+        paths = find_touchscreens()
+        if not paths:
             say("no touchscreen yet")
             time.sleep(WAIT)
             continue
-        try:
-            fd = os.open(path, os.O_RDONLY)
-        except OSError as e:
+        fds, opened = [], []
+        last_err = None
+        for path in paths:
+            try:
+                fds.append(os.open(path, os.O_RDONLY))
+                opened.append(path)
+            except OSError as e:
+                last_err = (path, e)
+        if not fds:
             # Not readable (the user isn't in the input group) or just gone.
-            say("%s: %s" % (path, e))
+            say("%s: %s" % last_err)
             time.sleep(WAIT)
             continue
-        say("watching " + path)
+        say("watching " + ", ".join(opened))
         try:
-            watch(fd, prox)
+            watch(fds, prox)
         except OSError as e:
             # Gone (the driver reloaded): look again.
-            say("%s: %s" % (path, e))
+            say("%s: %s" % (", ".join(opened), e))
         time.sleep(WAIT)
 
 

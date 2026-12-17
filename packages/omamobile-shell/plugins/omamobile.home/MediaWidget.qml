@@ -68,6 +68,7 @@ Item {
         source: widget.player && widget.player.trackArtUrl ? widget.player.trackArtUrl : ""
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
+        retainWhileLoading: true
         sourceSize.width: width * Screen.devicePixelRatio
         sourceSize.height: height * Screen.devicePixelRatio
       }

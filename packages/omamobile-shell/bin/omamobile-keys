@@ -63,6 +63,24 @@ locked() {
   [[ $(omarchy-shell lock isLocked 2>/dev/null) == "true" ]]
 }
 
+# Skip forcing a swipe/session lock when no PIN/password is configured ONLY
+# when explicitly opted in via OMAMOBILE_SKIP_UNCONFIGURED_LOCK=1. By default
+# phones without a PAM password still lock into the swipe lock screen.
+lock_configured() {
+  [[ ${OMAMOBILE_SKIP_UNCONFIGURED_LOCK:-0} == 1 ]] || return 0
+  local status
+  status=$(omarchy-shell lock status 2>/dev/null || true)
+  [[ $status != *'"passwordPam":false'* ]]
+}
+
+wake_screen() {
+  if locked; then
+    wake_locked
+  else
+    wake_unlocked
+  fi
+}
+
 # The Camera app is the focused window of an unlocked phone. omacam decides
 # itself whether its "volume keys take photos" setting is on.
 camera_in_front() {
@@ -139,7 +157,7 @@ screen_off() {
      [[ $(<"$sys/class/backlight/$device/bl_power") != 0 ]]; then
     return 0
   fi
-  hyprctl monitors -j 2>/dev/null | jq -e 'any(.[]; .dpmsStatus == false)' >/dev/null
+  hyprctl monitors -j 2>/dev/null | jq -e '[.[] | select(.disabled != true)] | length > 0 and all(.[]; .dpmsStatus == false)' >/dev/null
 }
 
 # The chord marker is cleared on power's release, but Hyprland drops that
@@ -219,7 +237,7 @@ serially() {
 # internal connector's dpms; Hyprland's answer only on a machine with neither.
 # panel_dark takes the backlight device name (may be empty).
 panel_dark() {
-  local sys=${OMAMOBILE_KEYS_SYSFS:-/sys} device=$1 f source=
+  local sys=${OMAMOBILE_KEYS_SYSFS:-/sys} device=$1 f source= any_on=0
   if [[ -n $device && -r $sys/class/backlight/$device/bl_power ]]; then
     source=1
     [[ $(<"$sys/class/backlight/$device/bl_power") != 0 ]] && return 0
@@ -227,9 +245,14 @@ panel_dark() {
   for f in "$sys"/class/drm/card*-{DSI,eDP,LVDS}-*; do
     [[ -r $f/dpms && -r $f/status && $(<"$f/status") == connected ]] || continue
     source=1
-    [[ $(<"$f/dpms") == Off ]] && return 0
+    [[ -r $f/enabled && $(<"$f/enabled") == disabled ]] && continue
+    [[ $(<"$f/dpms") == Off ]] || any_on=1
   done
-  [[ -z $source ]] && screen_off
+  if [[ -n $source ]]; then
+    (( any_on == 0 ))
+    return
+  fi
+  screen_off
 }
 
 # At most 1 s by the clock (the panel took 0.35 s on the Pixel 8 Pro), so a
@@ -287,6 +310,10 @@ short_press() {
     # off by hand): a press wakes it instead of locking into the dark again.
     wake_unlocked
   else
+    if ! lock_configured; then
+      omarchy-brightness-display off
+      return 0
+    fi
     # Off at once, as on Android: the panel powered off first, then the lock
     # taken behind it. The backlight at 0 alone only dimmed a Pixel 7's OLED,
     # so the lock showed dim before the screen went off (Ángel, 6-nov: "se
@@ -308,8 +335,10 @@ short_press() {
       if [[ -n $device ]]; then
         [[ -n $level ]] && brightnessctl -q -d "$device" set "$level" || brightnessctl -q -d "$device" set 40%
       fi
-      locked || omarchy-system-lock
-      wake_locked
+      if lock_configured; then
+        locked || omarchy-system-lock
+      fi
+      wake_screen
       return 0
     }
     # First Android's fade to black (200 ms, the shell's screenOff), where
@@ -325,8 +354,10 @@ short_press() {
       brightnessctl -q -d "$device" set 0
     fi
     omarchy-system-lock
+    local lock_status
     for _ in $(seq 30); do
-      omarchy-shell lock status 2>/dev/null | grep -q '"secure":true' && break
+      lock_status=$(omarchy-shell lock status 2>/dev/null || true)
+      [[ $lock_status == *'"secure":true'* || $lock_status == *'"passwordPam":false'* ]] && break
       sleep 0.1
     done
     back_on && return 0
@@ -347,7 +378,7 @@ short_press() {
     # A press in the last moment found the panel still going off.
     if [[ -f $state/wake-during-off ]]; then
       rm -f "$state/wake-during-off"
-      wake_locked
+      wake_screen
       return 0
     fi
     sleep_now
@@ -412,6 +443,10 @@ short_press() {
     # off by hand): a press wakes it instead of locking into the dark again.
     wake_unlocked
   else
+    if ! lock_configured; then
+      omarchy-brightness-display off
+      return 0
+    fi
     # Dark at once, as on Android, but only by the backlight: Omarchy's lock
     # waits for a working screen ("screen-stabilizing"), so powering the panel
     # off first made the lock light it again for a moment. Lock behind the dark
@@ -424,8 +459,10 @@ short_press() {
       brightnessctl -q -d "$device" set 0
     fi
     omarchy-system-lock
+    local lock_status
     for _ in $(seq 30); do
-      omarchy-shell lock status 2>/dev/null | grep -q '"secure":true' && break
+      lock_status=$(omarchy-shell lock status 2>/dev/null || true)
+      [[ $lock_status == *'"secure":true'* || $lock_status == *'"passwordPam":false'* ]] && break
       sleep 0.1
     done
     lock_dark
@@ -463,7 +500,7 @@ case "${1:-}" in
       # sees the mark).
       elif [[ $android_power == 1 ]] && { panel_dark "$(omarchy-hw-display 2>/dev/null)" || screen_off; }; then
         echo "$press" >"$state/woke-on-press"
-        serially wake_locked >/dev/null 2>&1 &
+        serially wake_screen >/dev/null 2>&1 &
       fi
       # Long press: still the same press, still held, no chord in between.
       (
@@ -562,7 +599,7 @@ case "${1:-}" in
     if [[ $android_power != 1 ]]; then
       if locked && screen_off; then wake_locked; fi
     # The quick check (a file read), as the press's own wake.
-    elif panel_dark "$(omarchy-hw-display 2>/dev/null)" || screen_off; then serially wake_locked; fi
+    elif panel_dark "$(omarchy-hw-display 2>/dev/null)" || screen_off; then serially wake_screen; fi
     ;;
   double-tap)
     # omamobile-doubletap: a double tap on the touchscreen. Only a dark
@@ -580,6 +617,7 @@ case "${1:-}" in
     # surface takes those touches (omamobile/omamobile#420's review).
     locked && exit 0
     screen_off || exit 0
+    lock_configured || exit 0
     omarchy-system-lock
     lock_dark
     ;;

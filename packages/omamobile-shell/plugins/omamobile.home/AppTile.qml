@@ -49,6 +49,8 @@ Item {
     height: width
     fillMode: Image.PreserveAspectFit
     asynchronous: true
+    retainWhileLoading: true
+    smooth: true
     sourceSize.width: width * Screen.devicePixelRatio
     sourceSize.height: height * Screen.devicePixelRatio
     source: tile.library ? tile.library.iconSource(tile.desktopEntry ? tile.desktopEntry.icon : "") : ""

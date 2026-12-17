@@ -37,9 +37,34 @@ cp -r "$plugin" "$h/launcher"
 # the launcher as on the phone; with nothing published it stays null.
 mkdir -p "$h/omamobile.voice"
 cp "$here/../plugins/omamobile.voice/"{VoiceLink.js,VoiceLinkClient.qml} "$h/omamobile.voice/"
-# The drawer is a layer-shell window on the phone, here a plain Item that
-# fills the plugin's root; the dock and the gesture strips (one per screen,
-# through Variants) become Items with no parent, so they are not drawn.
+# The drawer is a layer-shell window on the phone (wrapped in Variants for
+# multi-panel foldables), here a plain Item that fills the plugin's root; the
+# dock and the gesture strips become Items with no parent, so they are not drawn.
+python3 -B - "$h/launcher/Launcher.qml" <<'PY'
+import re, sys
+p = sys.argv[1]
+src = open(p).read()
+m = re.search(r"(?m)^([ \t]*)Variants \{\n[ \t]*model: (?:Quickshell\.screens|root\.panelScreens)\n\n([ \t]*)PanelWindow \{\n[ \t]*id: drawer\b", src)
+if m:
+    depth, pos = 0, m.start()
+    while pos < len(src):
+        ch = src[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        pos += 1
+    before = src[:m.start()]
+    inner = src[m.end():pos]
+    after = src[pos + 1:]
+    inner = re.sub(r"\n[ \t]*required property var modelData\b", "", inner, count=1)
+    inner = re.sub(r"\n[ \t]*screen: modelData\b", "", inner, count=1)
+    inner = re.sub(r"(?m)^  ", "", inner)
+    src = before + "  Item { anchors.fill: parent\n      id: drawer" + inner + after
+open(p, "w").write(src)
+PY
 sed -i -E \
   -e '/^    (screen: modelData|anchors \{ (top|bottom): true|exclusionMode:|WlrLayershell\.|color: "transparent"|mask: Region)/d' \
   -e '/^      (screen: modelData|anchors \{ (top|bottom): true|exclusionMode:|WlrLayershell\.|color: "transparent"|color: Commons\.Color\.bar\.background|mask: Region)/d' \

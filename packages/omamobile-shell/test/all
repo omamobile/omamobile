@@ -249,6 +249,8 @@ grep -c 'objectName: "drawerHandle"' "$l" >/dev/null || fail "the drawer has a h
 # it takes no touch and draws nothing. The home screen doesn't scale under it
 # (widgets snapped between pixels as it animated).
 grep -c 'mask: Region { item: root.opened ? sheet : null }' "$l" >/dev/null || fail "the closed drawer takes no touch"
+grep -c 'model: root.panelScreens' "$l" >/dev/null || fail "the drawer targets internal panelScreens rather than spilling onto external monitors"
+grep -c 'model: root.panelScreens' plugins/omamobile.switcher/Switcher.qml >/dev/null || fail "the switcher targets internal panelScreens rather than spilling onto external monitors"
 # Nothing changes size as the drawer moves: the dock reserves nothing (the
 # home screen keeps its height free, dockInset), so its window never grows
 # under a settling drawer (a frame of the old buffer centred: the first row
@@ -267,12 +269,12 @@ grep -c 'readonly property int dockInset:' plugins/omamobile.home/Home.qml >/dev
 grep -c 'swipe.drawer.gesturePrepare()' plugins/omamobile.home/DrawerSwipe.qml >/dev/null || fail "a press on the home screen wakes the drawer"
 grep -c 'if (!same) apps = entries' "$l" >/dev/null || fail "an unchanged app list keeps the grid's model"
 python3 - "$l" <<'PY2' || fail "the drawer's window unmaps while closed and idle only under software rendering"
-import sys
+import re, sys
 src = open(sys.argv[1]).read()
 assert 'readonly property bool softwareRender: Quickshell.env("QT_QUICK_BACKEND") === "software"' in src
 i = src.index('WlrLayershell.namespace: "omamobile-launcher"')
 w = src[src.rindex("PanelWindow {", 0, i):i]
-assert "\n    visible: !root.softwareRender || needed\n" in w, w
+assert re.search(r"\n\s*visible: !root\.softwareRender \|\| needed\n", w), w
 PY2
 grep -cE '^\s*scale:' plugins/omamobile.home/Home.qml >/dev/null && fail "the home screen doesn't scale under the drawer"
 grep -c 'objectName: "collapse"' "$l" >/dev/null && fail "the drawer's chevron is gone"
@@ -774,13 +776,14 @@ if command -v node >/dev/null; then
 fi
 pass "home screen wiring"
 
-# Landscape (TOUCH-PLAN 2.4, #85): a page wider than tall shows the layout
-# turned on its side (HomeModel.transposeLayout, tested in test/home-model.js),
-# derived for the view and never saved; the OWL dp comes from the screen's
-# shorter side, the catalog keeps the portrait cell height, and edit mode
-# waits for portrait. test/home-render draws it in the OWL container.
+# Landscape (TOUCH-PLAN 2.4, #85): a genuinely wide landscape screen (aspect >= 1.35)
+# shows the layout turned on its side (HomeModel.transposeLayout, tested in
+# test/home-model.js), derived for the view and never saved, while near-square
+# unfolded foldables stay upright and keep edit mode open; the OWL dp comes from
+# the screen's shorter side, the catalog keeps the portrait cell height, and edit
+# mode waits for portrait. test/home-render draws it in the OWL container.
 home=plugins/omamobile.home/Home.qml
-grep -c 'readonly property bool landscape: owlPageWidth > owlPagerHeight' "$home" >/dev/null || fail "the home knows a page wider than tall"
+grep -c 'readonly property bool landscape: owlScreenHeight > 0 && owlScreenWidth >= owlScreenHeight \* 1\.35' "$home" >/dev/null || fail "the home knows a wide landscape screen"
 grep -c 'HomeModel.transposeLayout(layout, userCatalog, { portrait: \[owlShortSide, owlPortraitPagerHeight\], landscape: \[owlPageWidth, owlPagerHeight\] })' "$home" >/dev/null \
   || fail "the landscape view turns the layout with the pages' sizes"
 grep -c 'OwlPhone.dpFor(landscape ? owlShortSide : owlPageWidth)' "$home" >/dev/null || fail "the OWL dp comes from the shorter side"
