@@ -54,11 +54,27 @@ panel, so first light is ABL's simple-framebuffer.
 `pkvm_guest_firmware`, `sec_pt` and `sec_dram` are in the live DT but not in
 `zumapro-reserved-memory.dtsi`: ABL adds them at boot.
 
+## First boot (M1, slot B), 2026-12-17
+
+Our kernel (7.3.0-rc6, `zumapro-caiman.dts`) boots from slot B: USB NCM
+gadget and SSH from the initramfs, UFS at HS-G4 behind the storage guard,
+`gpio-keys` registered. The panel keeps ABL's Google logo.
+
+Three display registers, read once each from the SSH shell with the logo up:
+
+| Register | Value |
+| --- | --- |
+| DPP0 `RDMA_BASEADDR_P0` (0x19900040) | `0xfac00000` |
+| DECON0 `GLOBAL_CON` (0x19470020) | `0x00000133` |
+| DECON0 `TRIG_CON` (0x19470030) | `0x00003070` |
+
+Husky's and akita's values. ABL's splash is at 0xfac00000, and the trigger
+is masked (`HW_TRIG_MASK_DECON` set, `HW_TRIG_EN` clear), so the cm4 panel
+runs in command mode: a console needs `SIMPLEFB_TRIG_CON="0x19470030 0x3061"`
+and a `simple-framebuffer` node, as on akita. No `/dev/fb0` yet: the board
+DTS has no such node, and `exynos-drm` is a module the initramfs doesn't load.
+
 ## Still open
 
-- Splash base and size. Assumed `0xfac00000` (husky, akita, tegu and komodo
-  all scan out there) and 1280x2856x4 = `0xdf2000` (DECON's first mode).
-  Under Android DECON already scans Android's buffers, so the check is on
-  our first boot with the logo still up: DPP0 `RDMA_BASEADDR_P0`
-  (0x19900040), DECON0 `GLOBAL_CON` (0x19470020) and `TRIG_CON`
-  (0x19470030), one read each, as on akita.
+- Splash size: base confirmed above; 1280x2856x4 = `0xdf2000` still
+  assumed from DECON's first mode.
