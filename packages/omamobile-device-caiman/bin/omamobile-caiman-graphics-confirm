@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Confirm a stage 2 gs_decon session: clears the "session" marker left by
+# omamobile-caiman-graphics-start once the boot is clean, Hyprland holds the
+# display's card and DECON frames advance. Otherwise the marker stays and the
+# next boot falls back to simpledrm. It never reboots anything.
+# OMAMOBILE_CAIMAN_ROOT: a scratch root for the package tests (fake /sys, /proc).
+set -uo pipefail
+
+root=${OMAMOBILE_CAIMAN_ROOT:-}
+if [[ -n $root ]]; then
+  [[ $root == /* && $root != / && -d $root ]] || exit 2
+fi
+state=$root/var/lib/omamobile
+marker=$state/caiman-graphics-started
+stats=$root/sys/bus/platform/devices/19470000.display-controller/stats
+
+log() { echo "omamobile-caiman-graphics-confirm: $*"; }
+bad() { log "NOT confirmed: $1; the marker stays, the next boot uses simpledrm"; exit 1; }
+
+[[ $(awk '{print $NF}' "$marker" 2>/dev/null) == session ]] || exit 0
+
+if dmesg 2>/dev/null | grep -qE 'Oops|BUG:|Internal error|watchdog: BUG'; then
+  bad "dmesg has an oops or BUG"
+fi
+
+card=$(cat "$root/run/omamobile-caiman-display-card" 2>/dev/null)
+[[ -n $card ]] || bad "no display card file"
+holds=
+for p in "$root"/proc/[0-9]*; do
+  [[ $(cat "$p/comm" 2>/dev/null) == Hyprland ]] || continue
+  for fd in "$p"/fd/*; do
+    [[ $(readlink "$fd" 2>/dev/null) == "$root$card" ]] && { holds=1; break 2; }
+  done
+done
+[[ -n $holds ]] || bad "no Hyprland holds $card"
+
+frames() { sed -n 's/^frame_done //p' "$stats" 2>/dev/null; }
+a=$(frames); sleep 2; b=$(frames)
+[[ $a =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || bad "cannot read frame_done from the decon stats"
+(( b > a )) || bad "DECON frames do not advance ($a -> $b)"
+
+rm -f "$marker"; sync -f "$state" 2>/dev/null || sync
+for kv in kernel/panic_on_oops kernel/softlockup_panic; do
+  [[ -e $root/proc/sys/$kv ]] || continue
+  { printf '0\n' > "$root/proc/sys/$kv"; } 2>/dev/null || log "could not reset $kv"
+done
+log "confirmed: stage 2 session is healthy (frames $a -> $b)"

@@ -185,3 +185,12 @@ only when `/etc/omamobile/caiman-gs-decon` exists, its content the stage:
 
 Stage 2 writes `/run/omamobile-caiman-display-card`; the uwsm env uses it,
 else the simpledrm card. Not run on the phone yet.
+
+Stage 2 recovers by itself. A start sets `panic_on_oops=1`, `panic=10` and
+`softlockup_panic=1`, then leaves the marker in phase `session` instead of
+clearing it. `omamobile-caiman-graphics-confirm` (timer, 90 s after the display
+manager) clears it only if dmesg has no oops, Hyprland holds the display's card
+and `stats` `frame_done` advances, and resets the sysctls. Otherwise the marker
+stays and the next boot stays on simpledrm (`--retry` after reading the log).
+The recovery has to live in the system: caiman's ABL ignores the boot.img
+cmdline on `fastboot boot`, so a one-shot kernel argument cannot do it.

@@ -68,6 +68,8 @@ pass "usb-rescue closes the data switch only when it should"
 for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-usb-rescue \
   usr/lib/systemd/system/omamobile-caiman-usb-rescue.service usr/lib/systemd/system/display-manager.service.d/10-omamobile-caiman.conf \
   usr/bin/omamobile-caiman-graphics-start usr/lib/systemd/system/omamobile-caiman-graphics.service \
+  usr/bin/omamobile-caiman-graphics-confirm usr/lib/systemd/system/omamobile-caiman-graphics-confirm.service \
+  usr/lib/systemd/system/omamobile-caiman-graphics-confirm.timer \
   usr/bin/omamobile-bootctl usr/bin/omamobile-boot-success \
   usr/lib/systemd/system/omamobile-boot-success.service usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
   usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
@@ -89,4 +91,10 @@ grep -q 'omamobile-caiman-display-card' "$tmp/root/usr/share/uwsm/env.d/omamobil
   || fail "the session reads the display card file"
 grep -q '^blacklist gs_decon$' vendor/modprobe.d/omamobile-caiman-guards.conf \
   || fail "gs_decon stays blacklisted: only the graphics start loads it"
+for u in service timer; do
+  grep -q '^ConditionPathExists=/etc/omamobile/caiman-gs-decon$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-graphics-confirm.$u" \
+    || fail "the confirm $u is gated on the opt-in file"
+done
+grep -q 'Wants=omamobile-caiman-graphics-confirm.timer' "$tmp/root/usr/lib/systemd/system/display-manager.service.d/10-omamobile-caiman.conf" \
+  || fail "the display manager starts the confirm timer"
 pass "the unit is gated, ordered before the display manager, the session reads the card"

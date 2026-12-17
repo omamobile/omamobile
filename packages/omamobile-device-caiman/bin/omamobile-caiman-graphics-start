@@ -10,7 +10,9 @@
 # written and synced. A load or bind that returns but fails is logged and
 # skipped; only a step that never comes back keeps the marker: the next boot
 # leaves the display alone and says so, and after reading the previous boot's
-# log, "omamobile-caiman-graphics-start --retry" starts again.
+# log, "omamobile-caiman-graphics-start --retry" starts again. At stage 2 the
+# marker stays, in phase "session", until omamobile-caiman-graphics-confirm has
+# seen the session use the display; the next boot then stays on simpledrm.
 #   omamobile-caiman-graphics-start [--retry]
 # OMAMOBILE_CAIMAN_ROOT: a scratch root for the package tests (fake /sys).
 set -uo pipefail
@@ -54,6 +56,11 @@ if [[ $stage != [012] ]]; then
   exit 0
 fi
 if [[ -e $marker ]]; then
+  if [[ $(awk '{print $NF}' "$marker" 2>/dev/null) == session ]]; then
+    log "stage 2 session was not confirmed last boot ($(cat "$marker" 2>/dev/null)); the display stays on simpledrm this boot."
+    log "after checking the previous boot's log, retry with: omamobile-caiman-graphics-start --retry"
+    exit 0
+  fi
   log "the last start ($(cat "$marker" 2>/dev/null)) never finished; the display stays on simpledrm this boot."
   log "after checking the previous boot's log, retry with: omamobile-caiman-graphics-start --retry"
   exit 0
@@ -69,6 +76,15 @@ if [[ ${1:-} != --retry ]] && loaded gs_decon; then
 fi
 
 mkdir -p "$state" "$root/run"
+# An oops in a session on the new display must reboot, not leave a hung userspace.
+for kv in kernel/panic_on_oops=1 kernel/panic=10 kernel/softlockup_panic=1; do
+  # braces: a bare 2>/dev/null comes after the failed open and lets bash's error through
+  if { printf '%s\n' "${kv#*=}" > "$root/proc/sys/${kv%=*}"; } 2>/dev/null; then
+    log "set ${kv%=*}=${kv#*=}"
+  else
+    log "could not set ${kv%=*}"
+  fi
+done
 phase() { printf '%s %s\n' "$(date -Is)" "$1" > "$marker"; sync -f "$marker" 2>/dev/null || sync; }
 finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
 up=
@@ -105,7 +121,11 @@ else
   fi
 fi
 
-finish
+if (( stage == 2 )) && [[ -z $failed && -s $root/run/omamobile-caiman-display-card ]]; then
+  phase session
+else
+  finish
+fi
 log "up: ${up:-nothing}"
 if [[ -n $failed ]]; then
   log "failed: $failed (these loads returned, so the marker is clear; --retry tries them again)"
