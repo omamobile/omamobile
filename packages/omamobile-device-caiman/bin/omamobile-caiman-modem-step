@@ -15,7 +15,7 @@
 # rollback is a reboot (cpif does not unload). MODEM_STEP_WAIT (60 s): how
 # long m3 watches for a power-on or link line that must not come; m4 runs
 # rfsd for MODEM_STEP_RFSD (25 s), then stops it and checks nothing stays;
-# m5 waits MODEM_STEP_BOOT (150 s) for ONLINE, a dead-man stops it at 300 s
+# m5 waits MODEM_STEP_BOOT (150 s) for ONLINE (cbd may try MODEM_STEP_CBD_ATTEMPTS, 3, boots), a dead-man stops it at 300 s
 # unless ONLINE was seen. The NV stays in RAM copies (overlay off).
 set -uo pipefail
 
@@ -125,6 +125,8 @@ m4() {
 # device/cheetah/MODEM-PLAN.md M3.4.5
 m5() {
   local log=$1 boot=${MODEM_STEP_BOOT:-150} unit=x-modem-m5 j k out ufs0 ufs1 i st
+  # The S5400 ROM stalls in BL1 on about one boot in five; stock cbd is restarted by init
+  local tries=${MODEM_STEP_CBD_ATTEMPTS:-3}
   local chroot=/usr/lib/omamobile-vendor/omamobile-vendor-chroot
   loaded cpif && { fail "cpif already loaded: m5 needs a fresh boot"; return; }
   [[ -e /etc/omamobile/modem-nv-overlay-enable ]] &&
@@ -136,7 +138,7 @@ m5() {
   sleep 2
   systemctl reset-failed "$unit" x-modem-deadman 2>/dev/null
   systemd-run --quiet --unit=x-modem-deadman --on-active=300 systemctl stop "$unit"
-  systemd-run --quiet --unit="$unit" "$chroot" modem start || { fail "systemd-run"; return; }
+  systemd-run --quiet --unit="$unit" -E OMAMOBILE_MODEM_CBD_ATTEMPTS="$tries" "$chroot" modem start || { fail "systemd-run"; return; }
   for ((i = 0; i < boot; i += 5)); do
     sleep 5
     st=$(cat /sys/devices/platform/cpif/modem_state 2>/dev/null)
