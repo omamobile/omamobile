@@ -81,8 +81,13 @@
 	memory-region = <&cp_msi_rmem>;
 	google,cp-pmic = <&cp_pmic>;
 	google,cp-clk-buffer = <&cp_s5910>;
-	/* Stock caiman routes one lane to the S5400 (tegu: two) */
+	/* Stock DT says two; the ROM boots at x1 and x2 is not tried yet */
 	num-lanes = <1>;
+	/*
+	 * Stock caiman's identity window: the S5400 ROM answers BAR0 (its
+	 * doorbell, pci_db_addr 0) only there; zumapro.dtsi's is tegu's 0x14e00000
+	 */
+	ranges = <0x82000000 0x0 0x40000000 0x0 0x40000000 0x0 0xff0000>;
 	status = "okay";
 
 	/* Stock's pins, as tegu's, raw levels as Google's CPIF drives them */
