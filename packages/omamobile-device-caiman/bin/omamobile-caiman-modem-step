@@ -1,0 +1,93 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The S5400 modem bring-up steps on caiman (device/tegu/MODEM-PLAN.md's M3-M5
+# as the modem-cpif overlay allows), run by hand on the phone, as root. Each
+# step prints PASS/FAIL lines and the kernel lines that decide them, and keeps
+# the step's whole kernel log under /var/log/omamobile/.
+#   omamobile-caiman-modem-step status   modules, lines, devices; changes nothing
+#   omamobile-caiman-modem-step m3       bind CPIF with the modem unpowered
+# m3 loads the link driver without allow_hw, so nothing can power the modem;
+# rollback is a reboot (cpif does not unload). MODEM_STEP_WAIT (60 s): how
+# long m3 watches for a power-on or link line that must not come.
+set -uo pipefail
+
+logdir=/var/log/omamobile
+dbg=/sys/kernel/debug
+fails=0
+
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*"; fails=$((fails + 1)); }
+loaded() { [[ -d /sys/module/$1 ]]; }
+
+# Kernel lines since this step's marker
+since() { dmesg | sed -n "/omamobile-modem-step $1 start/,\$p"; }
+
+lines() { grep -E 'AP2CP|CP2AP' "$dbg/gpio" 2>/dev/null | sed -E 's/^ *gpio-[0-9]+ *\( *\|([A-Z0-9_]+) *\) *(in|out) *(hi|lo).*/\1 \2 \3/'; }
+
+devices() {
+  echo "devices: $(cd /dev && ls -d umts_* gnss_* oem_* 2>/dev/null | tr '\n' ' ')"
+  echo "rmnet: $(ls /sys/class/net | grep -c '^rmnet')"
+}
+
+status() {
+  local m
+  for m in spmi_gpio_bitbang pcie_gs201_cp shm_ipc cpif; do
+    echo "module $m: $(loaded $m && echo loaded || echo -)"
+  done
+  if loaded pcie_gs201_cp; then
+    echo "allow_hw: $(cat /sys/module/pcie_gs201_cp/parameters/allow_hw)"
+    grep -E '^(perst|PMU|state|faults)' "$dbg/gs201-pcie-cp/status" 2>/dev/null
+  fi
+  lines
+  devices
+}
+
+m3() {
+  local log=$1 wait=${MODEM_STEP_WAIT:-60} m d out k
+  if loaded pcie_gs201_cp && [[ $(cat /sys/module/pcie_gs201_cp/parameters/allow_hw) == Y ]]; then
+    fail "pcie_gs201_cp already loaded with allow_hw=1: reboot first"
+    return
+  fi
+  echo "omamobile-modem-step m3 start" > /dev/kmsg
+  for m in pcie_gs201_cp shm_ipc cpif; do
+    modprobe "$m" || fail "modprobe $m"
+  done
+  sleep 3
+  k=$(since m3)
+  grep -E 'cpif|cp_shmem|s5400|gs201' <<<"$k" | grep -vE 'cp_shmem_probe: cp_num|create_io_device' | tail -25
+
+  grep -q 'cpif_probe: cpif: done' <<<"$k" && pass "cpif probe" || fail "cpif probe"
+  out=$(grep -E 'xxx|Oops|Call trace|BUG:' <<<"$k" | head -3)
+  [[ -z $out ]] && pass "no xxx/Oops" || fail "xxx/Oops: $out"
+  grep -q 'gnss_v_base=' <<<"$k" && pass "GNSS_FW mapped" || fail "GNSS_FW not mapped"
+  for d in umts_boot0 umts_ipc0 umts_ipc1 umts_rfs0 umts_router gnss_boot gnss_dump; do
+    [[ -c /dev/$d ]] || fail "/dev/$d missing"
+  done
+  [[ -c /dev/umts_boot0 && -c /dev/gnss_dump ]] && pass "char devices"
+  m=$(ls /sys/class/net | grep -c '^rmnet')
+  ((m == 30)) && pass "30 rmnet" || fail "rmnet $m, not 30"
+  out=$(lines | awk '$1 ~ /^AP2CP/ && $3 != "lo"')
+  [[ -z $out ]] && pass "every AP2CP line low" || fail "AP2CP high: $out"
+
+  echo "watching ${wait}s for a power-on or link line"
+  sleep "$wait"
+  k=$(since m3)
+  out=$(grep -iE 'poweron|power-on|link up|PMIC reg' <<<"$k" | head -3)
+  [[ -z $out ]] && pass "modem stayed off" || fail "modem activity: $out"
+  devices
+  printf '%s\n' "$k" > "$log"
+}
+
+[[ $(id -u) == 0 ]] || { echo "run as root" >&2; exit 2; }
+case ${1:-} in
+  status) status ;;
+  m3)
+    mkdir -p "$logdir"
+    log=$logdir/modem-step-m3-$(date +%Y%m%d-%H%M%S).log
+    m3 "$log"
+    echo "kernel log: $log"
+    if ((fails)); then echo "m3: FAIL ($fails)"; exit 1; fi
+    echo "m3: PASS"
+    ;;
+  *) sed -n 6,12p "$0" >&2; exit 2 ;;
+esac
