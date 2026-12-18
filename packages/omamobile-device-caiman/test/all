@@ -80,12 +80,14 @@ for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-u
   usr/lib/systemd/system/omamobile-boot-success.service usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
   usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
   usr/lib/modprobe.d/omamobile-caiman-guards.conf usr/share/uwsm/env.d/omamobile-caiman-graphics \
+  usr/lib/systemd/system/omamobile-sitd.service.d/10-device-modem.conf \
   etc/pacman.d/omamobile-mirrorlist; do
   [[ -e $tmp/root/$f ]] || fail "stages $f"
 done
 [[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-boot-success.service omamobile-caiman-bt.service omamobile-caiman-usb-rescue.service omamobile-caiman-wifi.service " ]] \
   || fail "enables only usb-rescue, wifi and bt"
 pass "stages its files and enables only usb-rescue, wifi and bt"
+grep -q 'omamobile-sitd-policy' PKGBUILD || fail "the package provides its sitd policy capability"
 
 bash test/graphics-start
 pass "graphics-start is opt-in and hang-safe"
