@@ -14,8 +14,7 @@
  * the PMIC sit on a bit-banged SPMI bus (gpa3-2 clock, gpa3-3 data, stock's
  * s5910_bb node, which has no pinctrl); the link driver's debugfs steps
  * spmi_read, spmi_write, pmic_warm_reset and s5910_on use them, stock's
- * values, nothing writes without a step. Not described:
- * ap2cp_partial_rst_n (gpp21-6; the drivers do not use it), SPI boot
+ * values, nothing writes without a step. Not described: SPI boot
  * (cpboot_spi_bus_num 15), the throughput monitor, the AoC voice window and
  * the GNSS link.
  *
@@ -102,6 +101,7 @@
 		ap2cp-pm-wrst-gpios = <&gpp8 3 0>;
 		ap2cp-wakeup-gpios = <&gpp16 0 0>;
 		ap2cp-dump-noti-gpios = <&gpp16 1 0>;
+		ap2cp-partial-rst-n-gpios = <&gpp21 6 0>;
 		cp2ap-cp-wrst-gpios = <&gpa7 3 0>;
 		cp2ap-ps-hold-gpios = <&gpa5 0 0>;
 		cp2ap-wakeup-gpios = <&gpa5 1 0>;
