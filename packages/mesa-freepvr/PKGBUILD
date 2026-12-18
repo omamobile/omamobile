@@ -15,9 +15,9 @@
 
 pkgbase=mesa-freepvr
 pkgname=(vulkan-freepvr)
-_commit=bf64e9dd4041a1690873e6e3b2c20436651caafe
-_snapshot_date=20261217
-pkgver=27.0.0.${_snapshot_date}.gbf64e9d
+_commit=3a58c1afc9a1974b3634efdef5a8ff1f571d0f02
+_snapshot_date=20261218
+pkgver=27.0.0.${_snapshot_date}.g3a58c1a
 pkgrel=1
 _omamobile=freepvr1
 pkgdesc="Opt-in open-source PowerVR Volcanic Vulkan ICD for Pixel 10 (DXT-48-1536)"
@@ -66,8 +66,8 @@ options=(
 source=(
   "mesa-${_commit}.tar.gz::https://github.com/freesilicon/mesa/archive/${_commit}.tar.gz"
 )
-sha256sums=('b764e660b3313df1a8a841097aabeb9d83860d97764739f02856a2462cadcdb9')
-b2sums=('2c3bb28ebb3aa5c6f2a722c3850815469c1aab8dea650803e5a73880c89fed3098d4d07f57c6d94341c1bfc5edeff578e4b520e52a096e870d27b4fd39197e9d')
+sha256sums=('8bb476aaa5b4172cb7c57cb47577e637b0ed3143a797565b828641cee1c6f62f')
+b2sums=('7c0f658c04c6e2d5bbaa5ff62bef9683791e7cd25218713c1c0d6c1f61dd2bd8f6b7400c064f66a676e1fb85b687347c2dd7012ce87e819d92fc9e487c2eaae2')
 
 prepare() {
   cd "mesa-${_commit}"

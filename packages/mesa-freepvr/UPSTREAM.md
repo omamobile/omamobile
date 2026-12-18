@@ -6,7 +6,7 @@ Target upstream project: [`mesa/mesa`](https://gitlab.freedesktop.org/mesa/mesa)
 ## Provenance & Base Relationship
 
 - **Fork repository:** `https://github.com/freesilicon/mesa`
-- **Pinned snapshot commit:** `bf64e9dd4041a1690873e6e3b2c20436651caafe` (`feat/pvr-volcanic-dxt-48-1536`, including `#56`, `#57`, `#58`)
+- **Pinned snapshot commit:** `3a58c1afc9a1974b3634efdef5a8ff1f571d0f02` (`feat/pvr-volcanic-dxt-48-1536`, including `#80`, `#81`, `#82`)
 - **Fork comparison base (`cff2896e3297`):** PowerVR Volcanic work
   built atop upstream Mesa `cff2896e3297`, adding Volcanic `csbgen`, PCO
   compiler (`src/imagination/pco/`), Volcanic `BVNC` hardware device tables
@@ -38,7 +38,12 @@ Target upstream project: [`mesa/mesa`](https://gitlab.freedesktop.org/mesa/mesa)
     compute/storage-image/3D execution checks (`vk_provenance_verify`,
     confirming `128/128` SC, `8/8` `fop_tst`, `6/6` `af32` trig, `7/7`
     `bit_lut16`, `25/25` `pck_conv_fmt`, `5/5` `smp_int_lod` on FreePVR Mesa,
-    and `pvr_volcanic_formats` live format execution).
+    and `pvr_volcanic_formats` live format execution). Those `[V-HW]` runs
+    executed through the `pvrsrvkm` path on stock Android on retail Pixel 10
+    silicon (which `-D imagination-srv=false` omits from `vulkan-freepvr`),
+    covering specifically the 30 `[V-HW]`-only `conv_fmt` entries; `vkCreateDevice`
+    and live Vulkan compute dispatch have also been verified on Linux
+    `drm/imagination` (`1.0.0`) on Pixel 10 (`mustang`).
   - `[UPSTREAM-ROGUE]` / `[UPSTREAM-DRM]`: upstream Mesa Rogue `src/imagination/`
     (`cff2896e3297`) and dual-licensed `MIT OR GPL-2.0` Linux
     `drivers/gpu/drm/imagination/`.
