@@ -4,10 +4,9 @@
 
 /*
  * Pixel 9 Pro bring-up only: the modem (Samsung S5400, Google's S5300 CPIF
- * driver as on tegu) on PCIe channel 0, step 1: the link driver
- * (pcie-gs201-cp) powers the modem through the "modem" node's lines and
- * enumerates it; nothing reaches the controller, the PHY or the lines until
- * the driver is loaded with allow_hw=1 and a debugfs step runs.
+ * driver as on tegu) on PCIe channel 0. Nothing reaches the controller,
+ * the PHY or the lines until the link driver (pcie-gs201-cp) is loaded with
+ * allow_hw=1 and CPIF (or a debugfs step) powers the modem on.
  *
  * Stock caiman's cpif, cp_shmem and pcie_0 nodes (base0.dts, entry.49.dts)
  * as tegu's modem-cpif.dtso, with the S5400's differences: mif,name,
@@ -20,10 +19,10 @@
  * (cpboot_spi_bus_num 15), the throughput monitor, the AoC voice window and
  * the GNSS link.
  *
- * For the CPIF step, change the "modem" node to disabled and the two nodes
- * below to okay: CPIF then takes the lines and the memory from the modem
- * node, which is used whatever its status. The reserved memory is the
- * SoC's (zumapro-reserved-memory.dtsi), as stock's.
+ * Step 2, CPIF: the "modem" node is disabled and CPIF takes its lines and
+ * memory (used whatever its status); CPIF runs the PMIC warm reset after
+ * the power-on edges, without which the link stays in Polling. The
+ * reserved memory is the SoC's (zumapro-reserved-memory.dtsi), as stock's.
  *
  * Stock maps IPC, GNSS_FW and the packet processor cached through IOCC; the
  * link driver does not set IOCC up yet, so they are uncached here, as on
@@ -67,6 +66,17 @@
 		     <0 64 4>, <0 65 4>, <0 66 4>, <0 67 4>;
 };
 
+/*
+ * CPIF's cp2ap_cp_wrst line (gpa7-3, mif_off_during_volte): the bank's wakeup
+ * EINTs, as tegu's zumapro-comet-nfc.dtsi; caiman's board leaves them out.
+ */
+&gpa7 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <0 36 4>, <0 37 4>, <0 38 4>, <0 39 4>,
+		     <0 40 4>, <0 41 4>, <0 42 4>, <0 43 4>;
+};
+
 &pcie_0 {
 	memory-region = <&cp_msi_rmem>;
 	google,cp-pmic = <&cp_pmic>;
@@ -78,6 +88,7 @@
 	/* Stock's pins, as tegu's, raw levels as Google's CPIF drives them */
 	modem {
 		compatible = "samsung,s5300-modem";
+		status = "disabled";
 		memory-region = <&cp_rmem>, <&cp_msi_rmem>, <&cp_rmem_1>;
 		ap2cp-pda-active-gpios = <&gpp16 2 0>;
 		ap2cp-cp-pwr-on-gpios = <&gpp12 2 0>;
@@ -125,7 +136,7 @@
 	};
 
 	cp-shmem {
-		status = "disabled";
+		status = "okay";
 		compatible = "samsung,exynos-cp-shmem";
 		cp_num = <0>;
 		use_mem_map_on_cp = <0>;
@@ -179,7 +190,7 @@
 	};
 
 	cpif {
-		status = "disabled";
+		status = "okay";
 		compatible = "samsung,exynos-cp";
 		pci_ch_num = <0>;
 		pci_db_addr = <0x0>;
