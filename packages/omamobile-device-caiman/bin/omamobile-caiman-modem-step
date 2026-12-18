@@ -6,9 +6,13 @@
 # the step's whole kernel log under /var/log/omamobile/.
 #   omamobile-caiman-modem-step status   modules, lines, devices; changes nothing
 #   omamobile-caiman-modem-step m3       bind CPIF with the modem unpowered
+#   omamobile-caiman-modem-step m4       rfsd alone on RAM copies of the NV
+#                                         partitions (omamobile-modem's
+#                                         OMAMOBILE_MODEM_STAGE=rfsd), CP off
 # m3 loads the link driver without allow_hw, so nothing can power the modem;
 # rollback is a reboot (cpif does not unload). MODEM_STEP_WAIT (60 s): how
-# long m3 watches for a power-on or link line that must not come.
+# long m3 watches for a power-on or link line that must not come; m4 runs
+# rfsd for MODEM_STEP_RFSD (25 s), then stops it and checks nothing stays.
 set -uo pipefail
 
 logdir=/var/log/omamobile
@@ -78,16 +82,52 @@ m3() {
   printf '%s\n' "$k" > "$log"
 }
 
+# device/cheetah/MODEM-PLAN.md M3.4.4's pass and stop lines
+m4() {
+  local log=$1 run=${MODEM_STEP_RFSD:-25} unit=x-modem-rfsd j out p n
+  local chroot=/usr/lib/omamobile-vendor/omamobile-vendor-chroot
+  for p in "$chroot" /usr/lib/omamobile-vendor/modem/root/vendor/bin/rfsd \
+           /etc/omamobile/modem-nv.sha256 /var/lib/omamobile-vendor/modem/props.conf; do
+    [[ -e $p ]] || { fail "missing $p"; return; }
+  done
+  [[ -c /dev/umts_rfs0 ]] || { fail "CPIF not bound: run m3 first"; return; }
+  [[ $(cat /sys/module/pcie_gs201_cp/parameters/allow_hw) == N ]] ||
+    { fail "allow_hw=1: rfsd must run with the modem unpowerable"; return; }
+  systemctl reset-failed "$unit" 2>/dev/null
+  systemd-run --quiet --unit="$unit" -E OMAMOBILE_MODEM_STAGE=rfsd "$chroot" modem start ||
+    { fail "systemd-run"; return; }
+  sleep "$run"
+  j=$(journalctl -q -o cat -u "$unit" -b)
+  printf '%s\n' "$j" > "$log"
+  grep -E 'RAM copy|checksum|baseband|Modem Path|Touch|Verified|IsCsum|rfsd' <<<"$j" | head -30
+  echo "modem_state: $(cat /sys/devices/platform/cpif/modem_state 2>/dev/null)"
+  systemctl stop "$unit"; sleep 2
+
+  n=$(grep -c 'RAM copy matches the backup' <<<"$j")
+  ((n == 5)) && pass "5 RAM copies match the backup" || fail "RAM copies matching: $n of 5"
+  n=$(grep -c 'stock checksum matches' <<<"$j")
+  ((n == 3)) && pass "3 stock NV checksums" || fail "stock NV checksums: $n of 3"
+  grep -q 'Modem Path : /mnt/vendor/modem_img/images/default/modem.bin' <<<"$j" &&
+    pass "rfsd read modem.bin's TOC" || fail "no 'Modem Path' line"
+  grep -q 'Verified' <<<"$j" && pass "rfsd Verified" || fail "no Verified"
+  out=$(grep -E 'differs from the backup|checksum does not match|is not a file|baseband .*differs|Radio version changed|Going to clear EFS|EFS.*cleared|Expand|Create .*Size|TOC record is broken|Failed to touch|TOC not found|Bypass radio versions|no /chosen' <<<"$j" | head -5)
+  [[ -z $out ]] && pass "no stop line" || fail "STOP: $out"
+  [[ $(cat /sys/devices/platform/cpif/modem_state 2>/dev/null) == OFFLINE ]] &&
+    pass "modem OFFLINE" || fail "modem_state not OFFLINE"
+  n=$(( $(losetup -l | grep -cE '/nv/[a-z_]+\.img') + $(grep -cE 'modem-nv|modem_img' /proc/mounts) ))
+  ((n == 0)) && pass "no loop or mount left" || fail "$n loop/mount left after stop"
+}
+
 [[ $(id -u) == 0 ]] || { echo "run as root" >&2; exit 2; }
 case ${1:-} in
   status) status ;;
-  m3)
+  m3|m4)
     mkdir -p "$logdir"
-    log=$logdir/modem-step-m3-$(date +%Y%m%d-%H%M%S).log
-    m3 "$log"
-    echo "kernel log: $log"
-    if ((fails)); then echo "m3: FAIL ($fails)"; exit 1; fi
-    echo "m3: PASS"
+    log=$logdir/modem-step-$1-$(date +%Y%m%d-%H%M%S).log
+    "$1" "$log"
+    echo "log: $log"
+    if ((fails)); then echo "$1: FAIL ($fails)"; exit 1; fi
+    echo "$1: PASS"
     ;;
-  *) sed -n 6,12p "$0" >&2; exit 2 ;;
+  *) sed -n 6,18p "$0" >&2; exit 2 ;;
 esac
