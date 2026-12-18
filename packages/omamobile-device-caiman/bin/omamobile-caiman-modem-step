@@ -9,10 +9,14 @@
 #   omamobile-caiman-modem-step m4       rfsd alone on RAM copies of the NV
 #                                         partitions (omamobile-modem's
 #                                         OMAMOBILE_MODEM_STAGE=rfsd), CP off
+#   omamobile-caiman-modem-step m5       first boot of the CP to ONLINE, left
+#                                         on; fresh boot only (allow_hw=1)
 # m3 loads the link driver without allow_hw, so nothing can power the modem;
 # rollback is a reboot (cpif does not unload). MODEM_STEP_WAIT (60 s): how
 # long m3 watches for a power-on or link line that must not come; m4 runs
-# rfsd for MODEM_STEP_RFSD (25 s), then stops it and checks nothing stays.
+# rfsd for MODEM_STEP_RFSD (25 s), then stops it and checks nothing stays;
+# m5 waits MODEM_STEP_BOOT (150 s) for ONLINE, a dead-man stops it at 300 s
+# unless ONLINE was seen. The NV stays in RAM copies (overlay off).
 set -uo pipefail
 
 logdir=/var/log/omamobile
@@ -118,10 +122,53 @@ m4() {
   ((n == 0)) && pass "no loop or mount left" || fail "$n loop/mount left after stop"
 }
 
+# device/cheetah/MODEM-PLAN.md M3.4.5
+m5() {
+  local log=$1 boot=${MODEM_STEP_BOOT:-150} unit=x-modem-m5 j k out ufs0 ufs1 i st
+  local chroot=/usr/lib/omamobile-vendor/omamobile-vendor-chroot
+  loaded cpif && { fail "cpif already loaded: m5 needs a fresh boot"; return; }
+  [[ -e /etc/omamobile/modem-nv-overlay-enable ]] &&
+    { fail "NV overlay enabled: m5 keeps the NV in RAM only"; return; }
+  ufs0=$(dmesg | grep -c ufshcd_err_handler)
+  echo "omamobile-modem-step m5 start" > /dev/kmsg
+  modprobe pcie_gs201_cp allow_hw=1 && modprobe shm_ipc && modprobe cpif ||
+    { fail "modprobe"; return; }
+  sleep 2
+  systemctl reset-failed "$unit" x-modem-deadman 2>/dev/null
+  systemd-run --quiet --unit=x-modem-deadman --on-active=300 systemctl stop "$unit"
+  systemd-run --quiet --unit="$unit" "$chroot" modem start || { fail "systemd-run"; return; }
+  for ((i = 0; i < boot; i += 5)); do
+    sleep 5
+    st=$(cat /sys/devices/platform/cpif/modem_state 2>/dev/null)
+    [[ $st == ONLINE ]] && break
+    systemctl -q is-active "$unit" || break
+  done
+  echo "modem_state after ${i}s: $st"
+  [[ $st == ONLINE ]] && systemctl stop x-modem-deadman.timer
+  j=$(journalctl -q -o cat -u "$unit" -b)
+  k=$(since m5)
+  { printf '%s\n' "$j"; echo ===; printf '%s\n' "$k"; } > "$log"
+  grep -E 'link up|link down|IOCTL_POWER|ONLINE|CRASH|capability part|s51xx.*probe|doorbell' <<<"$k" | tail -15
+  grep -E 'CP ONLINE|not ONLINE|cbd exit|crash|baseband' <<<"$j" | tail -8
+  grep -iE 'ERROR|fail' <<<"$j" | grep -v fp-shim | tail -8
+  ufs1=$(dmesg | grep -c ufshcd_err_handler)
+
+  [[ $st == ONLINE ]] && pass "CP ONLINE" || fail "CP $st, not ONLINE"
+  grep -q 'link up: Gen1' <<<"$k" && pass "ROM link (Gen1)" || fail "no Gen1 link"
+  out=$(grep -oE 'link up: Gen[0-9] x[0-9]' <<<"$k" | tail -1)
+  echo "last link: $out"
+  out=$(grep -E 'Oops|BUG:|Call trace|watchdog|panic' <<<"$k" | head -3)
+  [[ -z $out ]] && pass "no Oops/panic" || fail "kernel: $out"
+  ((ufs1 == ufs0)) && pass "no UFS error handler" || fail "UFS error handler $ufs0 -> $ufs1"
+  out=$(grep -E 'Radio version changed|Going to clear EFS|EFS.*cleared|Expand|Create .*Size|TOC record is broken|Failed to touch' <<<"$j" | head -3)
+  [[ -z $out ]] && pass "no rfsd stop line" || fail "rfsd: $out"
+  grep -E '^(faults|state)' "$dbg/gs201-pcie-cp/status" 2>/dev/null
+}
+
 [[ $(id -u) == 0 ]] || { echo "run as root" >&2; exit 2; }
 case ${1:-} in
   status) status ;;
-  m3|m4)
+  m3|m4|m5)
     mkdir -p "$logdir"
     log=$logdir/modem-step-$1-$(date +%Y%m%d-%H%M%S).log
     "$1" "$log"
@@ -129,5 +176,5 @@ case ${1:-} in
     if ((fails)); then echo "$1: FAIL ($fails)"; exit 1; fi
     echo "$1: PASS"
     ;;
-  *) sed -n 6,18p "$0" >&2; exit 2 ;;
+  *) sed -n 6,20p "$0" >&2; exit 2 ;;
 esac
