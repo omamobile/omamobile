@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Stage omamobile-device-caiman into DESTDIR. Enables boot-success, usb-rescue
-# and the Wi-Fi start (vendor wants links; /etc/omamobile/caiman-no-wifi turns
-# Wi-Fi off). The gs_decon display start is staged but off until
+# and the Wi-Fi and Bluetooth starts (vendor wants links; caiman-no-wifi and
+# caiman-no-bt in /etc/omamobile turn them off). The gs_decon display start is staged but off until
 # /etc/omamobile/caiman-gs-decon exists; no AoC or modem start yet.
 #   ./install DESTDIR [BUILDDIR]   (BUILDDIR holds the compiled C tools)
 set -euo pipefail

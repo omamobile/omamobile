@@ -205,3 +205,13 @@ sequence worked by hand on the phone. The modules stay blacklisted; the marker
 `/var/lib/omamobile/caiman-wifi-started` is synced before the first load, and a
 leftover one skips Wi-Fi for that boot (`omamobile-caiman-wifi-start --retry`).
 `/etc/omamobile/caiman-no-wifi` turns it off.
+
+## Bluetooth at boot
+
+`omamobile-caiman-bt` runs by default, before the display manager: the shell
+binds org.bluez once and never retries. With the `bt` overlay and
+`BCM.google,zumapro-caiman.hcd` staged it loads `hci_uart` (hci0 in about 4 s,
+patch download), then starts bluetoothd, which waits behind
+`omamobile-bt-addr@hci0` (tegu's, shared: address from `chosen/config/bt_addr`).
+Same marker, `--retry` and blacklist rules as Wi-Fi; opt-out
+`/etc/omamobile/caiman-no-bt`. The load worked by hand on the phone.

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Bluetooth at boot, hang-safe (omamobile-caiman-bt-start), done before the
+# session: the shell binds org.bluez once at start. On by default; the
+# condition turns it off when /etc/omamobile/caiman-no-bt exists.
+[Unit]
+Description=Bring up the Pixel 9 Pro Bluetooth (hang-safe)
+After=local-fs.target systemd-modules-load.service
+Before=display-manager.service
+ConditionPathExists=!/etc/omamobile/caiman-no-bt
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-caiman-bt-start
+RemainAfterExit=yes
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
