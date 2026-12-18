@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 9 Pro bring-up only: Bluetooth (BCM4390 B1) on the APM's UART at
+ * 3 Mbaud, with the pins of stock caiman's nitrous node (BT_REG_ON gpn8-0,
+ * device wake gpn9-0, host wake gpa5-6, ble-dbo latch gpp24-3), as tegu's.
+ * brcm,bcm4383-bt stands in until hci_bcm knows the 4390: both sit behind
+ * the same ble-dbo latch. No cpp here, so the numbers are spelled out:
+ * GIC_SPI 0, LEVEL_HIGH 4, EDGE_RISING 1; pin functions OUTPUT 1, INPUT 0,
+ * EINT 0xf; pulls NONE 0, DOWN 1. hci_uart stays blacklisted.
+ */
+&pinctrl_custom_alive {
+	bt_power: bt-power-pins {
+		samsung,pins = "gpn8-0", "gpn9-0";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&pinctrl_far_alive {
+	status = "okay";
+
+	bt_host_wake: bt-host-wake-pins {
+		samsung,pins = "gpa5-6";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <1>;
+	};
+};
+
+/* The SoC's gpa5 interrupts, as tegu's (the same zumapro). */
+&gpa5 {
+	interrupt-controller;
+	#interrupt-cells = <2>;
+	interrupts = <0 60 4>, <0 61 4>, <0 62 4>, <0 63 4>,
+		     <0 64 4>, <0 65 4>, <0 66 4>, <0 67 4>;
+};
+
+&pinctrl_peric1 {
+	status = "okay";
+
+	bt_ble_dbo: bt-ble-dbo-pins {
+		samsung,pins = "gpp24-3";
+		samsung,pin-function = <0>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&usi_apm1 {
+	status = "okay";
+};
+
+&uart18 {
+	status = "okay";
+
+	bluetooth {
+		compatible = "brcm,bcm4383-bt";
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_power &bt_ble_dbo &bt_host_wake>;
+		max-speed = <3000000>;
+		shutdown-gpios = <&gpn8 0 0>;
+		device-wakeup-gpios = <&gpn9 0 0>;
+		brcm,ble-dbo-gpios = <&gpp24 3 0>;
+		interrupt-parent = <&gpa5>;
+		interrupts = <6 1>;
+		interrupt-names = "host-wakeup";
+	};
+};
