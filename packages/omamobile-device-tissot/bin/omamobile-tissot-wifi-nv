@@ -1,0 +1,67 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Stage WCNSS_qcom_wlan_nv.bin from the read-only persist partition into runtime
+# tmpfs (/run/omamobile/) without storing phone-specific calibration data in
+# packages or leaving persist mounted.
+set -euo pipefail
+
+sys_block=${OMAMOBILE_SYS_BLOCK:-/sys/class/block}
+dev_dir=${OMAMOBILE_DEV_DIR:-/dev}
+out=${OMAMOBILE_WIFI_NV_OUT:-/run/omamobile/WCNSS_qcom_wlan_nv.bin}
+nv_name=${OMAMOBILE_WIFI_NV_NAME:-WCNSS_qcom_wlan_nv.bin}
+
+# Allow offline tests to pass a pre-populated mock directory instead of mounting.
+src_dir=${OMAMOBILE_PERSIST_DIR:-}
+mnt=""
+
+cleanup() {
+  if [[ -n $mnt ]]; then
+    umount "$mnt" 2>/dev/null || true
+    rmdir "$mnt" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+if [[ -z $src_dir ]]; then
+  persist_dev=""
+  for uevent in "$sys_block"/mmcblk*p*/uevent; do
+    [[ -e $uevent ]] || continue
+    partname=$(sed -n 's/^PARTNAME=//p' "$uevent" | head -n1)
+    if [[ $partname == persist ]]; then
+      block_dir=${uevent%/*}
+      devname=${block_dir##*/}
+      if [[ $(cat "$block_dir/ro" 2>/dev/null || echo 0) != 1 ]]; then
+        echo "omamobile-tissot-wifi-nv: refusing $dev_dir/$devname (persist): ro!=1" >&2
+        exit 1
+      fi
+      persist_dev="$dev_dir/$devname"
+      break
+    fi
+  done
+
+  [[ -n $persist_dev && -b $persist_dev ]] || {
+    echo "omamobile-tissot-wifi-nv: persist partition not found" >&2
+    exit 1
+  }
+
+  mnt=$(mktemp -d)
+  mount -o ro,nosuid,nodev,noexec "$persist_dev" "$mnt"
+  src_dir=$mnt
+fi
+
+src="$src_dir/$nv_name"
+[[ -f $src ]] || {
+  echo "omamobile-tissot-wifi-nv: missing $src" >&2
+  exit 1
+}
+
+install -d "${out%/*}"
+tmp_out="$out.tmp.$$"
+install -m 0644 "$src" "$tmp_out"
+mv -f "$tmp_out" "$out"
+
+if [[ -n $mnt ]]; then
+  umount "$mnt"
+  rmdir "$mnt"
+  mnt=""
+fi

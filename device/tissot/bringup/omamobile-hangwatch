@@ -1,0 +1,58 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Capture the first GPU hangcheck logged after launch.
+set -u
+
+usage() { echo "Usage: ${0##*/} [--suspend]"; }
+suspend=false
+case "${1-}" in
+  "") ;;
+  --suspend) suspend=true ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+(( $# <= 1 )) || { usage >&2; exit 2; }
+
+log() { echo "$(date +%H:%M:%S) hangwatch: $*"; }
+hangchecks() { journalctl -k -b --no-pager | grep -c hangcheck; }
+
+logdir=$(mktemp -d "${TMPDIR:-/tmp}/tissot-hangwatch.XXXXXX") || exit 1
+cap=$logdir/capture.log
+baseline=$(hangchecks)
+log "watching (baseline hangcheck lines=$baseline, capture=$cap)"
+
+while true; do
+  sleep 20
+  now=$(hangchecks)
+  if (( now > baseline )); then
+    break
+  fi
+done
+
+{
+  echo "trigger $(date) hangcheck $baseline -> $now"
+  echo "--- kernel log context (hangcheck/gpu) ---"
+  journalctl -k -b --no-pager | grep -iE "hangcheck|gpu fault|recover|Bad TX" | tail -30 | cut -c1-200
+  if "$suspend"; then
+    # Save the log before suspending. Only attempt suspend once the wake
+    # alarm is armed, and keep the systemd sleep hooks in the test path.
+    if rtcwake --mode no --seconds 60; then
+      systemctl suspend
+      echo "suspend-exit=$?"
+    else
+      echo "Suspend skipped: failed to arm the RTC wake alarm"
+    fi
+  fi
+  echo "--- suspend stats ---"
+  for stat in success fail last_failed_dev last_failed_step; do
+    file=/sys/power/suspend_stats/$stat
+    [[ ! -r $file ]] || printf '%s: %s\n' "$stat" "$(cat "$file")"
+  done
+  echo "--- recent PM/atomic journal ---"
+  journalctl -k --no-pager --since "-4 min" | grep -iE "genpd_prepare|not prepared|atomic.*(fail|error|mismatch)|errno|PM: suspend|device_prepare|hangcheck" | tail -25 | cut -c1-200
+  echo "--- devcoredump ---"
+  ls /sys/class/devcoredump/ /sys/kernel/debug/msm/ 2>/dev/null
+  echo "--- hooklog ---"
+  [[ ! -r /run/omamobile/sleep-hook.log ]] || cat /run/omamobile/sleep-hook.log
+} > "$cap" 2>&1
+log "capture written: $cap"

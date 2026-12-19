@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Clear initramfs root-boot-pending marker once SSH is up
+After=sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rm -f /var/lib/omamobile/root-boot-pending
+
+[Install]
+WantedBy=multi-user.target

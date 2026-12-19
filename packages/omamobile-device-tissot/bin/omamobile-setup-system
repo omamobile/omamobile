@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Omamobile system setup for the Xiaomi Mi A1 (tissot):
+# UTF-8 locale, time zone, and NTP. Safe to rerun.
+set -euo pipefail
+
+sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+locale-gen >/dev/null
+echo "LANG=en_US.UTF-8" > /etc/locale.conf
+
+if [[ -n ${1:-} ]]; then
+  ln -sf "/usr/share/zoneinfo/$1" /etc/localtime
+fi
+systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || true

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Create read-only /var/lib/rmtfs links for Xiaomi Mi A1 (tissot)
+DefaultDependencies=no
+After=local-fs.target systemd-udev-settle.service
+Before=rmtfs.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-rmtfs-links
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

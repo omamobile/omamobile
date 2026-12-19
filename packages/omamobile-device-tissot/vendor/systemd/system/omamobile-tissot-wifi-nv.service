@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Stage WCNSS NV binary from read-only persist for Xiaomi Mi A1 (tissot)
+DefaultDependencies=no
+After=local-fs.target systemd-udev-settle.service
+Before=NetworkManager.service wpa_supplicant.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-tissot-wifi-nv
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

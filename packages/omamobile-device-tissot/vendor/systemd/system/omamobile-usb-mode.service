@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+# Apply the saved USB mode (/etc/omamobile/usb-mode, default ncm-acm) to
+# the configfs gadget g1. The gadget itself is created by the initramfs
+# before switch_root and persists into this userspace, so this unit only
+# rewires it when the saved mode differs from the initramfs default --
+# the normal boot is a no-op in the helper. It runs after udev has
+# populated /sys/class/udc and alongside network-pre (so the tether
+# drop-in is in place before networkd configures usb0); the helper also
+# reloads networkd when it changes the drop-in later in the boot.
+[Unit]
+Description=Apply the saved USB mode (omamobile-usb-mode)
+After=network-pre.target systemd-udev-trigger.service
+Wants=network-pre.target
+Before=network.target systemd-networkd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-usb-mode apply
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target

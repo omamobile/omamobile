@@ -229,6 +229,11 @@
 # and cs40l26-calib.bin are not copied). An OTA's vendor.img (from its
 # payload.bin) works as SOURCE as well as a factory image.
 #
+# tissot takes file copies from the owner's modem_a and vendor partition
+# images. See packages/omamobile-device-tissot/README.md for the layout.
+# Use the names requested by the tissot DT and MSM8953 drivers and
+# place the .bNN segments next to the matching header.
+#
 # Output is a tree rooted at /, under usr/lib/firmware/updates (searched before
 # linux-firmware's files, and not owned by any package). Nothing touches the phone.
 # Each run builds a whole new generation in a staging directory inside OUTDIR,
@@ -243,7 +248,7 @@
 #
 # Needs: unzip, debugfs (e2fsprogs); simg2img if vendor.img is sparse;
 # lpunpack if the image only has super.img; fsck.erofs (erofs-utils) if vendor is EROFS;
-# for enchilada mcopy (mtools) and python3, and no unzip.
+# for enchilada mcopy (mtools) and python3, and no unzip; for tissot python3.
 set -euo pipefail
 # debugfs and friends live in /sbin on Debian-like hosts
 export PATH=$PATH:/usr/sbin:/sbin
@@ -267,6 +272,7 @@ VENDOR_DEVICE="" VENDOR_HINT=""
 # (partition root/path/name, without .mdt), mapped once they are read
 declare -A IMG=()
 SPLIT=()
+MDT_PATHS=()
 DEST_REL="usr/lib/firmware/updates"
 
 # source path in the vendor partition -> path under $DEST_REL
@@ -297,11 +303,13 @@ Usage: extract-vendor-firmware [-d DEV] [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
            directory containing vendor/, modem/ and bluetooth/ partition copies.
            For enchilada, a directory holding the modem, bluetooth and vendor
            partition images as P.img (a stock image's) or P_a.img (the phone's,
-           from tools/nv-backup -d enchilada --firmware DIR); P.img goes first
+           from tools/nv-backup -d enchilada --firmware DIR); P.img goes first.
+           For tissot, a local directory with modem/ (the modem_a image/
+           contents) and firmware/ (from the vendor image).
   -o DIR   staging root to write into (default: ./out/vendor-firmware); a
            successful run replaces this script's earlier outputs there
   -w DIR   scratch directory for the ~1 GB vendor.img (default: a temp dir in \$TMPDIR)
-  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada
+  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper, enchilada or tissot
   -r RADIO komodo: add Wi-Fi and Bluetooth for G6BB_V27_KM4 (BCM4390 B1)
            only if you have identified this module on your phone. Without -r
            only cs40l26.wmfw is staged, replacing any earlier output
@@ -528,7 +536,11 @@ case $DEVICE_OPT in
       "bluetooth/image/crnv21.bin|qca/OnePlus/enchilada/crnv21.bin"
       "bluetooth/image/crbtfw21.tlv|qca/crbtfw21.tlv"
     ) ;;
-  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada)" ;;
+  tissot)
+    DEVICE=tissot OWN_PARTS=1 BT_CHIP=""
+    QCOM_FW=qcom/msm8953/xiaomi/tissot
+    MAP=("modem/mba.mbn|mba.mbn") ;;
+  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper, enchilada or tissot)" ;;
 esac
 [[ $DEVICE == komodo || -z $RADIO ]] || die "-r is for komodo only"
 [[ $DEVICE == husky || -z $SKU ]] || die "-s is for husky only"
@@ -580,6 +592,31 @@ elif [[ $DEVICE == enchilada ]]; then
   need mcopy "install mtools"
   need python3 "install python3"
   say "Images: modem ${IMG[modem]##*/}, bluetooth ${IMG[bluetooth]##*/}, vendor ${IMG[vendor]##*/} (in $SRC)"
+elif [[ $DEVICE == tissot ]]; then
+  [[ -d $SRC/modem && -d $SRC/firmware ]] ||
+    die "tissot SOURCE must contain modem/ and firmware/ copies from the owner's images"
+  need python3 "install python3"
+  for entry in \
+    "modem/adsp|$QCOM_FW/adsp.mdt" \
+    "modem/modem|modem.mdt" \
+    "modem/venus|qcom/venus-4.2/venus.mbn" \
+    "modem/wcnss|$QCOM_FW/wcnss.mdt" \
+    "firmware/a506_zap|$QCOM_FW/a506_zap.mdt"; do
+    from=${entry%%|*} to=${entry#*|}
+    MAP+=("$from.mdt|$to")
+    MDT_PATHS+=("$to")
+    for part in "$SRC/$from".b[0-9][0-9]; do
+      [[ -f $part ]] || continue
+      MAP+=("${part#"$SRC"/}|${to%.*}.${part##*.}")
+    done
+  done
+  for entry in \
+    "a530_pfp.fw|qcom/a530_pfp.fw" \
+    "a530_pm4.fw|qcom/a530_pm4.fw" \
+    "wlan/prima/WCNSS_qcom_cfg.ini|wlan/prima/WCNSS_qcom_cfg.ini" \
+    "wlan/prima/WCNSS_cfg.dat|wlan/prima/WCNSS_cfg.dat"; do
+    [[ ! -f $SRC/firmware/${entry%%|*} ]] || MAP+=("firmware/$entry")
+  done
 else
   [[ -f "$SRC" ]] || die "no such file: $1"
 fi
@@ -669,7 +706,7 @@ fetch_vendor() {
   rm -rf "$WORK/super" "$WORK/super.img"
 }
 
-if [[ $DEVICE == dipper ]]; then
+if [[ $DEVICE == dipper || $DEVICE == tissot ]]; then
   get_file() { [[ -s "$SRC/$1" ]] && cp -- "$SRC/$1" "$2"; }
 else
 if [[ $DEVICE == enchilada ]]; then
@@ -740,6 +777,8 @@ fi
 # partition itself says which device it was built for.
 if [[ $DEVICE == dipper ]]; then
   say "Source: local Dipper vendor, modem and Bluetooth backup copies"
+elif [[ $DEVICE == tissot ]]; then
+  say "Source: local tissot modem and vendor image copies"
 elif get_file build.prop "$WORK/build.prop"; then
   dev=$(sed -n 's/^ro.product.vendor.device=//p' "$WORK/build.prop" | sed -n 1p)
   [[ "$dev" == "${VENDOR_DEVICE:-$DEVICE}" || -n "$FORCE" ]] ||
@@ -786,6 +825,7 @@ if [[ $DEVICE == enchilada ]]; then
   for entry in "${MAP[@]}"; do read_part "${entry%%|*}" || true; done
   for s in "${SPLIT[@]}"; do
     MAP+=("$s.mdt|$QCOM_FW/${s##*/}.mbn")
+    MDT_PATHS+=("$QCOM_FW/${s##*/}.mbn")
     read_part "$s.mdt" || continue
     # e_phnum (ELF32): one .bNN per program header at most (zero-sized
     # segments have none), and two digits' worth (the kernel's "b%02d");
@@ -813,6 +853,8 @@ for entry in "${MAP[@]}"; do
   if ! get_file "$from" "$dest/$to"; then
     if [[ $DEVICE == dipper ]]; then
       die "local Dipper backup/$from is missing or could not be copied"
+    elif [[ $DEVICE == tissot ]]; then
+      die "local tissot backup/$from is missing or could not be copied"
     elif [[ $DEVICE == enchilada ]]; then
       die "${IMG[${from%%/*}]} has no /${from#*/}, or it could not be read"
     fi
@@ -914,7 +956,7 @@ if [[ $DEVICE == panther ]]; then
   mfc_ver=$(od -An -tx4 -j $((mfc_size - 4)) -N4 "$dest/s5p-mfc-v15.fw" | tr -d ' ')
 fi
 
-# enchilada: each split image as the kernel will load it. mdt_loader takes
+# Each split image as the kernel will load it. mdt_loader takes
 # an image as split once one segment runs past the file
 # (qcom_mdt_bins_are_split), and then reads every loadable segment from its
 # .bNN, which must be exactly the segment's size; q6v5_mss reads the modem's
@@ -922,7 +964,7 @@ fi
 # PT_LOAD, not the hash segment, with a size in memory (mdt_phdr_loadable,
 # q6v5_phdr_valid). The hash (qcom_mdt_read_metadata) follows the first
 # segment in the file, sits in its own segment inside it, or is its .bNN.
-if [[ $DEVICE == enchilada ]]; then
+if (( ${#MDT_PATHS[@]} )); then
   mdt_check=$(cat <<'PY'
 import os, struct, sys
 path = sys.argv[1]
@@ -965,9 +1007,14 @@ for i, (p_type, offset, _, _, filesz, memsz, _, _) in enumerate(phdrs):
         bad(f"segment {i}: {os.path.basename(segment(i))} is missing or not {filesz} bytes")
 PY
 )
-  for s in "${SPLIT[@]}"; do
-    msg=$(python3 -I -c "$mdt_check" "$dest/$QCOM_FW/${s##*/}.mbn" 2>&1) || die "${msg:-${s##*/}.mbn failed its check}"
+  for mdt in "${MDT_PATHS[@]}"; do
+    msg=$(python3 -I -c "$mdt_check" "$dest/$mdt" 2>&1) || die "${msg:-$mdt failed its check}"
   done
+fi
+if [[ $DEVICE == tissot ]]; then
+  [[ $(od -An -tx1 -N4 "$dest/mba.mbn" | tr -d ' ') == 7f454c46 ]] || die "mba.mbn is not an ELF file"
+fi
+if [[ $DEVICE == enchilada ]]; then
   for f in mba wlanmdsp; do
     [[ $(od -An -tx1 -N4 "$dest/$QCOM_FW/$f.mbn" | tr -d ' ') == 7f454c46 ]] ||
       die "$f.mbn is not an ELF file"
@@ -1000,6 +1047,8 @@ cut -c67- "$new/vendor-firmware.sha256" | cmp -s - "$stage/expected" ||
 
 if [[ $DEVICE == dipper ]]; then
   say "Mapped Dipper firmware and split Qualcomm modem segments"
+elif [[ $DEVICE == tissot ]]; then
+  say "Mapped tissot modem, audio DSP, Wi-Fi, video codec and Adreno firmware"
 elif [[ $DEVICE == komodo && -z $RADIO ]]; then
   say "Wi-Fi and Bluetooth skipped (no -r radio selection)"
 elif [[ $DEVICE == lynx ]]; then

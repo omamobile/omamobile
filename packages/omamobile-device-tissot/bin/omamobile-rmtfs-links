@@ -1,0 +1,28 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Populate /var/lib/rmtfs read-only symlinks by PARTNAME from sysfs uevent.
+# Only links partitions whose sysfs ro flag is already 1 so rmtfs.service's
+# read-only shadow (-r) never points at a writable block device.
+set -euo pipefail
+
+out=${OMAMOBILE_RMTFS_DIR:-/var/lib/rmtfs}
+sys_block=${OMAMOBILE_SYS_BLOCK:-/sys/class/block}
+dev_dir=${OMAMOBILE_DEV_DIR:-/dev}
+
+mkdir -p "$out"
+
+for uevent in "$sys_block"/mmcblk*p*/uevent; do
+  [[ -e $uevent ]] || continue
+  block_dir=${uevent%/*}
+  devname=${block_dir##*/}
+  partname=$(sed -n 's/^PARTNAME=//p' "$uevent" | head -n1)
+  case $partname in
+    modemst1|modemst2|fsg|fsc) ;;
+    *) continue ;;
+  esac
+  if [[ $(cat "$block_dir/ro" 2>/dev/null || echo 0) != 1 ]]; then
+    echo "omamobile-rmtfs-links: refusing $dev_dir/$devname ($partname): ro!=1" >&2
+    continue
+  fi
+  ln -sfn "$dev_dir/$devname" "$out/$partname"
+done

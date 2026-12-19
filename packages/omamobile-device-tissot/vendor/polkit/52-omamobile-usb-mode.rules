@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: MIT
+// The Settings app's USB page: let the active local user start
+// omamobile-usb-mode@charging|ncm-acm|ncm|tether.service, which runs
+// "/usr/bin/omamobile-usb-mode set <mode>" as root. Nothing else.
+polkit.addRule(function(action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      subject.local && subject.active &&
+      /^omamobile-usb-mode@(charging|ncm-acm|ncm|tether)\.service$/.test(action.lookup("unit")) &&
+      action.lookup("verb") == "start") {
+    return polkit.Result.YES;
+  }
+});

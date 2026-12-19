@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Charge connect/disconnect sound and vibration feedback (tissot)
+After=sysinit.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/omamobile-charge-feedback
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

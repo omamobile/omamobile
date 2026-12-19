@@ -1,0 +1,214 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# USB gadget mode for tissot: the configfs gadget g1 the initramfs creates
+# (NCM usb0 + ACM GS0, bound to the DWC3 UDC) and switch_root carries into
+# this userspace. One gadget, several wirings of it, chosen live:
+#   charging   gadget unbound from the UDC: no enumeration, charge only
+#   ncm-acm    NCM + ACM functions linked and bound (the default wiring)
+#   ncm        NCM function only, bound
+#   tether     NCM only, bound, plus USB tethering: the drop-in
+#              /etc/systemd/network/15-usb-tether.network makes
+#              systemd-networkd run a DHCP server on usb0 and masquerade
+#              usb0 traffic out of the wireless interface (IPMasquerade).
+#              15- sorts before the packaged static
+#              20-usb-gadget.network (172.16.42.1/24) and networkd applies
+#              only the first matching .network file, so tether mode
+#              replaces the static config while the drop-in exists and
+#              removing it restores the static config exactly. No packaged
+#              file is ever overwritten.
+# There is no mtp mode: no FunctionFS MTP responder (umtprd) exists in the
+# Arch repos on the phone (libmtp/gvfs-mtp there are clients), so faking
+# one is not attempted. See README.md for the exact blocker and the future
+# steps. The host (OTG) role is likewise out of scope here: dr_mode stays
+# peripheral until a kernel cycle restores dr_mode=otg + extcon.
+#   omamobile-usb-mode get          print the live mode token
+#   omamobile-usb-mode set <mode>   rewire the gadget, then save <mode> to
+#                                   /etc/omamobile/usb-mode
+#   omamobile-usb-mode apply        apply the saved mode (boot; the default
+#                                   ncm-acm when nothing is saved) and
+#                                   change nothing when the gadget already
+#                                   matches, which is the normal boot
+# Reconfiguration is the configfs sequence: write "" to UDC (unbind),
+# adjust the function symlinks in configs/c.1, write the UDC name back
+# (rebind). A failed rebind rolls the links and the tether drop-in back
+# and rebinds the old wiring. A missing gadget is warned about and the
+# choice is still saved, so `apply` at the next boot picks it up.
+# OMAMOBILE_USB_ROOT (test only, like OMAMOBILE_SSH_ROOT in the Settings
+# ssh-wifi helper) prefixes every path and skips the networkd reload.
+set -uo pipefail
+root=${OMAMOBILE_USB_ROOT:-}
+if [[ -n $root ]]; then [[ $root == /* && $root != / && -d $root ]] || exit 2; fi
+gadget=$root/sys/kernel/config/usb_gadget/g1
+cfg=$gadget/configs/c.1
+state_file=$root/etc/omamobile/usb-mode
+tether_file=$root/etc/systemd/network/15-usb-tether.network
+log() { echo "omamobile-usb-mode: $*"; }
+
+valid() { case $1 in charging|ncm-acm|ncm|tether) return 0 ;; *) return 1 ;; esac; }
+read_trim() {
+  # Trim only the ends: a UDC state such as "not attached" keeps its space.
+  local v=''
+  [[ -r $1 ]] && v=$(tr -d '\r\n' < "$1" 2>/dev/null)
+  v=${v#"${v%%[![:space:]]*}"}; v=${v%"${v##*[![:space:]]}"}
+  printf '%s' "$v"
+}
+saved_mode() {
+  local v; v=$(read_trim "$state_file")
+  valid "$v" && printf '%s' "$v"
+}
+save_mode() {
+  mkdir -p "${state_file%/*}" &&
+    printf '%s\n' "$1" > "$state_file.new" &&
+    mv -f "$state_file.new" "$state_file"
+}
+live_mode() {
+  [[ -d $gadget ]] || { echo unavailable; return; }
+  local udc ncm=false acm=false
+  udc=$(read_trim "$gadget/UDC")
+  if [[ -z $udc ]]; then echo charging; return; fi
+  [[ -L $cfg/ncm.usb0 ]] && ncm=true
+  [[ -L $cfg/acm.GS0 ]] && acm=true
+  if [[ -e $tether_file ]]; then echo tether; return; fi
+  if $ncm && $acm; then echo ncm-acm; return; fi
+  if $ncm; then echo ncm; return; fi
+  # A wiring this helper never writes (e.g. ACM alone): report the saved
+  # mode, else the default, rather than inventing a token.
+  local s; s=$(saved_mode)
+  echo "${s:-ncm-acm}"
+}
+find_udc() {
+  local udc; udc=$(read_trim "$gadget/UDC")
+  [[ -n $udc ]] && { printf '%s' "$udc"; return; }
+  local d
+  for d in "$root"/sys/class/udc/*/; do
+    [[ -d $d ]] || continue
+    printf '%s' "$(basename "$d")"; return
+  done
+}
+ensure_gadget() {
+  [[ -d $gadget ]] && return 0
+  # Real system only: the initramfs mount normally survives switch_root,
+  # but mount configfs if this userspace has not got it.
+  if [[ -z $root && -d $root/sys/kernel/config ]]; then
+    mount -t configfs configfs "$root/sys/kernel/config" >/dev/null 2>&1 || true
+  fi
+  [[ -d $gadget ]]
+}
+reload_networkd() {
+  # A fake root has no networkd behind it; tests only check the drop-in.
+  [[ -z $root ]] || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if systemctl is-active systemd-networkd >/dev/null 2>&1; then
+    systemctl reload systemd-networkd >/dev/null 2>&1 ||
+      systemctl restart systemd-networkd >/dev/null 2>&1 ||
+      log "warning: systemd-networkd did not reload"
+  fi
+}
+write_tether_file() {
+  mkdir -p "${tether_file%/*}" && cat > "$tether_file" <<'EOF'
+# SPDX-License-Identifier: MIT
+# Written by omamobile-usb-mode while the saved USB mode is tether; removed
+# in every other mode. 15- beats the packaged static 20-usb-gadget.network
+# (networkd applies the first matching .network file), so the statics
+# 172.16.42.1/24 address stays and this file adds the DHCP server and the
+# masquerade on top of the same address.
+[Match]
+Name=usb0
+
+[Network]
+Address=172.16.42.1/24
+ConfigureWithoutCarrier=yes
+IgnoreCarrierLoss=yes
+DHCPServer=yes
+IPMasquerade=yes
+IPForward=yes
+EOF
+}
+link_fn() {
+  # link_fn <want:true|false> <function-dir> <link-name>
+  if [[ $1 == true ]]; then
+    mkdir -p "$cfg"
+    ln -sfn "$gadget/functions/$2" "$cfg/$3"
+  else
+    rm -f "$cfg/$3"
+  fi
+}
+apply_mode() {
+  local mode=$1 persist=$2
+  valid "$mode" || { log "refusing $mode: only charging, ncm-acm, ncm or tether"; return 2; }
+  if ! ensure_gadget; then
+    log "warning: no USB gadget at $gadget; saving $mode for the next boot only"
+    if [[ $persist == yes ]]; then save_mode "$mode" || return 1; fi
+    return 0
+  fi
+  local cur; cur=$(live_mode)
+  if [[ $cur == "$mode" ]]; then
+    # Already wired that way (the normal boot: initramfs default): nothing
+    # to unbind, rebind or reload.
+    if [[ $persist == yes ]]; then save_mode "$mode" || return 1; fi
+    return 0
+  fi
+  local udc_name old_tether=false
+  udc_name=$(find_udc)
+  [[ -e $tether_file ]] && old_tether=true
+  local old_ncm=false old_acm=false was_bound=false
+  [[ -L $cfg/ncm.usb0 ]] && old_ncm=true
+  [[ -L $cfg/acm.GS0 ]] && old_acm=true
+  [[ -n $(read_trim "$gadget/UDC") ]] && was_bound=true
+
+  rollback() {
+    echo "" > "$gadget/UDC" 2>/dev/null || true
+    link_fn $old_ncm ncm.usb0 ncm.usb0
+    link_fn $old_acm acm.GS0 acm.GS0
+    if $old_tether; then write_tether_file >/dev/null 2>&1 || true; else rm -f "$tether_file"; fi
+    if [[ $mode != charging && -n $udc_name ]]; then echo "$udc_name" > "$gadget/UDC" 2>/dev/null || true; fi
+    reload_networkd
+  }
+
+  echo "" > "$gadget/UDC" || { log "warning: could not unbind $gadget/UDC"; }
+  case $mode in
+    charging)
+      link_fn $old_ncm ncm.usb0 ncm.usb0
+      link_fn $old_acm acm.GS0 acm.GS0
+      rm -f "$tether_file" ;;
+    ncm-acm)
+      link_fn true ncm.usb0 ncm.usb0
+      link_fn true acm.GS0 acm.GS0
+      rm -f "$tether_file" ;;
+    ncm)
+      link_fn true ncm.usb0 ncm.usb0
+      link_fn false acm.GS0 acm.GS0
+      rm -f "$tether_file" ;;
+    tether)
+      link_fn true ncm.usb0 ncm.usb0
+      link_fn false acm.GS0 acm.GS0
+      write_tether_file || { rollback; log "error: cannot write $tether_file"; return 1; } ;;
+  esac
+  if [[ $mode != charging ]]; then
+    if [[ -z $udc_name ]]; then
+      rollback; log "error: no UDC found to bind $mode to (left at $cur)"; return 1
+    fi
+    if ! echo "$udc_name" > "$gadget/UDC"; then
+      rollback; log "error: binding $mode to $udc_name failed (restored $cur)"; return 1
+    fi
+  fi
+  reload_networkd
+  if [[ $persist == yes ]]; then save_mode "$mode" || return 1; fi
+  log "$mode"
+  return 0
+}
+
+case ${1:-} in
+get)
+  (( $# == 1 )) || { log "usage: get|set <mode>|apply"; exit 2; }
+  live_mode ;;
+set)
+  (( $# == 2 )) || { log "usage: set <charging|ncm-acm|ncm|tether>"; exit 2; }
+  apply_mode "$2" yes ;;
+apply)
+  (( $# == 1 )) || { log "usage: get|set <mode>|apply"; exit 2; }
+  mode=$(saved_mode)
+  apply_mode "${mode:-ncm-acm}" no ;;
+*)
+  log "usage: get|set <charging|ncm-acm|ncm|tether>|apply"; exit 2 ;;
+esac
