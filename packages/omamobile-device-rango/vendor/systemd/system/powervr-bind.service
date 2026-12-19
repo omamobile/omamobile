@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
 [Unit]
 Description=Bind PowerVR Volcanic GPU after rootfs firmware is available
-After=local-fs.target systemd-user-sessions.service
+After=local-fs.target systemd-modules-load.service systemd-user-sessions.service
 Before=omamobile-laguna-graphics.service display-manager.service
 ConditionPathExists=/lib/firmware/google/rgx.fw.signed
+ConditionPathExists=/sys/bus/platform/drivers/powervr/bind
 ConditionPathExists=!/sys/bus/platform/drivers/powervr/34f00000.gpu
 
 [Service]

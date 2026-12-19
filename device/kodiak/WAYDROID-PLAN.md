@@ -160,7 +160,7 @@ Evidence labels: `[V]` = measured on the phone, `[C]` = compiled or tested offli
 
 ### Mainline 7.3 follow-up (2026-12-13)
 
-- `[V]` **Opt-in Waydroid `arm64_only VANILLA` runtime on `M/`:** with `/dev/binderfs` mounted, `CONFIG_IP_ADVANCED_ROUTER=y` plus `15` netfilter, bridge, policy-routing, and FUSE modules loaded, `ro.hardware.gralloc=default` + `ro.hardware.egl=swiftshader` (software rendering with `/dev/dri/renderD128` absent), and bounded host DNS preflight (`derekross/omamobile#1383`), an unprivileged LXC Waydroid container reached `sys.boot_completed=1` in `70 s` (`0` tombstones, `eth0` `192.168.240.112/24` HTTPS `200` egress) and rendered `com.android.settings` on the `1344x2992@60Hz` OLED panel before clean unmount and teardown.
+- `[V]` **Opt-in Waydroid `arm64_only VANILLA` runtime on `M/`:** with `/dev/binderfs` mounted, `CONFIG_IP_ADVANCED_ROUTER=y` plus `15` netfilter, bridge, policy-routing, and FUSE modules loaded, `ro.hardware.gralloc=default` + `ro.hardware.egl=swiftshader` (software rendering with `/dev/dri/renderD128` absent), and bounded host DNS preflight (`omamobile/omamobile#1383`), an unprivileged LXC Waydroid container reached `sys.boot_completed=1` in `70 s` (`0` tombstones, `eth0` `192.168.240.112/24` HTTPS `200` egress) and rendered `com.android.settings` on the `1344x2992@60Hz` OLED panel before clean unmount and teardown.
 - `[U]` Hardware PowerVR DXT (`70.3.2448.1042`) Vulkan/EGL acceleration, an upstream `omamobile-waydroid-check` software-EGL path when `/dev/dri/renderD128` is absent, and Android audio/camera/app parity remain `[U]`.
 
 ### Mainline 7.3 follow-up (2026-12-15)

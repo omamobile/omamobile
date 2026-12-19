@@ -87,6 +87,7 @@ for f in usr/bin/reboot-to \
          usr/lib/systemd/system/plymouth-quit.service.d/10-omamobile-retain-splash.conf \
          usr/bin/omamobile-bt-addr usr/lib/systemd/system/omamobile-bt-addr@.service \
          usr/lib/udev/rules.d/80-omamobile-bt-addr.rules \
+         usr/lib/udev/rules.d/80-omamobile-husky-sensors.rules \
          usr/share/omamobile/device.conf \
          usr/share/omamobile/charge-limit.conf \
          usr/lib/udev/rules.d/75-omamobile-charge-limit.rules \
@@ -134,14 +135,28 @@ grep -qx 'After=omamobile-husky-display.service' "$tmp/root/usr/lib/systemd/syst
   || fail "the display manager can start before the display driver"
 grep -qx 'ConditionPathExists=/sys/bus/platform/devices/19470000.display-controller' "$tmp/root/usr/lib/systemd/system/omamobile-husky-display.service" \
   || fail "the display start runs (and fails) on a kernel without DECON0"
+# staged boot
+d=$tmp/root/usr/lib/systemd/system
+grep -qx 'After=omamobile-husky-speaker-cal.service' "$d/omamobile-sensor-proxy.service.d/10-after-speaker-cal.conf" \
+  || fail "sensor-proxy is ordered after speaker-cal"
+grep -qx 'TimeoutStartSec=50s' "$d/omamobile-husky-speaker-cal.service.d/10-timeout-cap.conf" || fail "speaker-cal is capped at 50 s"
+[[ $(grep -E '^(blacklist|install|options) ' "$tmp/root/usr/lib/modprobe.d/omamobile-late-devices.conf") == $'blacklist nxp_nci_i2c\nblacklist leds_lm3644' ]] \
+  || fail "late-devices only blacklists NFC and the torch"
+for m in nxp_nci_i2c leds_lm3644; do
+  grep -qx "ExecStart=-/usr/bin/modprobe -v $m" "$d/omamobile-late-devices.service" || fail "late-devices loads $m"
+done
+grep -qx 'OnBootSec=10s' "$d/omamobile-late-devices.timer" || fail "late-devices runs 10 s after boot"
+[[ $(readlink "$d/timers.target.wants/omamobile-late-devices.timer") == ../omamobile-late-devices.timer ]] || fail "late-devices timer is enabled"
+pass "staged boot: sensor-proxy after speaker-cal, cal capped at 50 s, NFC and torch loaded 10 s after boot"
 # modprobe.d only sets options, except the display file (gs_decon), the
 # MAX77759 file, which keeps the charger and the Type-C driver from loading
 # before their bring-up steps (as on the Pixel 7 Pro), and the AoC file, which
-# leaves the AoC stack to the hang-safe start script: blacklist only, so a
-# manual modprobe still works.
+# leaves the AoC stack to the hang-safe start script, and the late-devices
+# file (NFC, torch: loaded 10 s after boot by omamobile-late-devices):
+# blacklist only, so a manual modprobe still works.
 for conf in vendor/modprobe.d/*.conf; do
   [[ $conf == vendor/modprobe.d/omamobile-max77759.conf || $conf == vendor/modprobe.d/omamobile-husky-display.conf ||
-        $conf == vendor/modprobe.d/omamobile-husky-aoc.conf ]] && continue
+        $conf == vendor/modprobe.d/omamobile-husky-aoc.conf || $conf == vendor/modprobe.d/omamobile-late-devices.conf ]] && continue
   ! grep -qE '^(install|blacklist) ' "$conf" || fail "$conf only sets options"
 done
 conf=vendor/modprobe.d/omamobile-max77759.conf
@@ -456,6 +471,16 @@ grep -q 'chosen/config/bt_addr' bin/omamobile-bt-addr || fail "the Bluetooth add
 grep -q 'DRIVERS=="hci_uart_bcm"' vendor/udev/rules.d/80-omamobile-bt-addr.rules || fail "the rule matches the BCM UART controller only"
 grep -A4 'rfkill\*/state' bin/omamobile-bt-addr | grep -c 'exit 0' > /dev/null || fail "Bluetooth blocked by rfkill is not a failed unit (it would stop the slot-B mark)"
 pass "the Bluetooth address is read at run time, with the 9a's script"
+# The sensor proxy rule: the USF node pulls in the proxy, nothing else.
+sr=vendor/udev/rules.d/80-omamobile-husky-sensors.rules
+grep -qx 'ACTION!="remove", KERNEL=="acd-com.google.usf", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-sensor-proxy.service"' "$sr" \
+  || fail "the sensor rule pulls in the proxy when the USF node appears"
+[[ $(grep -cv '^#' "$sr") -eq 1 ]] || fail "the sensor rule has one rule line"
+! grep -qE 'MOUNT_MATRIX|IIO_SENSOR_PROXY' "$sr" || fail "husky has no iio sensors: no matrix or iio-sensor-proxy keys"
+if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
+  udevadm verify --no-style "$sr" >/dev/null || fail "udevadm verify accepts the sensor rule"
+fi
+pass "the sensor proxy starts when the USF node appears"
 ps="$tmp/root/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf"
 grep -qx '\[connection\]' "$ps" || fail "the Wi-Fi power save file needs a [connection] header"
 grep -qx 'wifi.powersave=3' "$ps" || fail "Wi-Fi power save is on by default (3 = enable)"

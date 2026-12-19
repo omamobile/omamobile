@@ -201,6 +201,8 @@ for absent in usr/bin/omamobile-wifi-start usr/bin/omamobile-charge-guard \
 done
 [[ -f $tmp/root/usr/lib/modprobe.d/omamobile-display.conf ]] \
   || fail "install stages the display modprobe file"
+grep -qx 'blacklist pcie_gs201_cp' "$tmp/root/usr/lib/modprobe.d/omamobile-modem.conf" \
+  || fail "the modem link driver is blacklisted, so only the runbook loads it"
 # The charger, as on the Pixel 7: it loads at boot with both of its
 # options, after the gauge; without default_ilim_ua it turns charging off
 # at probe without a Type-C source, and tcpci_maxim would take the USB-C port.

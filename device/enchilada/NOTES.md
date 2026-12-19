@@ -4,7 +4,7 @@
 Findings from one retail OnePlus 6 (`ONEPLUS A6000`, `oneplus,enchilada`,
 Qualcomm SDM845 / Snapdragon 845), newest first, and from a second one in
 the entries whose headings say "second phone". Claim and discussion:
-[#432](https://github.com/derekross/omamobile/issues/432). Captures
+[#432](https://github.com/omamobile/omamobile/issues/432). Captures
 (`fastboot getvar all`, the partition map, command lines) stay off the
 repository; facts from them are quoted here. Dates and times are US Eastern
 (UTC−5).
@@ -30,7 +30,7 @@ tried yet; it is next.
 
 **Slot A does not hold stock Android.** This is a §3.1 event, recorded
 here as the maintainer asked on #432. Putting stock back on slot A is
-outside the project ([the maintainer's decision on #432](https://github.com/derekross/omamobile/issues/432#issuecomment-6708103355)):
+outside the project ([the maintainer's decision on #432](https://github.com/omamobile/omamobile/issues/432#issuecomment-6708103355)):
 this tree only writes slot B and `userdata`, and never `vbmeta`. If it is done, it is the owner's own step, with
 OnePlus's own images, and it is recorded on #432 (slot flags before
 and after, what was flashed and from which image, then a fresh
@@ -86,7 +86,7 @@ and A's retry count went from 6 to 5. Neither slot is marked unbootable.
 
 Slot A is not marked successful, but a rescue boot does not spend one of
 its tries here: after one more rescue boot A was still at 5 and B at 7
-([#432](https://github.com/derekross/omamobile/issues/432#issuecomment-6716747930)). What took A from 6 to 5 between the first two reads is not
+([#432](https://github.com/omamobile/omamobile/issues/432#issuecomment-6716747930)). What took A from 6 to 5 between the first two reads is not
 known. Neither slot is near 0.
 
 **The slot-A rescue.** It is not the shared init and has no initramfs (an
@@ -182,7 +182,7 @@ Mesa: Arch Linux ARM's, with freedreno, as in the 2026-12-09 entry below.
 The firmware the remote processors load (`qcom/sdm845/OnePlus/enchilada/`:
 `mba.mbn`, `modem.mbn`, `wlanmdsp.mbn` and the DSPs') was not read from
 this phone's partitions, and none of it is committed; since
-[#1374](https://github.com/derekross/omamobile/pull/1374) the owner's
+[#1374](https://github.com/omamobile/omamobile/pull/1374) the owner's
 laptop reads it from the phone itself ([FIRMWARE.md](FIRMWARE.md)). With
 these files the ADSP, CDSP and SLPI also come up by themselves, about
 6 s in; audio and sensors were not tried. A read-only `tools/nv-backup`
@@ -310,8 +310,8 @@ Nothing on the phone's other partitions was written.
   freedreno, so it has no driver for this GPU. ALARM's
   `extra/mesa 1:26.3.1-3` and `vulkan-freedreno` replace it (the same
   swap as [r8q](../r8q/NOTES.md)); `IgnorePkg = mesa` keeps a project
-  build from putting it back. [#1140](https://github.com/derekross/omamobile/pull/1140)
-  and [#500](https://github.com/derekross/omamobile/pull/500) would add freedreno to the
+  build from putting it back. [#1140](https://github.com/omamobile/omamobile/pull/1140)
+  and [#500](https://github.com/omamobile/omamobile/pull/500) would add freedreno to the
   project's package.
 - `eglinfo` reports `FD630`, OpenGL ES 3.2. The normal Omarchy session
   on Hyprland 0.57.0 runs at 1080x2280, scale 3, with the lock screen

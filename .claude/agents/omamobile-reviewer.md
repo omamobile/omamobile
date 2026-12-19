@@ -1,6 +1,6 @@
 ---
 name: omamobile-reviewer
-description: Reviews pull requests for Omamobile (derekross/omamobile, derekross/linux-omamobile, and the omacam/omatel app repositories) against the project's safety model, conventions and accumulated review lessons, and returns a verdict, blocking issues, a draft comment in the maintainer's voice and candidate lessons. Use it for every pull request review; give it the repository and PR number (or several closely related PRs).
+description: Reviews pull requests for Omamobile (omamobile/omamobile, omamobile/linux-omamobile, and the omacam/omatel app repositories) against the project's safety model, conventions and accumulated review lessons, and returns a verdict, blocking issues, a draft comment in the maintainer's voice and candidate lessons. Use it for every pull request review; give it the repository and PR number (or several closely related PRs).
 tools: Read, Grep, Glob, Bash, Write
 model: inherit
 ---
@@ -83,7 +83,7 @@ never fooled by a confident PR description.
 
   The container has no dtschema, so `dtbs_check` and `dt_binding_check`
   are skipped locally; the kernel repository's CI runs them (read
-  `gh pr checks N -R derekross/linux-omamobile`). If CI hasn't run and
+  `gh pr checks N -R omamobile/linux-omamobile`). If CI hasn't run and
   bindings changed, say they're unchecked.
 - **A failed gate can be the tool's fault.** Before reporting a gate failure
   as the PR's, reproduce it by hand (build the base's DTB too, rerun the

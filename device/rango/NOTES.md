@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel 10 Pro Fold (`rango`) bring-up notes
 
-Stage 0 read-only findings for **Google Pixel 10 Pro Fold (`rango`, SoC `laguna` / Tensor G5)** captured from an unlocked, Magisk-rooted stock Android 17 device (`CP3A.261005.005`, bootloader `deepspace-17.4-16119390`, kernel `6.6.127-android15-8`, active `slot=_b`), tracked in [#1044](https://github.com/derekross/omamobile/issues/1044) and cross-linked with Pixel 10 Pro XL tracking issue [#18](https://github.com/derekross/omamobile/issues/18). Nothing was written, flashed, or rebooted.
+Stage 0 read-only findings for **Google Pixel 10 Pro Fold (`rango`, SoC `laguna` / Tensor G5)** captured from an unlocked, Magisk-rooted stock Android 17 device (`CP3A.261005.005`, bootloader `deepspace-17.4-16119390`, kernel `6.6.127-android15-8`, active `slot=_b`), tracked in [#1044](https://github.com/omamobile/omamobile/issues/1044) and cross-linked with Pixel 10 Pro XL tracking issue [#18](https://github.com/omamobile/omamobile/issues/18). Nothing was written, flashed, or rebooted.
 
 Conventions match `CONTRIBUTING.md` §5.1 / §5.3 and `device/mustang/NOTES.md`:
 - **`[V]`**: Directly observed in live `/sys/firmware/fdt`, `/proc/*`, `/sys/*`, `bootctl`, `dumpsys`, or read-only partition checksums/listings (AI-assisted capture analysis; raw captures and private identifiers kept strictly offline outside git).

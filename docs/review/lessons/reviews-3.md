@@ -61,7 +61,7 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
 - **L-265. A bare `#N` links to the repository the comment is in.** W4HO's
   tables on issue #28 named kernel PRs as `#119` and `#122`, which link to an
   omamobile PR and issue. *Check:* write
-  `derekross/linux-omamobile#N` when a comment names the other
+  `omamobile/linux-omamobile#N` when a comment names the other
   repository's PRs, and read cross-repository tables in a thread with that in
   mind. *From:* issue #28, round 25.
 - **L-263. A squash title that names a package version must agree with the

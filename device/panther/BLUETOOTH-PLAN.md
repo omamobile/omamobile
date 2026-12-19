@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel 7 (panther) Bluetooth: the BCM4389 on the APM UART
 
-Status (2026-12-18): BT0 to BT3 passed on 2026-11-01. The kernel side merged as [linux-omamobile#196](https://github.com/derekross/linux-omamobile/pull/196), and the options for BLE mice and headphone buttons as omamobile#304. The package side, Bluetooth up at boot with the phone's own firmware and address (BT3, first proven on a local build numbered 0.1.7), is device-panther 0.1.20, with the address rule's fix from #423 and #1079 already in it. With it the shell's panel, a BLE mouse and headphones (A2DP, AVRCP) work. `BT_RFCOMM` is left out of #304 (the headset profile, below).
+Status (2026-12-18): BT0 to BT3 passed on 2026-11-01. The kernel side merged as [linux-omamobile#196](https://github.com/omamobile/linux-omamobile/pull/196), and the options for BLE mice and headphone buttons as omamobile#304. The package side, Bluetooth up at boot with the phone's own firmware and address (BT3, first proven on a local build numbered 0.1.7), is device-panther 0.1.20, with the address rule's fix from #423 and #1079 already in it. With it the shell's panel, a BLE mouse and headphones (A2DP, AVRCP) work. `BT_RFCOMM` is left out of #304 (the headset profile, below).
 
 The Pixel 7 has the same Broadcom BCM4389 as the Pixel 7 Pro, with the
 same wiring. The Pixel 7 Pro's Bluetooth works through upstream `hci_bcm`

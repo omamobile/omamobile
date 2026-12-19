@@ -50,6 +50,8 @@ install -Dm644 vendor/systemd/system/omamobile-bt-addr@.service \
   "$destination/usr/lib/systemd/system/omamobile-bt-addr@.service"
 install -Dm644 vendor/udev/rules.d/80-omamobile-bt-addr.rules \
   "$destination/usr/lib/udev/rules.d/80-omamobile-bt-addr.rules"
+install -Dm644 vendor/udev/rules.d/80-omamobile-husky-sensors.rules \
+  "$destination/usr/lib/udev/rules.d/80-omamobile-husky-sensors.rules"
 install -Dm644 vendor/systemd/system/plymouth-quit.service.d/10-omamobile-retain-splash.conf \
   "$destination/usr/lib/systemd/system/plymouth-quit.service.d/10-omamobile-retain-splash.conf"
 for f in vendor/plymouth/themes/omarchy-trace/*; do
@@ -80,6 +82,21 @@ install -Dm644 vendor/udev/rules.d/75-omamobile-charge-limit.rules \
   "$destination/usr/lib/udev/rules.d/75-omamobile-charge-limit.rules"
 install -Dm644 vendor/systemd/system/omamobile-charge-limit-apply.service \
   "$destination/usr/lib/systemd/system/omamobile-charge-limit-apply.service"
+# Staged boot: sensor-proxy waits for speaker-cal, cal is capped at 50 s, NFC
+# and torch load 10 s after boot instead of in the udev rush.
+install -Dm644 vendor/systemd/system/omamobile-sensor-proxy.service.d/10-after-speaker-cal.conf \
+  "$destination/usr/lib/systemd/system/omamobile-sensor-proxy.service.d/10-after-speaker-cal.conf"
+install -Dm644 vendor/systemd/system/omamobile-husky-speaker-cal.service.d/10-timeout-cap.conf \
+  "$destination/usr/lib/systemd/system/omamobile-husky-speaker-cal.service.d/10-timeout-cap.conf"
+install -Dm644 vendor/modprobe.d/omamobile-late-devices.conf \
+  "$destination/usr/lib/modprobe.d/omamobile-late-devices.conf"
+install -Dm644 vendor/systemd/system/omamobile-late-devices.service \
+  "$destination/usr/lib/systemd/system/omamobile-late-devices.service"
+install -Dm644 vendor/systemd/system/omamobile-late-devices.timer \
+  "$destination/usr/lib/systemd/system/omamobile-late-devices.timer"
+install -d "$destination/usr/lib/systemd/system/timers.target.wants"
+ln -sfn ../omamobile-late-devices.timer \
+  "$destination/usr/lib/systemd/system/timers.target.wants/omamobile-late-devices.timer"
 install -Dm644 thermal.conf "$destination/usr/share/omamobile/thermal.conf"
 install -Dm755 bin/omamobile-husky-thermal "$destination/usr/bin/omamobile-husky-thermal"
 install -Dm644 vendor/systemd/system/omamobile-husky-thermal.service \

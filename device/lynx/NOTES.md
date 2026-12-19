@@ -3,6 +3,33 @@
 
 Findings from real hardware, newest first. Tracking issue: #36.
 
+## 2026-12-17: modem stages M2.0 and M2.1 (overlays `modem-link-test`, `modem-lines`)
+
+Tested on `7.3.0-rc6-omamobile-push1-gf5f293f59a1e`, `omamobile-device-lynx`
+as installed on that phone, stock radio on slot A untouched, no SIM, no modem
+firmware, after the radio backup (`tools/nv-backup`). Stages as in
+`device/cheetah/MODEM-PLAN.md`.
+
+- **M2.0 (bind, read-only):** `modem-link-test` (the cheetah overlay, unchanged:
+  its paths exist on lynx) turns on the HSI1 pin controller, PCIe GEN4A_0 and its
+  PHY. `modprobe pcie-gs201-cp` binds with "2 lanes, steps disabled"; PMU 0x3ec0
+  bit 0 reads 0 (PHY isolated), PERST# asserted, faults 0.
+- **M2.1 (modem power only):** the first try with `allow_hw=1` failed, `cp_on:
+  -19`: the lynx DTB has no `modem` node under the PCIe link (cheetah's board file
+  has one), so the link driver does not own the lines. `modem-lines` adds it, with
+  cheetah's eleven pins (same SoC and modem; lynx's idle levels match, M0.3:
+  https://github.com/flyboy-byte/pixel-linux-research/blob/main/docs/RADIOS.md).
+  The banks are named by label (`<&gph1 1 0>`), which the lynx DTB carries in
+  `__symbols__`, so the lines follow the right bank on any kernel.
+  `memory-region` is left out: the link driver does not read it, and
+  the two cp-rmem nodes have no phandles in the base DTB (CPIF will need them).
+  Then `cp_on`: pda-active, pwr-on, nreset, cp-wrst and pm-wrst read 1,
+  **cp2ap-wakeup read 1** (the modem answered), the other cp2ap lines stayed 0, no
+  faults, the phone stayed up for 10 s. `cp_off` and `pda_off` put every line back
+  to 0.
+- **Since linux-omamobile#440** the lynx board file has this `modem` node (the 7 Pro's, with its `memory-region` by path), off with `pcie_0`, so `modem-link-test` alone gives the link driver its lines and `modem-lines` was removed.
+- **Not run:** M2.2 and later (the link itself).
+
 ## 2026-12-16: `reboot bootloader` writes the MAXQ cell
 
 With linux-omamobile#434 and device-lynx 0.2.14, `reboot bootloader` writes
@@ -231,7 +258,7 @@ The retry byte (`0x34`) is 1 in both reads, and `0x35` is `0x0c`.
 
 The WCN6855 BT core works on the APM USI1 UART (`serial@181b0000`, ttySAC18
 in Google's kernel), the shape of cheetah's BCM4389. Kernel side, merged as
-[linux-omamobile#98](https://github.com/derekross/linux-omamobile/pull/98):
+[linux-omamobile#98](https://github.com/omamobile/linux-omamobile/pull/98):
 `cmu_apm`, `usi_apm1`, `serial_apm1`, `pinctrl_peric0`, `pinctrl_hsi2`, and a
 `qcom,wcn6855-bt` node fed by a `qcom,wcn6855-pmu` node (`pwrseq-qcom-wcn`):
 the 0.95 V buck on `gph2-5` as a fixed regulator with a 7 ms ramp, then BT_EN

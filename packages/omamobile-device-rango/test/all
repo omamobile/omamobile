@@ -438,11 +438,25 @@ assert_absent '^MESA_LOADER_DRIVER_OVERRIDE=' "$out"
 assert_absent '^QT_QUICK_BACKEND=' "$out"
 test ! -e "$tmp/runtime/laguna-hyprland-gpu-fallback"
 
-# 12. Chromium flags live in /etc/chromium-flags.conf (not a /usr/local/bin wrapper).
-[[ ! -e $pkg_dir/bin/chromium ]]
-for flag in --use-gl=angle --use-angle=gles '--disable-features=Vulkan,UseSkiaGraphite' --disable-gpu-rasterization --ignore-gpu-blocklist; do
-  grep -qxF -- "$flag" "$pkg_dir/etc/chromium-flags.conf"
-done
+# 12. Chromium flags live in uwsm/env.d CHROMIUM_USER_FLAGS (no /etc/chromium-flags.conf
+#     or /usr/local/bin wrapper), and laguna-graphics-start runs with env -i (no HOME).
+[[ ! -e $pkg_dir/bin/chromium && ! -e $pkg_dir/etc/chromium-flags.conf ]]
+cat > "$tmp/env-bootstrap" <<'EOF'
+: "$HOME"
+EOF
+env -i PATH="$tmp/bin:$PATH" \
+  XDG_RUNTIME_DIR="$tmp/runtime" \
+  LAGUNA_ENV_BOOTSTRAP="$tmp/env-bootstrap" \
+  LAGUNA_DRI_DEV_DIR="$tmp/dev/dri" \
+  LAGUNA_SYS_DRM_DIR="$tmp/sys/class/drm" \
+  LAGUNA_DRI_LIB_DIR="$tmp/usr/lib/dri" \
+  LAGUNA_RENDER_STATE_DIR="$tmp/runtime" \
+  LAGUNA_USER_FALLBACK_FILE="$tmp/nonexistent-user-fallback" \
+  LAGUNA_SYSTEM_FALLBACK_FILE="$tmp/nonexistent-system-fallback" \
+  "$script" --write-env "$tmp/nohome-graphics.env" >/dev/null
+grep -q '^export LAGUNA_RENDER_MODE=' "$tmp/nohome-graphics.env"
+grep -q 'systemd-modules-load.service' "$pkg_dir/vendor/systemd/system/powervr-bind.service"
+grep -q 'ConditionPathExists=/sys/bus/platform/drivers/powervr/bind' "$pkg_dir/vendor/systemd/system/powervr-bind.service"
 
 # 13. Sleep drop-in, PKGBUILD metadata, descriptor & mustang parity checks.
 sleepconf=$pkg_dir/vendor/systemd/sleep.conf.d/10-omamobile.conf
@@ -452,7 +466,7 @@ for line in SuspendState=freeze MemorySleepMode=s2idle AllowHibernation=no Allow
 done
 grep -q 'omamobile-keyring' "$pkg_dir/PKGBUILD"
 grep -q '^install=omamobile-device-rango.install$' "$pkg_dir/PKGBUILD"
-grep -q 'etc/chromium-flags.conf' "$pkg_dir/PKGBUILD"
+! grep -q 'etc/chromium-flags.conf' "$pkg_dir/PKGBUILD" || exit 1
 if [[ -f $pkg_dir/../../device/rango/device.conf ]]; then
   cmp -s "$pkg_dir/device.conf" "$pkg_dir/../../device/rango/device.conf"
 fi
@@ -466,7 +480,6 @@ if [[ -f $pkg_dir/../omamobile-device-mustang/src/reboot-to.c ]]; then
     bin/omamobile-thermal-charger-guard \
     bin/omamobile-wlan-mac \
     uwsm/env.d/20-omamobile-laguna-graphics \
-    etc/chromium-flags.conf \
     etc/omamobile-mirrorlist \
     vendor/systemd/sleep.conf.d/10-omamobile.conf \
     vendor/systemd/system.conf.d/10-omamobile-reboot-watchdog.conf \
@@ -505,7 +518,6 @@ for req in \
   usr/lib/omamobile-device-rango/laguna-graphics-start \
   usr/lib/omamobile-device-rango/rango-lid-state \
   usr/share/uwsm/env.d/20-omamobile-laguna-graphics \
-  etc/chromium-flags.conf \
   etc/pacman.d/omamobile-mirrorlist \
   usr/lib/modules-load.d/laguna-rango.conf \
   usr/lib/udev/rules.d/10-omamobile-storage.rules \

@@ -66,7 +66,7 @@ Exit 0 means all four per-consumer enable counts are zero. Stop on exit 1
 Both idle lenses previously held one vote each on vdd and vio after resume.
 Releasing those votes dropped the camera rail from 190.8 to 1.9 mW with
 the display blank (16 s windows). With runtime PM force helpers for
-system sleep ([linux-omamobile#426](https://github.com/derekross/linux-omamobile/pull/426)), all four counts stayed at zero on resume and returned to
+system sleep ([linux-omamobile#426](https://github.com/omamobile/linux-omamobile/pull/426)), all four counts stayed at zero on resume and returned to
 zero after streaming. Rail measurements overlap battery measurements.
 
 ## System sleep remains experimental

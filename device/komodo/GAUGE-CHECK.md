@@ -12,7 +12,7 @@ On a development phone after a gauge power-on reset, the charger reported
 Full while the gauge reported 70%. Linux withheld the charge estimates.
 The status comes from the charger and the percentage comes from RepSOC.
 A voltage reading or a charger state cannot select the pack. See the
-[Linux gauge](https://github.com/derekross/linux-omamobile/blob/ec98bdbef9ba39686b8fdf6748914d31b2089178/drivers/power/supply/max77779_battery.c#L724-L824).
+[Linux gauge](https://github.com/omamobile/linux-omamobile/blob/ec98bdbef9ba39686b8fdf6748914d31b2089178/drivers/power/supply/max77779_battery.c#L724-L824).
 
 An independent Komodo device tree had matching model words, raw parameter
 words and version numbers for all three packs. Its aging tables had the
