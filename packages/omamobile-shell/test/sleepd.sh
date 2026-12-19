@@ -59,6 +59,7 @@ reset() {
   : >"$t/log"; echo 1000 >"$t/clock"; touch "$t/toggle"
   echo 4 >"$t/sys/class/backlight/panel/bl_power"; echo false >"$t/dpms"; echo true >"$t/secure"
   : >"$t/ssh"; : >"$t/inhibitors"
+  rm -rf "$t/sys/class/udc"
   printf '50\talsa_output.aoc\tPipeWire\ts16le 2ch 48000Hz\tSUSPENDED\n' >"$t/sinks"
   echo 0 >"$t/sys/power/suspend_stats/success"; echo 0 >"$t/sys/power/suspend_stats/fail"
   printf ' 145:          3          0  s2mpg12-pmic   0 Edge      rtc-alarm0\n' >"$t/proc/interrupts"
@@ -110,7 +111,19 @@ refused "a block shutdown:sleep inhibitor" 'echo "[\"shutdown:sleep\",\"x\",\"y\
 refused "a RUNNING sink" 'printf "50\talsa_output.aoc\tPipeWire\ts16le 2ch 48000Hz\tRUNNING\n" >"$t/sinks"'
 grep -c 'not sleeping: audio is playing (alsa_output.aoc)' "$t/out" >/dev/null || fail "the playing sink is named"
 refused "Stay awake" 'mkdir -p "$t/home/.local/state/omarchy/indicators"; touch "$t/home/.local/state/omarchy/indicators/stay-awake"'
-echo "ok - sleepd: never with the toggle off, the screen on, an insecure lock, SSH, an inhibitor, media or Stay awake"
+refused "configured USB gadget UDC" 'mkdir -p "$t/sys/class/udc/musb0"; echo configured >"$t/sys/class/udc/musb0/state"'
+grep -c 'not sleeping: USB data is attached' "$t/out" >/dev/null || fail "configured UDC names USB data as the refusal"
+reset; mkdir -p "$t/sys/class/udc/musb0"; echo "not attached" >"$t/sys/class/udc/musb0/state"
+out=$(sleepd check) || fail "not-attached UDC allows sleep ($out)"
+reset; mkdir -p "$t/sys/class/udc/musb0"; echo configured >"$t/sys/class/udc/musb0/state"
+out=$(sleepd check) && fail "configured UDC refuses check"
+[[ $out == "not sleeping: USB data is attached" ]] || fail "check names USB data ($out)"
+out=$(OMAMOBILE_SLEEP_ALLOW_USB_DATA=1 sleepd check) || fail "OMAMOBILE_SLEEP_ALLOW_USB_DATA=1 bypasses configured UDC ($out)"
+[[ $out == "nothing stops sleep" ]] || fail "bypass check says nothing stops sleep ($out)"
+reset; mkdir -p "$t/sys/class/udc/musb0"; echo configured >"$t/sys/class/udc/musb0/state"
+watch 100 OMAMOBILE_SLEEP_ALLOW_USB_DATA=1
+[[ $(suspends) == 1 ]] || fail "OMAMOBILE_SLEEP_ALLOW_USB_DATA=1 allows idle watch sleep with configured UDC"
+echo "ok - sleepd: never with the toggle off, the screen on, an insecure lock, SSH, configured USB UDC, an inhibitor, media or Stay awake"
 
 # A refusal that holds (the 9a's modem keeps its inhibitor for the whole boot): checked again every
 # OMAMOBILE_SLEEP_RECHECK seconds (30), with only the backlight and suspend_stats read by the 2 s polls between. The

@@ -27,6 +27,8 @@
 # Never while:
 #   - the toggle is off, the screen is on, or the lock isn't secure;
 #   - Omarchy's "Stay awake" is on (the quick-settings tile);
+#   - USB gadget data is attached ($sys/class/udc/*/state == configured),
+#     unless OMAMOBILE_SLEEP_ALLOW_USB_DATA=1 is set;
 #   - an SSH session is open (the USB link drops while the phone sleeps);
 #   - something holds a logind sleep inhibitor in block mode (a call, GNSS,
 #     systemd-inhibit --what=sleep);
@@ -55,6 +57,7 @@ retry=30
 # Test hooks: a fake /sys and /proc, a clock file, and when to stop watching.
 sys=${OMAMOBILE_SLEEP_SYSFS:-/sys}
 proc=${OMAMOBILE_SLEEP_PROCFS:-/proc}
+allow_usb_data=${OMAMOBILE_SLEEP_ALLOW_USB_DATA:-0}
 stay_awake=$HOME/.local/state/omarchy/indicators/stay-awake  # omarchy-toggle-idle
 unit=omamobile-sleepd.service
 
@@ -99,6 +102,19 @@ secure() {
   [[ $(omarchy-shell lock status 2>/dev/null) == *'"secure":true'* ]]
 }
 
+# USB gadget host link attached: refuse idle sleep by default so tethered
+# USB gadget/SSH sessions stay reachable without holding Stay awake.
+usb_data_attached() {
+  [[ $allow_usb_data == 1 ]] && return 1
+  local f st=
+  for f in "$sys"/class/udc/*/state; do
+    [[ -r $f ]] || continue
+    read -r st <"$f" 2>/dev/null || continue
+    [[ $st == configured ]] && return 0
+  done
+  return 1
+}
+
 # Established connections to the SSH port. Fails (and so refuses sleep) when
 # ss can't answer: sleeping under an SSH user's feet is the costly mistake.
 ssh_open() {
@@ -128,6 +144,7 @@ refusal() {
   screen_off || { echo "the screen is on"; return 0; }
   secure || { echo "the lock isn't secure"; return 0; }
   [[ -e $stay_awake ]] && { echo "Stay awake is on"; return 0; }
+  usb_data_attached && { echo "USB data is attached"; return 0; }
   ssh_open && { echo "an SSH session is open"; return 0; }
   who=$(blockers | head -n 1)
   [[ -n $who ]] && { echo "a sleep inhibitor is held ($who)"; return 0; }
