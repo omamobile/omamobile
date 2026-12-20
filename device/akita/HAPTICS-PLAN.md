@@ -131,3 +131,23 @@ The test kernel is the 8a's display test (linux-omamobile#330) with the haptics 
   DEVID read the same three times, with no bus errors. So ABL leaves the chip out of reset and hibernating, and H3's probe has to wake it first, as the driver does.
 
 **How it was booted, and what it cost.** The first attempt (2026-12-19) used `bin/omamobile push`. Slot B is never marked successful on the 8a, so every boot of B spends one of its three ABL tries. Three earlier boots that day (the install, a reboot after the firmware, the display push) had used them all. ABL booted stock on slot A, and stock's setup wizard formatted `userdata`: the install was lost and the haptics kernel never ran. The phone was reinstalled with `tools/install-phone` from the known-good set. A new NV backup was taken, and `efs`, `efs_backup`, `modem_userdata` and `persist` differ from the one before, as expected after a stock boot. H2 then ran as: `systemctl poweroff`, Volume Down + Power into fastboot, read `slot-retry-count:b`, then `bin/omamobile flash`, whose `--set-active=b` gives B three tries again. **Before every boot of slot B on the 8a, read its tries and keep at least two.** Steps that need a boot go through fastboot as above, not `push`.
+
+### 2026-12-20 H3: the driver probes and the firmware runs (same kernel, no reboot)
+
+`modprobe cs40l26_vibra` returned 0, with the kernel log streamed to the laptop. Nothing vibrated.
+
+```
+cs40l26-vibra 1-0043: Cirrus Logic CS40L26 ID 0x40a260, revision 0xa1
+cs40l26-vibra 1-0043: DSP1: cs40l26.wmfw: format 3 timestamp 0x665f047f
+cs40l26-vibra 1-0043: DSP1: Firmware: 1800d4 vendor: 0x2 v7.2.81, 13 algorithms
+cs40l26-vibra 1-0043: DSP1: cs40l26.bin (v2): v7.2.49
+cs40l26-vibra 1-0043: DSP1: Algorithm coefficient version 3.6.0 but expected 3.8.2
+cs40l26-vibra 1-0043: Firmware 0x1800d4 rev 7.2.81 running
+input: cs40l26_vibra as /devices/platform/soc@0/10c800c0.usi/10c80000.i2c/i2c-1/1-0043/input/input2
+```
+
+- **The driver woke the chip by itself.** It read the ID on its first try after the reset release.
+- **Coefficient warning:** cs_dsp's version note is a warning. The tuning file is the 8a's own (dated 2024-04-18) and loaded.
+- **Supplies:** `vdd-a` and `vdd-p` fall back to dummy regulators, as in the board file, where the rails are always on.
+- **Interrupt:** the driver doesn't request the chip's interrupt (its header: mailbox writes are polled), so the interrupt count check in H3 is moot. gpa6-3 shows no handler, as expected.
+- **Force feedback:** `input2` reports force feedback (`ff` capabilities `107030000 0`).
