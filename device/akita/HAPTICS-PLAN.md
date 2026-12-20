@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # akita: haptics (CS40L26A)
 
-**Status:** H0-H2 done (2026-12-20): the bus is on and the chip reads as a CS40L26A B1. Next: H3, the driver probe.
+**Status:** H0-H5 done (2026-12-20): haptics work at boot through feedbackd. Next: the kernel and repository pull requests.
 - **Kernel branch:** `akita-haptics` on `omamobile` (`03014b76e`).
 - **Test kernel:** that commit on top of the 8a's display test (linux-omamobile#330), in the shared worktree `~/omamobile-kernel/wt-lynx-battery` with output `out-lynx-battery`.
 - **Repository branch:** `akita-haptics`, which holds the firmware extraction, the bring-up overlay and this plan.
@@ -157,3 +157,11 @@ input: cs40l26_vibra as /devices/platform/soc@0/10c800c0.usi/10c80000.i2c/i2c-1/
 
 - **Effects:** `tools/ff-rumble --ms 100 --strength 25`, then `--ms 300 --strength 60` about 3 s later. Both played with no kernel log lines, and the driver stayed loaded.
 - **The owner:** "both buzzes felt right": a light one, then a clearly stronger and longer one, with no rattle and no vibration after the end.
+
+### 2026-12-20 H5: haptics at boot (`7.3.0-rc6-omamobile-push1-g7fc8095d3269`)
+
+The kernel is the display test with both haptics commits; the bus is enabled in the board file and there's no overlay. The package is device-akita 0.1.15.1 (0.1.15 merged onto omamobile#1186's 0.1.14.1, test only), and the blacklist file is removed. It was flashed through fastboot with slot B at 2 tries, which left B at 2 after the boot.
+
+- **Boot:** clean, `running`, no failed units. `cs40l26-vibra` bound by itself at 4.7 s, with the same lines as H3.
+- **feedbackd:** the rule tagged the device `FEEDBACKD_TYPE=vibra` and `uaccess`, so the session user has an ACL on it. `fbcli -E phone-incoming-call -t 5`, run as the session user, played the call pattern, and the owner felt it.
+- **Not yet checked:** the shell's own haptic feedback (key and button taps).
