@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # akita: haptics (CS40L26A)
 
-**Status:** H0 done (laptop). Nothing has run on a phone yet.
+**Status:** H0-H2 done (2026-12-20): the bus is on and the chip reads as a CS40L26A B1. Next: H3, the driver probe.
 - **Kernel branch:** `akita-haptics` on `omamobile` (`03014b76e`).
 - **Test kernel:** that commit on top of the 8a's display test (linux-omamobile#330), in the shared worktree `~/omamobile-kernel/wt-lynx-battery` with output `out-lynx-battery`.
 - **Repository branch:** `akita-haptics`, which holds the firmware extraction, the bring-up overlay and this plan.
@@ -61,7 +61,7 @@ tools/phone-ssh 'echo "blacklist cs40l26_vibra" > /etc/modprobe.d/omamobile-akit
 
 ### H2 The bus on, the driver held back (one push and boot; risk: low)
 
-- **Change:** the test kernel with `DTB_OVERLAYS="haptics-test"` in a local, uncommitted `device.conf`, then `bin/omamobile images` and `bin/omamobile push`.
+- **Change:** the test kernel with `DTB_OVERLAYS="haptics-test"` in a local, uncommitted `device.conf`, then `bin/omamobile images`, `modules-push`, and `bin/omamobile flash` from fastboot. Never `push`: B is unmarked, so every boot spends one of its tries (Results).
 - **Then, read-only:**
 
   ```sh
@@ -77,7 +77,7 @@ tools/phone-ssh 'echo "blacklist cs40l26_vibra" > /etc/modprobe.d/omamobile-akit
 
   The two transfers only set an address and read.
 - **Stop:** a bus timeout, an abort or a hang. Report, then push the previous images.
-- **Rollback:** push the previous images (`KERNEL_OUT=~/omamobile-kernel/rollback-…`).
+- **Rollback:** flash the previous images from fastboot (`KERNEL_OUT=~/omamobile-kernel/rollback-…`).
 
 ### H3 Driver probe (no reboot; risk: low)
 
@@ -115,4 +115,19 @@ tools/phone-ssh 'python3 - --ms 300 --strength 60' < tools/ff-rumble
 
 ## Results
 
-None yet.
+### 2026-12-20 H2: the chip answers (`7.3.0-rc6-omamobile-push1-g6d0b58984d51`)
+
+The test kernel is the 8a's display test (linux-omamobile#330) with the haptics commit, built with the `haptics-test` overlay, and the device package 0.1.14.1 (omamobile#1186). It was flashed through fastboot, not pushed (below).
+
+- **Boot:** clean, `systemctl is-system-running` running, no failed units, no abort or oops in the kernel log. Wi-Fi came up and the display driver ran.
+- **Bus:** `10c80000.i2c` probed as `i2c-1`, and the HSI1 pin controller is bound. The chip's node `1-0043` exists with no driver bound (blacklisted), waiting on its pin and GPIO suppliers.
+- **IDs:** the first read of DEVID was refused (`No such device or address`). That fits the CS40L26's hibernation, where the first access only wakes it. The reads after it were clean:
+
+  ```
+  DEVID (0x00000000): 0x00 0x40 0xa2 0x60   -> CS40L26A
+  REVID (0x00000004): 0x00 0x00 0x00 0xa1   -> B1
+  ```
+
+  DEVID read the same three times, with no bus errors. So ABL leaves the chip out of reset and hibernating, and H3's probe has to wake it first, as the driver does.
+
+**How it was booted, and what it cost.** The first attempt (2026-12-19) used `bin/omamobile push`. Slot B is never marked successful on the 8a, so every boot of B spends one of its three ABL tries. Three earlier boots that day (the install, a reboot after the firmware, the display push) had used them all. ABL booted stock on slot A, and stock's setup wizard formatted `userdata`: the install was lost and the haptics kernel never ran. The phone was reinstalled with `tools/install-phone` from the known-good set. A new NV backup was taken, and `efs`, `efs_backup`, `modem_userdata` and `persist` differ from the one before, as expected after a stock boot. H2 then ran as: `systemctl poweroff`, Volume Down + Power into fastboot, read `slot-retry-count:b`, then `bin/omamobile flash`, whose `--set-active=b` gives B three tries again. **Before every boot of slot B on the 8a, read its tries and keep at least two.** Steps that need a boot go through fastboot as above, not `push`.
