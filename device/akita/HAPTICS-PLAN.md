@@ -29,7 +29,7 @@ R/ is stock's live tree and trace on an 8a (CP4A.261105.040.A1, Magisk root, pri
 ## Design
 
 1. **Board file:** `zuma-akita.dts` gets the haptics node on `hsi2c_0` with the 8a's values, and the bus stays off, as the battery EEPROM's `hsi2c_9` does.
-2. **Bring-up overlay:** `overlays/haptics-test.dtso` switches on `pinctrl_hsi1`, which holds the reset and trigger pins, plus `usi0` and `hsi2c_0`. It is never a default.
+2. **Bring-up overlay (H2-H4, removed in H5):** `overlays/haptics-test.dtso` switched on `pinctrl_hsi1`, which holds the reset and trigger pins, plus `usi0` and `hsi2c_0`. It was never a default. A second kernel commit now enables the three in the board file, so the overlay is gone.
 3. **Firmware:** `tools/extract-vendor-firmware -d akita` stages husky's five files. Stock's `cs40l26-calib.bin` has no user in `cs40l26-vibra`.
 4. **Package (after H4):**
    - feedbackd's udev rule for `cs40l26_vibra`, as lynx's and tegu's `72-omamobile-feedbackd.rules`;
@@ -105,9 +105,10 @@ tools/phone-ssh 'python3 - --ms 300 --strength 60' < tools/ff-rumble
 - **Pass:** a light buzz, then a stronger one, with no new dmesg errors.
 - **Stop:** no buzz with a running firmware, a mailbox timeout, or anything that sounds wrong.
 
-### H5 At boot (one push and boot, then the package)
+### H5 At boot (one flash and boot, with the package)
 
-- **Change:** remove the blacklist file. Add the feedbackd rule to `omamobile-device-akita`. Move the overlay's nodes into the board file in a second kernel commit.
+- **Change:** the second kernel commit (the bus enabled in the board file, no overlay), `omamobile-device-akita` 0.1.15 with the feedbackd rule, and the blacklist file removed. Then `modules-push`, the shutdown, fastboot by the buttons, `slot-retry-count:b` read, and `bin/omamobile flash`.
+- **Stop:** no boot within about 90 s: the buttons at once, then flash the H2 images back.
 - **Pass:**
   - the driver binds at boot, with no new error lines in `tools/phone-smoke`;
   - `fbcli -E phone-incoming-call` vibrates;
@@ -151,3 +152,8 @@ input: cs40l26_vibra as /devices/platform/soc@0/10c800c0.usi/10c80000.i2c/i2c-1/
 - **Supplies:** `vdd-a` and `vdd-p` fall back to dummy regulators, as in the board file, where the rails are always on.
 - **Interrupt:** the driver doesn't request the chip's interrupt (its header: mailbox writes are polled), so the interrupt count check in H3 is moot. gpa6-3 shows no handler, as expected.
 - **Force feedback:** `input2` reports force feedback (`ff` capabilities `107030000 0`).
+
+### 2026-12-20 H4: the haptics buzz (same kernel, no reboot)
+
+- **Effects:** `tools/ff-rumble --ms 100 --strength 25`, then `--ms 300 --strength 60` about 3 s later. Both played with no kernel log lines, and the driver stayed loaded.
+- **The owner:** "both buzzes felt right": a light one, then a clearly stronger and longer one, with no rattle and no vibration after the end.
