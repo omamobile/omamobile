@@ -1,0 +1,1187 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# oulu-install: gated persistent-install helper for the Moto Edge 2025
+# XT2519V (oulu, MT6878). Slot B + userdata only; no phone access unless
+# --execute and every confirmation flag for that phase are given.
+#
+#   oulu-install check-config [--descriptor FILE] [--require-proposed]
+#   oulu-install plan [--images DIR] [--rootfs FILE] [--descriptor FILE]
+#   oulu-install prepare-rootfs --rootfs FILE --answers FILE --work DIR
+#       [--boot-update-auto-write no|yes]
+#       [--install-proposed-descriptor [--descriptor FILE]]
+#   oulu-install flash-boot --images DIR [--descriptor FILE]
+#       [--execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard]
+#       [--fastboot PATH] [--device-env FILE] [--reboot] [--log FILE]
+#   oulu-install push-rootfs --image FILE [--descriptor FILE]
+#       [--execute --confirm XT2519V --approve-userdata-write]
+#       [--ssh PATH] [--reboot] [--timeout SECS] [--log FILE]
+#   oulu-install push-boot --images DIR [--descriptor FILE]
+#       [--execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard]
+#       [--ssh PATH] [--timeout SECS] [--log FILE]
+#
+# Default mode is offline dry-run/plan (prepare-rootfs is host-only offline).
+# Execute paths refuse until:
+#   * device/oulu/device.conf (or --descriptor) carries the proposed guard
+#     allowlist UFS_RW="boot_b init_boot_b vendor_boot_b userdata" and
+#     INITRAMFS_ROOT_LABEL=omamobile-root (human gate; do not edit
+#     device.conf unilaterally);
+#   * the images carry that exact allowlist, label policy and slot marker
+#     (checked from init_boot.img's cpio), only boot/init_boot/vendor_boot,
+#     no dtbo/vbmeta/preloader/vendor_kernel_boot, valid MTK v4 headers and
+#     sizes within the PGPT partition sizes;
+#   * for fastboot phases: verify-device.sh selects a unique product=oulu
+#     fastboot device, securestate=flashing_unlocked, current-slot=b; only
+#     boot_b/init_boot_b/vendor_boot_b are ever flashed, never set-active,
+#     never erase/-w, never userdata;
+#   * for push-rootfs: SSH reaches an initramfs (root fstype rootfs, no
+#     /usr/lib/systemd/systemd), /proc/device-tree/compatible matches the
+#     descriptor, allowlist file is exactly proposed, slot suffix is _b,
+#     exactly one PARTNAME=userdata on one sd disk, all four allowlisted
+#     partitions ro=0, every other disk/partition ro=1, main whole-disk node
+#     /dev/sdX absent, partition size > image size; only the userdata
+#     partition node is written by dd, then read-back sha256/label checked.
+#   * for push-boot: remote board/slot/allowlist/partition checks as above
+#     (rootfs or initramfs running from slot B), writes only boot_b,
+#     init_boot_b, vendor_boot_b nodes with dd and read-back sha256, no
+#     reboot, never userdata/dtbo/vbmeta.
+#
+# Never touches: preloader, lk*, vbmeta*, vbmeta_system*, dtbo*, super,
+# misc, metadata, modem*, nv*/persist/calibration, slot A images, GPT,
+# seccfg, sp, efuse*, cid, frp. Uses fastboot 34.0.5 only for oulu.
+# Exit codes: 0 ok/dry-run; 1 verification/write failure; 2 usage/confirmation;
+# 3 no verified oulu fastboot device (flash-boot --execute).
+set -euo pipefail
+umask 077
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+repo=$(cd -- "$here/../.." && pwd -P)
+moto_root=${MOTO_ROOT:-}
+verify=$here/verify-device.sh
+firstboot_check=$repo/packages/omamobile-firstboot/bin/omamobile-firstboot
+default_descriptor=$here/device.conf
+
+PROPOSED_UFS_RW="boot_b init_boot_b vendor_boot_b userdata"
+PROPOSED_ROOT_LABEL="omamobile-root"
+BOOT_PART_SIZE=67108864
+INIT_BOOT_PART_SIZE=8388608
+VENDOR_BOOT_PART_SIZE=67108864
+FORBIDDEN_IMAGES='dtbo vbmeta vbmeta_system preloader vendor_kernel_boot'
+
+say() { printf 'oulu-install: %s\n' "$*"; }
+log_line() { if [ -n "${LOG_FILE:-}" ]; then printf '%s\n' "$*" >> "$LOG_FILE" || true; fi; }
+sayl() { say "$*"; log_line "$*"; }
+die() { printf 'oulu-install: ABORT: %s\n' "$*" >&2; log_line "ABORT: $*"; exit 1; }
+confirm_die() { printf 'oulu-install: REFUSED: %s\n' "$*" >&2; exit 2; }
+usage() {
+  awk 'NR <= 2 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+}
+need_val() { [ "$2" -ge 2 ] || { echo "oulu-install: $1 requires a value" >&2; exit 2; }; }
+
+# Read one KEY=value from a descriptor as plain data, never sourced.
+conf_get() { # FILE KEY
+  local v
+  v=$(sed -n "s/^[[:space:]]*$2=//p" "$1" | tail -n 1)
+  case "$v" in
+    \"*\") v=${v#\"}; v=${v%\"} ;;
+  esac
+  printf '%s' "$v"
+}
+
+declare -A CFG=()
+config_load() { # FILE
+  local f=$1 key
+  [[ -f $f ]] || die "no descriptor $f"
+  CFG=()
+  for key in CODENAME BOOT_METHOD BOOT_IMAGES UFS_RW UFS_RW_LUNS \
+      INITRAMFS_ROOT_LABEL INITRAMFS_ROOT_MODE INITRAMFS_USB_RECOVERY \
+      INSTALL_SLOT INSTALL_ACTIVE_SLOTS COMPATIBLE PACKAGE; do
+    CFG[$key]=$(conf_get "$f" "$key")
+  done
+  # Detect duplicate lines for the keys we care about (data parser rule).
+  local dup
+  dup=$(sed -n 's/^\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$f" | sort | uniq -d || true)
+  [[ -z $dup ]] || die "$f: duplicate descriptor keys: ${dup//$'\n'/ }"
+}
+
+config_problems() { # FILE; validates active descriptor; echo problems one/line; returns 1 if any
+  local f=$1 p rw_seen=" " raw_allowed=" boot_b init_boot_b vendor_boot_b userdata " img_seen=" " problems=0
+  config_load "$f"
+  [[ ${CFG[CODENAME]:-} == oulu ]] || { echo "CODENAME must be oulu"; problems=1; }
+  [[ ${CFG[BOOT_METHOD]:-} == mtk-lk ]] || { echo "BOOT_METHOD must be mtk-lk"; problems=1; }
+  for p in ${CFG[BOOT_IMAGES]:-}; do
+    case $p in
+      boot|init_boot|vendor_boot) ;;
+      dtbo|vendor_kernel_boot) echo "BOOT_IMAGES refuses $p for oulu"; problems=1 ;;
+      *) echo "BOOT_IMAGES may hold only boot init_boot vendor_boot, not $p"; problems=1 ;;
+    esac
+    [[ $img_seen != *" $p "* ]] || { echo "BOOT_IMAGES names $p twice"; problems=1; }
+    img_seen+="$p "
+  done
+  for p in boot init_boot vendor_boot; do
+    [[ $img_seen == *" $p "* ]] || { echo "BOOT_IMAGES must include $p"; problems=1; }
+  done
+  if [[ -n ${CFG[UFS_RW]:-} ]]; then
+    case ${CFG[UFS_RW]} in
+      *[!a-z0-9_\ ]*) echo "UFS_RW may hold only partition names ([a-z0-9_]) separated by spaces"; problems=1 ;;
+    esac
+    for p in ${CFG[UFS_RW]:-}; do
+      [[ $p == *_b || $p == userdata ]] || { echo "UFS_RW may hold only *_b partitions and userdata, not $p"; problems=1; }
+      [[ $raw_allowed == *" $p "* ]] || { echo "UFS_RW may hold only slot B boot images (${raw_allowed% }), not $p"; problems=1; }
+      [[ $rw_seen != *" $p "* ]] || { echo "UFS_RW names $p twice"; problems=1; }
+      rw_seen+="$p "
+    done
+    [[ $rw_seen == *" userdata "* ]] || { echo "UFS_RW must include userdata"; problems=1; }
+    for p in ${CFG[BOOT_IMAGES]:-}; do
+      [[ $rw_seen == *" ${p}_b "* ]] || { echo "${p}_b is not in UFS_RW (required by mtk-lk BOOT_IMAGES)"; problems=1; }
+    done
+  fi
+  if [[ -n ${CFG[INITRAMFS_ROOT_LABEL]:-} && ${CFG[INITRAMFS_ROOT_LABEL]} != omamobile-root ]]; then
+    echo "INITRAMFS_ROOT_LABEL must be omamobile-root when set"; problems=1
+  fi
+  if [[ -n ${CFG[INITRAMFS_ROOT_MODE]:-} && ${CFG[INITRAMFS_ROOT_MODE]} != persistent-development && ${CFG[INITRAMFS_ROOT_MODE]} != ram-rescue ]]; then
+    echo "INITRAMFS_ROOT_MODE must be persistent-development, ram-rescue or absent"; problems=1
+  fi
+  if [[ -n ${CFG[UFS_RW_LUNS]:-} ]]; then
+    echo "UFS_RW_LUNS must be unset for oulu (all partitions are on the main LUN)"; problems=1
+  fi
+  case ${CFG[INSTALL_SLOT]:-} in
+    ''|b) ;;
+    active)
+      [[ ${CFG[INSTALL_ACTIVE_SLOTS]:-} =~ ^(a|b|a\ b|b\ a)$ ]] || { echo "INSTALL_SLOT=active needs INSTALL_ACTIVE_SLOTS"; problems=1; }
+      echo "INSTALL_SLOT=active is not allowed for oulu slot B install"; problems=1 ;;
+    *) echo "INSTALL_SLOT must be absent or b for oulu"; problems=1 ;;
+  esac
+  [[ -z ${CFG[INSTALL_ACTIVE_SLOTS]:-} ]] || { echo "INSTALL_ACTIVE_SLOTS must be unset for oulu"; problems=1; }
+  return $problems
+}
+
+require_proposed_descriptor() { # FILE
+  local f=$1 probs
+  if ! probs=$(config_problems "$f"); then
+    printf '%s\n' "$probs" >&2
+    die "descriptor $f is invalid"
+  fi
+  config_load "$f"
+  local bad=0
+  [[ ${CFG[UFS_RW]:-} == "$PROPOSED_UFS_RW" ]] || { echo "UFS_RW is '${CFG[UFS_RW]:-}' but proposed is '$PROPOSED_UFS_RW'" >&2; bad=1; }
+  [[ ${CFG[INITRAMFS_ROOT_LABEL]:-} == "$PROPOSED_ROOT_LABEL" ]] || { echo "INITRAMFS_ROOT_LABEL is '${CFG[INITRAMFS_ROOT_LABEL]:-}' but proposed is '$PROPOSED_ROOT_LABEL'" >&2; bad=1; }
+  [[ -z ${CFG[INITRAMFS_ROOT_MODE]:-} ]] || { echo "INITRAMFS_ROOT_MODE must be absent for normal persistent boot" >&2; bad=1; }
+  [[ -z ${CFG[UFS_RW_LUNS]:-} ]] || { echo "UFS_RW_LUNS must be absent for oulu" >&2; bad=1; }
+  [[ -z ${CFG[INSTALL_SLOT]:-} || ${CFG[INSTALL_SLOT]} == b ]] || { echo "INSTALL_SLOT must be absent or b" >&2; bad=1; }
+  if ((bad)); then
+    die "proposed oulu install config is not active in $f (ASK-HUMAN GATE §2.3 of device/oulu/INSTALL-PLAN.md: UFS_RW=\"$PROPOSED_UFS_RW\" and INITRAMFS_ROOT_LABEL=$PROPOSED_ROOT_LABEL; device.conf was NOT changed by this tool)"
+  fi
+}
+
+# ------------------------------------------------------------------ validate images
+check_images() { # DIR
+  local dir=$1 f files
+  [[ -d $dir ]] || die "no images directory $dir"
+  [[ -f $dir/DEVICE ]] || die "missing $dir/DEVICE (images not built by bin/omamobile images)"
+  [[ $(cat "$dir/DEVICE") == oulu ]] || die "$dir holds images for '$(cat "$dir/DEVICE")', not oulu"
+  files=$(find "$dir" -maxdepth 1 -type f -name '*.img' -printf '%f\n' | LC_ALL=C sort)
+  local allowed='boot.img
+init_boot.img
+vendor_boot.img'
+  [[ $files == "$allowed" ]] || die "$dir must contain exactly boot.img, init_boot.img, vendor_boot.img (found: ${files//$'\n'/ }); dtbo/vbmeta/preloader/vendor_kernel_boot are never accepted"
+  for f in boot.img init_boot.img vendor_boot.img; do
+    [[ -s $dir/$f ]] || die "empty or missing $dir/$f"
+  done
+  local sz
+  sz=$(stat -c %s "$dir/boot.img"); (( sz > 0 && sz <= BOOT_PART_SIZE )) || die "boot.img is $sz bytes (partition is $BOOT_PART_SIZE)"
+  sz=$(stat -c %s "$dir/init_boot.img"); (( sz > 0 && sz <= INIT_BOOT_PART_SIZE )) || die "init_boot.img is $sz bytes (partition is $INIT_BOOT_PART_SIZE)"
+  sz=$(stat -c %s "$dir/vendor_boot.img"); (( sz > 0 && sz <= VENDOR_BOOT_PART_SIZE )) || die "vendor_boot.img is $sz bytes (partition is $VENDOR_BOOT_PART_SIZE)"
+  command -v python3 >/dev/null || die "python3 required to validate images"
+  command -v lz4 >/dev/null || die "lz4 required to validate init_boot.img"
+  python3 -I - "$dir" "$PROPOSED_UFS_RW" "$PROPOSED_ROOT_LABEL" <<'PY' || die "image validation failed for $dir"
+import os, struct, subprocess, sys
+imgdir, expected_rw, expected_label = sys.argv[1:4]
+def die(msg):
+    print('image-check: ' + msg, file=sys.stderr)
+    sys.exit(1)
+def read(name):
+    with open(os.path.join(imgdir, name), 'rb') as f:
+        return f.read()
+def u32(b, off):
+    return struct.unpack_from('<I', b, off)[0]
+def norm(s):
+    return ' '.join(s.split())
+
+boot = read('boot.img')
+if boot[:8] != b'ANDROID!': die('boot.img: missing ANDROID! magic')
+if u32(boot, 40) != 4: die('boot.img: header_version is not 4')
+if u32(boot, 20) != 1584: die('boot.img: header_size is not 1584')
+ksize, rsize = u32(boot, 8), u32(boot, 12)
+if ksize == 0: die('boot.img: kernel_size is 0')
+if rsize != 0: die('boot.img: ramdisk_size must be 0 for mtk-lk boot')
+if len(boot) < 4096 + ksize: die('boot.img: truncated kernel')
+kmagic = boot[4096:4100]
+if kmagic[:2] != b'\x1f\x8b' and kmagic != b'\x02\x21\x4c\x18':
+    die('boot.img: kernel is not gzip or LZ4 legacy')
+if kmagic[:2] != b'\x1f\x8b':
+    if kmagic != b'\x02\x21\x4c\x18': die('boot.img: kernel compression unrecognised')
+print('boot.img: ok (v4, kernel %d bytes, %s, no ramdisk)' % (ksize, 'gzip' if kmagic[:2] == b'\x1f\x8b' else 'lz4-legacy'))
+
+init = read('init_boot.img')
+if init[:8] != b'ANDROID!': die('init_boot.img: missing ANDROID! magic')
+if u32(init, 40) != 4: die('init_boot.img: header_version is not 4')
+if u32(init, 20) != 1584: die('init_boot.img: header_size is not 1584')
+iks, irs = u32(init, 8), u32(init, 12)
+if iks != 0: die('init_boot.img: kernel_size must be 0')
+if irs == 0: die('init_boot.img: ramdisk_size is 0')
+if len(init) < 4096 + irs: die('init_boot.img: truncated ramdisk')
+rd = init[4096:4096 + irs]
+if rd[:4] != b'\x02\x21\x4c\x18': die('init_boot.img: ramdisk is not LZ4 legacy')
+try:
+    cpio = subprocess.run(['lz4', '-dc'], input=rd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+except Exception as e:
+    die('init_boot.img: lz4 -dc failed: %s' % e)
+# Parse newc cpio and collect the files the initramfs reads.
+entries = {}
+off = 0
+while off + 110 <= len(cpio):
+    if cpio[off:off+6] not in (b'070701', b'070702'):
+        if cpio[off:off+6] == b'TRAILER':
+            break
+        # Some cpio padding after trailer: stop if all zeros/trailer only
+        if set(cpio[off:]) <= set(b'\0'):
+            break
+        die('init_boot.img: bad newc cpio magic at offset %d' % off)
+    fields = []
+    for i in range(13):
+        raw = cpio[off+6+i*8:off+6+(i+1)*8]
+        if len(raw) != 8:
+            die('init_boot.img: truncated cpio header')
+        fields.append(int(raw, 16))
+    namesize, filesize = fields[11], fields[6]
+    name = cpio[off+110:off+110+namesize-1].decode('utf-8', 'replace')
+    off = (off + 110 + namesize + 3) & ~3
+    data = cpio[off:off+filesize]
+    off = (off + filesize + 3) & ~3
+    name = name.lstrip('./')
+    if name in ('etc/omamobile-ufs-rw', 'etc/omamobile-root-label',
+                'etc/omamobile-ufs-rw-slot', 'etc/omamobile-root-mode',
+                'etc/omamobile-ufs-rw-luns'):
+        entries[name] = data
+if 'etc/omamobile-ufs-rw' not in entries:
+    die('init_boot.img: initramfs has no etc/omamobile-ufs-rw')
+rw = norm(entries['etc/omamobile-ufs-rw'].decode('utf-8', 'replace'))
+if rw != expected_rw:
+    die('init_boot.img: initramfs allowlist is %r, expected %r (rebuild initramfs with the approved descriptor)' % (rw, expected_rw))
+label = norm(entries.get('etc/omamobile-root-label', b'').decode('utf-8', 'replace'))
+if label != expected_label:
+    die('init_boot.img: initramfs root-label policy is %r, expected %r' % (label, expected_label))
+slot = norm(entries.get('etc/omamobile-ufs-rw-slot', b'').decode('utf-8', 'replace'))
+if slot != 'running':
+    die('init_boot.img: initramfs slot marker is %r, expected running' % slot)
+if 'etc/omamobile-root-mode' in entries:
+    die('init_boot.img: initramfs carries a root-mode file (bring-up only)')
+if norm(entries.get('etc/omamobile-ufs-rw-luns', b'').decode('utf-8', 'replace')):
+    die('init_boot.img: initramfs carries a UFS_RW_LUNS list, expected none')
+print('init_boot.img: ok (v4, LZ4-legacy ramdisk %d bytes, allowlist=%s, root-label=%s, slot=running)' % (irs, rw, label))
+
+vb = read('vendor_boot.img')
+if vb[:8] != b'VNDRBOOT': die('vendor_boot.img: missing VNDRBOOT magic')
+if u32(vb, 8) != 4: die('vendor_boot.img: header_version is not 4')
+if u32(vb, 12) != 4096: die('vendor_boot.img: page_size is not 4096')
+if u32(vb, 16) != 0x40000000: die('vendor_boot.img: kernel_addr is not 0x40000000')
+if u32(vb, 20) != 0x66f00000: die('vendor_boot.img: ramdisk_addr is not 0x66f00000')
+cmd = vb[28:28+2048].split(b'\0', 1)[0].decode('ascii', 'replace')
+if not cmd.startswith('bootopt=64S3,32N2,64N2'):
+    die('vendor_boot.img: cmdline does not start with bootopt=64S3,32N2,64N2')
+if u32(vb, 2076) != 0x47c80000: die('vendor_boot.img: tags_addr is not 0x47c80000')
+if vb[2080:2096].strip(b'\0'): die('vendor_boot.img: board name is not empty')
+if u32(vb, 2096) != 2128: die('vendor_boot.img: header_size is not 2128')
+dtb_size = u32(vb, 2100)
+dtb_addr = struct.unpack_from('<Q', vb, 2104)[0]
+if dtb_size == 0: die('vendor_boot.img: dtb_size is 0')
+if dtb_addr != 0x47c80000: die('vendor_boot.img: dtb_addr is not 0x47c80000')
+if len(vb) < 4096 + dtb_size: die('vendor_boot.img: truncated dtb section')
+found = False
+for off in range(4096, len(vb) - 32, 4096):
+    if vb[off:off+4] == b'\xd7\xb7\xab\x1e':
+        magic, total, hsz, esz, count, eoff, pgsz, ver = struct.unpack_from('>8I', vb, off)
+        if count >= 1 and hsz >= 32 and esz >= 32 and pgsz == 2048 and ver == 0:
+            found = True
+            break
+if not found: die('vendor_boot.img: no valid dt_table magic 0xd7b7ab1e (page 2048) found')
+print('vendor_boot.img: ok (v4, page 4096, header 2128, addrs 0x40000000/0x66f00000/0x47c80000, cmdline %s, dt_table ok)' % cmd)
+PY
+}
+
+# ------------------------------------------------------------------ logging
+setup_log() { # FILE
+  local log_file=$1 real
+  [ -n "$log_file" ] || return 0
+  real=$(realpath -m -- "$log_file" 2>/dev/null || printf '%s' "$log_file")
+  case $real in
+    /) die "refusing log /" ;;
+    "$repo"|"$repo"/*) die "refusing log inside repository" ;;
+  esac
+  mkdir -p -- "$(dirname -- "$real")"
+  : > "$real" && chmod 600 "$real"
+  LOG_FILE=$real
+  log_line "== oulu-install $(date -u +%Y-%m-%dT%H:%M:%SZ) subcommand=$SUBCOMMAND =="
+}
+
+# ------------------------------------------------------------------ check-config
+cmd_check_config() {
+  local descriptor=$default_descriptor require=0 probs mirror
+  while (($#)); do
+    case $1 in
+      --descriptor) need_val "$1" "$#"; descriptor=$2; shift 2 ;;
+      --descriptor=*) descriptor=${1#*=}; shift ;;
+      --require-proposed) require=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "oulu-install check-config: unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  if ! probs=$(config_problems "$descriptor"); then
+    printf '%s\n' "$probs" >&2
+    die "descriptor $descriptor is invalid"
+  fi
+  config_load "$descriptor"
+  say "descriptor: $descriptor (data only, not sourced)"
+  printf '  CODENAME=%s\n  BOOT_METHOD=%s\n  BOOT_IMAGES="%s"\n  UFS_RW="%s"\n  INITRAMFS_ROOT_LABEL=%s\n  INITRAMFS_ROOT_MODE=%s\n  UFS_RW_LUNS=%s\n  INITRAMFS_USB_RECOVERY=%s\n  INSTALL_SLOT=%s\n' \
+    "${CFG[CODENAME]}" "${CFG[BOOT_METHOD]}" "${CFG[BOOT_IMAGES]}" "${CFG[UFS_RW]}" \
+    "${CFG[INITRAMFS_ROOT_LABEL]:-<unset>}" "${CFG[INITRAMFS_ROOT_MODE]:-<unset>}" \
+    "${CFG[UFS_RW_LUNS]:-<unset>}" "${CFG[INITRAMFS_USB_RECOVERY]:-<unset>}" \
+    "${CFG[INSTALL_SLOT]:-<unset>}"
+  say "proposed (human gate, NOT applied by this tool): UFS_RW=\"$PROPOSED_UFS_RW\" INITRAMFS_ROOT_LABEL=$PROPOSED_ROOT_LABEL; UFS_RW_LUNS/INITRAMFS_ROOT_MODE/INSTALL_SLOT unset"
+  if [[ $descriptor == "$default_descriptor" && -f $repo/packages/omamobile-device-oulu/device.conf ]]; then
+    if cmp -s "$descriptor" "$repo/packages/omamobile-device-oulu/device.conf"; then
+      say "package copy matches device/oulu/device.conf"
+    else
+      say "WARNING: packages/omamobile-device-oulu/device.conf differs from device/oulu/device.conf (keep them byte-identical in the approval change)"
+    fi
+  fi
+  local is_proposed=1
+  [[ ${CFG[UFS_RW]} == "$PROPOSED_UFS_RW" ]] || is_proposed=0
+  [[ ${CFG[INITRAMFS_ROOT_LABEL]:-} == "$PROPOSED_ROOT_LABEL" ]] || is_proposed=0
+  [[ -z ${CFG[INITRAMFS_ROOT_MODE]:-} && -z ${CFG[UFS_RW_LUNS]:-} && -z ${CFG[INSTALL_SLOT]:-} ]] || is_proposed=0
+  if ((is_proposed)); then
+    say "proposed config is ACTIVE (guard allowlist open)"
+  else
+    say "proposed config is NOT active: storage guard stays closed (UFS_RW=\"${CFG[UFS_RW]}\"); human approval required (§2.3)"
+  fi
+  if ((require)) && ((!is_proposed)); then
+    [[ ${CFG[UFS_RW]:-} == "$PROPOSED_UFS_RW" ]] || echo "UFS_RW is '${CFG[UFS_RW]:-}' but proposed is '$PROPOSED_UFS_RW'" >&2
+    [[ ${CFG[INITRAMFS_ROOT_LABEL]:-} == "$PROPOSED_ROOT_LABEL" ]] || echo "INITRAMFS_ROOT_LABEL is '${CFG[INITRAMFS_ROOT_LABEL]:-}' but proposed is '$PROPOSED_ROOT_LABEL'" >&2
+    [[ -z ${CFG[INITRAMFS_ROOT_MODE]:-} ]] || echo "INITRAMFS_ROOT_MODE must be absent for normal persistent boot" >&2
+    [[ -z ${CFG[UFS_RW_LUNS]:-} ]] || echo "UFS_RW_LUNS must be absent for oulu" >&2
+    [[ -z ${CFG[INSTALL_SLOT]:-} || ${CFG[INSTALL_SLOT]} == b ]] || echo "INSTALL_SLOT must be absent or b for oulu" >&2
+    die "ASK-HUMAN GATE: descriptor does not match the proposed oulu install config"
+  fi
+  return 0
+}
+
+# ------------------------------------------------------------------ plan
+cmd_plan() {
+  local descriptor=$default_descriptor images="" rootfs=""
+  while (($#)); do
+    case $1 in
+      --descriptor) need_val "$1" "$#"; descriptor=$2; shift 2 ;;
+      --descriptor=*) descriptor=${1#*=}; shift ;;
+      --images) need_val "$1" "$#"; images=$2; shift 2 ;;
+      --images=*) images=${1#*=}; shift ;;
+      --rootfs) need_val "$1" "$#"; rootfs=$2; shift 2 ;;
+      --rootfs=*) rootfs=${1#*=}; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "oulu-install plan: unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  config_problems "$descriptor" >/dev/null || die "descriptor $descriptor is invalid"
+  config_load "$descriptor"
+  say "oulu persistent install plan (offline; no phone/USB/SSH command is run)"
+  echo "  owns: boot_b (64 MiB), init_boot_b (8 MiB), vendor_boot_b (64 MiB), userdata (~222.6 GiB, dynamic rest of LU2)"
+  echo "  never: preloader, lk*, vbmeta*, vbmeta_system*, dtbo*, super, misc, metadata, modem*, persist/nv*/calibration, slot A, GPT"
+  echo "  rootfs: ext4 labelled omamobile-root in userdata; stock Android data erased; way back = stock A171VDH.45-24 boot_b/init_boot_b/vendor_boot_b + factory data reset (owner accepted factory restore basis)"
+  echo "  active descriptor: UFS_RW=\"${CFG[UFS_RW]}\" root_label=${CFG[INITRAMFS_ROOT_LABEL]:-<unset>}"
+  echo "  proposed gate: UFS_RW=\"$PROPOSED_UFS_RW\" + INITRAMFS_ROOT_LABEL=$PROPOSED_ROOT_LABEL (human approval required; device.conf NOT changed here)"
+  if [ -n "$images" ]; then
+    local chk
+    chk=$(mktemp) || die "mktemp failed"
+    if check_images "$images" >"$chk" 2>&1; then
+      sed 's/^/  images: /' "$chk"
+    else
+      cat "$chk" >&2
+      rm -f "$chk"
+      die "images check failed"
+    fi
+    rm -f "$chk"
+  fi
+  if [ -n "$rootfs" ]; then
+    [[ -f $rootfs ]] || die "no rootfs $rootfs"
+    echo "  rootfs file: $rootfs ($(stat -c %s "$rootfs") bytes)"
+    [ -f "${rootfs}.sha256" ] && echo "  rootfs sha256 sibling: ${rootfs}.sha256" || echo "  WARNING: no ${rootfs}.sha256 sibling"
+  fi
+  cat <<'EOF'
+  phases (each attended, each needs explicit human approval and its own flags):
+    A. flash slot B boot images: oulu-install flash-boot --images DIR --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard
+       (writes only boot_b, init_boot_b, vendor_boot_b via fastboot 34.0.5; never set-active/erase/userdata)
+    B. phone restarts into the install-mode initramfs (stock userdata is unlabelled, so boot_arch refuses handover and stays in SSH rescue)
+       stream rootfs: oulu-install push-rootfs --image rootfs-install.img --execute --confirm XT2519V --approve-userdata-write
+       (only the PARTNAME=userdata partition node is written by dd; remote sha256 + label verified)
+    C. restart: initramfs sees omamobile-root, e2fsck + grow_root, mounts ext4 rw, final guard check, switch_root systemd; firstboot runs
+  offline prep: oulu-install prepare-rootfs --rootfs <img.zst> --answers <private firstboot.conf> --work <dir>
+EOF
+}
+
+# ------------------------------------------------------------------ prepare-rootfs
+cmd_prepare_rootfs() {
+  local rootfs="" answers="" work="" auto=no descriptor=$default_descriptor install_desc=0
+  while (($#)); do
+    case $1 in
+      --rootfs) need_val "$1" "$#"; rootfs=$2; shift 2 ;;
+      --rootfs=*) rootfs=${1#*=}; shift ;;
+      --answers) need_val "$1" "$#"; answers=$2; shift 2 ;;
+      --answers=*) answers=${1#*=}; shift ;;
+      --work) need_val "$1" "$#"; work=$2; shift 2 ;;
+      --work=*) work=${1#*=}; shift ;;
+      --boot-update-auto-write) need_val "$1" "$#"; auto=$2; shift 2 ;;
+      --boot-update-auto-write=*) auto=${1#*=}; shift ;;
+      --descriptor) need_val "$1" "$#"; descriptor=$2; shift 2 ;;
+      --descriptor=*) descriptor=${1#*=}; shift ;;
+      --install-proposed-descriptor) install_desc=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "oulu-install prepare-rootfs: unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$rootfs" ] && [ -n "$answers" ] && [ -n "$work" ] || confirm_die "prepare-rootfs needs --rootfs FILE --answers FILE --work DIR"
+  case $auto in no|yes) ;; *) confirm_die "--boot-update-auto-write must be no or yes" ;; esac
+  [ -f "$rootfs" ] || die "no rootfs image $rootfs"
+  [ -f "$answers" ] || die "no answers file $answers"
+  if ((install_desc)); then
+    require_proposed_descriptor "$descriptor"
+  fi
+  case "$work" in /) die "refusing work /" ;; esac
+  for tool in zstd debugfs dumpe2fs e2fsck sha256sum python3 stat cmp grep sed awk; do
+    command -v "$tool" >/dev/null || die "missing host tool $tool"
+  done
+  [ -x "$firstboot_check" ] || die "missing $firstboot_check"
+  local sha_file manifest
+  case "$rootfs" in
+    *.img.zst) sha_file="${rootfs}.sha256"; manifest="${rootfs%.img.zst}.MANIFEST" ;;
+    *.img) sha_file="${rootfs}.sha256"; manifest="${rootfs%.img}.MANIFEST" ;;
+    *) confirm_die "--rootfs must be an .img.zst or .img file" ;;
+  esac
+  [ -f "$sha_file" ] || die "missing rootfs checksum file $sha_file"
+  (cd "$(dirname "$rootfs")" && sha256sum -c --quiet "$(basename "$sha_file")") || die "rootfs checksum mismatch ($sha_file)"
+  [ -f "$manifest" ] || die "missing rootfs manifest $manifest"
+  grep -qE '^device: oulu([ (]|$)' "$manifest" || die "$manifest is not an oulu root image"
+  # Validate the answers with the real firstboot parser in a scratch root that
+  # has no host accounts/zoneinfo surprises.
+  [ "$(grep -cvE '^[[:space:]]*(#.*)?$' "$answers" || true)" -gt 0 ] || confirm_die "answers file $answers holds no answers"
+  grep -qE '^USERNAME=' "$answers" || confirm_die "answers file lacks USERNAME="
+  grep -qE '^PASSWORD_HASH=' "$answers" || confirm_die "answers file lacks PASSWORD_HASH="
+  mkdir -p "$work" || die "cannot create $work"
+  work=$(cd -- "$work" && pwd -P)
+  local tmpdir
+  tmpdir=$(mktemp -d "$work/.prepare.XXXXXX") || die "mktemp failed in $work"
+  PREP_TMP=$tmpdir
+  trap 'rm -rf -- "${PREP_TMP:-}"' EXIT
+  mkdir -p "$tmpdir/checkroot/etc" "$tmpdir/checkroot/usr/share"
+  : > "$tmpdir/checkroot/etc/passwd"
+  ln -s /usr/share/zoneinfo "$tmpdir/checkroot/usr/share/zoneinfo" 2>/dev/null || true
+  local check_out
+  if ! check_out=$(OMAMOBILE_FIRSTBOOT_ROOT="$tmpdir/checkroot" bash "$firstboot_check" --check "$answers" 2>&1); then
+    printf '%s\n' "$check_out" >&2
+    die "firstboot answers failed validation"
+  fi
+  # Copy answers with a guaranteed trailing newline; collect SSH keys.
+  cp -- "$answers" "$tmpdir/firstboot.conf"
+  if [ "$(tail -c 1 "$tmpdir/firstboot.conf" | od -An -tx1 | tr -d ' \n')" != "0a" ]; then
+    printf '\n' >> "$tmpdir/firstboot.conf"
+  fi
+  sed -n 's/^SSH_KEY=//p' "$answers" > "$tmpdir/authorized_keys"
+  local have_keys=0
+  [ -s "$tmpdir/authorized_keys" ] && have_keys=1
+  printf 'AUTO_WRITE=%s\nSLOT=b\n' "$auto" > "$tmpdir/boot-update.conf"
+  chmod 600 "$tmpdir/firstboot.conf" "$tmpdir/authorized_keys" "$tmpdir/boot-update.conf"
+  local img="$tmpdir/rootfs-install.img"
+  case "$rootfs" in
+    *.img.zst) zstd -q -d --sparse -f "$rootfs" -o "$img" || die "zstd decompress failed" ;;
+    *.img) cp --sparse=always "$rootfs" "$img" || die "copy rootfs failed" ;;
+  esac
+  local lbl
+  lbl=$(dumpe2fs -h "$img" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p')
+  [ "$lbl" = omamobile-root ] || die "rootfs image label is '$lbl', not omamobile-root"
+  local mkdirs="" d
+  local desc_copy=""
+  if ((install_desc)); then
+    desc_copy="$tmpdir/device.conf.proposed"
+    cp -- "$descriptor" "$desc_copy"
+    chmod 644 "$desc_copy"
+  fi
+  for d in /etc/omamobile /root /root/.ssh; do
+    if ! debugfs -R "stat $d" "$img" 2>/dev/null | grep -q '^Inode:'; then
+      mkdirs+="mkdir $d"$'\n'
+    fi
+  done
+  if ((install_desc)) && ! debugfs -R "stat /usr/share/omamobile" "$img" 2>/dev/null | grep -q '^Inode:'; then
+    mkdirs+="mkdir /usr/share/omamobile"$'\n'
+  fi
+  dq() { printf '"%s"' "${1//\"/\"\"}"; }
+  {
+    printf '%s' "$mkdirs"
+    printf 'rm /etc/omamobile/firstboot.conf\n'
+    printf 'write %s /etc/omamobile/firstboot.conf\n' "$(dq "$tmpdir/firstboot.conf")"
+    printf 'sif /etc/omamobile/firstboot.conf mode 0100600\nsif /etc/omamobile/firstboot.conf uid 0\nsif /etc/omamobile/firstboot.conf gid 0\n'
+    printf 'rm /etc/omamobile/boot-update.conf\n'
+    printf 'write %s /etc/omamobile/boot-update.conf\n' "$(dq "$tmpdir/boot-update.conf")"
+    printf 'sif /etc/omamobile/boot-update.conf mode 0100644\nsif /etc/omamobile/boot-update.conf uid 0\nsif /etc/omamobile/boot-update.conf gid 0\n'
+    if [ "$have_keys" = 1 ]; then
+      printf 'rm /root/.ssh/authorized_keys\n'
+      printf 'write %s /root/.ssh/authorized_keys\n' "$(dq "$tmpdir/authorized_keys")"
+      printf 'sif /root/.ssh mode 040700\nsif /root/.ssh uid 0\nsif /root/.ssh gid 0\n'
+      printf 'sif /root/.ssh/authorized_keys mode 0100600\nsif /root/.ssh/authorized_keys uid 0\nsif /root/.ssh/authorized_keys gid 0\n'
+    fi
+    if ((install_desc)); then
+      printf 'rm /usr/share/omamobile/device.conf\n'
+      printf 'write %s /usr/share/omamobile/device.conf\n' "$(dq "$desc_copy")"
+      printf 'sif /usr/share/omamobile/device.conf mode 0100644\nsif /usr/share/omamobile/device.conf uid 0\nsif /usr/share/omamobile/device.conf gid 0\n'
+    fi
+  } > "$tmpdir/debugfs.cmd"
+  debugfs -w -f "$tmpdir/debugfs.cmd" "$img" >/dev/null 2>&1 || true
+  cmp -s <(debugfs -R "cat /etc/omamobile/firstboot.conf" "$img" 2>/dev/null) "$tmpdir/firstboot.conf" || die "writing firstboot.conf into the rootfs copy failed"
+  cmp -s <(debugfs -R "cat /etc/omamobile/boot-update.conf" "$img" 2>/dev/null) "$tmpdir/boot-update.conf" || die "writing boot-update.conf into the rootfs copy failed"
+  if [ "$have_keys" = 1 ]; then
+    cmp -s <(debugfs -R "cat /root/.ssh/authorized_keys" "$img" 2>/dev/null) "$tmpdir/authorized_keys" || die "writing /root/.ssh/authorized_keys failed"
+  fi
+  if ((install_desc)); then
+    cmp -s <(debugfs -R "cat /usr/share/omamobile/device.conf" "$img" 2>/dev/null) "$desc_copy" || die "writing proposed device.conf into the rootfs copy failed"
+  fi
+  e2fsck -fn "$img" >/dev/null 2>&1 || die "prepared rootfs copy does not pass e2fsck -fn"
+  local raw="$work/rootfs-install.img" sum
+  chmod 600 "$img"
+  mv -f -- "$img" "$raw"
+  sum=$(sha256sum "$raw" | awk '{print $1}')
+  printf '%s  rootfs-install.img\n' "$sum" > "$raw.sha256"
+  chmod 600 "$raw.sha256"
+  say "prepared rootfs: $raw"
+  say "  size=$(stat -c %s "$raw") bytes sha256=$sum label=omamobile-root"
+  say "  injected /etc/omamobile/firstboot.conf (0600), /root/.ssh/authorized_keys, /etc/omamobile/boot-update.conf (AUTO_WRITE=$auto SLOT=b)"
+  if ((install_desc)); then
+    say "  installed proposed descriptor ($descriptor) as /usr/share/omamobile/device.conf in the rootfs copy"
+  fi
+  say "  next: oulu-install push-rootfs --image $raw --execute --confirm XT2519V --approve-userdata-write"
+}
+
+# ------------------------------------------------------------------ fastboot helpers
+resolve_fastboot() {
+  local fb=${1:-${FASTBOOT:-}}
+  if [ -z "$fb" ]; then
+    if [ -n "$moto_root" ] && [ -x "$moto_root/tools/platform-tools-34/platform-tools/fastboot" ]; then
+      fb="$moto_root/tools/platform-tools-34/platform-tools/fastboot"
+    else
+      fb=$(command -v fastboot 2>/dev/null || true)
+    fi
+  fi
+  [ -n "$fb" ] && [ -x "$fb" ] || die "fastboot 34.0.5 not found/executable (set FASTBOOT=/path/to/fastboot or pass --fastboot): ${fb:-fastboot}"
+  local ver
+  ver=$("$fb" --version 2>&1 | head -n 1 || true)
+  case "$ver" in
+    *34.0.5*) ;;
+    *) die "refusing fastboot that is not 34.0.5 ($ver)" ;;
+  esac
+  printf '%s' "$fb"
+}
+
+# ------------------------------------------------------------------ flash-boot
+cmd_flash_boot() {
+  local images="" descriptor=$default_descriptor execute=0 confirm="" approve_slot=0 approve_guard=0 fb_arg="" device_env=${OULU_DEVICE_ENV:-/tmp/opencode/xt2519v-device.env} reboot=0 log=""
+  while (($#)); do
+    case $1 in
+      --images) need_val "$1" "$#"; images=$2; shift 2 ;;
+      --images=*) images=${1#*=}; shift ;;
+      --descriptor) need_val "$1" "$#"; descriptor=$2; shift 2 ;;
+      --descriptor=*) descriptor=${1#*=}; shift ;;
+      --execute) execute=1; shift ;;
+      --confirm) need_val "$1" "$#"; confirm=$2; shift 2 ;;
+      --confirm=*) confirm=${1#*=}; shift ;;
+      --approve-slot-b-write) approve_slot=1; shift ;;
+      --approve-ufs-guard) approve_guard=1; shift ;;
+      --fastboot) need_val "$1" "$#"; fb_arg=$2; shift 2 ;;
+      --fastboot=*) fb_arg=${1#*=}; shift ;;
+      --device-env) need_val "$1" "$#"; device_env=$2; shift 2 ;;
+      --device-env=*) device_env=${1#*=}; shift ;;
+      --reboot) reboot=1; shift ;;
+      --log) need_val "$1" "$#"; log=$2; shift 2 ;;
+      --log=*) log=${1#*=}; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "oulu-install flash-boot: unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$images" ] || images="${KERNEL_OUT:-}/images"
+  [ -n "$images" ] && [ -d "$images" ] || confirm_die "flash-boot needs --images DIR (or KERNEL_OUT)"
+  setup_log "$log"
+  if ((execute)); then
+    [ "$confirm" = XT2519V ] || confirm_die "--execute requires --confirm XT2519V"
+    ((approve_slot)) || confirm_die "--execute requires --approve-slot-b-write (overwrites stock Android on slot B)"
+    ((approve_guard)) || confirm_die "--execute requires --approve-ufs-guard (enables the proposed UFS_RW allowlist in the booted initramfs)"
+    require_proposed_descriptor "$descriptor"
+  else
+    config_problems "$descriptor" >/dev/null || die "descriptor $descriptor is invalid"
+    config_load "$descriptor"
+    say "NOTICE: dry-run; descriptor config is UFS_RW=\"${CFG[UFS_RW]}\" (execute requires the proposed config to be active)"
+  fi
+  # Always validate images even in dry-run.
+  check_images "$images"
+  local fb
+  fb=$(resolve_fastboot "$fb_arg")
+  local -a parts=(boot_b init_boot_b vendor_boot_b)
+  local -a files=(boot.img init_boot.img vendor_boot.img)
+  local -a timeouts=(180 120 180)
+  local i
+  if ((!execute)); then
+    say "plan (dry-run; no phone/fastboot command was run):"
+    say "  verify-device.sh fastboot gate: single product=oulu; securestate=flashing_unlocked; current-slot=b"
+    for i in 0 1 2; do
+      say "  flash ${parts[$i]} <- $images/${files[$i]} (timeout ${timeouts[$i]}s, fastboot 34.0.5, -s <serial>)"
+    done
+    ((reboot)) && say "  reboot (explicit --reboot; also needs --execute)" || say "  no reboot (pass --reboot with --execute for an approved restart)"
+    say "  never: set-active, erase/-w, userdata, dtbo, vbmeta, preloader, lk, slot A"
+    say "  to execute (human approval required): --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard"
+    return 0
+  fi
+  # Identity gate (same pattern as oulu-restore-stock; serial never printed).
+  local gate_env gate_out rc=0 serial mode input_serial=""
+  gate_env=$(mktemp) || die "mktemp failed"
+  : > "$gate_env"; chmod 600 "$gate_env"
+  if [ -f "$device_env" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        XT2519V_MODE=*|XT2519V_SERIAL=*|XT2519V_USB_PORT=*) printf '%s\n' "$line" >> "$gate_env" ;;
+      esac
+    done < "$device_env"
+    input_serial=$(sed -n 's/^XT2519V_SERIAL=//p' "$device_env" | tr -d "'\"" | head -n 1)
+  fi
+  [ -x "$verify" ] || { rm -f "$gate_env"; die "missing identity gate $verify"; }
+  gate_out=$(mktemp) || { rm -f "$gate_env"; die "mktemp failed"; }
+  rc=0
+  FASTBOOT="$fb" timeout 25 bash "$verify" --no-adb --env "$gate_env" > "$gate_out" 2>&1 || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    cat "$gate_out" >&2; rm -f "$gate_env" "$gate_out"
+    say "NO-GO: phone is not in fastboot as a verified XT2519V/oulu; put it in Fastboot Mode with buttons and rerun"
+    exit 3
+  fi
+  if [ "$rc" -ne 0 ]; then
+    cat "$gate_out" >&2; rm -f "$gate_env" "$gate_out"
+    die "identity gate failed (wrong/ambiguous device); no write sent"
+  fi
+  rm -f "$gate_out"
+  local -A gate=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      XT2519V_MODE=*) mode=$(printf '%s' "${line#*=}" | tr -d "'\"") ;;
+      XT2519V_SERIAL=*) serial=$(printf '%s' "${line#*=}" | tr -d "'\"") ;;
+    esac
+  done < "$gate_env"
+  rm -f "$gate_env"
+  [ "$mode" = fastboot ] && [ -n "$serial" ] || die "identity gate did not select a fastboot device; no write sent"
+  if [ -n "$input_serial" ] && [ "$input_serial" != "$serial" ]; then
+    die "identity gate selected a different device than recorded device env; no write sent"
+  fi
+  sayl "identity gate OK (product=oulu, fastboot, serial pinned privately)"
+  fb_run() { local t=$1; shift; timeout -k 3 "$t" "$fb" -s "$serial" "$@"; }
+  fb_getvar() { local out rc=0; out=$(fb_run 8 getvar "$1" 2>&1) || rc=$?; printf '%s\n' "$out"; return $rc; }
+  local out
+  out=$(fb_getvar product) || die "getvar product failed"
+  printf '%s\n' "$out" | grep -qE '^product: *oulu' || die "product is not oulu immediately before write"
+  out=$(fb_getvar securestate) || die "getvar securestate failed"
+  printf '%s\n' "$out" | grep -qE '^securestate: *flashing_unlocked' || die "securestate is not flashing_unlocked; refusing to flash"
+  out=$(fb_getvar current-slot) || die "getvar current-slot failed"
+  local slot
+  slot=$(printf '%s\n' "$out" | sed -n 's/^current-slot: *_\{0,1\}\([ab]\)$/\1/p' | head -n 1)
+  [ "$slot" = b ] || die "current-slot is '${slot:-unknown}', not b; oulu-install writes slot B only and never calls set-active"
+  for v in slot-successful:_b slot-unbootable:_b slot-retry-count:_b slot-unbootable:_a; do
+    o=$(fb_getvar "$v" || true)
+    val=$(printf '%s\n' "$o" | sed -n "s/^$v: *//p" | head -n 1 | tr -d '\r')
+    [ -n "$val" ] && say "  pre-write $v: $val"
+  done
+  check_fb_result() {
+    local label=$1 rc=$2 out=$3
+    ((rc == 0)) || die "$label failed (rc=$rc); stopping without retry"
+    if printf '%s\n' "$out" | grep -qiE 'FAILED|Preflash validation failed|unknown partition|not allowed|Command Restricted'; then
+      die "$label reported FAILED/refused; stopping without retry"
+    fi
+    printf '%s\n' "$out" | grep -q 'OKAY' || die "$label did not report OKAY; stopping without retry"
+  }
+  for i in 0 1 2; do
+    sayl "flashing ${parts[$i]} from ${files[$i]} (timeout ${timeouts[$i]}s)"
+    rc=0
+    out=$(fb_run "${timeouts[$i]}" flash "${parts[$i]}" "$images/${files[$i]}" 2>&1) || rc=$?
+    # print safe lines only (never the serial)
+    printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | grep -vF -- "$serial" | while IFS= read -r l; do sayl "  $l"; done
+    check_fb_result "flash ${parts[$i]}" "$rc" "$out"
+  done
+  out=$(fb_getvar current-slot) || die "getvar current-slot failed after writes"
+  slot=$(printf '%s\n' "$out" | sed -n 's/^current-slot: *_\{0,1\}\([ab]\)$/\1/p' | head -n 1)
+  [ "$slot" = b ] || die "current-slot changed to '${slot:-unknown}' after writes"
+  if ((reboot)); then
+    sayl "rebooting into the install-mode initramfs (explicit --reboot)"
+    rc=0
+    out=$(fb_run 20 reboot 2>&1) || rc=$?
+    ((rc == 0)) || die "fastboot reboot failed (rc=$rc)"
+  else
+    say "slot B images written OKAY; no reboot sent (restart with Power/buttons or rerun with --reboot after approval)"
+  fi
+  say "DONE flash-boot: only boot_b, init_boot_b, vendor_boot_b were written"
+}
+
+# ------------------------------------------------------------------ remote SSH checks
+# Remote probe scripts (single POSIX sh command string each).
+REMOTE_COMPAT='cat /proc/device-tree/compatible'
+REMOTE_CONFIG=$(cat <<'EOF'
+echo @@RW
+cat /etc/omamobile-ufs-rw 2>/dev/null; echo
+echo @@SLOT
+cat /etc/omamobile-ufs-rw-slot 2>/dev/null; echo
+echo @@LUNS
+if [ -e /etc/omamobile-ufs-rw-luns ]; then cat /etc/omamobile-ufs-rw-luns 2>/dev/null; echo; fi
+echo @@DESC
+cat /usr/share/omamobile/device.conf 2>/dev/null; echo
+EOF
+)
+REMOTE_BOOT=$(cat <<'EOF'
+echo @@BOOTCONFIG
+cat /proc/bootconfig 2>/dev/null || true; echo
+echo @@CMDLINE
+cat /proc/cmdline 2>/dev/null || true; echo
+EOF
+)
+REMOTE_MOUNT=$(cat <<'EOF'
+echo @@MOUNT
+cat /proc/mounts 2>/dev/null || true; echo
+echo @@SYSTEMD
+if [ -x /usr/lib/systemd/systemd ]; then echo yes; else echo no; fi
+EOF
+)
+REMOTE_SYS=$(cat <<'EOF'
+for d in /sys/block/sd*; do
+  [ -d "$d" ] || continue
+  n=${d##*/}
+  case "$n" in sd[a-z]) ;; *) continue ;; esac
+  echo "disk $n ro=$(cat "$d/ro" 2>/dev/null)"
+  for p in "$d"/sd*; do
+    [ -r "$p/uevent" ] || continue
+    pn=${p##*/}
+    echo "part $pn disk=$n ro=$(cat "$p/ro" 2>/dev/null) name=$(sed -n 's/^PARTNAME=//p' "$p/uevent" 2>/dev/null) size=$(cat "$p/size" 2>/dev/null)"
+  done
+done
+EOF
+)
+REMOTE_DEV='for f in /dev/sd*; do [ -e "$f" ] && echo "$f"; done; true'
+
+remote_run() { # SSH_CMD TIMEOUT CMD
+  local sshcmd=$1 t=$2 cmd=$3
+  timeout -k 5 "$t" "$sshcmd" "$cmd"
+}
+
+# Validate remote evidence; prints shell KEY=VALUE lines. MODE=rootfs|boot.
+validate_remote() { # MODE DESCRIPTOR_COMPATIBLE EXPECTED_RW COMPAT CONFIG BOOT MOUNT SYS DEV
+  python3 -I - "$@" <<'PY'
+import os, re, sys
+mode, expected_compat, expected_rw, f_compat, f_config, f_boot, f_mount, f_sys, f_dev = sys.argv[1:10]
+def die(msg):
+    print('oulu-install remote check: ' + msg, file=sys.stderr)
+    sys.exit(1)
+def rd(p):
+    try:
+        return open(p, 'r', errors='replace').read()
+    except OSError:
+        die('cannot read probe output ' + p)
+def norm(s):
+    return ' '.join(s.split())
+def sections(text, markers):
+    out = {}
+    cur = None
+    for line in text.splitlines():
+        if line.startswith('@@'):
+            cur = line[2:].strip()
+            out[cur] = []
+        elif cur is not None:
+            out[cur].append(line)
+    return {k: '\n'.join(v).strip() for k, v in out.items()}
+# 1. board compatible
+compat = [x for x in rd(f_compat).split('\0') if x.strip()]
+if not compat:
+    die('empty /proc/device-tree/compatible')
+if compat[0].strip() != expected_compat:
+    die('board compatible is %r, descriptor wants %r' % (compat[0].strip(), expected_compat))
+# 2. allowlist / slot marker / LUNS
+sec = sections(rd(f_config), ('RW', 'SLOT', 'LUNS', 'DESC'))
+for k in ('RW', 'SLOT', 'LUNS'):
+    if k not in sec: die('config probe missing @@' + k)
+# 3. slot suffix _b only
+bsec = sections(rd(f_boot), ('BOOTCONFIG', 'CMDLINE'))
+vals = []
+for line in bsec.get('BOOTCONFIG', '').splitlines():
+    m = re.match(r'^\s*androidboot\.slot_suffix\s*=\s*"?([^"\s]*)"?\s*$', line)
+    if m: vals.append(m.group(1))
+for line in bsec.get('CMDLINE', '').splitlines():
+    for w in line.split():
+        if w.startswith('androidboot.slot_suffix='):
+            vals.append(w.split('=', 1)[1].strip('"'))
+if not vals:
+    die('neither /proc/bootconfig nor /proc/cmdline names androidboot.slot_suffix; boot images cannot be matched to slot B')
+for v in vals:
+    if v != '_b':
+        die('androidboot.slot_suffix is %r, expected _b only' % v)
+# 4. mount/systemd mode
+msec = sections(rd(f_mount), ('MOUNT', 'SYSTEMD'))
+fstype = ''
+for line in msec.get('MOUNT', '').splitlines():
+    parts = line.split()
+    if len(parts) >= 3 and parts[1] == '/':
+        fstype = parts[2]
+        break
+if not fstype:
+    die('cannot determine root filesystem type from /proc/mounts')
+systemd = msec.get('SYSTEMD', '').strip()
+if mode == 'rootfs':
+    if fstype != 'rootfs':
+        die('root filesystem is %r, not the initramfs rootfs; refusing to write userdata from a booted root (running Arch?)' % fstype)
+    if systemd == 'yes':
+        die('/usr/lib/systemd/systemd present: not the initramfs rescue; refusing to write userdata')
+elif mode != 'boot':
+    die('internal: bad mode ' + mode)
+# 2. allowlist: initramfs file, or (for push-boot on booted Arch) the installed descriptor
+if mode == 'boot' and fstype != 'rootfs':
+    desc = sec.get('DESC', '')
+    rw_lines = []
+    bm_lines = []
+    for line in desc.splitlines():
+        m = re.match(r'^([A-Z][A-Z0-9_]*)=(?:"([^"]*)"|(\S*))$', line.strip())
+        if not m: continue
+        key = m.group(1); val = m.group(2) if m.group(2) is not None else m.group(3)
+        if key == 'UFS_RW': rw_lines.append(val)
+        elif key == 'BOOT_METHOD': bm_lines.append(val)
+    if len(rw_lines) != 1 or norm(rw_lines[0]) != norm(expected_rw):
+        die('/usr/share/omamobile/device.conf UFS_RW is %r, expected %r (rebuild the rootfs/device package after the approved descriptor change)' % (rw_lines or ['<missing>'], norm(expected_rw)))
+    if bm_lines and bm_lines[-1] != 'mtk-lk':
+        die('/usr/share/omamobile/device.conf BOOT_METHOD is %r, expected mtk-lk' % bm_lines[-1])
+else:
+    rw = norm(sec['RW'])
+    if rw != norm(expected_rw):
+        die('initramfs allowlist file is %r, expected %r (UFS_RW must be the approved proposed list)' % (rw, norm(expected_rw)))
+    if norm(sec['SLOT']) != 'running':
+        die('/etc/omamobile-ufs-rw-slot is %r, expected running' % norm(sec['SLOT']))
+    if norm(sec['LUNS']):
+        die('/etc/omamobile-ufs-rw-luns is set (%r); oulu has no UFS_RW_LUNS' % norm(sec['LUNS']))
+# 5. sysfs disks/partitions
+disks = {}
+parts = []
+for line in rd(f_sys).splitlines():
+    w = line.split()
+    if not w: continue
+    if w[0] == 'disk' and len(w) >= 3:
+        name = w[1]; kv = {}
+        for x in w[2:]:
+            if '=' in x: k, v = x.split('=', 1); kv[k] = v
+        if not re.fullmatch(r'sd[a-z]', name): continue
+        if 'ro' not in kv or kv['ro'] not in ('0', '1'):
+            die('cannot parse disk %s ro (%r)' % (name, line))
+        disks[name] = kv['ro']
+    elif w[0] == 'part' and len(w) >= 2:
+        pname = w[1]; kv = {}
+        for x in w[2:]:
+            if '=' in x: k, v = x.split('=', 1); kv[k] = v
+        if not re.fullmatch(r'sd[a-z][0-9]+', pname): continue
+        if 'disk' not in kv or kv['disk'] not in disks:
+            die('partition %s has no disk line' % pname)
+        if 'ro' not in kv or kv['ro'] not in ('0', '1'):
+            die('cannot parse partition %s ro' % pname)
+        if 'name' not in kv:
+            kv['name'] = ''
+        if 'size' not in kv or not kv['size'].isdigit():
+            die('cannot parse partition %s size' % pname)
+        parts.append((pname, kv['disk'], kv['ro'], kv['name'], int(kv['size'])))
+allow = expected_rw.split()
+users = [p for p in parts if p[3] == 'userdata']
+if len(users) != 1:
+    die('expected exactly one PARTNAME=userdata partition, found %d' % len(users))
+up = users[0]
+main = up[1]
+if disks.get(main) != '0':
+    die('main disk %s sysfs ro=%r, expected 0' % (main, disks.get(main)))
+# exact allowlisted partitions on main disk, all ro=0; all others ro=1
+for name in allow:
+    hits = [p for p in parts if p[3] == name]
+    if len(hits) != 1:
+        die('allowlisted partition PARTNAME=%s found %d times, expected 1' % (name, len(hits)))
+    if hits[0][1] != main:
+        die('allowlisted partition %s is on disk %s, not main disk %s' % (name, hits[0][1], main))
+    if hits[0][2] != '0':
+        die('allowlisted partition %s is ro=%s, expected 0 (guard did not open it)' % (name, hits[0][2]))
+for pname, disk, ro, name, size in parts:
+    if name in allow:
+        if ro != '0': die('allowlisted partition %s ro=%s' % (name, ro))
+    elif ro != '1':
+        die('partition %s%s on %s is ro=%s outside the allowlist' % (pname, (' (' + name + ')') if name else '', disk, ro))
+for d, ro in disks.items():
+    if d == main: continue
+    if ro != '1': die('non-main disk %s is ro=%s, expected 1' % (d, ro))
+# 6. /dev nodes
+devs = set()
+for line in rd(f_dev).splitlines():
+    line = line.strip()
+    if line.startswith('/dev/sd'):
+        devs.add(line)
+if f'/dev/{up[0]}' not in devs:
+    die('/dev/%s (userdata partition) does not exist' % up[0])
+if mode == 'rootfs' and f'/dev/{main}' in devs:
+    die('whole-disk node /dev/%s exists; the initramfs guard should have removed it' % main)
+if mode == 'rootfs' and systemd == 'yes':
+    die('systemd present in rootfs mode')
+if mode == 'boot':
+    for name in ('boot_b', 'init_boot_b', 'vendor_boot_b'):
+        hits = [p for p in parts if p[3] == name]
+        if len(hits) == 1 and f'/dev/{hits[0][0]}' not in devs:
+            die('/dev/%s (%s) does not exist' % (hits[0][0], name))
+print('MAIN_DISK=' + main)
+print('USERDATA_PART=' + up[0])
+print('USERDATA_SIZE=' + str(up[4] * 512))
+print('ROOT_FSTYPE=' + fstype)
+# boot image partitions for push-boot
+for img in ('boot_b', 'init_boot_b', 'vendor_boot_b'):
+    hits = [p for p in parts if p[3] == img]
+    if len(hits) == 1:
+        print('PART_%s=%s' % (img, hits[0][0]))
+        print('SIZE_%s=%d' % (img, hits[0][4] * 512))
+PY
+}
+
+remote_inspect() { # MODE DESCRIPTOR SSH_CMD
+  local mode=$1 descriptor=$2 sshcmd=$3 tmpdir compat out
+  compat="${CFG[COMPATIBLE]:-}"
+  tmpdir=$(mktemp -d) || die "mktemp failed"
+  remote_run "$sshcmd" 20 "$REMOTE_COMPAT" > "$tmpdir/compat" || die "SSH probe failed (compatible); phone not reachable as expected"
+  remote_run "$sshcmd" 20 "$REMOTE_CONFIG" > "$tmpdir/config" || die "SSH probe failed (config)"
+  remote_run "$sshcmd" 20 "$REMOTE_BOOT" > "$tmpdir/boot" || die "SSH probe failed (bootconfig)"
+  remote_run "$sshcmd" 20 "$REMOTE_MOUNT" > "$tmpdir/mount" || die "SSH probe failed (mount)"
+  remote_run "$sshcmd" 20 "$REMOTE_SYS" > "$tmpdir/sys" || die "SSH probe failed (sysfs)"
+  remote_run "$sshcmd" 20 "$REMOTE_DEV" > "$tmpdir/dev" || die "SSH probe failed (dev nodes)"
+  out=$(validate_remote "$mode" "$compat" "$PROPOSED_UFS_RW" "$tmpdir/compat" "$tmpdir/config" "$tmpdir/boot" "$tmpdir/mount" "$tmpdir/sys" "$tmpdir/dev") || { rm -rf "$tmpdir"; die "remote storage guard/identity checks failed"; }
+  rm -rf "$tmpdir"
+  printf '%s\n' "$out"
+}
+
+desc_compatible() { config_load "$1"; printf '%s' "${CFG[COMPATIBLE]:-}"; }
+
+# ------------------------------------------------------------------ push-rootfs
+check_prepared_image() { # FILE -> prints size,sum
+  local image=$1 size sum lbl
+  [ -f "$image" ] || die "no prepared rootfs image $image"
+  for tool in dumpe2fs e2fsck sha256sum debugfs python3; do
+    command -v "$tool" >/dev/null || die "missing host tool $tool"
+  done
+  [ -f "$image.sha256" ] || die "missing $image.sha256 (run: oulu-install prepare-rootfs)"
+  (cd "$(dirname "$image")" && sha256sum -c --quiet "$(basename "$image").sha256") || die "prepared rootfs checksum mismatch"
+  lbl=$(dumpe2fs -h "$image" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p')
+  [ "$lbl" = omamobile-root ] || die "rootfs image label is '$lbl', not omamobile-root"
+  e2fsck -fn "$image" >/dev/null 2>&1 || die "rootfs image fails e2fsck -fn"
+  local fb
+  fb=$(debugfs -R "cat /etc/omamobile/firstboot.conf" "$image" 2>/dev/null || true)
+  printf '%s\n' "$fb" | grep -qE '^USERNAME=' || die "rootfs image has no firstboot.conf answers (run prepare-rootfs with --answers)"
+  printf '%s\n' "$fb" | grep -qE '^PASSWORD_HASH=' || die "rootfs image firstboot.conf has no PASSWORD_HASH"
+  size=$(stat -c %s "$image")
+  sum=$(sha256sum "$image" | awk '{print $1}')
+  printf '%s %s\n' "$size" "$sum"
+}
+
+cmd_push_rootfs() {
+  local image="" descriptor=$default_descriptor execute=0 confirm="" approve_userdata=0 sshcmd="" reboot=0 log="" rtimeout=7200
+  while (($#)); do
+    case $1 in
+      --image) need_val "$1" "$#"; image=$2; shift 2 ;;
+      --image=*) image=${1#*=}; shift ;;
+      --descriptor) need_val "$1" "$#"; descriptor=$2; shift 2 ;;
+      --descriptor=*) descriptor=${1#*=}; shift ;;
+      --execute) execute=1; shift ;;
+      --confirm) need_val "$1" "$#"; confirm=$2; shift 2 ;;
+      --confirm=*) confirm=${1#*=}; shift ;;
+      --approve-userdata-write) approve_userdata=1; shift ;;
+      --ssh) need_val "$1" "$#"; sshcmd=$2; shift 2 ;;
+      --ssh=*) sshcmd=${1#*=}; shift ;;
+      --reboot) reboot=1; shift ;;
+      --timeout) need_val "$1" "$#"; rtimeout=$2; shift 2 ;;
+      --timeout=*) rtimeout=${1#*=}; shift ;;
+      --log) need_val "$1" "$#"; log=$2; shift 2 ;;
+      --log=*) log=${1#*=}; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "oulu-install push-rootfs: unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$image" ] || confirm_die "push-rootfs needs --image FILE"
+  [ -n "$sshcmd" ] || sshcmd="$repo/tools/phone-ssh"
+  case "$rtimeout" in ''|*[!0-9]*) confirm_die "--timeout must be a positive integer" ;; esac
+  setup_log "$log"
+  local info size sum
+  info=$(check_prepared_image "$image") || exit 1
+  read -r size sum <<<"$info"
+  if ((execute)); then
+    [ "$confirm" = XT2519V ] || confirm_die "--execute requires --confirm XT2519V"
+    ((approve_userdata)) || confirm_die "--execute requires --approve-userdata-write (erases stock Android userdata; factory restore basis)"
+    require_proposed_descriptor "$descriptor"
+  else
+    config_problems "$descriptor" >/dev/null || die "descriptor $descriptor is invalid"
+    config_load "$descriptor"
+    say "NOTICE: dry-run; descriptor UFS_RW=\"${CFG[UFS_RW]}\" (execute requires the proposed config)"
+  fi
+  config_load "$descriptor"
+  local compat=${CFG[COMPATIBLE]:-}
+  [ -n "$compat" ] || die "descriptor has no COMPATIBLE"
+  if ((!execute)); then
+    say "plan (dry-run; no SSH command was run):"
+    say "  host image: $image ($size bytes, sha256 $sum, label omamobile-root, e2fsck clean, answers injected)"
+    say "  target: $sshcmd -> initramfs rootfs, compatible=$compat, slot _b, allowlist=\"$PROPOSED_UFS_RW\""
+    say "  remote prechecks: exactly one PARTNAME=userdata on main LU2 sd disk, all allowlisted partitions ro=0, every other disk/partition ro=1, whole-disk node absent, partition size > $size"
+    say "  write: dd of=/dev/<userdata partition> bs=1M conv=fsync,notrunc (raw stream), sync, remote sha256 + omamobile-root label read-back"
+    say "  no fastboot; never writes any partition except the PARTNAME=userdata partition node"
+    ((reboot)) && say "  --reboot would run sync; reboot -f after verified write (needs --execute)" || say "  no reboot unless --reboot is given with --execute"
+    say "  to execute (human approval required): --execute --confirm XT2519V --approve-userdata-write"
+    return 0
+  fi
+  [ -x "$sshcmd" ] || die "SSH transport not executable: $sshcmd"
+  local evidence key val main_disk user_part user_size
+  evidence=$(remote_inspect rootfs "$descriptor" "$sshcmd") || die "remote prechecks failed; nothing was written"
+  main_disk="" user_part="" user_size=""
+  while IFS='=' read -r key val; do
+    case "$key" in
+      MAIN_DISK) main_disk=$val ;;
+      USERDATA_PART) user_part=$val ;;
+      USERDATA_SIZE) user_size=$val ;;
+    esac
+  done <<<"$evidence"
+  [[ $main_disk =~ ^sd[a-z]$ ]] || die "unexpected main disk '$main_disk'"
+  [[ $user_part =~ ^sd[a-z][0-9]+$ && ${user_part%%[0-9]*} == "$main_disk" ]] || die "unexpected userdata partition '$user_part' on '$main_disk'"
+  [[ $user_size =~ ^[0-9]+$ ]] || die "unexpected userdata size '$user_size'"
+  ((user_size > size)) || die "userdata partition on phone is $user_size bytes, not larger than the $size-byte image; refusing"
+  sayl "remote checks OK: main LUN /dev/$main_disk removed from /dev, userdata=/dev/$user_part ($user_size bytes), all other disks/partitions ro=1, board=$compat, slot=_b"
+  sayl "streaming $size bytes to /dev/$user_part (raw ext4 omamobile-root; this erases stock Android userdata)"
+  local rc=0
+  timeout -k 10 "$rtimeout" "$sshcmd" "dd of=/dev/$user_part bs=1M conv=fsync,notrunc 2>/dev/null && sync" < "$image" || rc=$?
+  if ((rc != 0)); then
+    die "rootfs stream to /dev/$user_part failed (rc=$rc); do not reboot; rerun push-rootfs after checking SSH/USB"
+  fi
+  local rhash lbl
+  rhash=$(remote_run "$sshcmd" 120 "head -c $size /dev/$user_part | sha256sum" 2>/dev/null | awk '{print $1}' | head -n 1) || die "remote sha256 read-back failed"
+  [ "$rhash" = "$sum" ] || die "remote sha256 mismatch on /dev/$user_part (got '${rhash:-none}', expected $sum); do not reboot, rerun push-rootfs"
+  lbl=$(remote_run "$sshcmd" 60 "dumpe2fs -h /dev/$user_part 2>/dev/null | sed -n 's/^Filesystem volume name: *//p'" 2>/dev/null | tr -d '\r' | head -n 1) || die "remote label read-back failed"
+  [ "$lbl" = omamobile-root ] || die "remote label on /dev/$user_part is '${lbl:-none}', expected omamobile-root"
+  sayl "rootfs written and verified on /dev/$user_part: sha256 $sum, label omamobile-root"
+  if ((reboot)); then
+    sayl "sending reboot -f to hand over to Arch on userdata (explicit --reboot)"
+    remote_run "$sshcmd" 15 "sync; reboot -f" >/dev/null 2>&1 || say "reboot command connection dropped or failed; if the phone did not reset, ask the human to restart it"
+  else
+    say "DONE push-rootfs; no reboot sent. Restart the phone (Power hold ~10-15 s, then Power; or push-rootfs --reboot with approval) to boot Arch on userdata."
+  fi
+}
+
+# ------------------------------------------------------------------ push-boot
+cmd_push_boot() {
+  local images="" descriptor=$default_descriptor execute=0 confirm="" approve_slot=0 approve_guard=0 sshcmd="" log="" rtimeout=300
+  while (($#)); do
+    case $1 in
+      --images) need_val "$1" "$#"; images=$2; shift 2 ;;
+      --images=*) images=${1#*=}; shift ;;
+      --descriptor) need_val "$1" "$#"; descriptor=$2; shift 2 ;;
+      --descriptor=*) descriptor=${1#*=}; shift ;;
+      --execute) execute=1; shift ;;
+      --confirm) need_val "$1" "$#"; confirm=$2; shift 2 ;;
+      --confirm=*) confirm=${1#*=}; shift ;;
+      --approve-slot-b-write) approve_slot=1; shift ;;
+      --approve-ufs-guard) approve_guard=1; shift ;;
+      --ssh) need_val "$1" "$#"; sshcmd=$2; shift 2 ;;
+      --ssh=*) sshcmd=${1#*=}; shift ;;
+      --timeout) need_val "$1" "$#"; rtimeout=$2; shift 2 ;;
+      --timeout=*) rtimeout=${1#*=}; shift ;;
+      --log) need_val "$1" "$#"; log=$2; shift 2 ;;
+      --log=*) log=${1#*=}; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "oulu-install push-boot: unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$images" ] || images="${KERNEL_OUT:-}/images"
+  [ -n "$images" ] && [ -d "$images" ] || confirm_die "push-boot needs --images DIR (or KERNEL_OUT)"
+  [ -n "$sshcmd" ] || sshcmd="$repo/tools/phone-ssh"
+  case "$rtimeout" in ''|*[!0-9]*) confirm_die "--timeout must be a positive integer" ;; esac
+  setup_log "$log"
+  if ((execute)); then
+    [ "$confirm" = XT2519V ] || confirm_die "--execute requires --confirm XT2519V"
+    ((approve_slot)) || confirm_die "--execute requires --approve-slot-b-write"
+    ((approve_guard)) || confirm_die "--execute requires --approve-ufs-guard"
+    require_proposed_descriptor "$descriptor"
+  else
+    config_problems "$descriptor" >/dev/null || die "descriptor $descriptor is invalid"
+    config_load "$descriptor"
+    say "NOTICE: dry-run; descriptor UFS_RW=\"${CFG[UFS_RW]}\" (execute requires the proposed config)"
+  fi
+  check_images "$images"
+  config_load "$descriptor"
+  local compat=${CFG[COMPATIBLE]:-}
+  [ -n "$compat" ] || die "descriptor has no COMPATIBLE"
+  local -a imgs=(boot init_boot vendor_boot)
+  local -a parts=(boot_b init_boot_b vendor_boot_b)
+  if ((!execute)); then
+    say "plan (dry-run; no SSH command was run):"
+    say "  board=$compat, running slot _b, allowlist=\"$PROPOSED_UFS_RW\""
+    for i in 0 1 2; do say "  write ${parts[$i]} <- $images/${imgs[$i]}.img over SSH (dd + sha256 read-back)"; done
+    say "  never: userdata, dtbo, vbmeta, preloader, lk, slot A; no reboot"
+    say "  not done until approved: --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard"
+    return 0
+  fi
+  [ -x "$sshcmd" ] || die "SSH transport not executable: $sshcmd"
+  local evidence key val main_disk
+  evidence=$(remote_inspect boot "$descriptor" "$sshcmd") || die "remote prechecks failed; nothing was written"
+  declare -A rpart=() rsize=()
+  while IFS='=' read -r key val; do
+    case "$key" in
+      MAIN_DISK) main_disk=$val ;;
+      USERDATA_PART) ;; # not written by push-boot
+      PART_*) rpart[${key#PART_}]=$val ;;
+      SIZE_*) rsize[${key#SIZE_}]=$val ;;
+    esac
+  done <<<"$evidence"
+  local i name part size psize
+  for i in 0 1 2; do
+    name=${imgs[$i]} part=${parts[$i]}
+    [[ ${rpart[$part]:-} =~ ^sd[a-z][0-9]+$ ]] || die "target $part not found on the main LUN"
+    [[ ${rpart[$part]%%[0-9]*} == "$main_disk" ]] || die "$part is not on main disk $main_disk"
+    psize=${rsize[$part]:-}
+    [[ $psize =~ ^[0-9]+$ ]] || die "cannot read size of $part"
+    size=$(stat -c %s "$images/$name.img")
+    ((size <= psize)) || die "$name.img ($size) larger than $part ($psize)"
+  done
+  sayl "remote checks OK (board=$compat, slot _b, allowlist proposed, all four allowlisted partitions ro=0, others ro=1)"
+  local sum rhash rc
+  for i in 0 1 2; do
+    name=${imgs[$i]} part=${parts[$i]}
+    size=$(stat -c %s "$images/$name.img")
+    sum=$(sha256sum "$images/$name.img" | awk '{print $1}')
+    rc=0
+    timeout -k 5 "$rtimeout" "$sshcmd" "dd of=/dev/${rpart[$part]} bs=1M conv=fsync,notrunc 2>/dev/null && sync" < "$images/$name.img" || rc=$?
+    ((rc == 0)) || die "writing $part failed (rc=$rc); slot B may be incomplete; re-run push-boot or flash from fastboot"
+    rhash=$(remote_run "$sshcmd" 60 "head -c $size /dev/${rpart[$part]} | sha256sum" 2>/dev/null | awk '{print $1}' | head -n 1) || die "read-back failed for $part"
+    [ "$rhash" = "$sum" ] || die "verify failed for $part (got '${rhash:-none}', expected $sum)"
+    sayl "$part (/dev/${rpart[$part]}) written and verified"
+  done
+  say "DONE push-boot: only boot_b, init_boot_b, vendor_boot_b written; no reboot. Restart the phone to boot the new images."
+}
+
+# ------------------------------------------------------------------ dispatch
+SUBCOMMAND=${1:-}
+case "$SUBCOMMAND" in
+  ''|-h|--help) usage; exit 0 ;;
+esac
+shift || true
+case "$SUBCOMMAND" in
+  check-config) cmd_check_config "$@" ;;
+  plan) cmd_plan "$@" ;;
+  prepare-rootfs) cmd_prepare_rootfs "$@" ;;
+  flash-boot) cmd_flash_boot "$@" ;;
+  push-rootfs) cmd_push_rootfs "$@" ;;
+  push-boot) cmd_push_boot "$@" ;;
+  *) usage >&2; echo "oulu-install: unknown subcommand '$SUBCOMMAND'" >&2; exit 2 ;;
+esac

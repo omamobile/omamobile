@@ -1,0 +1,296 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Apply the owner-local oulu firmware overlay to a rootfs tree or a raw ext4
+# rootfs image. The overlay contains vendor firmware for the owner's own
+# phone only; never commit or redistribute it. No phone/USB access is done.
+#
+#   install-overlay.sh --verify
+#   install-overlay.sh --root /mnt/oulu-root [--apply] [--force]
+#   install-overlay.sh --image rootfs.img [--apply] [--force]
+#
+# Default is a dry run. --apply writes; --force replaces an existing file
+# whose content differs (otherwise any conflict aborts before any write).
+# --root expects a real rootfs tree with /lib -> usr/lib (build-inside /target
+# or a mounted loop image); --image uses debugfs on an unmounted raw ext4 image.
+set -euo pipefail
+
+ME=$(basename -- "$0")
+die() { printf '%s: %s\n' "$ME" "$*" >&2; exit 1; }
+say() { printf '%s: %s\n' "$ME" "$*"; }
+
+overlay_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+rootfs=$overlay_dir/rootfs
+sums=$overlay_dir/SHA256SUMS
+[[ -d $rootfs && -f $sums ]] || die "not an overlay directory (missing rootfs/ or SHA256SUMS): $overlay_dir"
+
+target_root=""
+target_image=""
+apply=0
+force=0
+verify_only=0
+while (($#)); do
+  case $1 in
+    --verify) verify_only=1 ;;
+    --apply) apply=1 ;;
+    --dry-run) apply=0 ;;
+    --force) force=1 ;;
+    --root) [[ $# -ge 2 ]] || die "--root needs a directory"; target_root=$2; shift ;;
+    --image) [[ $# -ge 2 ]] || die "--image needs a file"; target_image=$2; shift ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+  shift
+done
+if ((verify_only)); then
+  [[ -z $target_root && -z $target_image ]] || die "--verify takes no target"
+elif [[ -n $target_root && -n $target_image ]]; then
+  die "pass only one of --root and --image"
+elif [[ -z $target_root && -z $target_image ]]; then
+  die "pass --root DIR, --image FILE, or --verify"
+fi
+
+verify_overlay() {
+  (cd "$rootfs" && sha256sum -c --quiet "$sums") || die "SHA256SUMS verification failed under $rootfs"
+  if [[ -n $(find "$rootfs" -type l -print -quit) ]]; then
+    die "overlay rootfs contains a symlink"
+  fi
+  local listed actual
+  listed=$(sed 's/^[0-9a-f]\{64\}  //' "$sums" | LC_ALL=C sort)
+  actual=$(cd "$rootfs" && find . -type f -printf '%P\n' | LC_ALL=C sort)
+  [[ $listed == "$actual" ]] || die "SHA256SUMS does not match the files under rootfs/"
+  while IFS= read -r rel; do
+    [[ -n $rel ]] || continue
+    case $rel in
+      /*|..|../*|*/../*|*/..|*//*) die "unsafe path in SHA256SUMS: $rel" ;;
+    esac
+    if [[ $rel == *[[:space:]]* ]]; then die "whitespace in overlay path: $rel"; fi
+    [[ -f $rootfs/$rel && ! -L $rootfs/$rel ]] || die "not a regular file: rootfs/$rel"
+    [[ $(stat -c %a "$rootfs/$rel") == 644 ]] || die "overlay file is not 0644: $rel"
+  done <<< "$listed"
+  mapfile -t files < <(printf '%s\n' "$listed")
+  [[ ${#files[@]} -gt 0 ]] || die "overlay has no files"
+}
+
+verify_overlay
+say "overlay verified: ${#files[@]} files, SHA256SUMS OK"
+if ((verify_only)); then
+  exit 0
+fi
+
+check_root_usrmerge() { # DIR
+  local dir=$1 link
+  [[ -d $dir ]] || die "root directory does not exist: $dir"
+  [[ $dir != / ]] || die "refusing to write to / (mount the image or use --root with a staging root)"
+  [[ -L $dir/lib ]] || die "$dir/lib is not a symlink to usr/lib (usrmerge rootfs expected)"
+  link=$(readlink "$dir/lib")
+  [[ $link == usr/lib || $link == /usr/lib ]] || die "$dir/lib -> $link (expected usr/lib)"
+}
+
+plan_root() {
+  local target=$1 rel dst
+  declare -ag adds_root=() skips_root=() force_root=()
+  for rel in "${files[@]}"; do
+    dst=$target/$rel
+    if [[ -e $dst || -L $dst ]]; then
+      [[ -f $dst && ! -L $dst ]] || die "target exists and is not a regular file: $dst"
+      if cmp -s "$rootfs/$rel" "$dst"; then
+        skips_root+=("$rel")
+      else
+        ((force)) || die "existing file differs (use --force): $dst"
+        force_root+=("$rel")
+      fi
+    else
+      adds_root+=("$rel")
+    fi
+  done
+}
+
+apply_root() {
+  local target=$1 rel dst parent tmp created
+  for rel in "${adds_root[@]}" "${force_root[@]}"; do
+    dst=$target/$rel
+    parent=$(dirname -- "$dst")
+    [[ -d $parent ]] || install -d -m 755 "$parent"
+    tmp=$(mktemp "$parent/.omamobile-fw-XXXXXX")
+    if ! cp -- "$rootfs/$rel" "$tmp" || ! chmod 0644 "$tmp" || ! mv -f -- "$tmp" "$dst"; then
+      rm -f -- "$tmp"
+      die "failed writing $dst"
+    fi
+    if ((EUID == 0)); then chown 0:0 "$dst"; fi
+  done
+  # Make newly created parent directories root-owned when running as root.
+  if ((EUID == 0)); then
+    for rel in "${adds_root[@]}" "${force_root[@]}"; do
+      dst=$target/$rel
+      while [[ $dst != "$target" ]]; do
+        dst=$(dirname -- "$dst")
+        chown 0:0 "$dst" 2>/dev/null || true
+      done
+    done
+  fi
+}
+
+if [[ -n $target_root ]]; then
+  target_root=$(realpath -m -- "$target_root")
+  check_root_usrmerge "$target_root"
+  plan_root "$target_root"
+  say "target root: $target_root"
+  for rel in "${adds_root[@]}"; do say "  add  /$rel"; done
+  for rel in "${force_root[@]}"; do say "  replace /$rel"; done
+  for rel in "${skips_root[@]}"; do say "  skip /$rel (identical)"; done
+  say "plan: ${#adds_root[@]} add, ${#force_root[@]} replace, ${#skips_root[@]} skip"
+  if ((apply)); then
+    apply_root "$target_root"
+    say "applied to $target_root"
+  else
+    say "dry run (pass --apply to write)"
+  fi
+  exit 0
+fi
+
+# ---- raw ext4 rootfs image via debugfs ------------------------------------
+command -v debugfs >/dev/null || die "debugfs (e2fsprogs) is required for --image"
+target_image=$(realpath -- "$target_image")
+[[ -f $target_image && ! -L $target_image ]] || die "not a regular image file: $target_image"
+python3 - "$target_image" <<'PY' || die "not an ext4 image (bad superblock magic): $target_image"
+import sys
+with open(sys.argv[1], "rb") as f:
+    f.seek(1080)
+    sys.exit(0 if f.read(2) == b"\x53\xef" else 1)
+PY
+if command -v losetup >/dev/null 2>&1 && [[ -n $(losetup -j "$target_image" 2>/dev/null || true) ]]; then
+  die "image is attached to a loop device; unmount/detach it first: $target_image"
+fi
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/oulu-fw-overlay.XXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+
+db_stat() { debugfs -R "stat $1" "$target_image" 2>/dev/null; }
+db_exists() { db_stat "$1" | grep -E '^Inode:' >/dev/null; }
+db_is_dir() { db_stat "$1" | grep -E 'Type: directory' >/dev/null; }
+
+libstat=$(db_stat /lib)
+if ! grep -q 'Type: symlink' <<< "$libstat" || ! grep -q 'usr/lib' <<< "$libstat"; then
+  die "$target_image: /lib is not a symlink to usr/lib (usrmerge rootfs expected)"
+fi
+db_is_dir /usr/lib || die "$target_image: /usr/lib directory missing"
+
+declare -a dirs_missing=() files_missing=() files_force=() files_skip=()
+declare -A dir_seen=()
+for rel in "${files[@]}"; do
+  dir=$(dirname -- "/$rel")
+  while [[ -n $dir && $dir != / ]]; do
+    dir_seen[$dir]=1
+    dir=$(dirname -- "$dir")
+  done
+done
+# Parents sort before children by path length.
+mapfile -t all_dirs < <(printf '%s\n' "${!dir_seen[@]}" | awk '{print length, $0}' | sort -n -k1,1 -k2 | cut -d' ' -f2-)
+for dir in "${all_dirs[@]}"; do
+  if ! db_exists "$dir"; then
+    dirs_missing+=("$dir")
+  elif ! db_is_dir "$dir"; then
+    die "$target_image: $dir exists but is not a directory"
+  fi
+done
+
+# Compare active files directly and the archive tree by one recursive dump.
+archive_dir=/usr/share/omamobile/device-oulu/owner-firmware
+if db_exists "$archive_dir"; then
+  db_is_dir "$archive_dir" || die "$target_image: $archive_dir is not a directory"
+  mkdir -p "$tmp/existing"
+  debugfs -R "rdump $archive_dir $tmp/existing" "$target_image" >/dev/null 2>&1 || true
+fi
+for rel in "${files[@]}"; do
+  dest=/$rel
+  if [[ $rel == usr/share/omamobile/device-oulu/owner-firmware/* ]]; then
+    old=$tmp/existing/owner-firmware/${rel#usr/share/omamobile/device-oulu/owner-firmware/}
+    if [[ -f $old ]]; then
+      if cmp -s "$rootfs/$rel" "$old"; then files_skip+=("$rel"); continue; fi
+      ((force)) || die "existing image file differs (use --force): $dest"
+      files_force+=("$rel")
+    else
+      files_missing+=("$rel")
+    fi
+    continue
+  fi
+  if db_exists "$dest"; then
+    db_stat "$dest" | grep -E 'Type: regular' >/dev/null || die "$target_image: $dest is not a regular file"
+    rm -f "$tmp/check.bin"
+    debugfs -R "dump $dest $tmp/check.bin" "$target_image" >/dev/null 2>&1 || true
+    [[ -f $tmp/check.bin ]] || die "$target_image: could not dump existing $dest"
+    if cmp -s "$rootfs/$rel" "$tmp/check.bin"; then
+      files_skip+=("$rel"); continue
+    fi
+    ((force)) || die "existing image file differs (use --force): $dest"
+    files_force+=("$rel")
+  else
+    files_missing+=("$rel")
+  fi
+done
+
+say "target image: $target_image"
+say "plan: ${#files_missing[@]} add, ${#files_force[@]} replace, ${#files_skip[@]} skip, ${#dirs_missing[@]} dir(s) to create"
+if ((!apply)); then
+  for rel in "${files_missing[@]}"; do say "  add  /$rel"; done
+  for rel in "${files_force[@]}"; do say "  replace /$rel"; done
+  say "dry run (pass --apply to write)"
+  exit 0
+fi
+
+# Create missing directories (one command file), then set 0755 root:root.
+if ((${#dirs_missing[@]})); then
+  : > "$tmp/mkdir.cmd"
+  for dir in "${dirs_missing[@]}"; do printf 'mkdir %s\n' "$dir" >> "$tmp/mkdir.cmd"; done
+  debugfs -w -f "$tmp/mkdir.cmd" "$target_image" >"$tmp/debugfs.out" 2>&1 || true
+  if grep -qi 'error\|not found\|already exists' "$tmp/debugfs.out"; then
+    cat "$tmp/debugfs.out" >&2
+    die "debugfs failed creating directories"
+  fi
+  : > "$tmp/sifdir.cmd"
+  for dir in "${dirs_missing[@]}"; do
+    printf 'set_inode_field %s mode 040755\nset_inode_field %s uid 0\nset_inode_field %s gid 0\n' "$dir" "$dir" "$dir" >> "$tmp/sifdir.cmd"
+  done
+  debugfs -w -f "$tmp/sifdir.cmd" "$target_image" >/dev/null 2>&1 || true
+fi
+
+# Write files in one debugfs batch; remove replaced targets first.
+: > "$tmp/write.cmd"
+for rel in "${files_force[@]}"; do printf 'rm /%s\n' "$rel" >> "$tmp/write.cmd"; done
+for rel in "${files_missing[@]}" "${files_force[@]}"; do
+  printf 'write %s /%s\n' "$rootfs/$rel" "$rel" >> "$tmp/write.cmd"
+done
+if ((${#files_missing[@]} + ${#files_force[@]})); then
+  debugfs -w -f "$tmp/write.cmd" "$target_image" >"$tmp/debugfs.out" 2>&1 || true
+  if grep -qiE 'error|not found|already exists|No space|Permission denied' "$tmp/debugfs.out"; then
+    cat "$tmp/debugfs.out" >&2
+    die "debugfs failed writing firmware files"
+  fi
+  : > "$tmp/siffile.cmd"
+  for rel in "${files_missing[@]}" "${files_force[@]}"; do
+    printf 'set_inode_field /%s mode 0100644\nset_inode_field /%s uid 0\nset_inode_field /%s gid 0\n' "$rel" "$rel" "$rel" >> "$tmp/siffile.cmd"
+  done
+  debugfs -w -f "$tmp/siffile.cmd" "$target_image" >/dev/null 2>&1 || true
+fi
+
+# Verify the files written by reading them back via debugfs.
+mkdir -p "$tmp/verify"
+: > "$tmp/dump.cmd"
+i=0
+for rel in "${files_missing[@]}" "${files_force[@]}"; do
+  printf 'dump /%s %s/verify/%06d\n' "$rel" "$tmp" "$i" >> "$tmp/dump.cmd"
+  printf '%s\n' "$rel" >> "$tmp/verify.list"
+  i=$((i + 1))
+done
+if ((i > 0)); then
+  debugfs -f "$tmp/dump.cmd" "$target_image" >/dev/null 2>&1 || true
+  i=0
+  while IFS= read -r rel; do
+    cmp -s "$rootfs/$rel" "$tmp/verify/$(printf '%06d' "$i")" || die "read-back verification failed for /$rel"
+    mode=$(db_stat "/$rel" | sed -n 's/.*Type: regular.*Mode: *\([0-7]*\).*/\1/p')
+    [[ $mode == 0644 ]] || die "unexpected mode ${mode:-?} on /$rel"
+    i=$((i + 1))
+  done < "$tmp/verify.list"
+fi
+say "applied and read-back verified: ${#files_missing[@]} added, ${#files_force[@]} replaced in $target_image"
+say "note: decompress/recompress or update any outer checksum yourself; overlay files are not part of the original package MANIFEST"

@@ -1,0 +1,1585 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""extract-oulu-firmware: stage the Moto Edge 2025 (oulu, MT6878) firmware
+and userspace data files that the native Linux port needs, from the owner's
+own stock firmware image, on the laptop. Nothing here touches the phone.
+
+Motorola's and MediaTek's firmware, HALs, tuning data and partition images
+are proprietary and not ours to redistribute: Omamobile never ships them.
+This tool copies an allowlist of them into an output directory outside the
+repository (default ~/android/reference/oulu-firmware) and writes a checksum
+manifest and a missing list. The allowlist has three tiers:
+
+  required  firmware/configs needed by a driver or userspace component that
+            the port plans to use (GPU, touch, audio, power, connsys Wi-Fi/
+            Bluetooth/GNSS, camera CCU/OIS, haptics, ...)
+  optional  alternate SKUs, extra features and diagnostic files
+  later     stock-HAL/chroot/reference files (TEE mcRegistry, NFC libs,
+            partition images loaded by LK, ...)
+
+The stock firmware is either the full flashfile zip (contains the small
+partition images connsys_wifi.img, connsys_bt.img, connsys_gnss.img, ... and
+46 super.img_sparsechunk.* slices) or an extracted images directory from it.
+The vendor files live in the EROFS vendor_a logical partition inside super.
+The super slices are full-size Android sparse images whose RAW windows tile
+the 14.5 GB super; this tool reads only the slices that cover the requested
+logical partition, carves that partition into a temporary image and uses
+fsck.erofs --path to pull only the allowlisted paths. It never expands the
+whole super or extracts the multi-GB system/product partitions.
+
+Modes:
+  --list            print the allowlist (with --from-zip/--from-dir: the
+                    source summary; with --probe: resolve every entry and
+                    print found/missing without writing to --out)
+  --stage           resolve, copy allowlisted files into --out, write
+                    MANIFEST.tsv and MISSING.txt, print the summary
+  --from-zip ZIP    stock flashfile zip (TRAC_cid51_A171VDH.45-24_full.zip)
+  --from-dir DIR    extracted stock directory: a directory of zip members
+                    (connsys_*.img, super.img_sparsechunk.*), a raw super
+                    image, a vendor.img/vendor_a.img EROFS image, or an
+                    extracted vendor tree (DIR/vendor/...)
+  --out DIR         output directory (default ~/android/reference/oulu-firmware);
+                    must be outside this repository and not /
+  --tiers LIST      comma list of tiers to stage/list (default required,optional;
+                    use required,optional,later or --all to include later)
+  --groups LIST     comma list of groups to include (default all)
+  --all             include every tier (same as --tiers required,optional,later)
+  --work DIR        scratch directory for the carved partition images (default
+                    --out for --stage, $TMPDIR for --probe; cross-device
+                    moves are handled); deleted at exit unless --keep-work
+  --keep-work       keep the carved partition image(s) in --work for inspection
+  --probe           with --list, run the extraction into a temporary directory
+                    to report present/missing entries (may carve vendor_a,
+                    about 1.3 GB of temporary space and some seconds)
+  --verbose         show fsck.erofs errors and extra detail
+
+Needs: python3 (standard library only), fsck.erofs (erofs-utils) for stock
+super images. No unzip, lpunpack, simg2img, adb, fastboot or network is used,
+and no file from the phone is read or written.
+
+Output layout:
+  OUT/vendor/<path>          files from vendor_a, mirroring /vendor
+                             (e.g. vendor/firmware/mali_csffw.bin)
+  OUT/images/<name>.img      small stock partition images (connsys_*.img, ...)
+  OUT/MANIFEST.tsv           target, sha256, bytes, tier, group, consumer,
+                             source partition, source path
+  OUT/MISSING.txt            allowlisted entries not found in the source(s)
+
+These files are for the owner's own phone only: never commit them or share
+them, and never flash or write the stock partition images copied here.
+"""
+import argparse
+import errno
+import fnmatch
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+REPO_ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+DEFAULT_OUT = os.path.expanduser("~/android/reference/oulu-firmware")
+SPARSE_MAGIC = 0xED26FF3A
+CHUNK_RAW = 0xCAC1
+CHUNK_FILL = 0xCAC2
+CHUNK_DONT_CARE = 0xCAC3
+CHUNK_CRC32 = 0xCAC4
+SPARSE_BLK = 4096
+LP_MAGIC = 0x414C5030
+EROFS_MAGIC_LE = 0xE0F5E1E2
+
+VALID_TIERS = ("required", "optional", "later")
+ALL_TIERS = ",".join(VALID_TIERS)
+
+# ---------------------------------------------------------------------------
+# Allowlist. The stock paths are under vendor_a (EROFS) unless stated.
+# tiers: required | optional | later. All proprietary; never commit.
+# ---------------------------------------------------------------------------
+
+# Small partition images in the stock flashfile zip / extracted images dir.
+IMAGE_RULES = [
+    dict(name="connsys_wifi.img", target="images/connsys_wifi.img", group="connectivity", tier="required",
+         consumer="conninfra/wlan_drv (MT6637 wifi_mt6637 subimage)",
+         note="MTK container with wifi_mt6631 + wifi_mt6637; Linux driver must select MT6637; never flash"),
+    dict(name="connsys_bt.img", target="images/connsys_bt.img", group="connectivity", tier="required",
+         consumer="bt_drv (MT6637 bt_mt6637 subimage)",
+         note="MTK container with bt_mt6631 + bt_mt6637; Linux driver must select MT6637; never flash"),
+    dict(name="connsys_gnss.img", target="images/connsys_gnss.img", group="gnss", tier="required",
+         consumer="GPS connsys driver (connsys_gnss)",
+         note="MTK container gnss; LK loads its copy; staged for mainline GNSS driver; never flash"),
+    dict(name="scp.img", target="images/scp.img", group="scp", tier="later",
+         consumer="SCP remoteproc/sensorhub/audio (scp-RV55_A + dram)",
+         note="12.9 MB; LK verifies and loads scp_a; reference/rproc testing only; never flash"),
+    dict(name="sspm.img", target="images/sspm.img", group="tinysys", tier="later",
+         consumer="SSPM/tinysys-scmi", note="LK-loaded; reference only; never flash"),
+    dict(name="mcupm.img", target="images/mcupm.img", group="tinysys", tier="later",
+         consumer="mcupm", note="LK-loaded; reference only; never flash"),
+    dict(name="gpueb.img", target="images/gpueb.img", group="gpu", tier="later",
+         consumer="gpueb/GPU DVFS", note="LK-loaded; reference only; never flash"),
+    dict(name="vcp.img", target="images/vcp.img", group="video", tier="later",
+         consumer="VCP/vcodec", note="LK-loaded; reference only; never flash"),
+    dict(name="ccu.img", target="images/ccu.img", group="camera", tier="later",
+         consumer="camera CCU", note="LK-loaded; reference only; never flash"),
+    dict(name="apusys.img", target="images/apusys.img", group="apu", tier="later",
+         consumer="APU/apusys", note="LK-loaded; reference only; never flash"),
+    dict(name="spmfw.img", target="images/spmfw.img", group="tinysys", tier="later",
+         consumer="SPM firmware", note="LK-loaded; reference only; never flash"),
+    dict(name="dpm.img", target="images/dpm.img", group="tinysys", tier="later",
+         consumer="DPM (role unknown)", note="LK-loaded; reference only; never flash"),
+    dict(name="pi_img.img", target="images/pi_img.img", group="tinysys", tier="later",
+         consumer="PI image (role unknown)", note="LK-loaded; reference only; never flash"),
+    dict(name="modem.img", target="images/modem.img", group="modem", tier="later",
+         consumer="MT6878 MD1 modem (md1rom/md1dsp/md1drdi)",
+         note="86 MB; LK verifies/loads modem_a; never write or flash from Linux; reference/backup only"),
+    dict(name="mcf_ota.img", target="images/mcf_ota.img", group="modem", tier="later",
+         consumer="modem NWOTA/RF config ext4 (mcf_ota)",
+         note="30 MB ext4; modem reads at runtime; reference only; never flash"),
+    dict(name="tee.img", target="images/tee.img", group="tee", tier="later",
+         consumer="Trustonic Kinibi TEE/ATF (LK-loaded)",
+         note="signed; LK verifies and loads tee_a; reference/backup only; never modify or flash"),
+    dict(name="gz.img", target="images/gz.img", group="tee", tier="later",
+         consumer="GenieZone hypervisor/MKP (LK-loaded)",
+         note="signed; LK verifies and loads gz_a; reference/backup only; never modify or flash"),
+]
+
+# Directories copied recursively from vendor_a. Metadata applies to all files
+# inside (a per-file classifier can override tier/group/consumer for /firmware).
+DIR_RULES = [
+    dict(path="/firmware", target_prefix="vendor/firmware", group="firmware", tier="required",
+         consumer="per-file", note="all /vendor/firmware files; per-file consumer in FIRMWARE.md"),
+    dict(path="/etc/audio_param", target_prefix="vendor/etc/audio_param", group="audio", tier="required",
+         consumer="MT6878 AFE/MT6369 codec/AW882xx audio params (future UCM/chroot)",
+         note="123 XML tuning files (~1.8 MB); no .acdb in vendor"),
+    dict(path="/etc/smartpa_param", target_prefix="vendor/etc/smartpa_param", group="audio", tier="required",
+         consumer="Awinic AW882xx smartPA DSP firmware data",
+         note="AW_DSP.bin and AW_SINWAVE_DSP.bin"),
+    dict(path="/etc/wifi", target_prefix="vendor/etc/wifi", group="connectivity", tier="required",
+         consumer="wlan_drv / MTK Wi-Fi NVRAM description and supplicant configs",
+         note="wfnv_desc_data/map_soc70.bin, supplicant configs"),
+    dict(path="/etc/gnss", target_prefix="vendor/etc/gnss", group="gnss", tier="later",
+         consumer="MTK GNSS userspace (agps profiles + carrier configs)",
+         note="39 XML files; stock HAL/reference"),
+    dict(path="/etc/sensors", target_prefix="vendor/etc/sensors", group="sensors", tier="later",
+         consumer="Moto sensor HAL/SCP ALS compensation configs",
+         note="ALS compensation configs per panel (~1 MB); no AP sensor firmware"),
+    dict(path="/etc/goodix", target_prefix="vendor/etc/goodix", group="audio", tier="later",
+         consumer="stock Goodix voice/audio tuning configs (role [U])",
+         note="ve21rv / ve21rv_tmo call audio bins"),
+    dict(path="/app/mcRegistry", target_prefix="vendor/app/mcRegistry", group="tee", tier="later",
+         consumer="Trustonic Kinibi trustlets/drivers (mcDriverDaemon; JiiOV TA 0302, DrSpi 031c)",
+         note="36 files ~43 MB; never write RPMB/persist; never commit"),
+]
+
+# Explicit files from vendor_a.
+FILE_RULES = [
+    # audio configs
+    ("/etc/audio_device.xml", "audio", "required", "MT6878 AFE + MT6369 codec + AW882xx audio_device config (UCM)"),
+    ("/etc/audio_effects.xml", "audio", "required", "audio HAL/effects config (chroot/reference)"),
+    ("/etc/audio_em.xml", "audio", "optional", "audio enhancement config (stock)"),
+    ("/etc/audio_ext_spkr.conf", "audio", "optional", "external speaker config (stock)"),
+    ("/etc/audio_framework_configuration.xml", "audio", "optional", "audio framework config (stock)"),
+    ("/etc/audio_policy.conf", "audio", "required", "audio policy config (reference for UCM)"),
+    ("/etc/audio_policy_configuration.xml", "audio", "required", "audio policy configuration (reference for UCM)"),
+    ("/etc/audio_policy_configuration_a2dp_offload_disabled.xml", "audio", "optional", "A2DP offload policy variant"),
+    ("/etc/audio_policy_configuration_a2dp_offload_disabled_cg_enabled.xml", "audio", "optional", "A2DP policy variant"),
+    ("/etc/audio_policy_configuration_a2dp_offload_enable_cg_enable.xml", "audio", "optional", "A2DP policy variant"),
+    ("/etc/audio_policy_configuration_bluetooth_legacy_hal.xml", "audio", "optional", "BT legacy HAL policy"),
+    ("/etc/audio_policy_volumes.xml", "audio", "required", "audio volume tables (reference for UCM)"),
+    # Dolby tuning
+    ("/etc/dolby/dax-default.xml", "audio", "later", "Dolby DMS tuning (stock only; no Linux Dolby stack)"),
+    ("/etc/dolby/dax-moto_1.xml", "audio", "later", "Dolby DMS tuning (stock only)"),
+    ("/etc/dolby/dax-moto_2.xml", "audio", "later", "Dolby DMS tuning (stock only)"),
+    ("/etc/dolby/dax-moto_3.xml", "audio", "later", "Dolby DMS tuning (stock only)"),
+    ("/etc/dolby/dax-moto_4.xml", "audio", "later", "Dolby DMS tuning (stock only)"),
+    ("/etc/dolby/dax-moto_5.xml", "audio", "later", "Dolby DMS tuning (stock only)"),
+    ("/etc/dolby/dax-moto_6.xml", "audio", "later", "Dolby DMS tuning (stock only)"),
+    # GPU / stock Mali config
+    ("/etc/mali_platform.config", "gpu", "later", "stock Mali kbase platform config (Panthor does not use it)"),
+    # camera tuning configs
+    ("/etc/camera/vidhance.lic", "camera", "later", "Vidhance EIS license (stock camera only)"),
+    ("/etc/camera/vidhance_calibration", "camera", "later", "Vidhance EIS calibration (stock camera only)"),
+    # NFC configs and firmware-in-library
+    ("/etc/libnfc-nxp-SN220E.conf", "nfc", "later", "NXP SN220E NFC HAL config"),
+    ("/etc/libnfc-nxp.conf", "nfc", "later", "NXP NFC HAL config"),
+    ("/etc/libnfc-nci.conf", "nfc", "later", "NCI config"),
+    ("/lib64/libpn560_fw.so", "nfc", "later", "NXP PN560/SN220E NCI firmware embedded in library [U]"),
+    ("/lib64/libsn220u_fw.so", "nfc", "later", "NXP SN220U/SN220E NCI firmware library (same bytes as libpn560_fw.so)"),
+    ("/lib64/nfc_nci_nxp_snxxx.so", "nfc", "later", "NXP NCI userspace library"),
+    # TEE / fingerprint userspace (later; chroot candidates)
+    ("/bin/mcDriverDaemon", "tee", "later", "Trustonic Kinibi daemon (loads mcRegistry TAs; needs /dev/mobicore)"),
+    ("/lib64/libMcClient.so", "tee", "later", "Trustonic client library"),
+    ("/lib64/libMcRegistry.so", "tee", "later", "Trustonic registry library"),
+    ("/bin/hw/android.hardware.biometrics.fingerprint-service-jv", "fp", "later", "JiiOV fingerprint HAL service (needs TEE)"),
+    ("/lib64/hw/anc.hal.so", "fp", "later", "JiiOV/ANC fingerprint HAL library (needs TEE)"),
+    ("/bin/hw/android.hardware.biometrics.fingerprint-service.goodix", "fp", "optional", "alternate Goodix GF9578 fingerprint HAL service"),
+]
+
+# Per-file metadata for everything under /vendor/firmware (shared, tiny files).
+EXPECTED_FIRMWARE = [
+    "BT_FW.cfg",
+    "NFG1000A_battery_parameter_ATLRM52NVT.bin",
+    "NFG1000A_battery_parameter_COSRM52COS.bin",
+    "aw8693x_rtp_Attentive.bin",
+    "aw8693x_rtp_Bird_Loop.bin",
+    "aw8693x_rtp_CRICKET_RING.bin",
+    "aw8693x_rtp_City_Lights.bin",
+    "aw8693x_rtp_Firefly.bin",
+    "aw8693x_rtp_Hello.bin",
+    "aw8693x_rtp_Metro_Default.bin",
+    "aw8693x_rtp_Momentum.bin",
+    "aw8693x_rtp_Moto.bin",
+    "aw8693x_rtp_Moto_Classic.bin",
+    "aw8693x_rtp_Moto_Original.bin",
+    "aw8693x_rtp_Moto_Retro.bin",
+    "aw8693x_rtp_Natural.bin",
+    "aw8693x_rtp_New_Hello_Moto.bin",
+    "aw8693x_rtp_Now_or_Never.bin",
+    "aw8693x_rtp_Simple.bin",
+    "aw8693x_rtp_TJINGLE.bin",
+    "aw8693x_rtp_Verizon_Airwaves.bin",
+    "aw882xx_acf.bin",
+    "connfem.cfg",
+    "conninfra.cfg",
+    "csot_goodix_cfg_group.bin",
+    "csot_goodix_firmware.bin",
+    "csot_goodix_test_limits_255.csv",
+    "fm_cust.cfg",
+    "gdx_cfg_group.bin",
+    "gdx_firmware.bin",
+    "gdx_test_limits_255.csv",
+    "goodix_cfg_group.bin",
+    "goodix_firmware.bin",
+    "goodix_gt9916_cfg_group.bin",
+    "goodix_gt9916_firmware.bin",
+    "goodix_test_limits_255.csv",
+    "haptic_ram.bin",
+    "lib3a.ccu",
+    "lib3a.ccu_dummy",
+    "mali_csffw.bin",
+    "mot_tele_dw9784.prog",
+    "mt6627_fm_v1_coeff.bin",
+    "mt6627_fm_v1_patch.bin",
+    "mt6630_fm_v1_coeff.bin",
+    "mt6630_fm_v1_patch.bin",
+    "mt6630_fm_v2_coeff.bin",
+    "mt6630_fm_v2_coeff_tx.bin",
+    "mt6630_fm_v2_patch.bin",
+    "mt6630_fm_v2_patch_tx.bin",
+    "mt6631_fm_v1_coeff.bin",
+    "mt6631_fm_v1_patch.bin",
+    "mt6632_fm_v1_coeff.bin",
+    "mt6632_fm_v1_patch.bin",
+    "mt6635_fm_v1_coeff.bin",
+    "mt6635_fm_v1_patch.bin",
+    "remoteproc_scp",
+    "sc9624.bin",
+    "soc7_0_ram_bt_1_1_hdr.bin",
+    "soc7_0_ram_bt_1a_1_hdr.bin",
+    "soc7_0_ram_bt_1b_1_hdr.bin",
+    "soc7_0_ram_mcu_1_1_hdr.bin",
+    "soc7_0_ram_mcu_1a_1_hdr.bin",
+    "soc7_0_ram_mcu_1b_1_hdr.bin",
+    "soc_fm_v1_coeff.bin",
+    "soc_fm_v1_patch.bin",
+    "tianma_goodix_cfg_group.bin",
+    "tianma_goodix_firmware.bin",
+    "tianma_goodix_test_limits_255.csv",
+    "tiktap_config.txt",
+    "tiktap_params.bin",
+    "tiltap_wave.bin",
+    "txpowerctrl.cfg",
+    "valhall-1691526.wa",
+    "wifi.cfg",
+]
+
+
+def classify_firmware(name):
+    def r(group, tier, consumer, note=""):
+        return group, tier, consumer, note
+    if fnmatch.fnmatchcase(name, "soc7_0_ram_bt_*_hdr.bin"):
+        return r("connectivity", "required", "bt_drv_6878 (BT RAM code; MT6637 picks one variant)",
+                 "2.9 MB each; 1_1 / 1a_1 / 1b_1 variants")
+    if fnmatch.fnmatchcase(name, "soc7_0_ram_mcu_*_hdr.bin"):
+        return r("connectivity", "required", "wlan_drv_gen4m (Wi-Fi MCU RAM code; variants)",
+                 "143-147 KB each; 1_1 / 1a_1 / 1b_1")
+    if name in ("wifi.cfg", "txpowerctrl.cfg"):
+        return r("connectivity", "required", "wlan_drv_gen4m", "Wi-Fi config / TX power table")
+    if name == "BT_FW.cfg":
+        return r("connectivity", "required", "bt_drv_6878", "BT config")
+    if name == "conninfra.cfg":
+        return r("connectivity", "required", "conninfra/connadp", "conninfra config")
+    if name == "connfem.cfg":
+        return r("connectivity", "required", "connfem", "FEM config (0 bytes in stock)")
+    if name == "fm_cust.cfg" or name.startswith("mt66") and "_fm_" in name or name.startswith("soc_fm_"):
+        return r("connectivity", "optional", "fmradio_drv_connac2x", "FM radio patch/coeff (not in current scope)")
+    if name == "mali_csffw.bin":
+        return r("gpu", "required", "Panthor requests arm/mali/arch11.8/mali_csffw.bin or stock kbase; see note",
+                 "290,816 B kbase r44p1 firmware; compare with linux-firmware-other before use")
+    if name == "valhall-1691526.wa":
+        return r("gpu", "optional", "stock mali_kbase workaround file (Panthor does not request it)", "440 B")
+    if name == "aw882xx_acf.bin":
+        return r("audio", "required", "Awinic AW882xx smartPA (snd-soc-aw882xx)", "2,184 B ACF")
+    if name.startswith("aw8693x_rtp_"):
+        return r("haptics", "optional", "aw86927 haptic RTP waveforms", "18 effect waveforms")
+    if name == "haptic_ram.bin":
+        return r("haptics", "optional", "aw86927 haptic RAM patch", "645 B")
+    if name in ("tiktap_config.txt", "tiktap_params.bin", "tiltap_wave.bin"):
+        return r("haptics", "optional", "stock haptic/tap tuning [U]", "purpose inferred from name")
+    if name.startswith("NFG1000A_battery_parameter_"):
+        return r("power", "required", "nfg1000_fg_mmi fuel gauge (battery model tables)",
+                 "12,288 B per battery ID ATLRM52NVT / COSRM52COS")
+    if name == "sc9624.bin":
+        return r("power", "required", "sc9624 wireless charger driver", "22,272 B")
+    if name in ("lib3a.ccu", "lib3a.ccu_dummy"):
+        return r("camera", "later", "camera CCU (mtk_ccuv/CCU rproc)", "CCU firmware; later camera track")
+    if name == "mot_tele_dw9784.prog":
+        return r("camera", "optional", "mot_tele_dw9784 telephoto OIS/focus", "20,992 B program")
+    if name in ("goodix_gt9916_firmware.bin", "goodix_gt9916_cfg_group.bin",
+                "csot_goodix_firmware.bin", "csot_goodix_cfg_group.bin",
+                "tianma_goodix_firmware.bin", "tianma_goodix_cfg_group.bin"):
+        return r("touch", "required", "Goodix GT9916S touch (goodix_brl_u_mmi; mainline goodix_berlin has no upload path)",
+                 "panel-specific firmware/cfg_group; touch may work pre-programmed without upload")
+    if name.endswith("_test_limits_255.csv"):
+        return r("touch" if "goodix" in name and not name.startswith("gdx_") else "fp", "optional",
+                 "factory test limits CSV", "diagnostic only")
+    if name in ("gdx_firmware.bin", "gdx_cfg_group.bin"):
+        return r("fp", "optional", "Goodix GF9578 alternate fingerprint (goodix_fod_mmi_u)", "alternate SKU")
+    if name in ("goodix_firmware.bin", "goodix_cfg_group.bin"):
+        return r("fp", "optional", "Goodix alternate fingerprint (goodix_fod_mmi_u strings) [U]",
+                 "name also resembles touch firmware; verify on hardware")
+    if name == "remoteproc_scp":
+        return r("scp", "later", "SCP remoteproc helper marker [U]", "32 B")
+    return r("firmware", "optional", "unclassified /vendor/firmware file", "review")
+
+
+# Known references that are absent or not stageable from the stock vendor tree.
+NOTES_MISSING = [
+    "NFG1000A_firmware.bin: referenced by nfg1000_fg_mmi.ko strings, absent from /vendor/firmware [U]",
+    "JiiOV fingerprint firmware: not in /vendor/firmware; TA 0302/DrSpi 031c live in /app/mcRegistry, HAL anc.hal.so, TEE required",
+    "NFG1000A_firmware / goodix alt: verify on hardware",
+    "Panel init/timings: no standalone file; inside vendor_boot RD0 dsi-panel-mot-*.ko (GPL source/RE needed), not extracted here",
+    "Mali arch11.8 Panthor firmware: rootfs linux-firmware-other ships arm/mali/arch11.8/mali_csffw.bin; stock mali_csffw.bin is kbase r44p1 ABI",
+    "Camera tuning DB and MTK camera HAL/AI models (/vendor/bin/crossbuild/..., /lib64/mt6878/libmtkcam*, lib3a*, ~hundreds of MB): not staged; separate extractor/chroot",
+    "Stock vendor_dlkm .ko modules (230) and RD0 modules (221): vermagic 6.1.157, not loadable on mainline; not staged",
+    "Stock partition images loaded/verified by LK (modem, tee, gz, scp, tinysys): staged only as reference tier=later; never write/flash",
+]
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def eprint(*a, **kw):
+    print(*a, file=sys.stderr, **kw)
+
+
+def human_size(n):
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024.0
+    return str(n)
+
+
+def sha256_stream(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(1 << 20)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def copy_stream(src, dst, chunk=1 << 20):
+    h = hashlib.sha256()
+    n = 0
+    with open(src, "rb") as f, open(dst, "wb") as o:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+            o.write(b)
+            n += len(b)
+    return h.hexdigest(), n
+
+
+def is_erofs_file(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(1024)
+            return struct.unpack("<I", f.read(4))[0] == EROFS_MAGIC_LE
+    except OSError:
+        return False
+
+
+def zip_member_exists(z, name):
+    try:
+        z.getinfo(name)
+        return True
+    except KeyError:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Sparse / LP / EROFS support
+# ---------------------------------------------------------------------------
+
+class SuperError(Exception):
+    pass
+
+
+class _StopParse(Exception):
+    pass
+
+
+class SparseSlices:
+    """A set of super.img_sparsechunk.N files, each a full-size Android sparse
+    image with RAW/FILL windows tiling the super (Motorola slicing)."""
+
+    def __init__(self, slices, label):
+        # slices: list of dicts {name, size_hint, open_fn}
+        self.slices = slices
+        self.label = label
+        self.lp = None
+
+    def _parse_chunks(self, f, want_cb=None):
+        """Parse one sparse slice's chunk stream. Calls want_cb(typ, start,
+        nbytes, data_reader, total_payload) and must let it consume RAW/FILL
+        payload; chunks not consumed by want_cb are discarded here."""
+        hdr = f.read(28)
+        if len(hdr) != 28:
+            raise SuperError("short sparse header")
+        magic, maj, minr, fh, ch, blk, totblk, totch, csum = struct.unpack("<IHHHHIIII", hdr)
+        if magic != SPARSE_MAGIC:
+            raise SuperError(f"not an Android sparse image (magic 0x{magic:08x})")
+        if blk != SPARSE_BLK or fh != 28 or ch < 12:
+            raise SuperError(f"unexpected sparse geometry blk={blk} fh={fh} ch={ch}")
+        cur = 0
+        for ci in range(totch):
+            hb = f.read(ch)
+            if len(hb) != ch:
+                raise SuperError("short sparse chunk header")
+            typ, _res, csz, tsz = struct.unpack("<HHII", hb[:12])
+            nbytes = csz * blk
+            payload = tsz - ch
+            if typ == CHUNK_RAW:
+                if payload != nbytes:
+                    raise SuperError(f"RAW payload {payload} != {nbytes}")
+                consumed = want_cb(typ, cur, nbytes, f, payload) if want_cb else False
+                if not consumed:
+                    _discard(f, payload)
+            elif typ == CHUNK_FILL:
+                if payload < 4:
+                    raise SuperError("short FILL chunk")
+                pat = f.read(4)
+                if payload > 4:
+                    _discard(f, payload - 4)
+                if want_cb:
+                    want_cb("FILL", cur, nbytes, pat, payload - 4)
+            elif typ == CHUNK_DONT_CARE:
+                if want_cb:
+                    want_cb("DONT_CARE", cur, nbytes, None, 0)
+            elif typ == CHUNK_CRC32:
+                _discard(f, payload)
+            else:
+                raise SuperError(f"unknown sparse chunk type 0x{typ:04x}")
+            cur += nbytes
+        return cur
+
+    def read_head(self, need=0x40000):
+        """Return the first `need` bytes of the logical super image by reading
+        the slices' RAW windows (zeros for holes). Reads only slice 0's first
+        RAW chunks, not the whole super."""
+        buf = bytearray(need)
+        filled_end = 0
+        found = False
+
+        def want(typ, start, nbytes, data, payload):
+            nonlocal filled_end, found
+            if start >= need and found and filled_end >= need:
+                raise _StopParse()
+            if typ == CHUNK_RAW:
+                if start < need:
+                    take = min(nbytes, need - start)
+                    b = data.read(take)
+                    if len(b) != take:
+                        raise SuperError("short RAW read in super head")
+                    buf[start:start + take] = b
+                    _discard(data, nbytes - take)
+                    found = True
+                else:
+                    _discard(data, nbytes)
+                if start + nbytes > filled_end:
+                    filled_end = start + nbytes
+            elif typ == "FILL":
+                if start < need:
+                    take = min(nbytes, need - start)
+                    buf[start:start + take] = (data * ((take + 3) // 4))[:take]
+                    found = True
+                if start + nbytes > filled_end:
+                    filled_end = start + nbytes
+            else:
+                if start + nbytes > filled_end:
+                    filled_end = start + nbytes
+            return True
+
+        # Slice 0 has the LP metadata window; read slices until need is covered
+        # or the first slice's live window passed it.
+        for sl in self.slices:
+            if found and filled_end >= need:
+                break
+            with sl["open"]() as f:
+                try:
+                    self._parse_chunks(f, want)
+                except _StopParse:
+                    pass
+            if found and filled_end >= need:
+                break
+        if not found:
+            raise SuperError("no RAW window found in super head")
+        return bytes(buf)
+
+    def parse_lp(self):
+        if self.lp is not None:
+            return self.lp
+        head = self.read_head(0x40000)
+        g = head[0x1000:0x1000 + 4096]
+        magic_geom = struct.unpack_from("<I", g, 0)[0]
+        if magic_geom != 0x616C4467:
+            raise SuperError(f"LP geometry magic 0x{magic_geom:08x} at super+0x1000 not found")
+        mh_off = 0x3000
+        raw = head[mh_off:mh_off + 0x10000]
+        magic, maj, minr, hsz = struct.unpack_from("<IHHI", raw, 0)
+        if magic != LP_MAGIC:
+            raise SuperError(f"LP metadata magic 0x{magic:08x} at super+0x3000 not found")
+        mh = 0
+
+        def desc(o):
+            off, num, esz = struct.unpack_from("<III", raw, mh + o)
+            return off, num, esz
+
+        pd = desc(80)
+        ed = desc(92)
+        gd = desc(104)
+        bd = desc(116)
+        base = mh + hsz
+        parts = []
+        for i in range(pd[1]):
+            o = base + pd[0] + i * pd[2]
+            nm = raw[o:o + 36].split(b"\0")[0].decode(errors="replace")
+            attr, fe, ne, gi = struct.unpack_from("<IIII", raw, o + 36)
+            parts.append({"name": nm, "first_extent_index": fe, "num_extents": ne,
+                          "attributes": attr, "group_index": gi})
+        exts = []
+        for i in range(ed[1]):
+            o = base + ed[0] + i * ed[2]
+            nsec, tt, tdata, bdev = struct.unpack_from("<QIQI", raw, o)
+            exts.append({"bytes": nsec * 512, "target_type": tt, "offset": tdata * 512,
+                         "block_device": bdev})
+        self.lp = {"partitions": parts, "extents": exts,
+                   "header": {"major": maj, "minor": minr, "header_size": hsz},
+                   "logical_block_size": struct.unpack_from("<I", g, 48)[0]}
+        return self.lp
+
+    def partition_extents(self, name):
+        lp = self.parse_lp()
+        p = next((x for x in lp["partitions"] if x["name"] == name), None)
+        if not p:
+            raise SuperError(f"logical partition {name} not in LP metadata")
+        if p["num_extents"] == 0:
+            return []
+        ex = lp["extents"][p["first_extent_index"]:p["first_extent_index"] + p["num_extents"]]
+        return [(e["offset"], e["bytes"]) for e in ex if e["target_type"] == 0 and e["bytes"]]
+
+    def partition_size(self, name):
+        return sum(b for _o, b in self.partition_extents(name))
+
+    def _slice_index_for(self, super_off):
+        # Uncompressed size is ~RAW payload + tiny headers; cumulative sizes
+        # track the sequential live windows closely. Start two slices early
+        # for safety; leading DONT_CARE chunks cost only a header read.
+        cum = 0
+        first = None
+        for i, sl in enumerate(self.slices):
+            if cum > super_off:
+                first = i
+                break
+            cum += sl["size_hint"]
+        if first is None:
+            first = len(self.slices) - 1
+        return max(0, first - 2)
+
+    def carve_partition(self, name, out_path, verbose=False):
+        """Write the logical partition `name` as a raw (sparse-on-disk) image
+        at out_path. Only slices overlapping its extents are read."""
+        extents = self.partition_extents(name)
+        total = sum(b for _o, b in extents)
+        if total == 0:
+            raise SuperError(f"logical partition {name} is empty (no extents)")
+        t0 = time.time()
+        fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.ftruncate(fd, total)
+            dest_off = 0
+            for super_off, length in extents:
+                self._copy_extent(super_off, length, dest_off, fd, verbose)
+                dest_off += length
+        finally:
+            os.close(fd)
+        if verbose:
+            eprint(f"  carved {name}: {human_size(total)} in {time.time() - t0:.1f}s from {self.label}")
+        return out_path
+
+    def _copy_extent(self, super_off, length, dest_off, fd, verbose=False):
+        end = super_off + length
+        start_idx = self._slice_index_for(super_off)
+        cur_done = super_off
+        for si in range(start_idx, len(self.slices)):
+            if cur_done >= end:
+                break
+            sl = self.slices[si]
+
+            def want(typ, start, nbytes, data, payload):
+                nonlocal cur_done
+                if typ == "DONT_CARE":
+                    return True
+                rend = start + nbytes
+                if rend <= super_off or start >= end:
+                    if typ == CHUNK_RAW:
+                        return False
+                    return True
+                ov_s = max(start, super_off)
+                ov_e = min(rend, end)
+                if typ == CHUNK_RAW:
+                    # consume stream up to overlap start, copy overlap, discard rest
+                    to_skip = ov_s - start
+                    if to_skip:
+                        _discard(data, to_skip)
+                    want_n = ov_e - ov_s
+                    out_off = dest_off + (ov_s - super_off)
+                    os.lseek(fd, out_off, os.SEEK_SET)
+                    copied = _copy_limited(data, fd, want_n)
+                    if copied != want_n:
+                        raise SuperError("short RAW read while carving")
+                    _discard(data, nbytes - want_n - to_skip)
+                elif typ == "FILL":
+                    if data != b"\0\0\0\0":
+                        out_off = dest_off + (ov_s - super_off)
+                        want_n = ov_e - ov_s
+                        pat = data
+                        os.lseek(fd, out_off, os.SEEK_SET)
+                        block = (pat * ((1 << 20) // 4))
+                        left = want_n
+                        mv = memoryview(block)
+                        while left > 0:
+                            n = min(left, len(block))
+                            os.write(fd, mv[:n])
+                            left -= n
+                if ov_e > cur_done:
+                    cur_done = ov_e
+                if cur_done >= end:
+                    raise _StopParse()
+                return True
+
+            with sl["open"]() as f:
+                try:
+                    self._parse_chunks(f, want)
+                except _StopParse:
+                    pass
+        if cur_done < end:
+            raise SuperError(f"super slice data ended at 0x{cur_done:x}, needed 0x{end:x} for extent")
+
+
+def _discard(f, n):
+    while n > 0:
+        b = f.read(min(n, 1 << 20))
+        if not b:
+            raise SuperError("unexpected EOF in sparse stream")
+        n -= len(b)
+
+
+def _copy_limited(f, fd, n):
+    total = 0
+    while n > 0:
+        b = f.read(min(n, 1 << 20))
+        if not b:
+            break
+        os.write(fd, b)
+        total += len(b)
+        n -= len(b)
+    return total
+
+
+class RawSuper:
+    """A raw super.img file (single 14.5 GB logical image)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.size = os.path.getsize(path)
+        self.lp = None
+
+    def read_head(self, need=0x40000):
+        with open(self.path, "rb") as f:
+            return f.read(need)
+
+    def _parse_lp_from_head(self, head):
+        g = head[0x1000:0x1000 + 4096]
+        if struct.unpack_from("<I", g, 0)[0] != 0x616C4467:
+            raise SuperError("raw super: LP geometry not at +0x1000")
+        raw = head[0x3000:0x3000 + 0x10000]
+        magic, maj, minr, hsz = struct.unpack_from("<IHHI", raw, 0)
+        if magic != LP_MAGIC:
+            raise SuperError("raw super: LP metadata magic not at +0x3000")
+        def desc(o): return struct.unpack_from("<III", raw, o)
+        pd, ed = desc(80), desc(92)
+        base = hsz
+        parts = []
+        for i in range(pd[1]):
+            o = base + pd[0] + i * pd[2]
+            nm = raw[o:o + 36].split(b"\0")[0].decode(errors="replace")
+            attr, fe, ne, gi = struct.unpack_from("<IIII", raw, o + 36)
+            parts.append({"name": nm, "first_extent_index": fe, "num_extents": ne})
+        exts = []
+        for i in range(ed[1]):
+            o = base + ed[0] + i * ed[2]
+            nsec, tt, tdata, bdev = struct.unpack_from("<QIQI", raw, o)
+            exts.append({"bytes": nsec * 512, "target_type": tt, "offset": tdata * 512})
+        self.lp = {"partitions": parts, "extents": exts}
+        return self.lp
+
+    def parse_lp(self):
+        if self.lp is None:
+            with open(self.path, "rb") as f:
+                # read enough for geometry + metadata slot
+                f.seek(0x1000)
+                region = f.read(0x23000)
+            # splice into expected offsets
+            head = bytearray(0x40000)
+            head[0x1000:0x1000 + len(region)] = region
+            self._parse_lp_from_head(bytes(head))
+        return self.lp
+
+    def partition_extents(self, name):
+        lp = self.parse_lp()
+        p = next((x for x in lp["partitions"] if x["name"] == name), None)
+        if not p:
+            raise SuperError(f"logical partition {name} not in LP metadata")
+        ex = lp["extents"][p["first_extent_index"]:p["first_extent_index"] + p["num_extents"]]
+        return [(e["offset"], e["bytes"]) for e in ex if e["target_type"] == 0 and e["bytes"]]
+
+    def partition_size(self, name):
+        return sum(b for _o, b in self.partition_extents(name))
+
+    def carve_partition(self, name, out_path, verbose=False):
+        extents = self.partition_extents(name)
+        total = sum(b for _o, b in extents)
+        if total == 0:
+            raise SuperError(f"logical partition {name} is empty")
+        t0 = time.time()
+        fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.ftruncate(fd, total)
+            dest_off = 0
+            with open(self.path, "rb") as f:
+                for off, length in extents:
+                    f.seek(off)
+                    left = length
+                    pos = dest_off
+                    while left > 0:
+                        b = f.read(min(left, 1 << 20))
+                        if not b:
+                            raise SuperError("short read carving raw super")
+                        if b.count(0) != len(b):
+                            os.lseek(fd, pos, os.SEEK_SET)
+                            os.write(fd, b)
+                        pos += len(b)
+                        left -= len(b)
+                    dest_off += length
+        finally:
+            os.close(fd)
+        if verbose:
+            eprint(f"  carved {name}: {human_size(total)} in {time.time() - t0:.1f}s from raw super")
+        return out_path
+
+
+class ZipSource:
+    def __init__(self, path):
+        self.path = path
+        self.basename = os.path.basename(path)
+        self.z = zipfile.ZipFile(path, "r")
+        self.names = set(self.z.namelist())
+        self.name_list = list(self.z.namelist())
+        self._supers = []
+
+    def close(self):
+        self.z.close()
+
+    def has_image(self, name):
+        return name in self.names
+
+    def copy_image(self, name, dest):
+        with self.z.open(name) as src, open(dest, "wb") as o:
+            h = hashlib.sha256()
+            n = 0
+            while True:
+                b = src.read(1 << 20)
+                if not b:
+                    break
+                h.update(b)
+                o.write(b)
+                n += len(b)
+        return h.hexdigest(), n
+
+    def sparse_slice_names(self):
+        out = []
+        for n in self.names:
+            if n.startswith("super.img_sparsechunk."):
+                try:
+                    int(n.rsplit(".", 1)[1])
+                except ValueError:
+                    continue
+                out.append(n)
+        out.sort(key=lambda n: int(n.rsplit(".", 1)[1]))
+        return out
+
+    def super_source(self):
+        names = self.sparse_slice_names()
+        if not names:
+            return None
+        if not self._supers:
+            slices = []
+            for n in names:
+                info = self.z.getinfo(n)
+                def make_open(z=self.z, nm=n):
+                    return z.open(nm)
+                slices.append({"name": n, "size_hint": info.file_size, "open": make_open})
+            self._supers.append(SparseSlices(slices, f"zip:{self.basename}"))
+        return self._supers[0]
+
+    def summary(self):
+        chunks = self.sparse_slice_names()
+        imgs = [r["name"] for r in IMAGE_RULES if r["name"] in self.names]
+        return (f"zip {self.basename}: {len(self.names)} members, {len(chunks)} super sparse chunks"
+                + (f", allowlisted images present: {', '.join(imgs)}" if imgs else ", no allowlisted images"))
+
+
+class DirSource:
+    def __init__(self, path):
+        self.path = os.path.realpath(path)
+        if not os.path.isdir(self.path):
+            raise SystemExit(f"error: --from-dir is not a directory: {path}")
+        self.vendor_root = None
+        for cand in (os.path.join(self.path, "vendor"), self.path):
+            if not os.path.isdir(cand):
+                continue
+            has_fw = os.path.isdir(os.path.join(cand, "firmware"))
+            has_etc = os.path.isdir(os.path.join(cand, "etc"))
+            has_lib = os.path.isdir(os.path.join(cand, "lib64")) or os.path.isdir(os.path.join(cand, "bin"))
+            if has_fw or (has_etc and (has_lib or os.path.isdir(os.path.join(cand, "app")))):
+                self.vendor_root = cand
+                break
+        self.efs_images = {}
+        for nm in ("vendor_a.img", "vendor.img", "vendor_erofs.img"):
+            p = os.path.join(self.path, nm)
+            if os.path.isfile(p) and is_erofs_file(p):
+                self.efs_images[nm] = p
+        self.raw_super = None
+        for nm in ("super.img", "super_raw.img"):
+            p = os.path.join(self.path, nm)
+            if os.path.isfile(p) and os.path.getsize(p) > 0x1000000 and not is_erofs_file(p):
+                # Only treat as raw super if LP geometry is at +0x1000
+                try:
+                    with open(p, "rb") as f:
+                        f.seek(0x1000)
+                        if struct.unpack("<I", f.read(4))[0] == 0x616C4467:
+                            self.raw_super = p
+                except OSError:
+                    pass
+        self._super = None
+        self.sparse_names = []
+        for n in os.listdir(self.path):
+            if n.startswith("super.img_sparsechunk."):
+                try:
+                    int(n.rsplit(".", 1)[1])
+                except ValueError:
+                    continue
+                self.sparse_names.append(n)
+        self.sparse_names.sort(key=lambda n: int(n.rsplit(".", 1)[1]))
+
+    def image_candidates(self, name):
+        return [os.path.join(self.path, name),
+                os.path.join(self.path, "images", name),
+                os.path.join(self.path, "package", name)]
+
+    def find_image(self, name):
+        for p in self.image_candidates(name):
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def super_source(self):
+        if self._super is not None:
+            return self._super
+        if self.sparse_names:
+            slices = []
+            for n in self.sparse_names:
+                p = os.path.join(self.path, n)
+                def make_open(path=p):
+                    return open(path, "rb")
+                slices.append({"name": n, "size_hint": os.path.getsize(p), "open": make_open})
+            self._super = SparseSlices(slices, f"dir:{os.path.basename(self.path)} sparse")
+        elif self.raw_super:
+            self._super = RawSuper(self.raw_super)
+        else:
+            self._super = None
+        return self._super
+
+    def vendor_image(self):
+        for p in self.efs_images.values():
+            return p
+        return None
+
+    def summary(self):
+        bits = []
+        if self.vendor_root:
+            bits.append(f"extracted vendor tree at {self.vendor_root}")
+        if self.efs_images:
+            bits.append("vendor image: " + ", ".join(self.efs_images))
+        sc = self.super_source()
+        if sc:
+            if isinstance(sc, RawSuper):
+                bits.append("raw super.img (LP metadata OK)")
+            else:
+                bits.append(f"{len(self.sparse_names)} super sparse chunks")
+        imgs = [r["name"] for r in IMAGE_RULES if self.find_image(r["name"])]
+        if imgs:
+            bits.append("allowlisted images present: " + ", ".join(imgs))
+        if not bits:
+            bits.append("no recognised stock image/vendor-tree layout")
+        return f"dir {self.path}: " + "; ".join(bits)
+
+
+class VendorAccess:
+    """Resolves and extracts vendor_a paths from extracted tree, EROFS vendor
+    image, or super (sparse/raw), carving the partition lazily once."""
+
+    def __init__(self, dir_sources, zip_sources, workdir, verbose=False):
+        self.dirs = dir_sources
+        self.zips = zip_sources
+        self.workdir = workdir
+        self.verbose = verbose
+        self._carved = {}
+        self._super = {}
+        self._fsck = shutil.which("fsck.erofs")
+
+    def _direct_tree_path(self, android_path):
+        rel = android_path.lstrip("/")
+        for ds in self.dirs:
+            if ds.vendor_root:
+                p = os.path.join(ds.vendor_root, rel)
+                if os.path.isfile(p) or os.path.isdir(p):
+                    # refuse symlinks escaping the tree
+                    rp = os.path.realpath(p)
+                    root = os.path.realpath(ds.vendor_root)
+                    if rp == root or rp.startswith(root + os.sep):
+                        return p
+        return None
+
+    def _erofs_image_for_vendor(self, verbose=False):
+        # direct extracted vendor image in a dir source
+        for ds in self.dirs:
+            p = ds.vendor_image()
+            if p:
+                return p
+        if self._carved.get("vendor_a"):
+            return self._carved["vendor_a"]
+        if not self._fsck:
+            raise SuperError("fsck.erofs not found; install erofs-utils to extract files from super")
+        # zip super first, then dir super
+        super_src = None
+        for zs in self.zips:
+            super_src = zs.super_source()
+            if super_src:
+                break
+        if super_src is None:
+            for ds in self.dirs:
+                super_src = ds.super_source()
+                if super_src:
+                    break
+        if super_src is None:
+            return None
+        if not super_src.partition_extents("vendor_a"):
+            raise SuperError("vendor_a is empty in LP metadata")
+        out = os.path.join(self.workdir, "vendor_a.img")
+        if verbose:
+            eprint("==> carving vendor_a from super (only its RAW windows; ~1.3 GB temp)")
+        super_src.carve_partition("vendor_a", out, verbose=verbose)
+        self._carved["vendor_a"] = out
+        return out
+
+    def extract_path(self, android_path):
+        """Return (kind, local_path_or_dir, error) where kind is 'file' or
+        'dir'. The returned temp path is owned by the workdir and valid until
+        exit. Direct tree paths are returned in place."""
+        p = self._direct_tree_path(android_path)
+        if p:
+            return ("dir" if os.path.isdir(p) else "file"), p, None
+        img = self._erofs_image_for_vendor(self.verbose)
+        if not img:
+            return None, None, "no extracted vendor tree, vendor image, or super sparse chunks in source"
+        if not self._fsck:
+            return None, None, "fsck.erofs not found (erofs-utils)"
+        safe = android_path.replace("/", "_").strip("_") or "root"
+        dest = os.path.join(self.workdir, "extract", f"p{safe}")
+        shutil.rmtree(dest, ignore_errors=True)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        cmd = [self._fsck, f"--extract={dest}", f"--path={android_path}", "--no-preserve", img]
+        try:
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            return None, None, "fsck.erofs timed out"
+        if r.returncode != 0 or not os.path.exists(dest):
+            msg = (r.stderr or r.stdout or "").strip().splitlines()
+            reason = msg[-1] if msg else f"fsck.erofs exit {r.returncode}"
+            return None, None, reason
+        if os.path.isdir(dest):
+            return "dir", dest, None
+        if os.path.isfile(dest):
+            return "file", dest, None
+        return None, None, "fsck.erofs created neither file nor directory"
+
+
+# ---------------------------------------------------------------------------
+# Rule expansion and item resolution
+# ---------------------------------------------------------------------------
+
+class Item:
+    __slots__ = ("target", "group", "tier", "consumer", "note", "source_kind",
+                 "source_name", "source_path", "kind")
+
+    def __init__(self, **kw):
+        for k in self.__slots__:
+            setattr(self, k, kw.get(k, ""))
+
+
+def catalog_items(tiers, groups):
+    """Static allowlist entries for --list without probing. Yields dicts."""
+    items = []
+    for r in IMAGE_RULES:
+        if r["tier"] in tiers and r["group"] in groups:
+            items.append(dict(target=r["target"], group=r["group"], tier=r["tier"],
+                              consumer=r["consumer"], note=r["note"],
+                              source=f"image {r['name']}", kind="image"))
+    for r in DIR_RULES:
+        if r["tier"] in tiers and r["group"] in groups:
+            items.append(dict(target=r["target_prefix"] + "/", group=r["group"], tier=r["tier"],
+                              consumer=r["consumer"], note=r["note"],
+                              source=f"vendor {r['path']}/*", kind="vendor_dir"))
+        if r["path"] == "/firmware":
+            # show per-class entries so the catalog is readable
+            pass
+    for path, group, tier, consumer in FILE_RULES:
+        if tier in tiers and group in groups:
+            items.append(dict(target="vendor/" + path.lstrip("/"), group=group, tier=tier, consumer=consumer,
+                              note="", source=f"vendor {path}", kind="vendor_file"))
+    return items
+
+
+def expand_vendor_items(tiers, groups):
+    """Return list of Item rules (dirs expanded only at extraction time;
+    /firmware is a dir rule with per-file classifier)."""
+    out = []
+    for r in IMAGE_RULES:
+        if r["tier"] in tiers and (groups is None or r["group"] in groups):
+            out.append(Item(target=r["target"], group=r["group"], tier=r["tier"],
+                            consumer=r["consumer"], note=r["note"],
+                            source_kind="image", source_name=r["name"], source_path="/" + r["name"],
+                            kind="image"))
+    for r in DIR_RULES:
+        if r["path"] == "/firmware":
+            # Always visit /firmware if any tier is selected: per-file
+            # classification below applies the tier/group filters.
+            if tiers:
+                out.append(Item(target=r["target_prefix"], group="firmware", tier=r["tier"],
+                                consumer="per-file", note=r["note"], source_kind="vendor_dir",
+                                source_name="vendor_a", source_path=r["path"], kind="vendor_dir"))
+            continue
+        if r["tier"] in tiers and (groups is None or r["group"] in groups):
+            out.append(Item(target=r["target_prefix"], group=r["group"], tier=r["tier"],
+                            consumer=r["consumer"], note=r["note"], source_kind="vendor_dir",
+                            source_name="vendor_a", source_path=r["path"], kind="vendor_dir"))
+    for path, group, tier, consumer in FILE_RULES:
+        if tier in tiers and (groups is None or group in groups):
+            out.append(Item(target="vendor/" + path.lstrip("/"), group=group, tier=tier,
+                            consumer=consumer, note="", source_kind="vendor_file",
+                            source_name="vendor_a", source_path=path, kind="vendor_file"))
+    return out
+
+
+def tier_filter(tiers_arg, all_flag):
+    if all_flag:
+        return set(VALID_TIERS)
+    if not tiers_arg:
+        return {"required", "optional"}
+    tiers = {t.strip() for t in tiers_arg.split(",") if t.strip()}
+    bad = tiers - set(VALID_TIERS)
+    if bad:
+        raise SystemExit(f"error: unknown tier(s): {', '.join(sorted(bad))}; valid: {ALL_TIERS}")
+    return tiers
+
+
+def warn_note_once(notes):
+    for n in notes:
+        print(f"note: {n}")
+
+
+# ---------------------------------------------------------------------------
+# Staging / probing
+# ---------------------------------------------------------------------------
+
+def resolve_sources(args):
+    dir_sources = []
+    zip_sources = []
+    if args.from_dir:
+        for d in args.from_dir:
+            dir_sources.append(DirSource(d))
+    if args.from_zip:
+        for z in args.from_zip:
+            if not os.path.isfile(z):
+                raise SystemExit(f"error: --from-zip not a file: {z}")
+            try:
+                zip_sources.append(ZipSource(z))
+            except zipfile.BadZipFile:
+                raise SystemExit(f"error: not a zip file: {z}")
+    if not dir_sources and not zip_sources:
+        raise SystemExit("error: give --from-zip ZIP and/or --from-dir DIR")
+    return dir_sources, zip_sources
+
+
+def find_image_source(name, dir_sources, zip_sources):
+    for ds in dir_sources:
+        p = ds.find_image(name)
+        if p:
+            return ("dir", p)
+    for zs in zip_sources:
+        if zs.has_image(name):
+            return ("zip", zs)
+    return (None, None)
+
+
+def copy_image_from_source(name, src_kind, src, dest):
+    if src_kind == "dir":
+        h, n = copy_stream(src, dest)
+        return h, n, f"dir:{os.path.basename(src)}"
+    else:
+        h, n = src.copy_image(name, dest)
+        return h, n, f"zip:{src.basename}!{name}"
+
+
+def replace_across_filesystems(src, dst):
+    """Move src over dst; fall back to copy+replace when src and dst are on
+    different filesystems (for example --work on /dev/shm and --out on /home)."""
+    try:
+        os.replace(src, dst)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        tmp = dst + ".xdev.tmp"
+        try:
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dst)
+        finally:
+            for leftover in (tmp, src):
+                try:
+                    os.unlink(leftover)
+                except FileNotFoundError:
+                    pass
+
+
+def collect_vendor_files(android_dir_path, va, verbose=False):
+    """Extract a vendor directory path once; return (list of (relname,
+    local_path), error). relname is path relative to that directory."""
+    kind, local, err = va.extract_path(android_dir_path)
+    if err:
+        return None, err
+    if kind != "dir":
+        return None, "not a directory"
+    files = []
+    for root, dirs, names in os.walk(local, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+        for nm in sorted(names):
+            p = os.path.join(root, nm)
+            if os.path.islink(p) or not os.path.isfile(p):
+                continue
+            rel = os.path.relpath(p, local).replace(os.sep, "/")
+            files.append((rel, p))
+    return files, None
+
+
+def run_stage(args, probe=False):
+    tiers = tier_filter(args.tiers, args.all)
+    groups = {g.strip() for g in args.groups.split(",") if g.strip()} if args.groups else None
+
+    dir_sources, zip_sources = resolve_sources(args)
+
+    # Output dir validation (only when staging; probe uses a temp dir)
+    if not probe:
+        out = os.path.abspath(os.path.expanduser(args.out or DEFAULT_OUT))
+        out_real = os.path.realpath(out)
+        if out_real == "/" or out_real == REPO_ROOT or out_real.startswith(REPO_ROOT + os.sep):
+            raise SystemExit(f"error: refusing output directory inside the repository or /: {out}")
+        for ds in dir_sources:
+            if out_real == ds.path:
+                raise SystemExit("error: refusing output directory equal to the source directory")
+        try:
+            os.makedirs(out, exist_ok=True)
+        except OSError as e:
+            raise SystemExit(f"error: cannot create output directory {out}: {e} (use --out DIR)")
+        gen = tempfile.mkdtemp(prefix=".stage-", dir=out)
+        # Keep the default scratch directory on the output filesystem so the
+        # final os.replace() never crosses a device (e.g. tmpfs /tmp -> /home).
+        work_parent = os.path.abspath(os.path.expanduser(args.work)) if args.work else out
+        os.makedirs(work_parent, exist_ok=True)
+    else:
+        out = None
+        gen = tempfile.mkdtemp(prefix="oulu-fw-probe-")
+        work_parent = os.path.abspath(os.path.expanduser(args.work)) if args.work else None
+        if work_parent:
+            os.makedirs(work_parent, exist_ok=True)
+
+    work = tempfile.mkdtemp(prefix="oulu-fw-work-", dir=work_parent) if work_parent else tempfile.mkdtemp(prefix="oulu-fw-work-")
+    staged = []   # dicts for manifest
+    missing = []  # (item, reason)
+    va = VendorAccess(dir_sources, zip_sources, work, verbose=args.verbose)
+    gen_root = gen
+
+    def target_file(rel_target):
+        # rel_target is like vendor/firmware/x or images/y; reject escapes
+        norm = os.path.normpath(rel_target)
+        if norm.startswith("..") or os.path.isabs(norm):
+            raise SystemExit(f"internal error: unsafe target {rel_target}")
+        dest = os.path.join(gen_root, norm)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        return dest, norm
+
+    def add_from_file(local_path, target_rel, group, tier, consumer, note, source_path, source_name):
+        dest, norm = target_file(target_rel)
+        h = hashlib.sha256()
+        n = 0
+        with open(local_path, "rb") as f, open(dest, "wb") as o:
+            while True:
+                b = f.read(1 << 20)
+                if not b:
+                    break
+                h.update(b)
+                o.write(b)
+                n += len(b)
+        os.chmod(dest, 0o644)
+        staged.append(dict(target=norm, sha256=h.hexdigest(), bytes=n, tier=tier, group=group,
+                           consumer=consumer, note=note, source_name=source_name,
+                           source_path=source_path))
+        return norm
+
+    try:
+        items = expand_vendor_items(tiers, groups)
+        dir_rules = {r["path"]: r for r in DIR_RULES}
+        for it in items:
+            if it.kind == "image":
+                src_kind, src = find_image_source(it.source_name, dir_sources, zip_sources)
+                if not src_kind:
+                    missing.append((it, "image not present in source(s)"))
+                    continue
+                # temp extract then hash/copy into generation (or probe counts)
+                tmp = os.path.join(work, "img-" + it.source_name)
+                try:
+                    h, n, src_desc = copy_image_from_source(it.source_name, src_kind, src, tmp)
+                except Exception as e:
+                    missing.append((it, f"read error: {e}"))
+                    continue
+                if probe:
+                    staged.append(dict(target=it.target, sha256=h, bytes=n, tier=it.tier, group=it.group,
+                                       consumer=it.consumer, note=it.note, source_name=it.source_name,
+                                       source_path=src_desc))
+                else:
+                    dest, norm = target_file(it.target)
+                    replace_across_filesystems(tmp, dest)
+                    os.chmod(dest, 0o644)
+                    staged.append(dict(target=norm, sha256=h, bytes=n, tier=it.tier, group=it.group,
+                                       consumer=it.consumer, note=it.note, source_name=it.source_name,
+                                       source_path=src_desc))
+                continue
+
+            if it.kind == "vendor_dir":
+                android_path = it.source_path
+                rule = dir_rules.get(android_path)
+                files, err = collect_vendor_files(android_path, va, args.verbose)
+                if err:
+                    missing.append((it, err))
+                    continue
+                if android_path == "/firmware":
+                    by_name = {rel: local for rel, local in files if "/" not in rel}
+                    extra = sorted(n for n in by_name if n not in EXPECTED_FIRMWARE)
+                    if extra and args.verbose:
+                        eprint("  /firmware: ignoring non-allowlisted files: " + ", ".join(extra))
+                    for name in EXPECTED_FIRMWARE:
+                        group, tier, consumer, note = classify_firmware(name)
+                        if tier not in tiers or (groups is not None and group not in groups):
+                            continue
+                        target_rel = os.path.join(it.target, name).replace(os.sep, "/")
+                        src_path = "/firmware/" + name
+                        if name not in by_name:
+                            mitem = Item(target=target_rel, group=group, tier=tier, consumer=consumer,
+                                         note=note, source_kind="vendor_file", source_name="vendor_a",
+                                         source_path=src_path, kind="vendor_file")
+                            missing.append((mitem, "allowlisted file not present in /firmware"))
+                            continue
+                        if probe:
+                            h = sha256_stream(by_name[name])
+                            n = os.path.getsize(by_name[name])
+                            staged.append(dict(target=target_rel, sha256=h, bytes=n, tier=tier, group=group,
+                                               consumer=consumer, note=note, source_name="vendor_a",
+                                               source_path=src_path))
+                        else:
+                            add_from_file(by_name[name], target_rel, group, tier, consumer, note, src_path, "vendor_a")
+                    continue
+                if not files:
+                    missing.append((it, "directory is empty or absent"))
+                    continue
+                n_before = len(staged)
+                for rel, local in files:
+                    group, tier, consumer, note = it.group, it.tier, it.consumer, it.note
+                    target_rel = os.path.join(it.target, rel).replace(os.sep, "/")
+                    src_path = (android_path.rstrip("/") + "/" + rel)
+                    if probe:
+                        h = sha256_stream(local)
+                        n = os.path.getsize(local)
+                        staged.append(dict(target=target_rel, sha256=h, bytes=n, tier=tier, group=group,
+                                           consumer=consumer, note=note, source_name="vendor_a",
+                                           source_path=src_path))
+                    else:
+                        add_from_file(local, target_rel, group, tier, consumer, note, src_path, "vendor_a")
+                if len(staged) == n_before:
+                    missing.append((it, "directory had no files matching the selected tiers/groups"))
+                continue
+
+            if it.kind == "vendor_file":
+                android_path = it.source_path
+                kind, local, err = va.extract_path(android_path)
+                if err:
+                    missing.append((it, err))
+                    continue
+                if kind != "file":
+                    missing.append((it, "not a regular file"))
+                    continue
+                if probe:
+                    h = sha256_stream(local)
+                    n = os.path.getsize(local)
+                    staged.append(dict(target=it.target, sha256=h, bytes=n, tier=it.tier, group=it.group,
+                                       consumer=it.consumer, note=it.note, source_name="vendor_a",
+                                       source_path=android_path))
+                else:
+                    add_from_file(local, it.target, it.group, it.tier, it.consumer, it.note,
+                                  android_path, "vendor_a")
+                continue
+
+        # Write manifest + missing list into generation (or temp for probe)
+        total_bytes = sum(s["bytes"] for s in staged)
+        manifest_lines = ["target\tsha256\tbytes\ttier\tgroup\tconsumer\tsource_name\tsource_path"]
+        for s in sorted(staged, key=lambda x: x["target"]):
+            manifest_lines.append("\t".join([
+                s["target"], s["sha256"], str(s["bytes"]), s["tier"], s["group"],
+                s["consumer"].replace("\t", " "), s["source_name"], s["source_path"]]))
+        missing_lines = [f"{it.tier}\t{it.group}\t{it.target}\t{it.source_path}\t{reason}"
+                         for it, reason in missing]
+        if not probe:
+            with open(os.path.join(gen_root, "MANIFEST.tsv"), "w") as f:
+                f.write("\n".join(manifest_lines) + "\n")
+            with open(os.path.join(gen_root, "MISSING.txt"), "w") as f:
+                f.write("\n".join(missing_lines) + ("\n" if missing_lines else ""))
+        elif getattr(args, "probe_out", False):
+            pass
+
+        # Publish generation atomically-ish: swap owned paths only.
+        if not probe:
+            owned = ["vendor", "images", "MANIFEST.tsv", "MISSING.txt"]
+            prev = tempfile.mkdtemp(prefix=".prev-", dir=out)
+            moved_old = []
+            moved_new = []
+            try:
+                for nm in owned:
+                    src = os.path.join(out, nm)
+                    if os.path.exists(src):
+                        os.replace(src, os.path.join(prev, nm))
+                        moved_old.append(nm)
+                for nm in owned:
+                    src = os.path.join(gen_root, nm)
+                    if os.path.exists(src):
+                        os.replace(src, os.path.join(out, nm))
+                        moved_new.append(nm)
+            except Exception:
+                # roll back
+                for nm in moved_new:
+                    try:
+                        os.replace(os.path.join(out, nm), os.path.join(gen_root, nm))
+                    except OSError:
+                        pass
+                for nm in moved_old:
+                    try:
+                        os.replace(os.path.join(prev, nm), os.path.join(out, nm))
+                    except OSError:
+                        pass
+                raise
+            finally:
+                shutil.rmtree(prev, ignore_errors=True)
+
+        # Report
+        mode = "probe" if probe else "staged"
+        by_tier = {t: [s for s in staged if s["tier"] == t] for t in VALID_TIERS}
+        by_group = {}
+        for s in staged:
+            g = by_group.setdefault(s["group"], [0, 0])
+            g[0] += 1
+            g[1] += s["bytes"]
+        if probe:
+            print(f"probe: {len(staged)} present ({human_size(total_bytes)}), {len(missing)} missing")
+        else:
+            print(f"==> {mode} {len(staged)} files ({human_size(total_bytes)}) into {out}")
+        for t in VALID_TIERS:
+            if by_tier[t]:
+                print(f"  {t}: {len(by_tier[t])} files, {human_size(sum(s['bytes'] for s in by_tier[t]))}")
+        if by_group:
+            print("  groups: " + ", ".join(f"{g}={c[0]} ({human_size(c[1])})"
+                                            for g, c in sorted(by_group.items())))
+        if missing:
+            print(f"missing ({len(missing)}):")
+            for it, reason in missing:
+                print(f"  [{it.tier}/{it.group}] {it.target} <- {it.source_path}: {reason}")
+        else:
+            print("missing: none")
+        if not probe:
+            print(f"manifest: {os.path.join(out, 'MANIFEST.tsv')}")
+            print(f"missing list: {os.path.join(out, 'MISSING.txt')}")
+        print("reminder: stock vendor files are proprietary; never commit or share them")
+    finally:
+        shutil.rmtree(gen, ignore_errors=True)
+        if args.keep_work:
+            print(f"work kept: {work}")
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+        for zs in zip_sources:
+            try:
+                zs.close()
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="extract-oulu-firmware",
+        description="Stage Moto Edge 2025 (oulu) stock firmware/userspace files on the laptop; never touches the phone.",
+        epilog="Output default: ~/android/reference/oulu-firmware. Never commit the staged files.")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true", help="list allowlist or source summary; with --probe resolve entries")
+    mode.add_argument("--stage", action="store_true", help="stage allowlisted files into --out")
+    ap.add_argument("--from-zip", action="append", default=[], metavar="ZIP",
+                    help="stock flashfile zip (may be repeated)")
+    ap.add_argument("--from-dir", action="append", default=[], metavar="DIR",
+                    help="extracted stock images dir or vendor tree (may be repeated)")
+    ap.add_argument("--out", default=DEFAULT_OUT, metavar="DIR",
+                    help=f"output directory outside the repo (default {DEFAULT_OUT})")
+    ap.add_argument("--tiers", default=None, metavar="LIST",
+                    help="comma list: required,optional,later (default required,optional)")
+    ap.add_argument("--groups", default=None, metavar="LIST",
+                    help="comma list of groups (connectivity,gpu,audio,touch,power,gnss,...)")
+    ap.add_argument("--all", action="store_true", help="include every tier (required,optional,later)")
+    ap.add_argument("--work", default=None, metavar="DIR", help="scratch dir for carved partition images")
+    ap.add_argument("--keep-work", action="store_true", help="keep carved images in --work")
+    ap.add_argument("--probe", action="store_true",
+                    help="with --list: resolve entries into a temp dir and report present/missing")
+    ap.add_argument("--verbose", action="store_true", help="show carving and fsck.erofs detail")
+    args = ap.parse_args(argv)
+
+    if args.probe and not args.list:
+        ap.error("--probe is only valid with --list")
+    if not args.list and not args.stage:
+        args.list = True
+
+    tiers = tier_filter(args.tiers, args.all)
+    groups = {g.strip() for g in args.groups.split(",") if g.strip()} if args.groups else None
+    all_groups = ({r["group"] for r in IMAGE_RULES} | {r["group"] for r in DIR_RULES} |
+                  {"firmware", "fp", "modem", "scp", "tee", "video", "apu", "tinysys"} | {x[1] for x in FILE_RULES})
+
+    if args.list and not args.probe:
+        if not args.from_zip and not args.from_dir:
+            print("Oulu (XT2519V, MT6878) firmware/userspace allowlist (tiers: "
+                  f"{', '.join(sorted(tiers))})")
+            print("Stock sources: --from-zip ZIP and/or --from-dir DIR; stage with --stage.")
+            print(f"{'tier':8} {'group':11} {'target':40} source / consumer")
+            for it in catalog_items(tiers, groups if groups is not None else all_groups):
+                print(f"{it['tier']:8} {it['group']:11} {it['target'][:40]:40} {it['source']} :: {it['consumer']}")
+            print("\nPer-file classes for /firmware are listed in device/oulu/FIRMWARE.md.")
+            print("Known gaps/notes:")
+            for n in NOTES_MISSING:
+                print("  - " + n)
+            return 0
+        dir_sources, zip_sources = resolve_sources(args)
+        print("Sources:")
+        for ds in dir_sources:
+            print("  " + ds.summary())
+        for zs in zip_sources:
+            print("  " + zs.summary())
+        print("\nAllowlist (tiers: " + ", ".join(sorted(tiers)) + "):")
+        print(f"  {len(IMAGE_RULES)} image rules, {len(DIR_RULES)} vendor dir rules, "
+              f"{len(FILE_RULES)} vendor file rules; /firmware is classified per file")
+        for r in IMAGE_RULES:
+            if r["tier"] in tiers and (groups is None or r["group"] in groups):
+                present = "present" if any(ds.find_image(r["name"]) for ds in dir_sources) or \
+                          any(zs.has_image(r["name"]) for zs in zip_sources) else "not found"
+                print(f"  [{r['tier']:8}] image  {r['name']:24} -> {r['target']:32} {present}")
+        for r in DIR_RULES:
+            if r["path"] == "/firmware":
+                any_fw = any(
+                    t in tiers and (groups is None or classify_firmware(n)[0] in groups)
+                    for n in EXPECTED_FIRMWARE for t in (classify_firmware(n)[1],))
+                if any_fw:
+                    print(f"  [dir]    {r['path']:24} -> {r['target_prefix']}/ (per-file; see FIRMWARE.md)")
+                continue
+            if r["tier"] in tiers and (groups is None or r["group"] in groups):
+                print(f"  [{r['tier']:8}] dir    {r['path']:24} -> {r['target_prefix']}/")
+        for path, group, tier, consumer in FILE_RULES:
+            if tier in tiers and (groups is None or group in groups):
+                print(f"  [{tier:8}] file   {path:24} -> vendor/{path.lstrip('/')}")
+        print("\nEROFS paths are probed by --stage or --list --probe (carves vendor_a).")
+        print("Known gaps/notes:")
+        for n in NOTES_MISSING:
+            print("  - " + n)
+        return 0
+
+    # --stage or --list --probe
+    if args.stage:
+        run_stage(args, probe=False)
+    else:
+        run_stage(args, probe=True)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SuperError as e:
+        eprint(f"error: {e}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        eprint("interrupted")
+        sys.exit(130)

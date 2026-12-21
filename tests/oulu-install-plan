@@ -1,0 +1,669 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# tests/oulu-install-plan: offline tests for device/oulu/oulu-install and
+# the oulu persistent-install proposal (slot B + userdata). No phone, USB,
+# adb, fastboot, SSH, network or real storage is touched: fake fastboot,
+# lsusb and phone-ssh binaries act on temp fixtures only. No vendor blobs,
+# identifiers or real answers are used.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+for tool in python3 lz4 zstd mkfs.ext4 debugfs dumpe2fs e2fsck sha256sum openssl; do
+  command -v "$tool" >/dev/null || fail "missing host test tool $tool"
+done
+t=$(mktemp -d "${TMPDIR:-/tmp}/oulu-install-plan.XXXXXX")
+trap 'rm -rf "$t"' EXIT
+installer=$PWD/device/oulu/oulu-install
+[[ -x $installer ]] || fail "device/oulu/oulu-install is not executable"
+bash -n "$installer" || fail "oulu-install parses"
+pass "oulu-install parses and is executable"
+
+# The active descriptor carries the human-approved allowlist and matches the
+# package copy; a closed descriptor fixture is still refused by the gate.
+grep -qx 'UFS_RW="boot_b init_boot_b vendor_boot_b userdata"' device/oulu/device.conf \
+  || fail "device/oulu/device.conf UFS_RW is not the approved allowlist"
+grep -qx 'INITRAMFS_ROOT_LABEL=omamobile-root' device/oulu/device.conf \
+  || fail "device/oulu/device.conf root label is not set"
+cmp -s device/oulu/device.conf packages/omamobile-device-oulu/device.conf || fail "oulu descriptor copies differ"
+pass "active oulu descriptor carries the approved UFS_RW/root label and matches the package copy"
+python3 - "$t/closed.conf" <<'PY'
+import re, sys
+from pathlib import Path
+s = Path('device/oulu/device.conf').read_text()
+s, n = re.subn(r'^UFS_RW=.*$', 'UFS_RW=""', s, flags=re.M)
+assert n == 1
+s = re.sub(r'^INITRAMFS_ROOT_LABEL=.*\n', '', s, flags=re.M)
+assert 'INITRAMFS_ROOT_LABEL=' not in s
+Path(sys.argv[1]).write_text(s)
+PY
+
+# Proposed descriptor copy for offline tests (never written into the repo).
+python3 - "$t/proposed.conf" <<'PY'
+import re, sys
+from pathlib import Path
+s = Path('device/oulu/device.conf').read_text()
+s, n = re.subn(r'^UFS_RW=.*$', 'UFS_RW="boot_b init_boot_b vendor_boot_b userdata"', s, flags=re.M)
+assert n == 1
+if '\nINITRAMFS_ROOT_LABEL=' not in s:
+    s = s.replace('INITRAMFS_INIT=/initramfs/init\n', 'INITRAMFS_INIT=/initramfs/init\nINITRAMFS_ROOT_LABEL=omamobile-root\n')
+Path(sys.argv[1]).write_text(s)
+PY
+grep -qx 'UFS_RW="boot_b init_boot_b vendor_boot_b userdata"' "$t/proposed.conf" || fail "proposed descriptor fixture"
+grep -qx 'INITRAMFS_ROOT_LABEL=omamobile-root' "$t/proposed.conf" || fail "proposed descriptor label fixture"
+
+# ------------------------------------------------------------------ config checks
+before=$(sha256sum device/oulu/device.conf | awk '{print $1}')
+"$installer" check-config >"$t/cc-open.out" 2>&1 || { cat "$t/cc-open.out"; fail "check-config rejected the approved active descriptor"; }
+grep -q 'proposed config is ACTIVE' "$t/cc-open.out" || fail "check-config active state message"
+"$installer" check-config --require-proposed >"$t/cc-ok.out" 2>&1 || { cat "$t/cc-ok.out"; fail "check-config --require-proposed rejected the approved active descriptor"; }
+grep -q 'proposed config is ACTIVE' "$t/cc-ok.out" || fail "check-config active message"
+if "$installer" check-config --descriptor "$t/closed.conf" --require-proposed >"$t/cc-refuse.out" 2>&1; then
+  fail "check-config --require-proposed accepted the closed descriptor"
+fi
+grep -q 'ASK-HUMAN GATE' "$t/cc-refuse.out" || fail "check-config refusal does not name the human gate"
+if ! "$installer" check-config --descriptor "$t/closed.conf" >"$t/cc-closed.out" 2>&1; then
+  cat "$t/cc-closed.out"; fail "check-config on closed fixture failed"
+fi
+grep -q 'proposed config is NOT active' "$t/cc-closed.out" || fail "check-config closed state message"
+after=$(sha256sum device/oulu/device.conf | awk '{print $1}')
+[[ $before == "$after" ]] || fail "check-config modified device.conf"
+"$installer" check-config --descriptor "$t/proposed.conf" --require-proposed >"$t/cc-ok2.out" 2>&1 || fail "check-config rejected the proposed descriptor"
+grep -q 'proposed config is ACTIVE' "$t/cc-ok2.out" || fail "check-config active message"
+pass "check-config accepts the approved descriptor, reports closed fixtures and keeps device.conf unchanged"
+
+bad_desc() { # name sed-expr expected-message
+  sed "$2" "$t/proposed.conf" > "$t/bad.conf"
+  if out=$("$installer" check-config --descriptor "$t/bad.conf" --require-proposed 2>&1); then
+    fail "descriptor accepted: $1"
+  fi
+  grep -qF -- "$3" <<<"$out" || fail "descriptor '$1' failed for wrong reason: $out"
+  pass "refuses descriptor $1"
+}
+bad_desc "dtbo_b in UFS_RW" 's/^UFS_RW=.*/UFS_RW="boot_b init_boot_b vendor_boot_b dtbo_b userdata"/' "UFS_RW may hold only slot B boot images"
+bad_desc "boot_a in UFS_RW" 's/^UFS_RW=.*/UFS_RW="boot_a init_boot_b vendor_boot_b userdata"/' "only *_b partitions and userdata"
+bad_desc "preloader in UFS_RW" 's/^UFS_RW=.*/UFS_RW="preloader boot_b init_boot_b vendor_boot_b userdata"/' "only *_b partitions and userdata"
+bad_desc "missing userdata" 's/^UFS_RW=.*/UFS_RW="boot_b init_boot_b vendor_boot_b"/' "UFS_RW must include userdata"
+bad_desc "forbidden BOOT_IMAGES dtbo" 's/^BOOT_IMAGES=.*/BOOT_IMAGES="boot init_boot vendor_boot dtbo"/' "BOOT_IMAGES refuses dtbo"
+bad_desc "UFS_RW_LUNS set" '$a UFS_RW_LUNS=sdb' "UFS_RW_LUNS must be unset for oulu"
+bad_desc "root mode set" '$a INITRAMFS_ROOT_MODE=persistent-development' "INITRAMFS_ROOT_MODE must be absent"
+bad_desc "INSTALL_SLOT active" '$a INSTALL_SLOT=active\nINSTALL_ACTIVE_SLOTS=b' "INSTALL_SLOT=active is not allowed for oulu"
+
+# The real descriptor parser packs exactly the proposed guard files.
+mkdir -p "$t/repo/bin" "$t/repo/device/oulu" "$t/repo/initramfs"
+cp bin/omamobile "$t/repo/bin/omamobile"
+cp initramfs/init "$t/repo/initramfs/init"
+cp omamobile.conf "$t/repo/omamobile.conf"
+[[ -f omamobile.local.conf ]] && cp omamobile.local.conf "$t/repo/omamobile.local.conf" || true
+cp "$t/proposed.conf" "$t/repo/device/oulu/device.conf"
+( cd "$t/repo" && DEVICE=oulu bin/omamobile initramfs-config "$t/packed" ) >"$t/pack.out" 2>&1 || { cat "$t/pack.out"; fail "bin/omamobile initramfs-config rejected the proposed descriptor"; }
+grep -qx 'boot_b init_boot_b vendor_boot_b userdata' "$t/packed/omamobile-ufs-rw" || fail "packed allowlist"
+grep -qx 'running' "$t/packed/omamobile-ufs-rw-slot" || fail "packed slot marker"
+grep -qx 'omamobile-root' "$t/packed/omamobile-root-label" || fail "packed root label"
+[[ ! -e $t/packed/omamobile-root-mode ]] || fail "packed root mode unexpectedly"
+[[ ! -e $t/packed/omamobile-ufs-rw-luns ]] || fail "packed UFS_RW_LUNS unexpectedly"
+pass "bin/omamobile packs the exact proposed allowlist, slot marker and root label"
+
+# ------------------------------------------------------------------ image fixtures
+cat > "$t/mkimages.py" <<'PY'
+import os, struct, subprocess, sys, tempfile
+from pathlib import Path
+out = Path(sys.argv[1]); rw = sys.argv[2]; label = sys.argv[3]; slot = sys.argv[4]
+mode = sys.argv[5] if len(sys.argv) > 5 else ''
+out.mkdir(parents=True, exist_ok=True)
+def entry(name, data, mode=0o100644, ino=[0]):
+    ino[0] += 1
+    nb = name.encode() + b'\0'
+    fields = (ino[0], mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(nb), 0)
+    hdr = b'070701' + b''.join(f'{x:08x}'.encode() for x in fields)
+    b = hdr + nb
+    b += b'\0' * ((4 - len(b) % 4) % 4)
+    b += data
+    b += b'\0' * ((4 - len(data) % 4) % 4)
+    return b
+cpio = b''
+cpio += entry('init', b'#!/bin/sh\n', 0o100755)
+cpio += entry('etc', b'', 0o040755)
+cpio += entry('etc/omamobile-ufs-rw', (rw + '\n').encode())
+cpio += entry('etc/omamobile-ufs-rw-slot', (slot + '\n').encode())
+cpio += entry('etc/omamobile-root-label', (label + '\n').encode())
+if mode:
+    cpio += entry('etc/omamobile-root-mode', (mode + '\n').encode())
+cpio += entry('TRAILER!!!', b'', 0, [0])
+with tempfile.TemporaryDirectory() as td:
+    c = Path(td) / 'initramfs.cpio'; l = Path(td) / 'initramfs.cpio.lz4'
+    c.write_bytes(cpio)
+    subprocess.run(['lz4', '-l', '-9', '-q', '-f', str(c), str(l)], check=True)
+    rdb = l.read_bytes()
+hdr = bytearray(4096)
+hdr[0:8] = b'ANDROID!'
+struct.pack_into('<I', hdr, 8, 0)
+struct.pack_into('<I', hdr, 12, len(rdb))
+struct.pack_into('<I', hdr, 20, 1584)
+struct.pack_into('<I', hdr, 40, 4)
+(out / 'init_boot.img').write_bytes(bytes(hdr) + rdb)
+gz = b'\x1f\x8b\x08\x00' + b'\x00' * 20
+hdr2 = bytearray(4096)
+hdr2[0:8] = b'ANDROID!'
+struct.pack_into('<I', hdr2, 8, len(gz))
+struct.pack_into('<I', hdr2, 12, 0)
+struct.pack_into('<I', hdr2, 20, 1584)
+struct.pack_into('<I', hdr2, 40, 4)
+(out / 'boot.img').write_bytes(bytes(hdr2) + gz)
+table = struct.pack('>8I', 0xd7b7ab1e, 96, 32, 32, 1, 32, 2048, 0)
+table += struct.pack('>8I', 32, 64, 0, 0, 0, 0, 0, 0)
+table += b'\xd0\x0d\xfe\xed' + b'\x00' * 28
+vbh = bytearray(4096)
+vbh[0:8] = b'VNDRBOOT'
+struct.pack_into('<I', vbh, 8, 4)
+struct.pack_into('<I', vbh, 12, 4096)
+struct.pack_into('<I', vbh, 16, 0x40000000)
+struct.pack_into('<I', vbh, 20, 0x66f00000)
+cmd = b'bootopt=64S3,32N2,64N2\0'
+vbh[28:28+len(cmd)] = cmd
+struct.pack_into('<I', vbh, 2076, 0x47c80000)
+struct.pack_into('<I', vbh, 2096, 2128)
+struct.pack_into('<I', vbh, 2100, len(table))
+struct.pack_into('<Q', vbh, 2104, 0x47c80000)
+(out / 'vendor_boot.img').write_bytes(bytes(vbh) + b'\0' * 4096 + table)
+(out / 'DEVICE').write_text('oulu\n')
+PY
+goodimg=$t/images-good
+python3 "$t/mkimages.py" "$goodimg" 'boot_b init_boot_b vendor_boot_b userdata' omamobile-root running
+badrw=$t/images-badrw
+python3 "$t/mkimages.py" "$badrw" '' omamobile-root running
+badsystem=$t/images-badsystem
+python3 "$t/mkimages.py" "$badsystem" 'boot_b init_boot_b vendor_boot_b userdata' omamobile-root running
+printf 'cheetah\n' > "$badsystem/DEVICE"
+
+# ------------------------------------------------------------------ fake fastboot
+mkdir -p "$t/bin"
+cat > "$t/bin/fastboot" <<'EOF'
+#!/bin/bash
+if [ -n "${CALLS:-}" ]; then printf 'fb: %s\n' "$*" >> "$CALLS"; fi
+mode=${FAKE_FB_MODE:-ok}
+slotfile=${FAKE_FB_SLOT_FILE:-/dev/null}
+if [ "${1:-}" = "--version" ]; then echo "fastboot version 34.0.5-mock"; exit 0; fi
+if [ "${1:-}" = "devices" ]; then
+  case "$mode" in
+    none) ;;
+    multi) printf 'FKA\tfastboot\nFKB\tfastboot\n' ;;
+    *) printf 'FAKESER\tfastboot\n' ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = "-s" ]; then shift 2; fi
+case "${1:-}" in
+  getvar)
+    v=$2
+    case "$v" in
+      product) if [ "$mode" = wrong ]; then echo "product: gta9p"; else echo "product: oulu"; fi ;;
+      securestate) if [ "$mode" = locked ]; then echo "securestate: oem_locked"; else echo "securestate: flashing_unlocked"; fi ;;
+      current-slot) s=$(cat "$slotfile" 2>/dev/null || true); [ -n "$s" ] || s=b; echo "current-slot: $s" ;;
+      slot-successful:_b) echo "slot-successful:_b: yes" ;;
+      slot-successful:_a) echo "slot-successful:_a: no" ;;
+      slot-unbootable:_a|slot-unbootable:_b) echo "$v: no" ;;
+      slot-retry-count:_a|slot-retry-count:_b) echo "$v: 1" ;;
+      *) echo "$v: mock" ;;
+    esac
+    echo "Finished. Total time: 0.001s"
+    exit 0 ;;
+  flash)
+    part=$2; file=$3
+    if [ ! -f "$file" ]; then echo "FAILED (remote: no file)"; exit 1; fi
+    if [ "$mode" = fail2 ] && [ "$part" = init_boot_b ]; then echo "Sending 'init_boot_b' FAILED"; echo "FAILED (remote: Preflash validation failed)"; exit 1; fi
+    echo "Sending '$part' ($(stat -c %s "$file") KB) OKAY"
+    echo "Writing '$part' OKAY"
+    echo "Finished. Total time: 0.01s"
+    exit 0 ;;
+  reboot) echo "Rebooting OKAY"; exit 0 ;;
+  --set-active|erase) echo "SHOULD NOT BE CALLED"; exit 9 ;;
+esac
+echo "unexpected fastboot args: $*" >&2
+exit 1
+EOF
+cat > "$t/bin/lsusb" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$t/bin/fastboot" "$t/bin/lsusb"
+export PATH="$t/bin:$PATH"
+
+run_flash() { # calls-file mode slot-file args...
+  local calls=$1 mode=$2 slotf=$3; shift 3
+  CALLS="$calls" FAKE_FB_MODE="$mode" FAKE_FB_SLOT_FILE="$slotf" OMAMOBILE_DEVICE_ENV="$t/nodev" \
+    "$installer" flash-boot --fastboot "$t/bin/fastboot" --device-env "$t/nodev" --descriptor "$t/proposed.conf" "$@"
+}
+
+# Dry run: no phone command, only the local --version check.
+: > "$t/calls-dry"
+run_flash "$t/calls-dry" ok /dev/null --images "$goodimg" >"$t/flash-dry.out" 2>&1 || { cat "$t/flash-dry.out"; fail "flash-boot dry-run failed"; }
+grep -q 'plan (dry-run' "$t/flash-dry.out" || fail "flash-boot dry-run plan text"
+if grep -E 'devices|getvar|flash |reboot|--set-active' "$t/calls-dry" >/dev/null; then fail "dry-run touched fastboot"; fi
+pass "flash-boot dry-run validates images and runs no phone command"
+
+# Real built image (empty allowlist) must be refused if present in out/.
+if [[ -d out/oulu-userspace-build/kernel-out/images ]]; then
+  if out=$("$installer" flash-boot --fastboot "$t/bin/fastboot" --device-env "$t/nodev" --descriptor "$t/proposed.conf" --images out/oulu-userspace-build/kernel-out/images 2>&1); then
+    fail "flash-boot accepted the existing image with empty allowlist"
+  fi
+  grep -q 'initramfs allowlist' <<<"$out" || fail "empty allowlist refusal message: $out"
+  pass "existing built image with UFS_RW=\"\" is refused until rebuilt with the approved config"
+fi
+
+# Missing approval/confirmation flags.
+: > "$t/calls-noexec"
+if run_flash "$t/calls-noexec" ok /dev/null --images "$goodimg" --execute --confirm XT2519V >"$t/f1.out" 2>&1; then fail "execute without approvals accepted"; fi
+grep -q 'approve-slot-b-write' "$t/f1.out" || fail "missing slot approval message"
+if run_flash "$t/calls-noexec" ok /dev/null --images "$goodimg" --execute --confirm WRONG --approve-slot-b-write --approve-ufs-guard >"$t/f2.out" 2>&1; then fail "wrong confirm accepted"; fi
+[[ ! -s $t/calls-noexec ]] || fail "refused execute touched fastboot"
+pass "flash-boot refuses missing confirmations before touching fastboot"
+
+# Image refusals.
+rm -rf "$t/badimg" && cp -a "$goodimg" "$t/badimg"
+printf 'x' > "$t/badimg/dtbo.img"
+if run_flash "$t/calls-x" ok /dev/null --images "$t/badimg" >"$t/o" 2>&1; then fail "dtbo.img accepted"; fi
+grep -q 'dtbo/vbmeta/preloader' "$t/o" || fail "dtbo image refusal message"
+pass "flash-boot refuses dtbo.img in images"
+if run_flash "$t/calls-x" ok /dev/null --images "$badrw" >"$t/o" 2>&1; then fail "empty allowlist image accepted"; fi
+grep -q 'allowlist' "$t/o" || fail "badrw refusal message"
+if run_flash "$t/calls-x" ok /dev/null --images "$badsystem" >"$t/o" 2>&1; then fail "wrong DEVICE accepted"; fi
+grep -q 'not oulu' "$t/o" || fail "wrong DEVICE refusal message"
+pass "flash-boot refuses wrong allowlist and wrong device images"
+rm -rf "$t/badimg" && cp -a "$goodimg" "$t/badimg"
+head -c 8 /dev/zero > "$t/badimg/boot.img"
+if run_flash "$t/calls-x" ok /dev/null --images "$t/badimg" >"$t/o" 2>&1; then fail "bad boot header accepted"; fi
+grep -q 'ANDROID' "$t/o" || fail "bad header refusal message"
+pass "flash-boot refuses bad boot image header"
+
+# Identity/state refusals.
+: > "$t/calls-wrong"
+if run_flash "$t/calls-wrong" wrong /dev/null --images "$goodimg" --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/o" 2>&1; then fail "wrong product accepted"; fi
+if grep -E 'flash |--set-active|reboot' "$t/calls-wrong" >/dev/null; then fail "wrong product flashed"; fi
+pass "flash-boot refuses wrong product before any write"
+: > "$t/calls-multi"
+if run_flash "$t/calls-multi" multi /dev/null --images "$goodimg" --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/o" 2>&1; then fail "multiple fastboot devices accepted"; fi
+if grep -E 'flash |--set-active|reboot' "$t/calls-multi" >/dev/null; then fail "multiple devices flashed"; fi
+pass "flash-boot refuses multiple fastboot devices before any write"
+: > "$t/calls-locked"
+if run_flash "$t/calls-locked" locked /dev/null --images "$goodimg" --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/o" 2>&1; then fail "locked bootloader accepted"; fi
+if grep -E 'flash |--set-active|reboot' "$t/calls-locked" >/dev/null; then fail "locked bootloader flashed"; fi
+pass "flash-boot refuses locked bootloader before any write"
+printf 'a\n' > "$t/slot-a"
+: > "$t/calls-slota"
+if run_flash "$t/calls-slota" ok "$t/slot-a" --images "$goodimg" --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/o" 2>&1; then fail "slot a accepted"; fi
+grep -q 'current-slot' "$t/o" || fail "slot a refusal message"
+if grep -E 'flash |--set-active|reboot' "$t/calls-slota" >/dev/null; then fail "slot a flashed"; fi
+pass "flash-boot refuses current-slot a and never calls set-active"
+
+# Failure mid-flash aborts without activating/rebooting.
+: > "$t/calls-fail"
+if run_flash "$t/calls-fail" fail2 /dev/null --images "$goodimg" --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/o" 2>&1; then fail "mid-flash failure ignored"; fi
+grep -q 'flash boot_b' "$t/calls-fail" || fail "first flash not attempted"
+grep -q 'flash init_boot_b' "$t/calls-fail" || fail "second flash not attempted"
+if grep -q 'flash vendor_boot_b' "$t/calls-fail"; then fail "continued after failure"; fi
+if grep -E -- '--set-active|reboot|erase' "$t/calls-fail" >/dev/null; then fail "activated/rebooted after failure"; fi
+pass "flash-boot stops on first FAILED and never activates/reboots"
+
+# Successful slot-B flash only.
+printf 'b\n' > "$t/slot-b"
+: > "$t/calls-ok"
+run_flash "$t/calls-ok" ok "$t/slot-b" --images "$goodimg" --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/flash-ok.out" 2>&1 || { cat "$t/flash-ok.out"; fail "valid flash-boot failed"; }
+grep -q -- '-s FAKESER flash boot_b ' "$t/calls-ok" || fail "boot_b not flashed with pinned serial"
+grep -q -- '-s FAKESER flash init_boot_b ' "$t/calls-ok" || fail "init_boot_b not flashed"
+grep -q -- '-s FAKESER flash vendor_boot_b ' "$t/calls-ok" || fail "vendor_boot_b not flashed"
+if grep -E 'userdata|_a |dtbo|vbmeta|preloader|--set-active|erase|reboot' "$t/calls-ok" | grep -v 'getvar' >/dev/null; then
+  fail "forbidden fastboot command in successful flash: $(cat "$t/calls-ok")"
+fi
+if grep -q 'FAKESER' "$t/flash-ok.out"; then fail "flash-boot printed the serial"; fi
+pass "flash-boot writes exactly boot_b, init_boot_b, vendor_boot_b (pinned serial, no reboot)"
+
+: > "$t/calls-rb"
+run_flash "$t/calls-rb" ok "$t/slot-b" --images "$goodimg" --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard --reboot >"$t/o" 2>&1 || fail "flash-boot --reboot failed"
+grep -q -- '-s FAKESER reboot' "$t/calls-rb" || fail "--reboot did not send fastboot reboot"
+pass "flash-boot sends reboot only with explicit --reboot"
+
+# ------------------------------------------------------------------ rootfs prepare
+mkdir -p "$t/root-tree/etc/omamobile" "$t/root-tree/root" "$t/root-tree/usr/lib/systemd"
+printf '#!/bin/sh\n' > "$t/root-tree/usr/lib/systemd/systemd"; chmod 755 "$t/root-tree/usr/lib/systemd/systemd"
+mkdir -p "$t/rootfs-src"
+raw=$t/rootfs-src/omamobile-rootfs-oulu-test-aarch64.img
+truncate -s 16M "$raw"
+mkfs.ext4 -q -L omamobile-root -d "$t/root-tree" "$raw"
+printf 'version: test\ndevice: oulu (omamobile-device-oulu)\n' > "$t/rootfs-src/omamobile-rootfs-oulu-test-aarch64.MANIFEST"
+zstd -q -T0 -3 "$raw" -o "$raw.zst"
+( cd "$t/rootfs-src" && sha256sum "$(basename "$raw.zst")" > "$(basename "$raw.zst").sha256" )
+rm -f "$raw"
+hash=$(openssl passwd -6 -salt ouluinstall test)
+cat > "$t/answers.conf" <<EOF
+# offline fixture answers (not real credentials)
+USERNAME=oulutest
+PASSWORD_HASH=$hash
+HOSTNAME=oulu-test
+TIMEZONE=UTC
+CREDENTIAL=pin
+SSH_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnlyForOfflineFixture test@example.invalid
+EOF
+"$installer" prepare-rootfs --rootfs "$t/rootfs-src/omamobile-rootfs-oulu-test-aarch64.img.zst" --answers "$t/answers.conf" --work "$t/work" >"$t/prep.out" 2>&1 || { cat "$t/prep.out"; fail "prepare-rootfs failed"; }
+prepared=$t/work/rootfs-install.img
+[[ -f $prepared && -f $prepared.sha256 ]] || fail "prepared image/checksum missing"
+[[ $(dumpe2fs -h "$prepared" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == omamobile-root ]] || fail "prepared image label"
+( cd "$t/work" && sha256sum -c --quiet rootfs-install.img.sha256 ) || fail "prepared image checksum"
+e2fsck -fn "$prepared" >/dev/null 2>&1 || fail "prepared image fsck"
+fbconf=$(debugfs -R "cat /etc/omamobile/firstboot.conf" "$prepared" 2>/dev/null)
+grep -q '^USERNAME=oulutest$' <<<"$fbconf" || fail "firstboot.conf answers not injected"
+grep -q '^PASSWORD_HASH=' <<<"$fbconf" || fail "password hash not injected"
+keys=$(debugfs -R "cat /root/.ssh/authorized_keys" "$prepared" 2>/dev/null)
+grep -q 'AAAAC3NzaC1lZDI1NTE5' <<<"$keys" || fail "root authorized_keys not injected"
+bu=$(debugfs -R "cat /etc/omamobile/boot-update.conf" "$prepared" 2>/dev/null)
+grep -qx 'AUTO_WRITE=no' <<<"$bu" || fail "boot-update.conf AUTO_WRITE=no not written"
+grep -qx 'SLOT=b' <<<"$bu" || fail "boot-update.conf SLOT=b not written"
+if grep -q "$hash" "$t/prep.out"; then fail "prepare-rootfs printed the password hash"; fi
+pass "prepare-rootfs injects firstboot answers, root key, boot-update.conf (AUTO_WRITE=no SLOT=b) and checks ext4"
+
+# Missing password answer refused before decompressing.
+grep -v '^PASSWORD_HASH=' "$t/answers.conf" > "$t/answers-bad.conf"
+if "$installer" prepare-rootfs --rootfs "$t/rootfs-src/omamobile-rootfs-oulu-test-aarch64.img.zst" --answers "$t/answers-bad.conf" --work "$t/work-bad" >"$t/o" 2>&1; then fail "answers without password accepted"; fi
+[[ ! -e $t/work-bad/rootfs-install.img ]] || fail "bad answers produced an image"
+pass "prepare-rootfs refuses answers without PASSWORD_HASH"
+# Wrong label rootfs refused.
+raw2=$t/rootfs-src/other.img
+truncate -s 8M "$raw2"; mkfs.ext4 -q -L other -d "$t/root-tree" "$raw2"
+printf 'device: oulu\n' > "$t/rootfs-src/other.MANIFEST"
+zstd -q -T0 -3 "$raw2" -o "$raw2.zst"; rm -f "$raw2"
+( cd "$t/rootfs-src" && sha256sum other.img.zst > other.img.zst.sha256 )
+if "$installer" prepare-rootfs --rootfs "$raw2.zst" --answers "$t/answers.conf" --work "$t/work-other" >"$t/o" 2>&1; then fail "wrong-label rootfs accepted"; fi
+grep -q 'not omamobile-root' "$t/o" || fail "wrong label message: $t/o"
+pass "prepare-rootfs refuses a rootfs not labelled omamobile-root"
+
+# ------------------------------------------------------------------ fake phone-ssh + fixtures
+cat > "$t/bin/fake-phone-ssh" <<'PY'
+#!/usr/bin/env python3
+import hashlib, os, re, shutil, subprocess, sys
+from pathlib import Path
+cmd = sys.argv[1] if len(sys.argv) > 1 else ''
+root = Path(os.environ['FAKE_REMOTE_DIR'])
+calls = os.environ.get('CALLS')
+if calls:
+    with open(calls, 'a') as f:
+        f.write('ssh: ' + (cmd.splitlines()[0] if cmd else '') + '\n')
+def rf(rel):
+    p = root / rel
+    try:
+        return p.read_text(errors='replace')
+    except OSError:
+        return ''
+if cmd == 'cat /proc/device-tree/compatible':
+    sys.stdout.buffer.write((root / 'proc/device-tree/compatible').read_bytes())
+    sys.exit(0)
+if '@@RW' in cmd and 'omamobile-ufs-rw' in cmd:
+    print('@@RW'); print(rf('etc/omamobile-ufs-rw'))
+    print('@@SLOT'); print(rf('etc/omamobile-ufs-rw-slot'))
+    print('@@LUNS')
+    if (root / 'etc/omamobile-ufs-rw-luns').exists():
+        print(rf('etc/omamobile-ufs-rw-luns'))
+    print('@@DESC'); print(rf('usr/share/omamobile/device.conf'))
+    sys.exit(0)
+if '@@BOOTCONFIG' in cmd:
+    print('@@BOOTCONFIG'); print(rf('proc/bootconfig'))
+    print('@@CMDLINE'); print(rf('proc/cmdline'))
+    sys.exit(0)
+if '@@MOUNT' in cmd:
+    print('@@MOUNT'); print(rf('proc/mounts'))
+    print('@@SYSTEMD'); print('yes' if (root / 'usr/lib/systemd/systemd').exists() else 'no')
+    sys.exit(0)
+if 'for d in /sys/block/sd*' in cmd:
+    base = root / 'sys/block'
+    if base.is_dir():
+        for d in sorted(base.iterdir(), key=lambda p: p.name):
+            if not re.fullmatch(r'sd[a-z]', d.name) or not d.is_dir(): continue
+            print('disk %s ro=%s' % (d.name, (d / 'ro').read_text().strip() if (d / 'ro').exists() else ''))
+            for p in sorted(d.iterdir(), key=lambda p: p.name):
+                if not p.is_dir() or not p.name.startswith(d.name): continue
+                ue = p / 'uevent'
+                if not ue.exists(): continue
+                pn = ''
+                for line in ue.read_text().splitlines():
+                    if line.startswith('PARTNAME='): pn = line.split('=', 1)[1]
+                print('part %s disk=%s ro=%s name=%s size=%s' % (
+                    p.name, d.name,
+                    (p / 'ro').read_text().strip() if (p / 'ro').exists() else '',
+                    pn, (p / 'size').read_text().strip() if (p / 'size').exists() else ''))
+    sys.exit(0)
+if 'for f in /dev/sd*' in cmd:
+    d = root / 'dev'
+    if d.is_dir():
+        for f in sorted(d.iterdir(), key=lambda p: p.name):
+            if f.name.startswith('sd'): print('/dev/' + f.name)
+    sys.exit(0)
+m = re.match(r'^dd of=/dev/(sd[a-z][0-9]+) bs=1M conv=fsync,notrunc 2>/dev/null && sync$', cmd)
+if m:
+    data = sys.stdin.buffer.read()
+    p = root / 'dev' / m.group(1)
+    if not p.exists():
+        print('fake-phone-ssh: missing target node %s' % p, file=sys.stderr); sys.exit(1)
+    with open(p, 'r+b') as f:
+        f.write(data); f.flush(); os.fsync(f.fileno())
+    sys.exit(0)
+m = re.match(r'^head -c ([0-9]+) /dev/(sd[a-z][0-9]+) \| sha256sum$', cmd)
+if m:
+    n = int(m.group(1)); p = root / 'dev' / m.group(2)
+    with open(p, 'rb') as f: data = f.read(n)
+    print('%s  -' % hashlib.sha256(data).hexdigest())
+    sys.exit(0)
+m = re.match(r"^dumpe2fs -h /dev/(sd[a-z][0-9]+) 2>/dev/null \| sed -n 's/\^Filesystem volume name: \*//p'$", cmd)
+if m:
+    p = root / 'dev' / m.group(1)
+    try:
+        out = subprocess.run(['dumpe2fs', '-h', str(p)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout.decode(errors='replace')
+    except Exception:
+        sys.exit(0)
+    for line in out.splitlines():
+        if line.startswith('Filesystem volume name:'):
+            print(line.split(':', 1)[1].strip())
+    sys.exit(0)
+if 'reboot -f' in cmd:
+    sys.exit(0)
+print('fake-phone-ssh: unexpected command: %r' % cmd, file=sys.stderr)
+sys.exit(1)
+PY
+chmod +x "$t/bin/fake-phone-ssh"
+
+cat > "$t/mkremote.py" <<'PY'
+import os, sys
+from pathlib import Path
+root = Path(sys.argv[1]); variant = sys.argv[2] if len(sys.argv) > 2 else 'good'
+if root.exists():
+    import shutil; shutil.rmtree(root)
+def w(rel, data):
+    p = root / rel; p.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, bytes): p.write_bytes(data)
+    else: p.write_text(data)
+w('proc/device-tree/compatible', b'motorola,oulu\0mediatek,MT6878\0')
+w('etc/omamobile-ufs-rw', 'boot_b init_boot_b vendor_boot_b userdata\n')
+w('etc/omamobile-ufs-rw-slot', 'running\n')
+w('proc/bootconfig', 'androidboot.slot_suffix = "_b"\nandroidboot.hardware = "mt6878"\n')
+w('proc/cmdline', 'bootopt=64S3,32N2,64N2 androidboot.slot_suffix=_b\n')
+w('proc/mounts', 'rootfs / rootfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n')
+w('usr/share/omamobile/device.conf', 'CODENAME=oulu\nBOOT_METHOD=mtk-lk\nBOOT_IMAGES="boot init_boot vendor_boot"\nUFS_RW="boot_b init_boot_b vendor_boot_b userdata"\nINITRAMFS_ROOT_LABEL=omamobile-root\n')
+# disks: sda/sdb raw boot LUNs ro=1; sdc main GPT LUN ro=0
+for d in ('sda', 'sdb', 'sdc'):
+    w(f'sys/block/{d}/ro', '0\n' if d == 'sdc' else '1\n')
+parts = [
+    ('sdc1', 'misc', '1', 1024),
+    ('sdc54', 'boot_a', '1', 131072),
+    ('sdc81', 'boot_b', '0', 131072),
+    ('sdc83', 'init_boot_b', '0', 16384),
+    ('sdc82', 'vendor_boot_b', '0', 131072),
+    ('sdc87', 'dtbo_b', '1', 16384),
+    ('sdc95', 'userdata', '0', 65536),
+]
+for name, pn, ro, size in parts:
+    w(f'sys/block/sdc/{name}/uevent', f'PARTNAME={pn}\n')
+    w(f'sys/block/sdc/{name}/ro', ro + '\n')
+    w(f'sys/block/sdc/{name}/size', f'{size}\n')
+# /dev nodes: allowlisted partitions + userdata, no whole disk /dev/sdc
+for name in ('sdc81', 'sdc83', 'sdc82', 'sdc95'):
+    p = root / 'dev' / name; p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, 'wb') as f: f.truncate(32 * 1024 * 1024 if name == 'sdc95' else 131072)
+# variant mutations
+if variant == 'rootfs':
+    w('proc/mounts', 'ext4 / ext4 rw,relatime 0 0\n')
+    w('usr/lib/systemd/systemd', '#!/bin/sh\n')
+elif variant == 'allowlist_empty':
+    w('etc/omamobile-ufs-rw', '\n')
+elif variant == 'allowlist_bad':
+    w('etc/omamobile-ufs-rw', 'boot_b init_boot_b vendor_boot_b\n')
+elif variant == 'compat_wrong':
+    w('proc/device-tree/compatible', b'google,gs201-cheetah\0')
+elif variant == 'slot_a':
+    w('proc/bootconfig', 'androidboot.slot_suffix = "_a"\n')
+elif variant == 'dup_userdata':
+    w('sys/block/sdc/sdc96/uevent', 'PARTNAME=userdata\n')
+    w('sys/block/sdc/sdc96/ro', '0\n')
+    w('sys/block/sdc/sdc96/size', '65536\n')
+elif variant == 'dtbo_rw':
+    w('sys/block/sdc/sdc87/ro', '0\n')
+elif variant == 'whole_node':
+    w('dev/sdc', '')
+elif variant == 'small_userdata':
+    w('sys/block/sdc/sdc95/size', '1024\n')
+elif variant == 'missing_boot_b':
+    import shutil
+    shutil.rmtree(root / 'sys/block/sdc/sdc81')
+elif variant == 'luns_set':
+    w('etc/omamobile-ufs-rw-luns', 'sdb\n')
+elif variant == 'arch':
+    w('proc/mounts', 'ext4 / ext4 rw,relatime 0 0\n')
+    w('usr/lib/systemd/systemd', '#!/bin/sh\n')
+elif variant == 'arch_old_desc':
+    w('proc/mounts', 'ext4 / ext4 rw,relatime 0 0\n')
+    w('usr/lib/systemd/systemd', '#!/bin/sh\n')
+    w('usr/share/omamobile/device.conf', 'CODENAME=oulu\nBOOT_METHOD=mtk-lk\nUFS_RW=""\n')
+elif variant == 'arch_missing_desc':
+    w('proc/mounts', 'ext4 / ext4 rw,relatime 0 0\n')
+    w('usr/lib/systemd/systemd', '#!/bin/sh\n')
+    (root / 'usr/share/omamobile/device.conf').unlink()
+elif variant == 'bootmode_rootfs':
+    w('proc/mounts', 'ext4 / ext4 rw,relatime 0 0\n')
+    w('usr/lib/systemd/systemd', '#!/bin/sh\n')
+PY
+
+prepare_remote() { python3 "$t/mkremote.py" "$t/remote" "${1:-good}"; }
+
+run_push_rootfs() { # calls prefix? env handled by caller
+  local calls=$1; shift
+  CALLS="$calls" FAKE_REMOTE_DIR="$t/remote" "$installer" push-rootfs \
+    --image "$prepared" --descriptor "$t/proposed.conf" --ssh "$t/bin/fake-phone-ssh" "$@"
+}
+
+# dry-run: no SSH calls
+prepare_remote good
+: > "$t/calls-pr-dry"
+run_push_rootfs "$t/calls-pr-dry" >"$t/pr-dry.out" 2>&1 || { cat "$t/pr-dry.out"; fail "push-rootfs dry-run failed"; }
+[[ ! -s $t/calls-pr-dry ]] || fail "push-rootfs dry-run touched ssh"
+pass "push-rootfs dry-run validates prepared image and touches no SSH"
+
+# missing approvals
+: > "$t/calls-pr-no"
+if run_push_rootfs "$t/calls-pr-no" --execute --confirm XT2519V >"$t/o" 2>&1; then fail "push-rootfs execute without approval"; fi
+grep -q 'approve-userdata-write' "$t/o" || fail "push-rootfs approval message"
+[[ ! -s $t/calls-pr-no ]] || fail "refused push-rootfs touched ssh"
+pass "push-rootfs refuses execute without confirmations"
+
+# valid write
+prepare_remote good
+: > "$t/calls-pr-ok"
+run_push_rootfs "$t/calls-pr-ok" --execute --confirm XT2519V --approve-userdata-write >"$t/pr-ok.out" 2>&1 || { cat "$t/pr-ok.out"; fail "push-rootfs valid execute failed"; }
+grep -q 'dd of=/dev/sdc95' "$t/calls-pr-ok" || fail "push-rootfs did not dd userdata node"
+if grep 'ssh: dd ' "$t/calls-pr-ok" | grep -v 'dd of=/dev/sdc95 ' >/dev/null; then fail "push-rootfs wrote another partition"; fi
+[[ $(stat -c %s "$t/remote/dev/sdc95") -ge $(stat -c %s "$prepared") ]] || fail "userdata fixture truncated"
+cmp -s <(head -c "$(stat -c %s "$prepared")" "$t/remote/dev/sdc95") "$prepared" || fail "fake userdata contents do not match prepared image"
+for p in sdc81 sdc83 sdc82; do
+  ! grep -q "dd of=/dev/$p" "$t/calls-pr-ok" || fail "push-rootfs wrote /dev/$p"
+done
+[[ $(stat -c %s "$t/remote/dev/sdc81") -eq 131072 ]] || fail "boot_b fixture changed"
+pass "push-rootfs writes only the PARTNAME=userdata partition and verifies sha256+label"
+
+# optional reboot
+prepare_remote good
+: > "$t/calls-pr-rb"
+run_push_rootfs "$t/calls-pr-rb" --execute --confirm XT2519V --approve-userdata-write --reboot >"$t/o" 2>&1 || fail "push-rootfs --reboot failed"
+grep -q 'reboot -f' "$t/calls-pr-rb" || fail "push-rootfs --reboot did not send reboot"
+pass "push-rootfs sends reboot only with explicit --reboot"
+
+# refusal matrix
+for variant in allowlist_empty allowlist_bad compat_wrong slot_a rootfs dup_userdata dtbo_rw whole_node small_userdata missing_boot_b luns_set; do
+  prepare_remote "$variant"
+  : > "$t/calls-pr-bad"
+  if run_push_rootfs "$t/calls-pr-bad" --execute --confirm XT2519V --approve-userdata-write >"$t/o" 2>&1; then
+    fail "push-rootfs accepted remote variant $variant"
+  fi
+  if grep -q 'ssh: dd ' "$t/calls-pr-bad" >/dev/null; then fail "push-rootfs wrote during refusal $variant"; fi
+  pass "push-rootfs refuses remote $variant before any dd write"
+done
+
+# ------------------------------------------------------------------ push-boot
+prepare_remote good
+: > "$t/calls-pb-dry"
+CALLS="$t/calls-pb-dry" FAKE_REMOTE_DIR="$t/remote" "$installer" push-boot \
+  --images "$goodimg" --descriptor "$t/proposed.conf" --ssh "$t/bin/fake-phone-ssh" >"$t/pb-dry.out" 2>&1 || { cat "$t/pb-dry.out"; fail "push-boot dry-run failed"; }
+[[ ! -s $t/calls-pb-dry ]] || fail "push-boot dry-run touched ssh"
+pass "push-boot dry-run touches no SSH"
+
+prepare_remote good
+: > "$t/calls-pb-ok"
+CALLS="$t/calls-pb-ok" FAKE_REMOTE_DIR="$t/remote" "$installer" push-boot \
+  --images "$goodimg" --descriptor "$t/proposed.conf" --ssh "$t/bin/fake-phone-ssh" \
+  --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/pb-ok.out" 2>&1 || { cat "$t/pb-ok.out"; fail "push-boot valid execute failed"; }
+for pair in "boot:sdc81" "init_boot:sdc83" "vendor_boot:sdc82"; do
+  img=${pair%%:*} part=${pair#*:}
+  cmp -s <(head -c "$(stat -c %s "$goodimg/$img.img")" "$t/remote/dev/$part") "$goodimg/$img.img" || fail "push-boot did not write $part"
+done
+if grep -q 'dd of=/dev/sdc95' "$t/calls-pb-ok"; then fail "push-boot wrote userdata"; fi
+if grep -q 'reboot' "$t/calls-pb-ok"; then fail "push-boot rebooted"; fi
+pass "push-boot writes only boot_b/init_boot_b/vendor_boot_b and verifies them"
+
+prepare_remote slot_a
+: > "$t/calls-pb-bad"
+if CALLS="$t/calls-pb-bad" FAKE_REMOTE_DIR="$t/remote" "$installer" push-boot \
+  --images "$goodimg" --descriptor "$t/proposed.conf" --ssh "$t/bin/fake-phone-ssh" \
+  --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/o" 2>&1; then
+  fail "push-boot accepted slot _a"
+fi
+if grep -q 'ssh: dd ' "$t/calls-pb-bad"; then fail "push-boot wrote on slot _a refusal"; fi
+pass "push-boot refuses slot suffix _a before any write"
+
+# push-boot on a booted Arch root (descriptor carries the approved allowlist)
+prepare_remote arch
+: > "$t/calls-pb-arch"
+CALLS="$t/calls-pb-arch" FAKE_REMOTE_DIR="$t/remote" "$installer" push-boot \
+  --images "$goodimg" --descriptor "$t/proposed.conf" --ssh "$t/bin/fake-phone-ssh" \
+  --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/pb-arch.out" 2>&1 || { cat "$t/pb-arch.out"; fail "push-boot on Arch root failed"; }
+grep -q 'dd of=/dev/sdc81' "$t/calls-pb-arch" || fail "push-boot Arch did not write boot_b"
+pass "push-boot works on a booted Arch root when its installed descriptor has the proposed UFS_RW"
+for variant in arch_old_desc arch_missing_desc; do
+  prepare_remote "$variant"
+  : > "$t/calls-pb-bad"
+  if CALLS="$t/calls-pb-bad" FAKE_REMOTE_DIR="$t/remote" "$installer" push-boot \
+    --images "$goodimg" --descriptor "$t/proposed.conf" --ssh "$t/bin/fake-phone-ssh" \
+    --execute --confirm XT2519V --approve-slot-b-write --approve-ufs-guard >"$t/o" 2>&1; then
+    fail "push-boot accepted Arch variant $variant"
+  fi
+  if grep -q 'ssh: dd ' "$t/calls-pb-bad"; then fail "push-boot wrote during $variant refusal"; fi
+  pass "push-boot refuses Arch root $variant before any write"
+done
+
+# ------------------------------------------------------------------ known tool gates
+if out=$(bash -c 'die(){ echo "$*"; exit 1; }; source packages/omamobile-boot-update/lib/descriptor.sh; bu_load_descriptor device/oulu/device.conf' 2>&1); then
+  fail "omamobile-boot-update descriptor reader accepted oulu mtk-lk"
+fi
+grep -q 'no slot-B update path' <<<"$out" || fail "boot-update refusal message changed: $out"
+pass "omamobile-boot-update still refuses mtk-lk (in-phone hook is a documented gate, not enabled)"
+
+"$installer" plan --descriptor "$t/proposed.conf" --images "$goodimg" >"$t/plan.out" 2>&1 || { cat "$t/plan.out"; fail "plan failed"; }
+grep -q 'oulu persistent install plan' "$t/plan.out" || fail "plan output"
+grep -q 'host fastboot' "$t/plan.out" || true
+pass "plan prints the dry-run install sequence"
+
+echo "ok - all oulu-install-plan checks passed"
