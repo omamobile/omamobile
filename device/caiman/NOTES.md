@@ -239,3 +239,17 @@ patch download), then starts bluetoothd, which waits behind
 `omamobile-bt-addr@hci0` (tegu's, shared: address from `chosen/config/bt_addr`).
 Same marker, `--retry` and blacklist rules as Wi-Fi; opt-out
 `/etc/omamobile/caiman-no-bt`. The load worked by hand on the phone.
+
+## CPU idle
+
+The `cpuidle` overlay adds stock's C2 states (`psci-suspend-param 0x10000`,
+core power-down, `local-timer-stop`) and `cpu-idle-states` on every core: the
+A520 cores 0-3 (70/160/2000 us entry/exit/min-residency), the A720 cores 4-6
+(150/190/2500) and the X4 core 7 (235/220/3500), copied from
+`~/android/reference/caiman-factory/dtb.dts:694-735`. Stock's DT lists nine
+cores (the X4 at `0x800`); the mainline DT has eight, so the X4's state goes
+to cpu7 by capacity. No cluster or domain state: powering down cluster 0
+resets the phone (tegu NOTES). `CONFIG_ARM_PSCI_CPUIDLE=y` is in the running
+kernel; `omamobile.config` does not set it. Not yet tested on the phone; the
+sleep must disable `cpuidle/state1` (tegu's hook) before any s2idle, because
+tegu's C2 never woke from s2idle.
