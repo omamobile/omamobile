@@ -6,7 +6,7 @@
 # camera's 1992x1500 preview, with noise reduction, sharpening and shading
 # correction, which the CPU path lacks. It needs a kernel without
 # CONFIG_DMABUF_DEBUG: with it, msm maps imported dma-bufs from scrambled
-# page links and the GPU draws nothing (all-zero frames; CAMERA-PLAN C9).
+# page links and the GPU draws nothing (all-zero frames; device/hotdog/CAMERA-PLAN.md (measured on the 7T Pro) C9).
 # On such a kernel, set mode: cpu here (or in /etc) for working frames.
 ---
 version: 1

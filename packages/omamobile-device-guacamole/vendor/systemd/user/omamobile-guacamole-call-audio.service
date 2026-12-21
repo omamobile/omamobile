@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # OnePlus 7 Pro: call audio behind callaudiod's D-Bus API, for omatel-agent
-# and GNOME Calls (device/guacamole/MODEM-PLAN.md V2). It exits at once on a
+# and GNOME Calls (device/hotdog/MODEM-PLAN.md (measured on the 7T Pro) V2). It exits at once on a
 # kernel without the voice front end and owns nothing then.
 [Unit]
 Description=Call audio for the OnePlus 7 Pro

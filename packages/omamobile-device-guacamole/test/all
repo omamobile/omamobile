@@ -293,7 +293,7 @@ for line in ProtectSystem=strict ReadWritePaths=/var/lib/tqftpserv NoNewPrivileg
 done
 echo "ok - tqftpserv 1.3 or later, sandboxed"
 # Shutdown: rmtfs -s stops the modem on SIGTERM, and that stop sent the SoC
-# to its crash dump with the root file system read-write (MODEM-PLAN R9).
+# to its crash dump with the root file system read-write (device/hotdog/MODEM-PLAN.md (measured on the 7T Pro) R9).
 # The unit ends rmtfs with SIGKILL after turning the modem's recovery off,
 # and turns it on again at start.
 unit=vendor/systemd/system/omamobile-rmtfs.service
@@ -311,7 +311,7 @@ OMAMOBILE_SYSFS=$sys libexec/omamobile-guacamole-modem-recovery disabled >/dev/n
 ! OMAMOBILE_SYSFS=$sys libexec/omamobile-guacamole-modem-recovery off 2>/dev/null || { echo "not ok - recovery helper takes only enabled|disabled"; exit 1; }
 rm -rf "$sys"
 echo "ok - rmtfs leaves the modem running at shutdown"
-for p in modemst1 modemst2 fsg fsc oem_stanvbk oem_dycnvbk persist; do
+for p in modemst1 modemst2 fsg fsc oem_stanvbk oem_dycnvbk mdm_oem_stanvbk mdm_oem_dycnvbk mdm1m9kefs1 mdm1m9kefs2 mdm1m9kefs3 mdm1m9kefsc persist; do
   for key in ID_PART_ENTRY_NAME PARTNAME; do
     grep "ENV{$key}==" vendor/udev/rules.d/10-omamobile-storage.rules | grep -- "--setro" |
       grep -c "\"$p|\||$p|\||$p\"" >/dev/null ||
@@ -352,7 +352,7 @@ for f in usr/bin/omamobile-guacamole-bt-addr \
 done
 # The S16LE rule covers both halves of the sound card, as installed: the
 # speakers (alsa_output) played 48 dB low at S24_LE, the microphones
-# (alsa_input) recorded noise (MIC-PLAN M7)
+# (alsa_input) recorded noise (device/hotdog/MIC-PLAN.md (measured on the 7T Pro) M7)
 wp=$stage/usr/share/wireplumber/wireplumber.conf.d/51-omamobile-guacamole-audio.conf
 cmp -s wireplumber/51-omamobile-guacamole-audio.conf "$wp" &&
   grep -cx '      { node.name = "~alsa_output.platform-sound.\*" }' "$wp" >/dev/null &&
@@ -448,7 +448,7 @@ grep -A1 -x '\[modem-gps\]' "$stage/etc/geoclue/conf.d/92-omamobile-guacamole.co
   { echo "not ok - GeoClue's modem GPS source must be off"; exit 1; }
 grep -c 'etc/geoclue/conf.d/92-omamobile-guacamole.conf' PKGBUILD >/dev/null || { echo "not ok - the GeoClue drop-in is a backup file"; exit 1; }
 echo "ok - GNSS through the modem"
-# Suspend (device/guacamole/SUSPEND-PLAN.md): s2idle only, the sleep hook is
+# Suspend (device/hotdog/SUSPEND-PLAN.md (measured on the 7T Pro)): s2idle only, the sleep hook is
 # linked and executable, ModemManager keeps the modem across sleep, and the
 # hook arms only the modem's QRTR channel for wake (against a fake sysfs)
 grep -cx 'MemorySleepMode=s2idle' "$stage/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" >/dev/null ||

@@ -14,7 +14,7 @@
 # application (the first such slot). If ModemManager has already given up
 # on the modem as "sim-missing", it is restarted so that it probes again.
 # Nothing is written to the SIM or to the modem's NV, and no PIN is touched.
-# It prints no ICCID, IMSI or number. (device/guacamole/MODEM-PLAN.md R4)
+# It prints no ICCID, IMSI or number. (device/hotdog/MODEM-PLAN.md (measured on the 7T Pro) R4)
 set -uo pipefail
 
 dev=qrtr://0
@@ -37,7 +37,7 @@ select_once() {
   status=$(qmi --uim-get-card-status) || return 1
   # A session exists: nothing to do, and the next look can wait (each look
   # is QMI traffic, and a reply that lands while the phone goes to sleep
-  # aborts the sleep: SUSPEND-PLAN S5)
+  # aborts the sleep: device/hotdog/SUSPEND-PLAN.md (measured on the 7T Pro) S5)
   grep -c "Primary GW: *session doesn't exist" <<<"$status" >/dev/null || return 2
   read -r slot aid < <(first_usim <<<"$status") || true
   # No card with a USIM application (no SIM inserted): nothing to activate,

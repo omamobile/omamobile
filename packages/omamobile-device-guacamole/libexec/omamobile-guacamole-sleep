@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# systemd-sleep hook for the OnePlus 7 Pro (device/guacamole/SUSPEND-PLAN.md),
+# systemd-sleep hook for the OnePlus 7 Pro (device/hotdog/SUSPEND-PLAN.md (measured on the 7T Pro)),
 # linked from /usr/lib/systemd/system-sleep/omamobile-guacamole. systemd-sleep
 # runs it as
 #   omamobile-guacamole-sleep pre|post suspend|hibernate|hybrid-sleep|suspend-then-hibernate
@@ -24,7 +24,7 @@
 #       2026-11-17 the modem crashed just after a wake and the phone slept
 #       again 23 s later, mid-restart: Wi-Fi's firmware (controlled through
 #       the modem) and the CDSP crashed and the phone reset into crash-dump
-#       mode (SUSPEND-PLAN S7). The kernel already counts a restart as a
+#       mode (device/hotdog/SUSPEND-PLAN.md (measured on the 7T Pro) S7). The kernel already counts a restart as a
 #       wakeup event in progress (remoteproc holds its device awake until the
 #       restart is done, and its restart work freezes for the sleep), but
 #       only a sleep armed through wakeup_count heeds that, and systemd

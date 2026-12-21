@@ -5,7 +5,7 @@
 # omamobile-rmtfs.service turns it off before it ends rmtfs, so that a modem
 # that crashes without its file server, while the system shuts down, is not
 # booted again in the middle of the reboot, and on again when rmtfs starts
-# (device/guacamole/MODEM-PLAN.md R9).
+# (device/hotdog/MODEM-PLAN.md (measured on the 7T Pro) R9).
 set -euo pipefail
 mode=${1:-}
 [[ $mode == enabled || $mode == disabled ]] || { echo "usage: ${0##*/} enabled|disabled" >&2; exit 2; }

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 # omamobile-fp-guacamole-chroot: run OnePlus's Goodix fingerprint stack for the
 # OnePlus 7 Pro (guacamole) in a minimal chroot (device/guacamole/
-# FINGERPRINT-PLAN.md). Packaged in omamobile-device-guacamole; on the owner's
-# phone since 2026-11-04 (FINGERPRINT-PLAN section 7).
+# device/hotdog/FINGERPRINT-PLAN.md (measured on the 7T Pro)). Packaged in omamobile-device-guacamole; on the 7T Pro owner's
+# phone since 2026-11-04 (device/hotdog/FINGERPRINT-PLAN.md (measured on the 7T Pro) section 7).
 #
 #   omamobile-fp-guacamole-chroot check          preconditions only; changes nothing
 #   omamobile-fp-guacamole-chroot paths          the paths in use; read-only
@@ -28,7 +28,7 @@
 #              they would share /dev/goodix_fp and the TA)
 # OMAMOBILE_FP_KEYS=1 also starts the QSEE keymaster and gatekeeper HALs
 # before the HAL. Off by default: their first run provisions keys in the
-# secure world, the human's call (FINGERPRINT-PLAN).
+# secure world, the human's call (device/hotdog/FINGERPRINT-PLAN.md (measured on the 7T Pro)).
 #
 # The Android files are the owner's own, from their OxygenOS image
 # (README.md, never shipped by Omamobile), in $IMAGE; our shims in
@@ -88,7 +88,7 @@ TA_DIRS="/vendor/firmware_mnt/image /vendor/firmware"
 SENSOR=${OMAMOBILE_FP_SENSOR:-720,2728,110}
 PANEL=1440x3120
 HAT_MODE=${OMAMOBILE_FP_HAT_MODE:-gatekeeper}
-# The capture cycle is OxygenOS 10's (FINGERPRINT-PLAN.md section 8, read in
+# The capture cycle is OxygenOS 10's (device/hotdog/FINGERPRINT-PLAN.md (measured on the 7T Pro) section 8, read in
 # the owner's image): HBM and a dim layer for as long as a capture is
 # wanted, the pressed disc on touch-down, UI ready when the shell has
 # presented the frame with the disc. Stock's values:
@@ -114,7 +114,7 @@ WAIT_DEVICES_S=${OMAMOBILE_FP_WAIT_DEVICES_S:-90}
 # libQSEEComAPI allocates from qsecom (27) and qsecom_ta (19); OnePlus's
 # HAL also takes 4 MiB from the secure carve-out heap (14, flag CP_CDSP)
 # in CaEntry::startTap and fails its start without it. All three come from
-# the qseecom carve-out (libgf_ud_hal's carveoutIonInit, FINGERPRINT-PLAN)
+# the qseecom carve-out (libgf_ud_hal's carveoutIonInit, device/hotdog/FINGERPRINT-PLAN.md (measured on the 7T Pro))
 ION_HEAPS=${OMAMOBILE_FP_ION_HEAPS:-qsecom:27,qsecom_ta:19,secure_carveout:14}
 
 STATE=/var/lib/omamobile-fp-guacamole
@@ -273,12 +273,12 @@ check() {
   [[ -f $IMAGE$FP_HAL ]] || { say "no $FP_HAL in $IMAGE (the owner's vendor image; README.md)"; ok=0; }
   [[ -f $IMAGE$QSEECOMD ]] || { say "no $QSEECOMD in $IMAGE"; ok=0; }
   [[ -f $SHIM ]] || { say "no shim at $SHIM (fingerprint/Makefile)"; ok=0; }
-  [[ -f $ION_SHIM ]] || { say "no ion shim at $ION_SHIM (device/guacamole/fingerprint/Makefile)"; ok=0; }
+  [[ -f $ION_SHIM ]] || { say "no ion shim at $ION_SHIM (device/hotdog/fingerprint/Makefile)"; ok=0; }
   [[ -c /dev/qseecom ]] || { say "no /dev/qseecom (qcom_qseecom_compat loaded?)"; ok=0; }
   [[ -c /dev/goodix_fp ]] || { say "no /dev/goodix_fp (goodix-fp bound to the sensor node?)"; ok=0; }
   apps=$(param app_allowlist)
   if [[ -z $apps || $apps == "(null)" ]]; then
-    say "qcom_qseecom_compat's app_allowlist is empty: no trusted app may load. The human sets it (FINGERPRINT-PLAN)"
+    say "qcom_qseecom_compat's app_allowlist is empty: no trusted app may load. The human sets it (device/hotdog/FINGERPRINT-PLAN.md (measured on the 7T Pro))"
     ok=0
   else
     say "trusted apps allowed to load: $apps"
@@ -353,7 +353,7 @@ setup_sys() {
   # battery temperature (/sys/class/power_supply/battery/temp): with the
   # real 32 C the algorithm's exposure left most captures too dark to
   # preprocess under our light (5 of ~40 enrolled), at its 0 C default
-  # 20 of 20 (2026-11-04). OMAMOBILE_FP_BATTERY_TEMP=1 binds it anyway.
+  # 20 of 20 on the 7T Pro (2026-11-04). OMAMOBILE_FP_BATTERY_TEMP=1 binds it anyway.
   local bat="" f disp=$sys/devices/platform/soc/ae00000.qcom,mdss_mdp/drm/card0/card0-DSI-1
   if [[ ${OMAMOBILE_FP_BATTERY_TEMP:-0} == 1 ]]; then
     for f in /sys/class/power_supply/*; do

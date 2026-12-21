@@ -4,7 +4,7 @@
 
 The SX9324 hangs off the SLPI's own I2C bus and is driven by the Sensor
 Core's `sns_sx9324` driver, which publishes it as data type `sars`
-(device/guacamole/SENSORS-PLAN.md section 6). This daemon subscribes to it over
+(device/hotdog/SENSORS-PLAN.md (measured on the 7T Pro) section 6). This daemon subscribes to it over
 QMI (QRTR service 400) and keeps the latest sample in /run/omamobile/sar/:
 
   state    near | far | unknown (no Sensor Core, or no sample yet)

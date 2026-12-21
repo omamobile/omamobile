@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# OnePlus 7 Pro: the sensors (device/guacamole/SENSORS-PLAN.md). The SLPI's
+# OnePlus 7 Pro: the sensors (device/hotdog/SENSORS-PLAN.md (measured on the 7T Pro)). The SLPI's
 # sensors PD reads its registry, configs and libraries from Linux over
 # FastRPC; hexagonrpcd serves them from read-only copies of the phone's own
 # partitions (omamobile-guacamole-sensors-root). Started by udev when the SLPI's

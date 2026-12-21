@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: MIT
-"""The OnePlus 7 Pro's pop-up front camera (CAMERA-PLAN.md section 6, P-steps).
+"""The OnePlus 7 Pro's pop-up front camera (device/hotdog/CAMERA-PLAN.md (measured on the 7T Pro) section 6, P-steps).
 
 Hardware (stock device tree, dtbo entry 18; OnePlus's GPL motor driver):
   a DRV8834 stepper driver, 1/32 microsteps (M1 high, M0 high-impedance):
@@ -108,7 +108,7 @@ def load_conf():
                         conf[k] = int(v)
     except FileNotFoundError:
         pass
-    # POPUP_<KEY>=value in the environment, for measuring (CAMERA-PLAN P3)
+    # POPUP_<KEY>=value in the environment, for measuring (device/hotdog/CAMERA-PLAN.md (measured on the 7T Pro) P3)
     for k in conf:
         if f"POPUP_{k}" in os.environ:
             conf[k] = int(os.environ[f"POPUP_{k}"])
@@ -227,7 +227,7 @@ ALLOWED_HALL_WRITES = {0x00, 0x01, 0x07, 0x08}
 class Hall:
     def __init__(self):
         # Kernel 7.3 has no /sys/class/i2c-adapter: the adapters are only on
-        # the bus (CAMERA-PLAN P1, 2026-11-05); older kernels have both
+        # the bus (device/hotdog/CAMERA-PLAN.md P1, measured on the 7T Pro, 2026-11-05); older kernels have both
         buses = [b for b in sorted(set(glob.glob("/sys/bus/i2c/devices/i2c-*") +
                                        glob.glob("/sys/class/i2c-adapter/i2c-*")))
                  if of_path(b).endswith(HALL_BUS)]

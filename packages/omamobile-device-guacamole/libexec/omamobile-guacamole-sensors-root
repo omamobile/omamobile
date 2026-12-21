@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # OnePlus 7 Pro: build the directory hexagonrpcd serves to the SLPI's
-# sensors PD, from this phone's own partitions (device/guacamole/SENSORS-PLAN.md).
+# sensors PD, from this phone's own partitions (device/hotdog/SENSORS-PLAN.md (measured on the 7T Pro)).
 #
 # The sensors PD (Qualcomm's Snapdragon Sensor Core on the SLPI) reads its
 # sensor registry, the sensor driver configs and its DSP libraries from the

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # OnePlus 7 Pro: the SAR sensor (Semtech SX9324, on the SLPI's own bus) as a
-# near/far state in /run/omamobile/sar/ (device/guacamole/SENSORS-PLAN.md
+# near/far state in /run/omamobile/sar/ (device/hotdog/SENSORS-PLAN.md (measured on the 7T Pro)
 # section 6). It subscribes once over QMI with non-wakeup delivery, so a grip
 # never wakes the phone, and follows SLPI restarts through the QRTR name
 # service. By default it only reports near/far. With the owner's

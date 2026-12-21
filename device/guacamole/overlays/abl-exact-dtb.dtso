@@ -6,6 +6,8 @@
  * found. DTBO search is not required") when the base DTB matches all bits of
  * its exact-match mask (0xd0540006): qcom,msm-id (including foundry ID),
  * qcom,board-id, oem,project-id (18821/18831), oem,hw-id, and qcom,pmic-id.
+ * Values were read from the stock OxygenOS 11 (GM1913_21_211210) boot_a DTB
+ * and dtbo_a overlays captured off this phone.
  * Keeping these in an overlay lets the upstream kernel DTB stay schema-clean
  * while allowing RAM boots and boot_a installs without erasing dtbo_a.
  */

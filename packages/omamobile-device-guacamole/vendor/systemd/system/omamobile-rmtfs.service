@@ -11,7 +11,7 @@
 #
 # Stopping: on SIGTERM, rmtfs -s stops the modem, and that clean stop sent
 # the SoC to its crash dump (05c6:900e) at shutdown, with the root file
-# system still mounted read-write (device/guacamole/MODEM-PLAN.md R9). The
+# system still mounted read-write (device/hotdog/MODEM-PLAN.md (measured on the 7T Pro) R9). The
 # modem's EFS writes are discarded anyway (-r), so the modem is not stopped:
 # SIGKILL ends rmtfs without touching it, and the modem runs on until the
 # reboot resets the SoC. Recovery is off first, so a modem that crashes

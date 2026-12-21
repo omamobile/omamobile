@@ -5,7 +5,7 @@
 omatel-agent (and GNOME Calls) switch call audio through callaudiod's
 session-bus interface, org.mobian_project.CallAudio: SelectMode, EnableSpeaker
 and MuteMic. This serves that interface for this phone (device/guacamole/
-MODEM-PLAN.md, V2).
+device/hotdog/MODEM-PLAN.md (measured on the 7T Pro), V2).
 
 During a call the modem's voice runs through the ADSP, never through Linux:
 downlink from the ADSP's voice processor to the speakers' MI2S port (the
@@ -70,7 +70,7 @@ STATE_OFF, STATE_ON = 0, 1
 CONFIG = "/etc/omamobile/call-audio.conf"
 DEFAULTS = {
     # The uplink without processing: the default single-mic echo canceller
-    # (0x10F71) sent silence on this phone (MODEM-PLAN V3); 0x10F70 is "none"
+    # (0x10F71) sent silence on the 7T Pro (device/hotdog/MODEM-PLAN.md V3); 0x10F70 is "none"
     "tx_topology": 0x10F70,
     "mics": 1,
     # NXP's container: TDMSPKG 13 in the receiver profile, 4 for the speaker

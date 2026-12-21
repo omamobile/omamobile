@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # OnePlus 7 Pro: wait until the SLPI's Sensor Core answers, then start
-# iio-sensor-proxy again (device/guacamole/SENSORS-PLAN.md). iio-sensor-proxy
+# iio-sensor-proxy again (device/hotdog/SENSORS-PLAN.md (measured on the 7T Pro)). iio-sensor-proxy
 # looks for its SSC sensors once, when it starts; udev starts it at boot
 # when the ADSP's FastRPC node appears, long before the SLPI's sensors are
 # up, so it finds none and exits.

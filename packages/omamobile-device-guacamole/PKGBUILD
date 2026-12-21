@@ -4,7 +4,7 @@ pkgver=$(cat "${startdir:-.}/version")
 pkgrel=1
 pkgdesc="Omamobile support for the OnePlus 7 Pro (guacamole): storage guard, USB networking, modem (rmtfs, tqftpserv, ModemManager), call audio, Bluetooth address, sound profile, alert slider, fingerprint, pop-up camera, GNSS through the modem, suspend, light, proximity and SAR (SLPI sensors)"
 arch=(aarch64)
-url="https://github.com/derekross/omamobile"
+url="https://github.com/omamobile/omamobile"
 # The package's own files are MIT; the Bluetooth address helper is
 # Apache-2.0.
 license=(MIT Apache-2.0)

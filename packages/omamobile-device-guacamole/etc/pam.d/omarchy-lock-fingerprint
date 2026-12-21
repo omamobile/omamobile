@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: MIT
 # Omamobile: the lock screen's fingerprint conversation (Omarchy's own
 # setup_lock_fingerprint_pam; its omarchy-setup-security-fingerprint looks for a USB
-# reader, so the phone ships this file instead). device/guacamole/FINGERPRINT-PLAN.md.
+# reader, so the phone ships this file instead). device/hotdog/FINGERPRINT-PLAN.md (measured on the 7T Pro).
 auth       required                    pam_fprintd.so
 account    include                     system-local-login
