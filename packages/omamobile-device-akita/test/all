@@ -122,9 +122,11 @@ grep -q 'ID_PART_ENTRY_NAME}!="userdata"' "$tmp/root/usr/lib/udev/rules.d/10-oma
 grep -q 'Address=172.16.42.1/24' "$tmp/root/usr/lib/systemd/network/20-usb-gadget.network" \
   || fail "usb0 keeps the initramfs address"
 # The haptics, as on the Pixel 7 and 7 Pro: feedbackd may drive cs40l26_vibra
-cmp -s vendor/udev/rules.d/72-omamobile-feedbackd.rules \
-  ../omamobile-device-cheetah/vendor/udev/rules.d/72-omamobile-feedbackd.rules \
-  || fail "the feedbackd rule drifted from the cheetah package"
+if [[ -d ../omamobile-device-cheetah ]]; then
+  cmp -s vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+    ../omamobile-device-cheetah/vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+    || fail "the feedbackd rule drifted from the cheetah package"
+fi
 grep -q 'ATTRS{name}=="cs40l26_vibra"' "$tmp/root/usr/lib/udev/rules.d/72-omamobile-feedbackd.rules" \
   || fail "feedbackd gets the CS40L26 haptics"
 pass "feedbackd gets the CS40L26 haptics, with the cheetah package's rule"

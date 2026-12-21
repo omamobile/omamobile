@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # akita: haptics (CS40L26A)
 
-**Status:** H0-H5 done (2026-12-20): haptics work at boot through feedbackd. Next: the kernel and repository pull requests.
+**Status:** H0-H5 done (2026-12-20): haptics work at boot through feedbackd. Merged as linux-omamobile#449 and omamobile#1528.
 - **Kernel branch:** `akita-haptics` on `omamobile` (`03014b76e`).
 - **Test kernel:** that commit on top of the 8a's display test (linux-omamobile#330), in the shared worktree `~/omamobile-kernel/wt-lynx-battery` with output `out-lynx-battery`.
 - **Repository branch:** `akita-haptics`, which holds the firmware extraction, the bring-up overlay and this plan.
