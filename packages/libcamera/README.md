@@ -72,6 +72,10 @@ in the table. See `device/cheetah/CAMERA-PLAN.md`, section 5.2.
 | `0055-software_isp-debayer_egl-Correct-defective-pixels-be.patch` | Defective pixel correction in a pass before the debayer, on the packed bytes: a sample beyond its eight same-colour neighbours' range is clamped to it. `LIBCAMERA_SOFTISP_NO_DPC` turns it off |
 | `0056-libcamera-Add-the-Samsung-S5KGN8-sensor.patch` | The S5KGN8 (the Pixel 9a's main camera) sensor helper, with the black level measured on the phone (64 at 10 bits) and the code / 32 gain, its properties, and an uncalibrated tuning file without a colour matrix or autofocus |
 | `0057-ipa-simple-Autofocus-on-the-Pixel-9a-s-main-camera.patch` | Contrast autofocus on the S5KGN8, through the module's LC898129 lens driver, with the Pixel 7 Pro main camera's scan steps |
+| `0058-pipeline-simple-Add-MediaTek-CAMSV.patch` | Add the MediaTek CAMSV raw-capture media device to the simple pipeline handler with the software ISP (oulu MT6878) |
+| `0059-libcamera-Add-oulu-sensor-helpers.patch` | Sensor helpers and properties for oulu's Sony IMX896 main camera and Samsung S5KJNS front/UW (`s5kjns`, `s5kjns-uw`, `s5kjn1s`, `s5kjn1s_uw`) and S5K3K1 telephoto: black level 4096 at 10 bits, driver gain models, two-frame delays and test-pattern menus |
+| `0060-software-isp-Prefer-system-dma-heap-for-output.patch` | Prefer `/dev/dma_heap/system` for software ISP output buffers before falling back to CMA/udmabuf (binned 12 MP output is tight in the 384 MiB CMA region) |
+| `0061-pipeline-simple-Take-frame-start-from-video-node.patch` | Let the simple pipeline take `V4L2_EVENT_FRAME_SYNC` from the capture video node when no subdevice emits it (inert until `mtk-camsv` queues frame-start events) |
 | `libcamera-fix-python3.14-macro-redefinition.patch` | Arch's patch, unchanged (sha512 `8b54cbdf…`) |
 | `.SRCINFO` | `makepkg --printsrcinfo` output |
 
@@ -87,7 +91,9 @@ in the table. See `device/cheetah/CAMERA-PLAN.md`, section 5.2.
   first and falls back to the CPU.
 - No documentation and no test suite. There is no `libcamera-docs` split;
   ALARM's `libcamera-docs` 0.7.2-4 can stay installed.
-- `pkgrel=4.6`, so it sorts above ALARM's 0.7.2-4.
+- `pkgrel=4.24`, so it sorts above ALARM's 0.7.2-4 and earlier Omamobile builds
+  (4.23 added the cheetah/Pixel 9a patches; 4.24 adds the four oulu patches
+  0058-0061 from `device/oulu/camera/userspace/patches/`).
 
 ## What the kernel side must provide
 
@@ -182,6 +188,16 @@ Pictures stay noisier and softer at the corners than with Google's ISP.
 | Lens shading | `LensShadingCorrectionEnable` | bool | Only where the tuning file has `LensShading` |
 
 ## Status
+
+0.7.2-4.24 adds 0058-0061 (2026-12-19, offline): MediaTek CAMSV in the simple
+pipeline, oulu IMX896/S5KJNS/S5K3K1 sensor helpers and properties, system
+DMA-heap preference for software ISP output buffers, and frame-start events
+from the capture video node. The oulu tuning YAMLs and libcamera
+configuration live in `omamobile-device-oulu` (installed under
+`/usr/share/libcamera/ipa/simple/` and `/etc/libcamera/`), not in this package.
+Hardware validation on oulu is still blocked by the kernel's missing
+`V4L2_CID_CAMERA_ORIENTATION` for S5KJNS/S5K3K1 and DT `orientation`/
+`rotation` properties (see `device/oulu/camera/USERSPACE-COMPLETE.md`).
 
 0.7.2-4.4 (0001-0003) runs on the phone: the ultrawide captures end to end.
 0.7.2-4.18 adds 0049-0052 (2026-10-16): an AGC that predicts the output

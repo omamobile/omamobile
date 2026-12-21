@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: 0BSD
 #
 # Omamobile build of Mesa for the Pixel 7 Pro (Mali-G710 on Panthor)
-# and the Pixel 6 and 6 Pro (Mali-G78 on Panfrost), plus Pixel 9a
-# (Mali-G715 on Panthor).
+# and the Pixel 6 and 6 Pro (Mali-G78 on Panfrost), the Pixel 9a
+# (Mali-G715 on Panthor) and the Moto Edge 2025 / MT6878 (Mali-G615 on
+# Panthor).
 #
 # Derived from Arch Linux's mesa PKGBUILD, tag 1-26.2.4-1
 # (https://gitlab.archlinux.org/archlinux/packaging/packages/mesa, 0BSD),
@@ -22,10 +23,12 @@
 #    (PanVK). Splits: mesa, vulkan-panfrost, vulkan-mesa-implicit-layers
 #    (vulkan-panfrost depends on it). No rusticl, NVK, docs or valgrind,
 #    so no Rust crates and a much shorter native build.
-#  - 0005-0010: upstream G715 model and complete v11 support backports.
-#    See README.md for pinned sources and validation limits.
-#  - pkgrel 1.4: makepkg only allows integer[.integer], so the Omamobile
-#    marker lives in the VERSION string (".omamobile4"), which shows up in
+#  - 0005-0011: upstream G715 and G615 model rows and complete v11 support
+#    backports. 0011 adds the G615 row (PAN_PROD_ID(11, 8, 3), arch 11.8,
+#    variant 4) next to 0005's G715 row. See README.md for pinned sources
+#    and validation limits.
+#  - pkgrel 1.5: makepkg only allows integer[.integer], so the Omamobile
+#    marker lives in the VERSION string (".omamobile5"), which shows up in
 #    GL_VERSION and the libgallium file name.
 #
 # Maintainers of the original: Laurent Carlier, Felix Yan, Jan Alexander
@@ -39,10 +42,10 @@ pkgname=(
 )
 pkgver=26.2.4
 _pkgver=${pkgver/[a-z]/-&}
-pkgrel=1.4
-_omamobile=omamobile4
+pkgrel=1.5
+_omamobile=omamobile5
 epoch=1
-pkgdesc="Open-source OpenGL drivers (Omamobile: Mali-G710, Mali-G78, Mali-G715)"
+pkgdesc="Open-source OpenGL drivers (Omamobile: Mali-G710, Mali-G78, Mali-G715, Mali-G615)"
 url="https://www.mesa3d.org/"
 arch=(aarch64)
 license=("MIT AND BSD-3-Clause AND SGI-B-2.0")
@@ -106,6 +109,7 @@ source=(
   0008-panfrost-backport-shared-v11-build-support.patch
   0009-panfrost-backport-v11-Gallium-support.patch
   0010-panvk-backport-v11-support.patch
+  0011-panfrost-add-Mali-G615-to-the-model-table.patch
 )
 validpgpkeys=(
   946D09B5E4C9845E63075FF1D961C596A7203456 # Andres Gomez <tanty@igalia.com>
@@ -126,7 +130,8 @@ b2sums=('28506a9366e3c031acbb52924e43b0ec098f44a3ac3bb839ec2a86fa0faf83652347704
         '0d76906c76f1fd6864818363eccad23ff00309418e9e593b24b060a7833acc9e8ff3ea311dcbfe6270f2c2dc91e66a3cea7ba1b88cb4e81335ecf65bfc1981a2'
         '2be67e1b950a2522c7fbad118b9bb3f826d9f525bd8602d642e217631ad22110e8d6cfb061fe6a4c5ea9ef790f1e1accab352ab3ac6a38842eb3a56c4d780f23'
         'ee055d0e2dcf73fee4c32d9411b82444389624e6234451ee5250b1daa19c7fef9524de4cac32fd94e862f139ecfe9085d05f3de453bca163ead5e3900a17524e'
-        'bbd0305a91034c0b3c2d5967453e40c8f7e5c54ad25b11640844b3b035a3bb4e2703b7d216cb4b8338e5181c04758aaad5d44bf87058ffe1ad03412f2cca225f')
+        'bbd0305a91034c0b3c2d5967453e40c8f7e5c54ad25b11640844b3b035a3bb4e2703b7d216cb4b8338e5181c04758aaad5d44bf87058ffe1ad03412f2cca225f'
+        '8893369a98dd5a42091162902d700bcaec31212153e289fd3781d632e9356601c7bc1f16d09276adcef0c5c226bc998076b3cb088baba5098c5c0023952097f0')
 sha256sums=('bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9'
             'SKIP'
             '1a6ac513fb44579f6ca72a2c92bb7fd86743a4a9dc01f452ac1ab93073100ce1'
@@ -138,7 +143,8 @@ sha256sums=('bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9'
             '4625e91fafc069e53f84f7fd1462b6ba20252adea7d9359f68e7a8f2e7e4e4e6'
             'b1da04f12fb7b0d1ebe884481176f43fed7cbebd2d74d33ddfc6f1841900506a'
             'ff7328fa6c2f8b0bf011d0d1a754bcdd044aa8278fe0951a19af5ac48c05c3ec'
-            'ed4f0d4e3b7dfee57234af6b85ba8c0c8c1f571cc55b84b832dd314610ac3c91')
+            'ed4f0d4e3b7dfee57234af6b85ba8c0c8c1f571cc55b84b832dd314610ac3c91'
+            '62b9402378f10b4a79905919f24952d5de70ad37e993209bd2d7d685e6fc0968')
 
 prepare() {
   cd mesa-$_pkgver
@@ -257,7 +263,7 @@ package_mesa() {
 }
 
 package_vulkan-panfrost() {
-  pkgdesc="Open-source Vulkan driver for Mali GPUs (Omamobile: Mali-G710)"
+  pkgdesc="Open-source Vulkan driver for Mali GPUs (Omamobile: Mali-G710, Mali-G715, Mali-G615)"
   depends=(
     expat
     glibc

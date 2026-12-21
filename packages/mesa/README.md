@@ -1,13 +1,15 @@
 <!-- SPDX-License-Identifier: MIT -->
 # mesa (Omamobile build)
 
-Arch Linux's Mesa 26.2.4 package, rebuilt for the Pixel 7 Pro and the
-Pixel 6 and 6 Pro, with additional Pixel 9a Mali-G715 support. Mali-G710
-(gs201) and Mali-G78 (gs101, with upstream's G68 next to it) are added to
-Panfrost's model table. Without an entry, Mesa
-rejects the GPU (for the G710 even when Panthor is loaded): the Gallium
-driver bails out on an unknown model, and PanVK returns
-`VK_ERROR_INCOMPATIBLE_DRIVER`. See `device/cheetah/GPU-PLAN.md`, section 4.
+Arch Linux's Mesa 26.2.4 package, rebuilt for the Pixel 7 Pro, the Pixel 6
+and 6 Pro, the Pixel 9a (Mali-G715) and the Moto Edge 2025 / MediaTek
+MT6878 (Mali-G615). Mali-G710 (gs201), Mali-G78 (gs101, with upstream's
+G68 next to it), Mali-G715 (tegu) and Mali-G615 (oulu) are added to
+Panfrost's model table. Without an entry, Mesa rejects the GPU (for the
+G710 even when Panthor is loaded): the Gallium driver bails out on an
+unknown model, and PanVK returns `VK_ERROR_INCOMPATIBLE_DRIVER`. See
+`device/cheetah/GPU-PLAN.md`, section 4, and
+`device/oulu/GPU-MESA-IMPL.md`.
 
 | File | What it is |
 | --- | --- |
@@ -16,9 +18,11 @@ driver bails out on an unknown model, and PanVK returns
 | `0002-panfrost-don-t-make-image-BOs-private-on-panthor.patch` | Image BOs are always shareable: panthor can't export a BO private to one GPU VM, and GTK 4 exports GL textures made without `PIPE_BIND_SHARED` (GNOME Snapshot crashed after photos with "drmPrimeHandleToFD() failed (err=22)") |
 | `0003-panfrost-Advertise-Mali-G68-support.patch` | Upstream's G68 entry (93d2c51f, Markuss Broks), backported to 26.2.4 |
 | `0004-panfrost-add-Mali-G78-to-the-model-table.patch` | The G78 entry (Valhall v9), with the G68's tile-buffer sizes and rates and the G78 counter layout. Gallium only: PanVK still refuses the G78 |
-| `0005-*` | Upstream G715 model entry, variant 4; the model entry alone is insufficient |
+| `0005-*` | Upstream G715 model entry, variant 4, with the corrected v11 rates; deliberately omits the G615 row (added by `0011-*`) |
 | `0006-*` | Upstream CSF NOP payload/type prerequisite |
 | `0007-*` through `0010-*` | Upstream architecture 11 XML, shared build, Gallium and PanVK support |
+| `0011-panfrost-add-Mali-G615-to-the-model-table.patch` | Upstream G615 entry (`PAN_PROD_ID(11, 8, 3)`, arch 11.8, variant 4) with the G715 counters, tile-buffer sizes and corrected rates; applies after `0005` |
+| `test/all` | Offline checks: PKGBUILD/source checksums, `.SRCINFO`, patch series, the G615 row and (with `MESA_TARBALL=...`) zero-fuzz application to the 26.2.4 source |
 | `UPSTREAM.md` | Merge request text for upstream Mesa |
 | `.SRCINFO` | `makepkg --printsrcinfo` output |
 
@@ -32,8 +36,8 @@ driver bails out on an unknown model, and PanVK returns
   - The `device-select` and `anti-lag` layers.
 - Only three split packages: `mesa`, `vulkan-panfrost` and
   `vulkan-mesa-implicit-layers` (which `vulkan-panfrost` depends on).
-- `pkgrel=1.4`. makepkg only accepts `integer[.integer]`, so the Omamobile
-  marker is in Mesa's version string instead: `26.2.4-arch1.1.4.omamobile4`.
+- `pkgrel=1.5`. makepkg only accepts `integer[.integer]`, so the Omamobile
+  marker is in Mesa's version string instead: `26.2.4-arch1.1.5.omamobile5`.
   That string shows up in `GL_VERSION` and in the `libgallium-*.so` file name.
 
 The other ALARM split packages (`vulkan-swrast`, `opencl-mesa` and so on)
@@ -65,10 +69,56 @@ The G710 and G78 build paths remain enabled. Their earlier hardware
 results are unchanged; this combined package has not been retested on
 those devices. The maintainer will check the G710 before publication.
 
-Vulkan on the G715 is **off by default** upstream unless
+2026-12-18: `pkgrel=1.5` (`omamobile5`) adds `0011` for the Mali-G615 on
+the Moto Edge 2025 / MT6878 (`oulu`) on top of the unchanged `0001`-`0010`
+series. All eleven patches apply with zero fuzz to the checksummed 26.2.4
+source, the SHA256/BLAKE2 sums and `.SRCINFO` match, and `test/all`
+passes.
+
+2026-12-19: the three split packages were built for aarch64
+(`1:26.2.4-1.5`, VERSION `26.2.4-arch1.1.5.omamobile5`) in the Arch Linux
+ARM build container against the ALARM AArch64 sysroot (host clang 23.1.7
+targeting that sysroot for compile speed; the container's aarch64
+`makepkg`/fakeroot/`bsdtar` produced and packaged the split packages), via
+the contributor `--local oulu` repository flow into `out/oulu/repo/aarch64/`.
+The built `libgallium-26.2.4-arch1.1.5.omamobile5.so` and
+`libvulkan_panfrost.so` both contain the `Mali-G615` model string; AArch64
+ELF, root ownership, package metadata (`.PKGINFO`/`.BUILDINFO`), the
+Panfrost ICD JSON, local-key signatures and the signed `[omamobile]` index
+all validate offline. Nothing has run on a G615 device yet; the G715
+hardware results above remain the 1.4 package's results, and Panthor
+kernel/DT/display bring-up is still pending.
+
+Vulkan on the G615 and G715 is **off by default** upstream unless
 `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER` is set. Building PanVK's v11 path does
 not establish working Vulkan or conformance; do not enable that override
 as a package default.
+
+### Panthor, v11 and environment notes (G615 / G715)
+
+- **GL/EGL on Panthor needs no override.** The `mesa` package installs
+  `/usr/lib/dri/panthor_dri.so` and `panfrost_dri.so`, both symlinks to
+  `libdril_dri.so`; `kmsro`/pipe-loader selects Panthor by its DRM driver
+  name (`panthor`). `MESA_LOADER_DRIVER_OVERRIDE=panthor` is a valid
+  debugging fallback only (the spelling for a Panthor-only node; do not
+  set `kms_swrast`). `LIBGL_ALWAYS_SOFTWARE=1` forces llvmpipe for an A/B
+  comparison.
+- **Vulkan on arch 11 is opt-in.** Set
+  `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1` to pass PanVK's experimental gate
+  in `panvk_physical_device.c`; without it Vulkan returns
+  `VK_ERROR_INCOMPATIBLE_DRIVER`. Set it per command or in a test/device
+  profile, never as a package or session default. It is not needed for
+  GLES and is unrelated to Panthor's kernel driver.
+- **Diagnostics.** `PAN_MESA_DEBUG=help` (Gallium) and `PANVK_DEBUG`
+  (Vulkan) list debug options; `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/panfrost_icd.json`
+  (or `VK_ICD_FILENAMES`) pins the ICD; `MESA_SHADER_CACHE_DIR` isolates
+  shader caches and `GALLIUM_HUD=fps` gives on-screen A/B.
+- **Firmware and kernel are not in this package.** Panthor loads
+  `arm/mali/arch11.8/mali_csffw.bin`, shipped by the rootfs's
+  `linux-firmware-other`. MT6878 also needs the kernel's GPUEB mailbox,
+  `mtk-mfg-pmdomain` (GPUEB-owned GPU power/OPPs) and GPU device tree;
+  see `device/oulu/GPU-USERSPACE.md` and `device/oulu/GPU-MESA-IMPL.md`.
+  Stock Android Mali blobs are not used or packaged.
 
 ### Upstream sources
 
@@ -81,14 +131,21 @@ as a package default.
 | 0008, shared build | [9ff413aa](https://gitlab.freedesktop.org/mesa/mesa/-/commit/9ff413aa28e7d91b8b88a97adf439f252df72496) | 41803 |
 | 0009, Gallium | [958205d6](https://gitlab.freedesktop.org/mesa/mesa/-/commit/958205d63ec535eb0ab48aaaea98a193f44389d3) | 41803 |
 | 0010, PanVK | [c66177bd](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c66177bdc90e06aa336357da2e4de0aec6d127d6) | 41803 |
+| 0011, G615 model | [73210bf6](https://gitlab.freedesktop.org/mesa/mesa/-/commit/73210bf69dfa4cfb5d5c5b3b7c6c91a05209e2b6) | [41803](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41803) |
+| 0011, corrected rates | [b057153f](https://gitlab.freedesktop.org/mesa/mesa/-/commit/b057153fb11d130c5efe665cd0bc04bd1d9be737) | [44111](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44111) |
 
 Patch 0005 combines Erik Faye-Lund's G715 model and Marc Alcala Prieto's
 rate fix, retaining their upstream review metadata separately. It omits
-the G615 row and the model commit's documentation hunks. The PanVK patch
-adjusts one context-only CSF filename for 26.2.4. Other upstream patch
-contents and original authorship/review trailers are unchanged.
-Keep the original project licenses. Drop backports when a packaged release
-contains them; do not mistake a model string for working architecture support.
+the G615 row and the model commit's documentation hunks. Patch 0011 adds
+the G615 row from the same upstream commits (`PAN_PROD_ID(11, 8, 3)`,
+variant 4, `"G715"` counters, tile-buffer sizes 32768/16384, rates
+`(4, 8, 32, 64, 128, 16)`), again omitting the documentation hunks and
+leaving G715 and the other rows untouched. The PanVK patch adjusts one
+context-only CSF filename for 26.2.4. Other upstream patch contents and
+original authorship/review trailers are unchanged; the backports add no
+`Signed-off-by`. Keep the original project licenses. Drop backports when
+a packaged release contains them; do not mistake a model string for
+working architecture support.
 
 ## Building on the phone
 
@@ -99,9 +156,9 @@ sudo pacman -S --needed base-devel
 gpg --recv-keys 57551DE15B968F6341C248F68D8E31AFC32428A6   # Eric Engestrom, signed 26.2.4
 cd packages/mesa
 makepkg -s                       # pulls the makedepends listed in the PKGBUILD
-sudo pacman -U mesa-1:26.2.4-1.4-aarch64.pkg.tar.zst \
-  vulkan-panfrost-1:26.2.4-1.4-aarch64.pkg.tar.zst \
-  vulkan-mesa-implicit-layers-1:26.2.4-1.4-aarch64.pkg.tar.zst
+sudo pacman -U mesa-1:26.2.4-1.5-aarch64.pkg.tar.zst \
+  vulkan-panfrost-1:26.2.4-1.5-aarch64.pkg.tar.zst \
+  vulkan-mesa-implicit-layers-1:26.2.4-1.5-aarch64.pkg.tar.zst
 ```
 
 Until Panthor exposes `/dev/dri/renderD128`, nothing changes visibly:

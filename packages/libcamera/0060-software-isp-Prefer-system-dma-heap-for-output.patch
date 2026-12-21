@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# oulu (MT6878): prefer the system DMA-BUF heap for software ISP output
+# buffers, falling back to the CMA/udmabuf allocator.  The binned 12 MP
+# RGB output (4 x ~201 MB XRGB8888) is tight in a 384 MiB CMA region; the
+# buffers are CPU-written or GPU-rendered behind the MMU and need no
+# physical contiguity.  Based on Serlk/titan2-camera patch 0011
+# (libcamera LGPL-2.1-or-later).
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index a92dff8..3f23f51 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -104,6 +104,8 @@ private:
+ 	SharedMemObject<DebayerParams> sharedParams_;
+ 	DebayerParams debayerParams_;
+ 	DmaBufAllocator dmaHeap_;
++	/* Preferred for the output buffers: CMA heaps are often small */
++	DmaBufAllocator systemHeap_;
+ 	bool ccmEnabled_;
+ 	/* The camera's controls, which depend on the configured sensor mode */
+ 	ControlInfoMap *ipaControls_ = nullptr;
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 2041dac..8b77a92 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -86,7 +86,8 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 	: ispWorkerThread_("SWIspWorker"),
+ 	  dmaHeap_(DmaBufAllocator::DmaBufAllocatorFlag::CmaHeap |
+ 		   DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
+-		   DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf)
++		   DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf),
++	  systemHeap_(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap)
+ {
+ 	if (!dmaHeap_.isValid()) {
+ 		LOG(SoftwareIsp, Error) << "Failed to create DmaBufAllocator object";
+@@ -343,6 +344,20 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
+ 	if (stream == nullptr)
+ 		return -EINVAL;
+ 
++	/*
++	 * The output buffers are written by the CPU or rendered by the GPU
++	 * (behind its MMU) and need no physically contiguous memory. Take them
++	 * from the system heap when there is one: the CMA heaps are limited
++	 * (full resolution RGB frames do not fit into a 128 MiB CMA region),
++	 * and fall back to the CMA heap or udmabuf otherwise.
++	 */
++	if (systemHeap_.isValid()) {
++		int ret = systemHeap_.exportBuffers(count, { debayer_->frameSize() }, buffers);
++		if (ret >= 0)
++			return ret;
++		buffers->clear();
++	}
++
+ 	return dmaHeap_.exportBuffers(count, { debayer_->frameSize() }, buffers);
+ }
+ 
