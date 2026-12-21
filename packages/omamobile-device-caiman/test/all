@@ -76,6 +76,7 @@ for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-u
   usr/bin/omamobile-caiman-wifi-start usr/lib/systemd/system/omamobile-caiman-wifi.service \
   usr/bin/omamobile-caiman-bt-start usr/lib/systemd/system/omamobile-caiman-bt.service \
   usr/bin/omamobile-bt-addr usr/lib/systemd/system/omamobile-bt-addr@.service usr/lib/udev/rules.d/80-omamobile-bt-addr.rules \
+  usr/bin/omamobile-caiman-charge-guard usr/lib/systemd/system/omamobile-caiman-charge-guard.service \
   usr/bin/omamobile-bootctl usr/bin/omamobile-boot-success \
   usr/lib/systemd/system/omamobile-boot-success.service usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
   usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
@@ -84,9 +85,9 @@ for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-u
   etc/pacman.d/omamobile-mirrorlist; do
   [[ -e $tmp/root/$f ]] || fail "stages $f"
 done
-[[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-boot-success.service omamobile-caiman-bt.service omamobile-caiman-usb-rescue.service omamobile-caiman-wifi.service " ]] \
-  || fail "enables only usb-rescue, wifi and bt"
-pass "stages its files and enables only usb-rescue, wifi and bt"
+[[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-boot-success.service omamobile-caiman-bt.service omamobile-caiman-charge-guard.service omamobile-caiman-usb-rescue.service omamobile-caiman-wifi.service " ]] \
+  || fail "enables only usb-rescue, wifi, bt and the charge guard"
+pass "stages its files and enables only usb-rescue, wifi, bt and the charge guard"
 grep -q 'omamobile-sitd-policy' PKGBUILD || fail "the package provides its sitd policy capability"
 
 bash test/graphics-start
@@ -97,6 +98,10 @@ grep -q 'After=omamobile-caiman-graphics.service' "$tmp/root/usr/lib/systemd/sys
   || fail "the display manager waits for the graphics start"
 grep -q 'omamobile-caiman-display-card' "$tmp/root/usr/share/uwsm/env.d/omamobile-caiman-graphics" \
   || fail "the session reads the display card file"
+grep -q '^blacklist max77779_battery$' vendor/modprobe.d/omamobile-caiman-guards.conf \
+  && fail "the gauge loads at boot: the charge guard reads its temperature"
+bash test/charge-guard
+pass "charge-guard inhibits at 45 C, releases at 40 C, leaves a missing reading alone"
 grep -q '^blacklist gs_decon$' vendor/modprobe.d/omamobile-caiman-guards.conf \
   || fail "gs_decon stays blacklisted: only the graphics start loads it"
 bash test/wifi-start

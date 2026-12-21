@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Battery temperature guard for the MAX77779 charger (omamobile-caiman-charge-guard).
+# Idle until the battery overlay's charger and gauge appear; always on.
+[Unit]
+Description=Battery temperature guard for the Pixel 9 Pro charger
+After=systemd-udevd.service systemd-modules-load.service
+
+[Service]
+ExecStart=/usr/bin/omamobile-caiman-charge-guard
+Restart=always
+RestartSec=5
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

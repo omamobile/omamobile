@@ -1,0 +1,49 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Battery temperature guard for the MAX77779 charger: its driver has none, and
+# the phone was seen charging at 51 C. Inhibit charging from 45.0 C, back to
+# auto at 40.0 C or below; one pass every 20 s, logs state changes only. No
+# reading (gauge not loaded): charging is left as it is, logged once. It
+# releases only an inhibit it set itself, so a charge limit that holds the
+# charger off for another reason is not fought.
+set -u
+ps=${OMAMOBILE_CHARGE_SYSFS:-/sys/class/power_supply}
+chg=$ps/max77779-charger
+bat=$ps/max77779-battery
+state=${OMAMOBILE_CHARGE_STATE:-/run/omamobile-caiman-charge-guard}
+hot=${OMAMOBILE_CHARGE_HOT:-450}   # 0.1 C
+cool=${OMAMOBILE_CHARGE_COOL:-400}
+once=${1:-}
+noread=0
+
+current() {
+  local c
+  c=$(grep -o '\[[a-z-]*\]' "$chg/charge_behaviour" 2>/dev/null | tr -d '[]')
+  [[ -n $c ]] || c=$(tr -d ' \t\n' < "$chg/charge_behaviour" 2>/dev/null)
+  echo "$c"
+}
+
+pass() {
+  [[ -w $chg/charge_behaviour ]] || return 0
+  local t
+  t=$(cat "$bat/temp" 2>/dev/null | tr -d ' \t\n') || t=
+  if [[ ! $t =~ ^-?[0-9]+$ ]]; then
+    (( noread )) || echo "omamobile-caiman-charge-guard: no battery temperature; charging left as it is"
+    noread=1
+    return 0
+  fi
+  noread=0
+  if (( t >= hot )) && [[ $(current) != inhibit-charge ]]; then
+    echo inhibit-charge > "$chg/charge_behaviour" || { echo "omamobile-caiman-charge-guard: the charger refused inhibit-charge"; return 0; }
+    : > "$state"
+    echo "omamobile-caiman-charge-guard: battery $((t / 10)).$((t % 10)) C: inhibit-charge"
+  elif (( t <= cool )) && [[ -e $state ]]; then
+    if [[ $(current) != inhibit-charge ]]; then rm -f "$state"; return 0; fi
+    echo auto > "$chg/charge_behaviour" || { echo "omamobile-caiman-charge-guard: the charger refused auto"; return 0; }
+    rm -f "$state"
+    echo "omamobile-caiman-charge-guard: battery $((t / 10)).$((t % 10)) C: auto"
+  fi
+}
+
+if [[ $once == --once ]]; then pass; exit 0; fi
+while :; do pass; sleep 20; done

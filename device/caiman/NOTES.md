@@ -179,6 +179,20 @@ limits: the charger keeps its OTP current and voltage and writes nothing at
 bind. Only `vendor_kernel_boot` changes (the overlaid DTB); both modules are
 already built (`omamobile.config`), loaded by hand on the boot that tests it.
 
+The charger bound at boot charged the battery at 51 C with no temperature
+guard in the driver. `omamobile-caiman-charge-guard` (unit enabled by
+omamobile-device-caiman, polls every 20 s, logs state changes only) writes
+`inhibit-charge` to `max77779-charger/charge_behaviour` from 45.0 C and `auto`
+again at 40.0 C or below, by `max77779-battery/temp` (0.1 C). The gauge is no
+longer blacklisted, so udev loads it with the overlay's node. No temperature
+reading: charging stays as it is, logged once. It releases only an inhibit it
+set, so a later charge limit (tegu's `omamobile-tegu-charge-limit` style, also
+`charge_behaviour`) is not fought; the two must not write one file blindly,
+so such a limit has to take over the 45 C rule instead of running beside it.
+
+The gauge has no battery model after a power-on reset: capacity is unreliable
+until one is loaded. The 2 mOhm shunt is tegu's, not verified for caiman.
+
 ## Real display (gs_decon), opt-in
 
 The board DTS leaves `decon0` disabled; the panel overlay enables it with
