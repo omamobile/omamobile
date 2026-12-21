@@ -173,7 +173,9 @@ grep -E '^kernel (release|modules):' \
 
 Omamobile never ships Motorola/MediaTek firmware. Use your own stock
 firmware for the matching build (`A171VDH.45-24`, e.g. the local flashfile
-zip) and extract only the allowlisted files on this laptop:
+zip) and extract only the allowlisted files on this laptop. Extracting files
+from the stock `super` image needs `erofs-utils` (`fsck.erofs`) on the host,
+plus `python3` and `unzip` (as listed in the prerequisites above):
 
 ```sh
 FW=$HOME/oulu-firmware   # outside the repository: the extractor refuses out/

@@ -73,8 +73,9 @@ probeout="$t/probe-out"
 grep -q 'probe: 1 present' "$t/probe.out" && pass "--probe reports present count" || fail "--probe summary wrong"
 
 # --- synthetic sparse super slice + LP metadata + zip + fsck.erofs stand-in --
-mkdir -p "$t/fakevendor/firmware"
+mkdir -p "$t/fakevendor/firmware" "$t/fakevendor/etc/wifi"
 printf 'CARVED-MALI-FAKE' > "$t/fakevendor/firmware/mali_csffw.bin"
+printf 'fake-wifi-conf\n' > "$t/fakevendor/etc/wifi/wpa_supplicant.conf"
 mkdir -p "$t/bin"
 cat > "$t/bin/fsck.erofs" <<'EOF'
 #!/bin/bash
@@ -88,8 +89,8 @@ for a in "$@"; do
   esac
 done
 root=$FAKE_VENDOR
-if [[ $path == /firmware && -d $root/firmware ]]; then
-  mkdir -p "$dest" && cp "$root"/firmware/* "$dest"/
+if [[ -d $root$path ]]; then
+  mkdir -p "$dest" && cp -a "$root$path"/. "$dest"/
   exit 0
 fi
 if [[ -f $root$path ]]; then
@@ -154,10 +155,18 @@ grep -q '^vendor/firmware/mali_csffw.bin	' "$out3/MANIFEST.tsv" && pass "zip man
 out4="$t/out-sparsedir"
 PATH="$t/bin:$PATH" FAKE_VENDOR="$t/fakevendor" "$TOOL" --stage --from-dir "$t/sparsedir" --out "$out4" --groups gpu --tiers required --work "$t/work2" >"$t/dir-sparse.out" 2>&1 || { cat "$t/dir-sparse.out" >&2; fail "dir sparse super stage exits 0"; }
 [ "$(cat "$out4/vendor/firmware/mali_csffw.bin" 2>/dev/null)" = CARVED-MALI-FAKE ] && pass "stages from sparse super chunks in --from-dir" || fail "dir sparse super extraction failed"
-# zip small image extraction
+# zip small image + vendor/etc/wifi extraction (uses the stand-in fsck.erofs
+# so the test never depends on host erofs-utils)
 out5="$t/out-image"
-"$TOOL" --stage --from-zip "$t/stock.zip" --out "$out5" --groups connectivity --tiers required >"$t/zipimg.out" 2>&1 || fail "zip image stage exits 0"
-[ "$(cat "$out5/images/connsys_wifi.img" 2>/dev/null)" = FAKE-WIFI-IMG ] && pass "stages connsys_wifi.img from zip" || fail "stages connsys_wifi.img from zip failed"
+PATH="$t/bin:$PATH" FAKE_VENDOR="$t/fakevendor" "$TOOL" --stage --from-zip "$t/stock.zip" \
+  --out "$out5" --groups connectivity --tiers required >"$t/zipimg.out" 2>&1 \
+  || { cat "$t/zipimg.out" >&2; fail "zip image stage exits 0"; }
+if [ "$(cat "$out5/images/connsys_wifi.img" 2>/dev/null)" = FAKE-WIFI-IMG ] && \
+   [ "$(cat "$out5/vendor/etc/wifi/wpa_supplicant.conf" 2>/dev/null)" = fake-wifi-conf ]; then
+  pass "stages connsys_wifi.img and vendor/etc/wifi from zip"
+else
+  fail "stages connsys_wifi.img and vendor/etc/wifi from zip failed"
+fi
 
 # --- cross-device-safe staging (EXDEV regression) ---------------------------
 # A tmpfs TMPDIR (typical /tmp) with --out on another filesystem used to fail
@@ -166,19 +175,27 @@ out5="$t/out-image"
 if [ -d /dev/shm ] && [ "$(stat -c %d /dev/shm)" != "$(stat -c %d "$t")" ]; then
   alt=$(mktemp -d /dev/shm/oulu-fw-test.XXXXXX)
   out6="$t/out-cross-default"
-  TMPDIR="$alt" "$TOOL" --stage --from-zip "$t/stock.zip" --out "$out6" \
+  TMPDIR="$alt" PATH="$t/bin:$PATH" FAKE_VENDOR="$t/fakevendor" "$TOOL" \
+    --stage --from-zip "$t/stock.zip" --out "$out6" \
     --groups connectivity --tiers required >"$t/cross-default.out" 2>&1 \
     || { cat "$t/cross-default.out" >&2; fail "default staging works with TMPDIR on another filesystem"; }
-  [ "$(cat "$out6/images/connsys_wifi.img" 2>/dev/null)" = FAKE-WIFI-IMG ] \
-    && pass "default staging keeps work on the output filesystem (TMPDIR elsewhere)" \
-    || fail "cross-filesystem default staging content mismatch"
+  if [ "$(cat "$out6/images/connsys_wifi.img" 2>/dev/null)" = FAKE-WIFI-IMG ] && \
+     [ "$(cat "$out6/vendor/etc/wifi/wpa_supplicant.conf" 2>/dev/null)" = fake-wifi-conf ]; then
+    pass "default staging keeps work on the output filesystem (TMPDIR elsewhere)"
+  else
+    fail "cross-filesystem default staging content mismatch"
+  fi
   out7="$t/out-cross-work"
-  "$TOOL" --stage --from-zip "$t/stock.zip" --out "$out7" \
+  PATH="$t/bin:$PATH" FAKE_VENDOR="$t/fakevendor" "$TOOL" \
+    --stage --from-zip "$t/stock.zip" --out "$out7" \
     --groups connectivity --tiers required --work "$alt/work" >"$t/cross-work.out" 2>&1 \
     || { cat "$t/cross-work.out" >&2; fail "explicit --work on another filesystem falls back on EXDEV"; }
-  [ "$(cat "$out7/images/connsys_wifi.img" 2>/dev/null)" = FAKE-WIFI-IMG ] \
-    && pass "explicit --work on another filesystem stages via EXDEV fallback" \
-    || fail "cross-filesystem --work content mismatch"
+  if [ "$(cat "$out7/images/connsys_wifi.img" 2>/dev/null)" = FAKE-WIFI-IMG ] && \
+     [ "$(cat "$out7/vendor/etc/wifi/wpa_supplicant.conf" 2>/dev/null)" = fake-wifi-conf ]; then
+    pass "explicit --work on another filesystem stages via EXDEV fallback"
+  else
+    fail "cross-filesystem --work content mismatch"
+  fi
 else
   pass "cross-filesystem staging checks skipped (no second filesystem available)"
 fi
