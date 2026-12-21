@@ -1,0 +1,98 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Moto Edge 2025 (oulu) bring-up notes
+
+Device: Motorola Moto Edge 2025 XT2519V, codename `oulu`, MediaTek MT6878
+(MT6878 SoC, 8 GB RAM, 256 GB UFS, 1220x2712 CSOT/Tianma NT37706 120 Hz).
+Kernel source and DTS live in the companion `linux-omamobile` PR; this
+repository carries the device descriptor, kernel config fragment, device
+package, boot-image/initramfs support, install helpers and firmware tools.
+
+## Install
+
+The fresh-clone source-build install is in [INSTALL.md](INSTALL.md). The
+device package is `packages/omamobile-device-oulu` 0.2.4-3.
+
+## Verified on the phone (2026-12-21)
+
+These results were observed on the reference XT2519V with the companion
+kernel branch and package 0.2.4-3; they are not claims about untested
+hardware:
+
+- **Boot / storage:** slot B `boot`/`init_boot`/`vendor_boot` + ext4
+  `userdata` root (label `omamobile-root`), initramfs storage guard discovers
+  the main UFS LUN by `PARTNAME`, leaves only `boot_b`, `init_boot_b`,
+  `vendor_boot_b`, `userdata` writable and every other UFS disk/partition
+  read-only; root grows to fill `userdata` on first boot.
+- **USB / first boot:** USB NCM + ACM gadget, root SSH at `172.16.42.1`
+  during both initramfs rescue/install and the Arch root; `omamobile-firstboot`
+  creates the owner account and deletes its answers file.
+- **Display + touch:** mainline DRM/DSI panel at 1220x2712@120 Hz, Hyprland
+  responsive, Goodix GT9916S multitouch (user-confirmed).
+- **GPU:** Panthor loads and renders at the 485 MHz thermal-safe devfreq cap
+  with the Mesa G615 model row; no GPU thermal zone yet.
+- **Audio:** MT6369 codec + MT6878 AFE machine card `mt6878mt6369`; both
+  AW88261 amplifiers probe and load their ACF; speaker playback/capture and
+  PipeWire work (UCM routing included); speaker protection and the DMIC/NFC
+  GPIO conflict remain open.
+- **Wi-Fi / Bluetooth / GNSS:** MT7921/MT6637 Wi-Fi, BT and GNSS connsys
+  bring-up verified with the owner-extracted firmware/config on the phone;
+  connfem/FEM and RF calibration quality remain open.
+- **Cameras:** all four sensors (IMX896 main, S5KJNS front/UW, S5K3K1
+  telephoto) and their VCMs enumerate and capture through libcamera's
+  simple pipeline with the software ISP; focus ACK was observed on all
+  four. Preview fps/quality, LSC/CCM calibration and hardware-ISP parity
+  remain open (main ~30 fps at 2048x1152, tele/UW/front ~7.5-10 fps at
+  full resolution).
+- **Charging / thermal:** battery/charger telemetry, 50 % charge cap,
+  thermal zones and a 11/0 thermal-soak passed; full PD/PPS/wireless
+  charging validation is not claimed.
+- **NPU / TEE / modem diagnostics:** APU T0-T5 command-path probe passes
+  (handcrafted model path; real compiled-model inference/perf not tested);
+  TEE T2 and JIIOV sensor probe pass (owner fingerprint closure/enrollment
+  missing); CCCI probe T2 passes with radio off (calls/SMS/data unsupported).
+
+## Explicitly not working / not claimed
+
+- Modem telephony (calls, SMS, mobile data; T3/IMS not attempted),
+  fingerprint unlock/auth (owner-side TA/mcRegistry closure missing),
+  SCP sensors, NFC, video codecs/VCP, suspend/auto-sleep, USB host/OTG/dock.
+- Keys, haptics and torch have drivers/DTS but lack full physical
+  validation.
+- Wi-Fi NVRAM is phone-specific and not in the factory firmware zip; see
+  [INSTALL.md](INSTALL.md) for the owner-side step.
+- Release bundle/guided install (`tools/install-phone`, `tools/make-bundle`)
+  does not yet accept `BOOT_METHOD=mtk-lk`; fresh installs use the
+  source-build flow in [INSTALL.md](INSTALL.md).
+- Kernel package boot hook (`omamobile-boot-update`) is not wired for
+  `mtk-lk`; kernel updates are reflashed with `oulu-install flash-boot`.
+
+## Files in this repository
+
+- `device.conf` — descriptor (MTK LK v4 layout, storage guard allowlist,
+  root label, install text).
+- `kernel.config` — kernel config fragment merged by `bin/omamobile kernel`.
+- `INSTALL.md` — exact fresh-clone build and install commands.
+- `oulu-install`, `oulu-install-stream`, `verify-device.sh` — host install
+  and identity-gate helpers.
+- `firstboot/` — answers-file generator and laptop USB-network helper.
+- `packages/omamobile-device-oulu/` — device userspace package.
+- `tools/extract-oulu-firmware`, `tools/build-oulu-firmware-overlay`,
+  `tools/install-oulu-firmware-overlay` — owner-side firmware staging from
+  the user's own stock firmware (never committed/distributed).
+- `bin/omamobile` (`mtk-lk` images, `initramfs-config`), `tools/lib/mtk-lk.py`,
+  `initramfs/init` (multi-LUN guard + root growth), `packages/libcamera`
+  (MTK CAMSV + oulu sensor helpers), `packages/mesa` (Mali-G615 row).
+
+## Safety rules
+
+- Only write slot B's `boot_b`, `init_boot_b`, `vendor_boot_b` and
+  `userdata`. Never write `preloader`, `lk*`, `vbmeta*`, `dtbo*`, `super`,
+  `misc`, `metadata`, `modem*`, `persist`, `nv*`, calibration partitions,
+  GPT, or slot A. Never relock the bootloader.
+- Unlocked bootloader only; use fastboot 34.0.5 (newer versions hang probing
+  `super` on this phone). One host process on the USB device at a time.
+- Stock Android boots slot B on this phone: installing replaces it; the way
+  back is restoring stock slot B boot images + a factory data reset.
+- Never commit vendor blobs/firmware/calibration, serials, IMEI, MAC/BT
+  addresses, SSIDs or tokens. The firmware overlay lives under gitignored
+  `out/`.
