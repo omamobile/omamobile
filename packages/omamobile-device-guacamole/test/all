@@ -10,13 +10,15 @@ for f in PKGBUILD install bin/* lib/omamobile-fp-guacamole-chroot libexec/omamob
     libexec/omamobile-guacamole-sensors-root libexec/omamobile-guacamole-sensors-ready; do bash -n "$f"; done
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' libexec/omamobile-guacamole-call-audio
 echo "ok - scripts parse"
-# The shell renders without GMEM tiles (the Adreno 640's CCU faults froze it),
-# in the file omamobile-omarchy's launcher reads for the shell alone
+# The shell and Hyprland compositor render without GMEM tiles (the Adreno 640's
+# CCU faults froze the shell and caused Hyprland to abort into --safe-mode)
 grep -cx 'FD_MESA_DEBUG=sysmem' vendor/omamobile/shell-env.d/50-guacamole-gpu.conf >/dev/null ||
   { echo "not ok - the shell renders without GMEM"; exit 1; }
 [[ $(grep -cv '^#\|^$' vendor/omamobile/shell-env.d/50-guacamole-gpu.conf) == 1 ]] ||
   { echo "not ok - the shell's environment file sets nothing else"; exit 1; }
-echo "ok - the shell renders without GMEM"
+grep -cx 'Environment=FD_MESA_DEBUG=sysmem' vendor/systemd/user/wayland-wm@hyprland.desktop.service.d/50-guacamole-gpu.conf >/dev/null ||
+  { echo "not ok - Hyprland renders without GMEM"; exit 1; }
+echo "ok - the shell and Hyprland render without GMEM"
 # The shell and onboarding find this phone's fingerprint runner (the Pixels'
 # path is their default), so the shell reads the bridge's state and lights
 # the sensor
@@ -370,6 +372,8 @@ grep -cx 'After=omamobile-rmtfs.service omamobile-tqftpserv.service' \
 [[ $(readlink "$stage/etc/systemd/system/systemd-firstboot.service") == /dev/null ]] || { echo "not ok - systemd-firstboot not masked"; exit 1; }
 [[ -f $stage/usr/lib/omamobile/shell-env.d/50-guacamole-gpu.conf ]] ||
   { echo "not ok - the shell's environment file is staged where the launcher reads it"; exit 1; }
+[[ -f $stage/usr/lib/systemd/user/wayland-wm@hyprland.desktop.service.d/50-guacamole-gpu.conf ]] ||
+  { echo "not ok - Hyprland's GPU drop-in is staged"; exit 1; }
 [[ -x $stage/usr/lib/omamobile/guacamole/omamobile-guacamole-call-audio && \
    $(readlink "$stage/usr/lib/systemd/user/default.target.wants/omamobile-guacamole-call-audio.service") == ../omamobile-guacamole-call-audio.service ]] ||
   { echo "not ok - call audio service"; exit 1; }
