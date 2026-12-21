@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""oulu-modemd: native oulu modem FS/RPC daemon (RAM-only overlay, fail-closed).
+
+Serves `/dev/ccci_fs` (fragmented FS protocol, FIRMWARE-RE.md §5.5) and
+`/dev/ccci_rpc` (GPIO/EINT/ADC/DTSI/property/DRDI, §5.6) for the mainline
+mtk-ccci driver. The base NV snapshot is read-only; every modem write is
+redirected to the tmpfs overlay. No block-device access, no OTP, no para
+write, no firmware load, no NV writes.
+
+Enabling requires the marker `/etc/omamobile/oulu-modem-enable`; starting
+the modem additionally requires `ENABLE_MODEM_START=yes` in the config AND
+the explicit `--start-modem` flag (double gate). `--self-test` runs offline
+without touching any device.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import errno
+import mmap
+import os
+import select
+import signal
+import stat
+import struct
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (HERE, "/usr/lib/oulu-modem"):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import oulu_ccci as ccci  # noqa: E402
+import oulu_mipc as mipc  # noqa: E402
+import oulu_telephony as tel  # noqa: E402
+
+TMPFS_MAGIC = 0x01021994
+DEFAULT_CONFIG = "/etc/omamobile/oulu-modem.conf"
+ENABLE_MARKER = "/etc/omamobile/oulu-modem-enable"
+FORBIDDEN_DEVICE_PREFIXES = ("/dev/block", "/dev/sd", "/dev/mmcblk", "/dev/disk")
+ALLOWED_DEVICE_PREFIXES = ("/dev/ccci_",)
+DEFAULT_STATE_PATHS = (
+    "/sys/bus/platform/drivers/mtk-ccci/10209000.modem/state",
+    "/sys/devices/platform/10209000.modem/state",
+)
+
+
+def log(msg: str) -> None:
+    ts = time.strftime("%H:%M:%S")
+    print(f"{ts} oulu-modemd: {msg}", file=sys.stderr, flush=True)
+
+
+def parse_config(path: str) -> dict[str, str]:
+    cfg: dict[str, str] = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, _, value = line.partition("=")
+            cfg[key.strip()] = value.strip()
+    return cfg
+
+
+def is_block_device(path: str) -> bool:
+    try:
+        return stat.S_ISBLK(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def is_tmpfs(path: str) -> bool:
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        buf = ctypes.create_string_buffer(256)
+        if libc.statfs(path.encode(), buf) != 0:
+            return False
+        return ctypes.c_long.from_buffer(buf).value == TMPFS_MAGIC
+    except Exception:
+        return False
+
+
+def check_path_safety(label: str, path: str, require_tmpfs: bool = False) -> list[str]:
+    problems = []
+    if not path:
+        problems.append(f"{label}: empty")
+        return problems
+    real = os.path.realpath(path)
+    if any(real == p or real.startswith(p + "/") for p in FORBIDDEN_DEVICE_PREFIXES):
+        problems.append(f"{label}: forbidden block-device path {real}")
+    if is_block_device(real):
+        problems.append(f"{label}: {real} is a block device")
+    if require_tmpfs and os.path.isdir(real) and not is_tmpfs(real):
+        problems.append(f"{label}: {real} is not on tmpfs (RAM overlay required)")
+    return problems
+
+
+def validate(cfg: dict[str, str]) -> list[str]:
+    problems: list[str] = []
+    if cfg.get("ALLOW_BLOCK_DEVICES", "no") != "no":
+        problems.append("ALLOW_BLOCK_DEVICES must be no")
+    if cfg.get("MODE", "ram-overlay") != "ram-overlay":
+        problems.append("only MODE=ram-overlay is supported")
+    if cfg.get("REQUIRE_TMPFS", "yes") != "yes":
+        problems.append("REQUIRE_TMPFS must be yes")
+
+    nv_root = cfg.get("NV_ROOTS", "/run/omamobile-modem/ro")
+    overlay = cfg.get("OVERLAY", "/run/omamobile-modem/rw")
+    problems += check_path_safety("NV_ROOTS", nv_root)
+    problems += check_path_safety("OVERLAY", overlay, require_tmpfs=True)
+
+    devices = cfg.get("ALLOW_DEVICES", "").split()
+    for dev in devices:
+        if not dev.startswith(ALLOWED_DEVICE_PREFIXES):
+            problems.append(f"ALLOW_DEVICES: {dev} is not a /dev/ccci_* node")
+            continue
+        if any(dev.startswith(p) for p in FORBIDDEN_DEVICE_PREFIXES) or is_block_device(dev):
+            problems.append(f"ALLOW_DEVICES: {dev} block device forbidden")
+            continue
+        if "/" in dev[5:] or ".." in dev:
+            problems.append(f"ALLOW_DEVICES: invalid node name {dev}")
+            continue
+        if os.path.exists(dev) and not stat.S_ISCHR(os.stat(dev).st_mode):
+            problems.append(f"ALLOW_DEVICES: {dev} is not a char device")
+    if cfg.get("ENABLE_MODEM_START", "no") not in ("no", "yes"):
+        problems.append("ENABLE_MODEM_START must be yes or no")
+
+    image = cfg.get("MODEM_IMAGE", "")
+    if image:
+        if is_block_device(image):
+            problems.append("MODEM_IMAGE must be a staged regular file, not a block device")
+        elif os.path.exists(image) and not stat.S_ISREG(os.stat(image).st_mode):
+            problems.append("MODEM_IMAGE must be a regular file")
+    state_path = cfg.get("STATE_PATH", "")
+    if state_path:
+        problems += check_path_safety("STATE_PATH", state_path)
+    return problems
+
+
+def write_all(fd: int, data: bytes, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    view = memoryview(data)
+    while view:
+        remain = deadline - time.monotonic()
+        if remain <= 0:
+            raise TimeoutError("write timeout")
+        p = select.poll()
+        p.register(fd, select.POLLOUT)
+        if not p.poll(max(1, int(remain * 1000))):
+            raise TimeoutError("write poll timeout")
+        try:
+            n = os.write(fd, view)
+        except BlockingIOError:
+            continue
+        if n <= 0:
+            raise OSError("write returned 0")
+        view = view[n:]
+
+
+def open_ccci_char(path: str) -> int:
+    st = os.stat(path)
+    if stat.S_ISBLK(st.st_mode):
+        raise OSError(errno.EPERM, f"block device refused: {path}")
+    if not stat.S_ISCHR(st.st_mode):
+        raise OSError(errno.ENODEV, f"not a char device: {path}")
+    return os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+
+
+def setup_drdi(cfg: dict[str, str], rpc_fd: int) -> ccci.DrdiSource | None:
+    image = cfg.get("MODEM_IMAGE", "")
+    if not image:
+        log("DRDI: MODEM_IMAGE not configured; RPC 0x4014 will return error")
+        return None
+    try:
+        mm = mmap.mmap(rpc_fd, ccci.DRDI_SMEM_SIZE,
+                       flags=mmap.MAP_SHARED, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+    except Exception as e:
+        log(f"DRDI: rpc mmap failed ({e}); 0x4014 disabled")
+        return None
+    try:
+        drdi = ccci.DrdiSource(image, out=mm)
+        if drdi.img_off is None:
+            log("DRDI: md1drdi subimage not found in MODEM_IMAGE; 0x4014 disabled")
+            drdi.close()
+            return None
+        log(f"DRDI: staged md1drdi offset=0x{drdi.img_off:x} size=0x{drdi.img_size:x}")
+        return drdi
+    except Exception as e:
+        log(f"DRDI: init failed ({e}); 0x4014 disabled")
+        return None
+
+
+def find_state_path(cfg: dict[str, str]) -> str | None:
+    if cfg.get("STATE_PATH"):
+        return cfg["STATE_PATH"]
+    for p in DEFAULT_STATE_PATHS:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def start_modem_async(state_path: str) -> None:
+    def worker():
+        try:
+            with open(state_path, "w", encoding="ascii") as f:
+                f.write("start")
+            log(f"modem start accepted via {state_path}")
+        except Exception as e:
+            log(f"modem start failed: {type(e).__name__}: {e}")
+    t = threading.Thread(target=worker, name="ccci-start", daemon=True)
+    t.start()
+
+
+def serve_devices(cfg: dict[str, str], *, start: bool = False) -> int:
+    try:
+        ident = tel.check_oulu_identity()
+        log(f"identity gate OK: {ident['compatible'][:80]}")
+    except tel.IdentityError as e:
+        log(f"identity gate failed: {e}")
+        return 3
+    root = cfg.get("NV_ROOTS", "/run/omamobile-modem/ro")
+    overlay = cfg.get("OVERLAY", "/run/omamobile-modem/rw")
+    if not os.path.isdir(root):
+        log(f"NV_ROOTS directory missing: {root}")
+        return 4
+    if not os.path.isdir(overlay):
+        log(f"OVERLAY directory missing: {overlay}")
+        return 4
+    if not is_tmpfs(overlay):
+        log(f"OVERLAY is not tmpfs: {overlay}")
+        return 4
+    allowed = set(cfg.get("ALLOW_DEVICES", "").split())
+    for dev in ("/dev/ccci_fs", "/dev/ccci_rpc"):
+        if dev not in allowed:
+            log(f"{dev} not in ALLOW_DEVICES; refusing")
+            return 4
+    try:
+        fs_fd = open_ccci_char("/dev/ccci_fs")
+        rpc_fd = open_ccci_char("/dev/ccci_rpc")
+    except OSError as e:
+        log(f"cannot open CCCI devices: {e}")
+        return 4
+    drdi = setup_drdi(cfg, rpc_fd)
+    try:
+        server = ccci.FsServer(root, overlay, log=lambda m: None)
+    except Exception as e:
+        log(f"FS server init failed: {e}")
+        return 4
+    fs_ch = ccci.FsChannel(server)
+    rpc = ccci.RpcServer(drdi)
+    rpc_ch = ccci.RpcChannel(rpc)
+
+    if start:
+        if cfg.get("ENABLE_MODEM_START", "no") != "yes":
+            log("--start-modem ignored: ENABLE_MODEM_START is not yes")
+        else:
+            state_path = find_state_path(cfg)
+            if not state_path:
+                log("state path not found; modem not started")
+            else:
+                log(f"FS/RPC handlers ready; starting modem via {state_path}")
+                start_modem_async(state_path)
+    else:
+        log("FS/RPC handlers ready (serving only; no state=start)")
+
+    stop = False
+
+    def on_signal(_signum, _frame):
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    poller = select.poll()
+    poller.register(fs_fd, select.POLLIN)
+    poller.register(rpc_fd, select.POLLIN)
+    try:
+        while not stop:
+            try:
+                events = poller.poll(500)
+            except InterruptedError:
+                continue
+            for fd, ev in events:
+                if ev & (select.POLLNVAL | select.POLLERR | select.POLLHUP):
+                    log(f"CCCI fd {fd} error event 0x{ev:x}; exiting")
+                    return 5
+                if not (ev & select.POLLIN):
+                    continue
+                try:
+                    pkt = os.read(fd, 65536)
+                except BlockingIOError:
+                    continue
+                except OSError as e:
+                    log(f"read failed: {e}")
+                    return 5
+                if not pkt:
+                    continue
+                try:
+                    if fd == fs_fd:
+                        for out in fs_ch.handle_packet(pkt):
+                            write_all(fs_fd, out)
+                    else:
+                        out = rpc_ch.handle_packet(pkt)
+                        if out:
+                            write_all(rpc_fd, out)
+                except Exception as e:
+                    log(f"packet handling error: {type(e).__name__}: {e}")
+                    return 5
+    finally:
+        for fd in (fs_fd, rpc_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if drdi is not None:
+            drdi.close()
+        log("stopped")
+    return 0
+
+
+def self_test() -> int:
+    """Offline in-process test: no modem devices, no block devices."""
+    with tempfile.TemporaryDirectory(prefix="oulu-modemd-base-") as base, \
+            tempfile.TemporaryDirectory(prefix="oulu-modemd-ov-") as ov:
+        os.makedirs(os.path.join(base, "nvdata", "md"), exist_ok=True)
+        with open(os.path.join(base, "nvdata", "md", "NV_TEST"), "wb") as f:
+            f.write(b"base-data")
+        fs = ccci.FsServer(base, ov)
+        ch = ccci.FsChannel(fs)
+        wpath = "Z:\\NV_TEST".encode("utf-16le") + b"\x00\x00"
+        req = ccci.build_params(0x1001, [wpath, ccci.u32p(0x100)])
+        pkt = ccci.CcciHeader(data0=0, len=16 + len(req), slot=3).pack() + req
+        replies = ch.handle_packet(pkt)
+        op, args = ccci.FsChannel.reassemble(replies)
+        assert op == (0x1001 | ccci.FS_RESP)
+        assert struct_i32(args[0]) == 1
+        h = args[0]
+        req = ccci.build_params(0x1003, [h, ccci.u32p(64)])
+        pkt = ccci.CcciHeader(data0=0, len=16 + len(req), slot=3).pack() + req
+        op, args = ccci.FsChannel.reassemble(ch.handle_packet(pkt))
+        assert op == (0x1003 | ccci.FS_RESP)
+        assert args[2] == b"base-data"
+        # write must land only in overlay
+        req = ccci.build_params(0x1001, [wpath, ccci.u32p(0)])
+        pkt = ccci.CcciHeader(data0=0, len=16 + len(req), slot=4).pack() + req
+        h = ccci.FsChannel.reassemble(ch.handle_packet(pkt))[1][0]
+        req = ccci.build_params(0x1004, [h, b"MOD!", ccci.u32p(4)])
+        pkt = ccci.CcciHeader(data0=0, len=16 + len(req), slot=4).pack() + req
+        ch.handle_packet(pkt)
+        assert open(os.path.join(base, "nvdata", "md", "NV_TEST"), "rb").read() == b"base-data"
+        assert open(os.path.join(ov, "nvdata", "md", "NV_TEST"), "rb").read() == b"MOD!-data"
+        # RPC safety
+        rpc = ccci.RpcServer()
+        params = rpc.handle(ccci.RPC_MDCAP_AAC, [b"\x00" * 8])
+        assert struct_i32(params[0]) == -1
+        params = rpc.handle(ccci.RPC_GET_GPIO_NUM, [b"GPIO_SIM1_HOT_PLUG\x00"])
+        assert struct_i32(params[0]) == 0
+        # MIPC vector round-trip
+        raw = bytes.fromhex(
+            "8419542400000000ff000103010028000001040002000000"
+            "01010f002f6465762f747479434d495043310000000000"
+            "000201010001000000")
+        assert mipc.parse(raw).serialize() == raw
+    print("oulu-modemd: self-test PASS (offline, no devices)")
+    return 0
+
+
+def struct_i32(b: bytes) -> int:
+    return struct.unpack("<i", b[:4].ljust(4, b"\x00"))[0]
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description="oulu native modem daemon (RAM-only FS/RPC)")
+    ap.add_argument("--config", default=DEFAULT_CONFIG)
+    ap.add_argument("--check-config", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--start-modem", action="store_true",
+                    help="after FS/RPC ready, write state=start (also needs ENABLE_MODEM_START=yes)")
+    args = ap.parse_args(argv)
+    if args.self_test:
+        return self_test()
+
+    cfg = parse_config(args.config)
+    problems = validate(cfg)
+    if problems:
+        for p in problems:
+            print(f"oulu-modemd: config error: {p}", file=sys.stderr)
+        return 2
+
+    print("oulu-modemd: config OK (RAM-only overlay; block devices denied)")
+    print(f"  NV_ROOTS={cfg.get('NV_ROOTS', '/run/omamobile-modem/ro')}")
+    print(f"  OVERLAY={cfg.get('OVERLAY', '/run/omamobile-modem/rw')}")
+    print(f"  ALLOW_DEVICES={cfg.get('ALLOW_DEVICES', '')}")
+    print(f"  ENABLE_MODEM_START={cfg.get('ENABLE_MODEM_START', 'no')}")
+    if cfg.get("MODEM_IMAGE"):
+        print(f"  MODEM_IMAGE={cfg.get('MODEM_IMAGE')}")
+
+    if args.check_config or args.dry_run:
+        return 0
+    if not os.path.exists(ENABLE_MARKER):
+        print("oulu-modemd: not enabled (missing enable marker); exiting")
+        return 0
+    return serve_devices(cfg, start=args.start_modem)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

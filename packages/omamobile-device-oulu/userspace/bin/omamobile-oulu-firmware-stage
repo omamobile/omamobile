@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Stage the owner's own oulu firmware into a firmware search directory.
+
+Copies only the files listed in firmware.map from the output directory of
+tools/extract-oulu-firmware into /usr/lib/firmware/updates (or --dest),
+verifying each source file against that tool's MANIFEST.tsv. Never touches
+the phone by itself and never copies anything into this repository.
+"""
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import stat
+import sys
+import tempfile
+
+DEFAULT_DEST = "/usr/lib/firmware/updates"
+
+
+def die(msg):
+    print(f"omamobile-oulu-firmware-stage: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inside_repo(path):
+    """True if path is inside a git checkout or the omamobile-mobile tree."""
+    p = os.path.realpath(path)
+    while True:
+        if os.path.exists(os.path.join(p, ".git")):
+            return True
+        if os.path.isfile(os.path.join(p, "device", "oulu", "device.conf")):
+            return True
+        parent = os.path.dirname(p)
+        if parent == p:
+            return False
+        p = parent
+
+
+def default_map():
+    here = os.path.dirname(os.path.realpath(__file__))
+    candidates = [
+        os.environ.get("OMAMOBILE_OULU_FIRMWARE_MAP", ""),
+        "/usr/share/omamobile/device-oulu/firmware.map",
+        os.path.join(here, "..", "firmware", "firmware.map"),
+        os.path.join(here, "..", "share", "omamobile", "device-oulu", "firmware.map"),
+    ]
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return os.path.realpath(c)
+    return None
+
+
+def read_map(path, tiers):
+    entries = []
+    with open(path, encoding="utf-8") as f:
+        for lineno, line in enumerate(f, 1):
+            line = line.rstrip("\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            cols = line.split("\t")
+            if len(cols) < 5:
+                die(f"{path}:{lineno}: expected 5 TAB-separated columns")
+            src, dst, tier, consumer, note = cols[:5]
+            if tier not in ("required", "optional", "fallback", "later"):
+                die(f"{path}:{lineno}: unknown tier {tier!r}")
+            src_norm = os.path.normpath(src)
+            if (not src or src.startswith("/") or src_norm in (".", "..")
+                    or src_norm.startswith("../") or "/../" in f"/{src_norm}/"):
+                die(f"{path}:{lineno}: unsafe source {src!r}")
+            norm = os.path.normpath(dst)
+            if norm.startswith("/") or norm == ".." or norm.startswith("../"):
+                die(f"{path}:{lineno}: unsafe destination {dst!r}")
+            if tier in tiers:
+                entries.append((src_norm, norm, tier, consumer, note))
+    return entries
+
+
+def read_manifest(out_dir):
+    path = os.path.join(out_dir, "MANIFEST.tsv")
+    if not os.path.isfile(path):
+        die(f"{out_dir}: no MANIFEST.tsv (run tools/extract-oulu-firmware --stage --out {out_dir})")
+    manifest = {}
+    with open(path, encoding="utf-8") as f:
+        header = f.readline().rstrip("\n").split("\t")
+        try:
+            ti, hi = header.index("target"), header.index("sha256")
+        except ValueError:
+            die(f"{path}: not an extract-oulu-firmware manifest")
+        for line in f:
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) > max(ti, hi):
+                target = cols[ti]
+                digest = cols[hi]
+                if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    die(f"{path}: malformed sha256 for {target}")
+                manifest[target] = digest
+    return manifest
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", metavar="DIR",
+                    help="output directory of tools/extract-oulu-firmware --stage (default ~/android/reference/oulu-firmware)")
+    ap.add_argument("--dest", default=DEFAULT_DEST, metavar="DIR",
+                    help=f"firmware staging directory (default {DEFAULT_DEST})")
+    ap.add_argument("--map", metavar="FILE", help="mapping file (default installed/next-to-tree firmware.map)")
+    ap.add_argument("--tier", default="required",
+                    help="comma list of tiers to stage: required,optional,fallback,later (default required)")
+    ap.add_argument("--dry-run", action="store_true", help="print what would be copied; write nothing")
+    ap.add_argument("--list", action="store_true", help="list the mapped files and exit")
+    args = ap.parse_args(argv)
+
+    valid = {"required", "optional", "fallback", "later"}
+    tiers = {t.strip() for t in args.tier.split(",") if t.strip()}
+    if not tiers or not tiers <= valid:
+        die(f"--tier must be a comma list of {','.join(sorted(valid))}")
+
+    map_path = os.path.realpath(args.map) if args.map else default_map()
+    if not map_path or not os.path.isfile(map_path):
+        die("no firmware.map found; pass --map or install /usr/share/omamobile/device-oulu/firmware.map")
+    entries = read_map(map_path, tiers)
+
+    if args.list:
+        for src, dst, tier, consumer, note in entries:
+            print(f"{tier}\t{src}\t->\t{dst}\t({consumer})")
+        return 0
+
+    out_dir = os.path.realpath(os.path.expanduser(
+        args.out or "~/android/reference/oulu-firmware"))
+    if not os.path.isdir(out_dir):
+        die(f"--out {out_dir} is not a directory")
+    if inside_repo(out_dir):
+        die(f"refusing to read firmware from inside the repository: {out_dir}")
+
+    if not os.path.isabs(args.dest):
+        die("--dest must be an absolute path")
+    dest = os.path.realpath(args.dest)
+    if dest == "/":
+        die("refusing to stage into /")
+    if inside_repo(dest):
+        die(f"refusing to stage firmware into the repository: {dest} (extract on the owner's machine, outside git)")
+
+    manifest = read_manifest(out_dir)
+    copied = 0
+    out_real = os.path.realpath(out_dir)
+    for src, dst, tier, consumer, note in entries:
+        src_path = os.path.join(out_dir, src)
+        if os.path.islink(src_path):
+            die(f"refusing symlink source {src} in {out_dir}")
+        if not os.path.isfile(src_path):
+            die(f"missing {src} in {out_dir} (re-run tools/extract-oulu-firmware --stage --out {out_dir})")
+        src_real = os.path.realpath(src_path)
+        if os.path.commonpath([out_real, src_real]) != out_real:
+            die(f"source {src} escapes {out_dir}")
+        want = manifest.get(src)
+        if not want:
+            die(f"{src} is not in MANIFEST.tsv; update the extractor allowlist or the map")
+        got = sha256_file(src_path)
+        if got != want:
+            die(f"sha256 mismatch for {src}: manifest {want}, file {got}")
+        target = os.path.join(dest, dst)
+        if args.dry_run:
+            print(f"would stage {src} -> {target} ({tier}, {consumer})")
+            copied += 1
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".oulu-fw-", dir=os.path.dirname(target))
+        os.close(fd)
+        try:
+            shutil.copyfile(src_path, tmp)
+            os.chmod(tmp, 0o644)
+            if os.geteuid() == 0:
+                os.chown(tmp, 0, 0)
+            if sha256_file(tmp) != want:
+                die(f"copy verification failed for {dst}")
+            os.replace(tmp, target)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        print(f"staged {src} -> {target} ({tier}, {consumer})")
+        copied += 1
+
+    print(f"omamobile-oulu-firmware-stage: {copied} file(s) {'planned' if args.dry_run else 'staged'} in {dest}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

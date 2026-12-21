@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Keep udisks2 away from oulu's internal UFS partitions and virtual disks,
+# while leaving external USB storage alone (the storage-guard rule hides
+# the UFS partitions; this also ignores them by DEVPATH).
+SUBSYSTEM=="block", DEVPATH=="*/112b0000.ufshci/*", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0"
+SUBSYSTEM=="block", KERNEL=="zram*|loop*", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0"

@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: MIT
+# Omamobile oulu fingerprint: vendor Trustonic Kinibi + JiiOV/Goodix stack
+# in a private chroot, with omamobile-foulu-bridge on the host serving
+# fprintd's omamobile_udfps virtual driver. Installed NOT enabled: enable
+# only after the FP gates in device/oulu/fingerprint/USERSPACE-PLAN.md pass
+# and the owner has staged the vendor image and created the opt-in marker.
+#
+# One start per boot (no Restart=): the vendor TEE daemon loads Trustonic
+# TAs and may touch secure storage in the RPMB. A failed stack stays failed;
+# the lock screen falls back to the PIN/password, and a reboot is required
+# before trying again. The runner itself also refuses a second start.
+[Unit]
+Description=Omamobile fingerprint (oulu: Trustonic Kinibi, JIIOV/Goodix)
+Documentation=file:///usr/share/doc/omamobile-device-oulu/fingerprint-VALIDATION-RUNBOOK.md
+After=systemd-modules-load.service systemd-udevd.service
+# Skipped silently unless every human/owner gate is in place. The marker is
+# created only by a human after checksummed backups; the enable helper
+# (omamobile-foulu-enable) never creates it and never starts the stack.
+ConditionPathExists=/usr/lib/omamobile-fingerprint-oulu/root
+ConditionPathExists=/etc/omamobile/fp-oulu-enable
+ConditionPathExists=/var/lib/omamobile-fp-oulu/tee-args
+ConditionPathExists=/var/lib/omamobile-fp-oulu/persist/mcRegistry
+ConditionPathExists=/var/lib/omamobile-fp-oulu/data
+ConditionPathExists=/dev/mobicore
+ConditionPathExists=/dev/mobicore-user
+
+[Service]
+Type=simple
+# The runner loads/checks the sensor node (jiiov_fp or goodix_fp) itself
+# once the fitted vendor is confirmed. Do not add modprobe lines here until
+# the kernel module names are confirmed on the merged kernel branch.
+ExecStart=/usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-chroot start bridge
+KillMode=mixed
+TimeoutStopSec=30
+Restart=no
+# The desktop's fingerprint target follows this file; a stack killed
+# outright cannot remove it itself.
+ExecStopPost=-/usr/bin/rm -f /run/omamobile-fp-ui/state.json
+
+[Install]
+WantedBy=multi-user.target

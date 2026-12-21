@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# Instantiated by 80-omamobile-oulu-bt-addr.rules when a Bluetooth host
+# controller appears. Gated on TG-6 (BlueZ + connsys BT); not enabled by the
+# package. Only runs if the helper is installed in /usr/bin.
+[Unit]
+Description=Set a stable locally administered Bluetooth address on %i
+Before=bluetooth.service
+ConditionPathExists=/usr/bin/omamobile-oulu-bt-addr
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-oulu-bt-addr %i

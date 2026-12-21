@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Program a deterministic locally-administered public BD_ADDR on the oulu
+# MediaTek connsys Bluetooth controller if it boots without a valid programmed
+# address (same requirement as gta7's btmtk_wmt path; verify on TG-6). The
+# address is derived from the phone's /etc/machine-id with a fixed application
+# UUID, so it is stable per device and never exposes machine-id or a stock MAC.
+# Never logs the address and never writes vendor/NV data.
+#
+#   omamobile-oulu-bt-addr hciN   (started by udev through the @.service)
+set -euo pipefail
+
+hci=${1:?Usage: omamobile-oulu-bt-addr hciN}
+index=${hci#hci}
+[[ $hci == hci* && $index =~ ^[0-9]+$ ]] || { echo "not a controller: $hci" >&2; exit 1; }
+command -v btmgmt >/dev/null 2>&1 || { echo "btmgmt (bluez-utils) is not installed" >&2; exit 1; }
+command -v systemd-id128 >/dev/null 2>&1 || { echo "systemd-id128 is not installed" >&2; exit 1; }
+
+# Fixed application UUID so the derived BD_ADDR is stable per device without
+# exposing the private /etc/machine-id over Bluetooth.
+BT_ADDR_APP_ID=6b2f0a7e-4c1d-4a9f-9d02-6f3a8c5e2b41
+
+seed=$(systemd-id128 machine-id --app-specific="$BT_ADDR_APP_ID")
+[[ ${#seed} -ge 10 && $seed =~ ^[0-9a-fA-F]+$ ]] ||
+  { echo "omamobile-oulu-bt-addr: invalid machine-id derivation" >&2; exit 1; }
+
+# Byte 0 = 0x02 (unicast, locally administered).
+addr=$(printf '02:%s:%s:%s:%s:%s' "${seed:0:2}" "${seed:2:2}" \
+  "${seed:4:2}" "${seed:6:2}" "${seed:8:2}" | tr 'a-f' 'A-F')
+
+for _ in {1..40}; do
+  cfg=$(btmgmt --index "$index" config </dev/null 2>/dev/null || true)
+  if [[ $cfg == *"missing options: public-address"* ]]; then
+    btmgmt --index "$index" public-addr "$addr" </dev/null >/dev/null
+    break
+  fi
+  info=$(btmgmt --index "$index" info </dev/null 2>/dev/null || true)
+  [[ $info == *"current settings:"* ]] && break
+  sleep 0.5
+done
+
+for _ in {1..40}; do
+  info=$(btmgmt --index "$index" info </dev/null 2>/dev/null || true)
+  [[ $info == *"current settings:"* ]] && break
+  sleep 0.25
+done
+
+btmgmt --index "$index" power on </dev/null >/dev/null 2>&1 || true

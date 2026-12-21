@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Make net.hadess.SensorProxy proximity useful for SAR handling on oulu.
+
+Skeleton user service: claims the proximity sensor from iio-sensor-proxy,
+records the near/far state in the user's runtime directory, and -- only when
+the owner opts in by creating /etc/omamobile/sar-blank-enable -- blanks the
+display with Hyprland DPMS while the sensor is near (e.g. a future call UI
+holds it). With no opt-in file it only records state and logs changes.
+
+Announce screen changes before enabling: AGENTS.md section 1.
+"""
+import argparse
+import os
+import signal
+import subprocess
+import sys
+
+import gi
+gi.require_version('Gio', '2.0')
+gi.require_version('GLibUnix', '2.0')
+from gi.repository import Gio, GLib, GLibUnix  # noqa: E402
+
+NAME = 'net.hadess.SensorProxy'
+PATH = '/net/hadess/SensorProxy'
+ENABLE = '/etc/omamobile/sar-blank-enable'
+
+
+def log(msg):
+    print(f'omamobile-oulu-sar: {msg}', file=sys.stderr, flush=True)
+
+
+class Sar:
+    def __init__(self, args):
+        self.args = args
+        self.blanked = False
+        self.state_file = args.state_file or os.path.join(
+            os.environ.get('XDG_RUNTIME_DIR', '/run/user/%d' % os.getuid()),
+            'omamobile-oulu-sar')
+        self.bus = Gio.bus_get_sync(
+            Gio.BusType.SESSION if args.session else Gio.BusType.SYSTEM, None)
+        self.bus.signal_subscribe(
+            NAME, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+            PATH, None, Gio.DBusSignalFlags.NONE, self._changed)
+        Gio.bus_watch_name_on_connection(
+            self.bus, NAME, Gio.BusNameWatcherFlags.NONE,
+            self._appeared, self._vanished)
+
+    def _call(self, method):
+        try:
+            self.bus.call_sync(NAME, PATH, NAME, method, None, None,
+                               Gio.DBusCallFlags.NONE, 5000, None)
+            return True
+        except GLib.Error as e:
+            log(f'{method}: {e.message}')
+            return False
+
+    def _prop(self, prop):
+        try:
+            v = self.bus.call_sync(
+                NAME, PATH, 'org.freedesktop.DBus.Properties', 'Get',
+                GLib.Variant('(ss)', (NAME, prop)), GLib.VariantType.new('(v)'),
+                Gio.DBusCallFlags.NONE, 5000, None)
+            return v.unpack()[0]
+        except GLib.Error:
+            return None
+
+    def _appeared(self, conn, name, owner):
+        if not self._prop('HasProximity'):
+            log('the sensor proxy has no proximity sensor')
+            return
+        if self._call('ClaimProximity'):
+            self._set_near(bool(self._prop('ProximityNear')))
+
+    def _vanished(self, conn, name):
+        # The proxy went away while SAR blanking may be active: never leave the
+        # display dark without the sensor that could turn it back on.
+        if self.blanked:
+            if self.args.dry_run:
+                log('would dispatch dpms on (proxy vanished)')
+                self.blanked = False
+            else:
+                r = subprocess.run(['hyprctl', 'dispatch', 'dpms', 'on'],
+                                   capture_output=True, text=True)
+                if r.returncode == 0:
+                    self.blanked = False
+                else:
+                    log(f'hyprctl dpms on failed after proxy vanished: {r.stderr.strip()}')
+
+    def _changed(self, conn, sender, path, iface, signal_name, params):
+        _iface, changed, _ = params.unpack()
+        if 'ProximityNear' in changed:
+            self._set_near(bool(changed['ProximityNear']))
+
+    def _set_near(self, near):
+        try:
+            os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+            with open(self.state_file, 'w') as f:
+                f.write('near\n' if near else 'far\n')
+        except OSError as e:
+            log(f'cannot write {self.state_file}: {e}')
+        log('near' if near else 'far')
+        if not os.path.exists(ENABLE):
+            return
+        want_blank = near
+        if want_blank == self.blanked:
+            return
+        if self.args.dry_run:
+            log(f'would dispatch dpms {"off" if want_blank else "on"}')
+            self.blanked = want_blank
+            return
+        r = subprocess.run(['hyprctl', 'dispatch', 'dpms', 'off' if want_blank else 'on'],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            self.blanked = want_blank
+        else:
+            log(f'hyprctl dpms failed: {r.stderr.strip()}')
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--state-file', help='where to record near/far')
+    ap.add_argument('--dry-run', action='store_true', help='log hyprctl calls only')
+    ap.add_argument('--session', action='store_true', help='use the session bus (testing)')
+    args = ap.parse_args(argv)
+    sar = Sar(args)
+
+    def stop():
+        if sar.blanked:
+            if not args.dry_run:
+                subprocess.run(['hyprctl', 'dispatch', 'dpms', 'on'],
+                               capture_output=True, text=True)
+            sar.blanked = False
+        sar._call('ReleaseProximity')
+        loop.quit()
+
+    loop = GLib.MainLoop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, stop)
+    loop.run()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,218 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-npu-chroot: start/stop the confined bionic chroot that runs the
+# owner-extracted MediaTek NeuroPilot/APU vendor libraries on oulu.
+#
+#   omamobile-npu-chroot start [--binder]   start the namespace (as root)
+#   omamobile-npu-chroot stop               stop it (its PID 1)
+#   omamobile-npu-chroot check              read-only tree check (no root)
+#
+# Security model (same shape as packages/omamobile-tpu/lib/omamobile-tpu-chroot):
+# - its own mount, PID and empty network namespace (unshare --mount --net --pid)
+# - the runtime tree is bind-mounted read-only (root is never writable)
+# - /dev is a tmpfs with only null/zero/full/random/urandom, /dev/apusys,
+#   optionally /dev/apuext and /dev/dma_heap/system, and only with --binder a
+#   private binderfs; no block devices, no /dev/mem, no /dev/kmsg, no ion
+# - /proc is its own proc, /sys is the host's read-only, /data and /tmp are
+#   private tmpfs (nothing persists between starts)
+# - processes run as the unprivileged omamobile-npu user (NPU_UID/NPU_GID
+#   override for tests), never root
+# - opt-in: nothing starts this at boot; omamobile-npu-stack gates it on
+#   /etc/omamobile/npu-enable and the kernel's /dev/apusys.
+set -euo pipefail
+R=${OMAMOBILE_NPU_ROOT:-/var/lib/omamobile-npu/chroot}
+LIB=${OMAMOBILE_NPU_LIB:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}
+RUN=${OMAMOBILE_NPU_RUN:-/run/omamobile-npu}
+EXEC=$LIB/omamobile-npu-exec
+WHO=${OMAMOBILE_NPU_USER:-omamobile-npu}
+BINDER=${NPU_BINDER:-0}
+WAIT_MS=15000
+
+log() { echo "omamobile-npu-chroot: $*" >&2; }
+die() { log "$*"; exit 1; }
+
+ids() {
+  if [[ -z ${NPU_UID:-} ]]; then
+    IFS=: read -r _ _ NPU_UID NPU_GID _ < <(getent passwd "$WHO") ||
+      die "no user $WHO (create it with systemd-sysusers or pass NPU_UID/NPU_GID)"
+  fi
+  NPU_GID=${NPU_GID:-$NPU_UID}
+  ((NPU_UID != 0 && NPU_GID != 0)) || die "the NPU user must not be root"
+}
+
+ours() {
+  local p c
+  p=$(cat "$RUN/ns.pid" 2>/dev/null) || return 1
+  [[ -n $p && -r /proc/$p/cmdline ]] || return 1
+  c=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)
+  [[ $c == *omamobile-npu-chroot\ inner* ]] && echo "$p"
+}
+
+stop() {
+  local p i=0
+  if p=$(ours); then
+    kill -TERM "$p" 2>/dev/null || true
+    while [[ -d /proc/$p ]] && ((i < 50)); do sleep 0.1; i=$((i + 1)); done
+    [[ ! -d /proc/$p ]] || kill -KILL "$p" 2>/dev/null || true
+  fi
+  rm -f "$RUN/ns.pid" "$RUN/ready"
+}
+
+# check: verify the owner-extracted tree without needing root
+check() {
+  local missing=0 f
+  for f in \
+    apex/com.android.runtime/bin/linker64 \
+    apex/com.android.runtime/lib64/bionic/libc.so \
+    apex/com.android.runtime/lib64/bionic/libm.so \
+    apex/com.android.runtime/lib64/bionic/libdl.so \
+    system/lib64/libc++.so system/lib64/libbase.so system/lib64/liblog.so \
+    system/lib64/libcutils.so system/lib64/libdmabufheap.so \
+    system/lib64/libnativewindow.so system/lib64/libutils.so \
+    system/lib64/libsync.so system/lib64/libz.so \
+    system/lib64/libbinder.so system/lib64/libbinder_ndk.so \
+    system/lib64/libhidlbase.so system/lib64/libui.so \
+    system/lib64/libvndksupport.so \
+    vendor/lib64/libapu_mdw.so vendor/lib64/libapu_mdw_batch.so \
+    vendor/lib64/mt6878/libneuron_runtime.so \
+    vendor/lib64/mt6878/libneuron_runtime.7.so \
+    vendor/lib64/mt6878/libneuron_adapter_mgvi.so \
+    vendor/lib64/mt6878/libneuron_wrapper.so \
+    system_ext/lib64/libneuronusdk_adapter.mtk.so \
+    vendor/lib64/libneuron_runtime.so vendor/lib64/libneuron_runtime.7.so \
+    vendor/lib64/libneuron_adapter_mgvi.so vendor/lib64/libneuron_wrapper.so \
+    system/bin/linker64 system/lib64/libc.so; do
+    if [[ ! -e $R/$f && ! -L $R/$f ]]; then
+      echo "missing: $R/$f" >&2
+      missing=$((missing + 1))
+    fi
+  done
+  if ((missing)); then
+    log "$missing required runtime files missing; run extract-npu-runtime.py"
+    return 1
+  fi
+  # every symlink must stay inside the tree
+  local l t
+  while IFS= read -r -d '' l; do
+    t=$(readlink "$l")
+    [[ $t == /* ]] && t="$R$t" || t="$(dirname "$l")/$t"
+    if [[ ! -e $t ]]; then
+      log "dangling symlink in chroot: ${l#"$R"/} -> $(readlink "$l")"
+      return 1
+    fi
+  done < <(find "$R" -type l -print0 2>/dev/null)
+  # no setuid/setgid files inside the runtime tree
+  if find "$R" -perm /6000 -type f -print -quit 2>/dev/null | grep -q .; then
+    log "refusing setuid/setgid binary in the runtime tree"
+    return 1
+  fi
+  echo "runtime tree ok: $R"
+}
+
+mount_tmpfs() { mount -t tmpfs -o "$3" "npu-$1" "$2"; }
+
+node() { # host char dev, target, mode, gid
+  local maj min
+  [[ -c $1 ]] || die "no $1 on the host"
+  read -r maj min < <(stat -c '%t %T' "$1")
+  mknod -m "$3" "$2" c $((16#$maj)) $((16#$min))
+  chown "0:$4" "$2"
+}
+
+inner() {
+  local k v d
+  while read -r k v; do
+    [[ $k == NSpid: ]] && { printf '%s\n' "${v%%[[:space:]]*}" > "$RUN/ns.pid"; break; }
+  done < /proc/self/status
+  [[ -s $RUN/ns.pid ]] || die "no NSpid in /proc/self/status"
+  mount --make-rprivate /
+  mkdir -p "$R/dev" "$R/proc" "$R/sys" "$R/data" "$R/tmp" "$R/run"
+  # The runtime tree is read-only for every process in the namespace.
+  mount --bind "$R" "$R"
+  mount -o remount,bind,ro,nosuid,nodev "$R"
+  mount_tmpfs dev "$R/dev" "mode=0755,nosuid,size=1m"
+  d=$R/dev
+  for n in null zero full random urandom; do
+    touch "$d/$n"
+    mount --bind "/dev/$n" "$d/$n"
+  done
+  node /dev/apusys "$d/apusys" 0660 "$NPU_GID"
+  if [[ -c /dev/apuext ]]; then
+    node /dev/apuext "$d/apuext" 0660 "$NPU_GID"
+  fi
+  if [[ -c /dev/dma_heap/system ]]; then
+    mkdir -p "$d/dma_heap"
+    node /dev/dma_heap/system "$d/dma_heap/system" 0660 "$NPU_GID"
+  fi
+  if ((BINDER)); then
+    mkdir -p "$d/binderfs"
+    mount -t binder binder "$d/binderfs"
+    for n in binder hwbinder vndbinder; do
+      [[ -e $d/binderfs/$n ]] || die "binderfs has no $n (CONFIG_ANDROID_BINDER_DEVICES)"
+      chown "0:$NPU_GID" "$d/binderfs/$n"
+      chmod 0660 "$d/binderfs/$n"
+      ln -s "binderfs/$n" "$d/$n"
+    done
+  fi
+  mount -t proc -o nosuid,nodev,noexec proc "$R/proc"
+  mount --bind /sys "$R/sys"
+  mount -o remount,bind,ro,nosuid,nodev,noexec "$R/sys"
+  mount_tmpfs data "$R/data" "mode=0755,nosuid,nodev,size=256m"
+  mount_tmpfs tmp "$R/tmp" "mode=1777,nosuid,nodev,size=64m"
+  mount_tmpfs run "$R/run" "mode=0755,nosuid,nodev,size=16m"
+  # private writable spots for the unprivileged NPU user, nothing persistent
+  for d in data/local/tmp data/vendor/nn data/omamobile-npu data/omamobile-npu/cache; do
+    mkdir -p "$R/$d"
+  done
+  chown -R "$NPU_UID:$NPU_GID" "$R/data/local/tmp" "$R/data/vendor/nn" "$R/data/omamobile-npu"
+  chmod 0700 "$R/data/omamobile-npu"
+  echo ok > "$RUN/ready"
+  trap 'exit 0' TERM INT HUP
+  while true; do
+    sleep 3600 &
+    wait $! 2>/dev/null || true
+  done
+}
+
+case ${1:-} in
+start)
+  [[ $(id -u) -eq 0 ]] || die "start needs root (namespaces, mknod, mounts)"
+  [[ ${2:-} == --binder ]] && BINDER=1
+  [[ -d $R ]] || die "no runtime tree at $R (run extract-npu-runtime.py)"
+  ids
+  check >&2 || exit 1
+  [[ -c /dev/apusys ]] || die "/dev/apusys is missing: the kernel APU driver is not enabled yet"
+  mkdir -p "$RUN"
+  stop
+  NPU_UID=$NPU_UID NPU_GID=$NPU_GID NPU_BINDER=$BINDER \
+    unshare --mount --net --propagation private --pid --fork --kill-child -- \
+    "$0" inner < /dev/null > /dev/null 2>"$RUN/inner.log" &
+  bg=$!
+  for ((i = 0; i < WAIT_MS / 100 + 50; i++)); do
+    if [[ -e $RUN/ready ]] && p=$(ours); then
+      echo "npuchroot ready (namespace PID 1 is $p)"
+      exit 0
+    fi
+    kill -0 "$bg" 2>/dev/null || { cat "$RUN/inner.log" >&2; die "the NPU namespace ended while starting"; }
+    sleep 0.1
+  done
+  stop
+  cat "$RUN/inner.log" >&2 || true
+  die "NPU chroot did not become ready in time"
+  ;;
+inner)
+  BINDER=${NPU_BINDER:-0}
+  ids
+  inner
+  ;;
+stop)
+  stop
+  ;;
+check)
+  check
+  ;;
+*)
+  echo "usage: omamobile-npu-chroot start [--binder]|stop|check" >&2
+  exit 2
+  ;;
+esac

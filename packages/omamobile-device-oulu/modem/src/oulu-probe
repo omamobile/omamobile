@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""oulu-probe: offline/read-only SIM & network probe for Moto Edge 2025.
+
+Default is strictly read-only:
+  * AT commands are checked against a read-only allowlist;
+  * ICCID/IMSI/IMEI are redacted in output unless --raw-identifiers;
+  * radio-state writes require --enable-radio-write (gate);
+  * emergency calls are always refused;
+  * device mode requires the oulu DT identity and refuses block devices;
+  * --mock runs entirely in memory (no device access).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (HERE, "/usr/lib/oulu-modem"):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import oulu_telephony as tel  # noqa: E402
+import oulu_mipc as mipc  # noqa: E402
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="oulu-probe",
+        description="Read-only SIM/network probe (offline --mock or gated device)")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--mock", action="store_true", default=argparse.SUPPRESS,
+                        help="use in-memory mock modem (no device/USB access)")
+    common.add_argument("--at-device", default=argparse.SUPPRESS)
+    common.add_argument("--mipc-device", default=argparse.SUPPRESS)
+    common.add_argument("--timeout", type=float, default=argparse.SUPPRESS)
+    common.add_argument("--enable-radio-write", action="store_true",
+                        default=argparse.SUPPRESS,
+                        help="open the radio-state write gate (NW_SET_RADIO_STATE)")
+    common.add_argument("--raw-identifiers", action="store_true",
+                        default=argparse.SUPPRESS,
+                        help="do not redact ICCID/IMSI/IMEI (owner terminal only)")
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                        help="JSON output")
+    p.add_argument("--mock", action="store_true",
+                   help="use in-memory mock modem (no device/USB access)")
+    p.add_argument("--at-device", default="/dev/ccci_at")
+    p.add_argument("--mipc-device", default="/dev/ccci_mipc1")
+    p.add_argument("--timeout", type=float, default=2.0)
+    p.add_argument("--enable-radio-write", action="store_true",
+                   help="open the radio-state write gate (NW_SET_RADIO_STATE)")
+    p.add_argument("--raw-identifiers", action="store_true",
+                   help="do not redact ICCID/IMSI/IMEI (owner terminal only)")
+    p.add_argument("--json", action="store_true", help="JSON output")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("capabilities", parents=[common])
+    a = sub.add_parser("at", parents=[common])
+    a.add_argument("command")
+    sub.add_parser("sim", parents=[common])
+    n = sub.add_parser("net", parents=[common])
+    n.add_argument("--mipc-net", action="store_true",
+                   help="also send MIPC NW_GET_SIGNAL_REQ (schema inferred)")
+    sub.add_parser("radio", parents=[common])
+    r = sub.add_parser("set-radio", parents=[common])
+    r.add_argument("state", choices=("on", "off"))
+    r.add_argument("--slot", type=int, default=0, choices=(0, 1, 2, 3))
+    sub.add_parser("all", parents=[common])
+    sub.add_parser("emergency", parents=[common])
+    return p
+
+
+def make_session(args) -> tel.ProbeSession:
+    if args.mock:
+        backend = tel.MockBackend()
+    else:
+        backend = tel.DeviceBackend(
+            args.at_device, args.mipc_device, timeout=args.timeout)
+    return tel.ProbeSession(
+        backend,
+        enable_radio_write=args.enable_radio_write,
+        redact=not args.raw_identifiers,
+    )
+
+
+def main(argv: list[str]) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        session = make_session(args)
+    except tel.IdentityError as e:
+        print(f"oulu-probe: identity gate failed: {e}", file=sys.stderr)
+        return 3
+    except Exception as e:
+        print(f"oulu-probe: cannot open backend: {e}", file=sys.stderr)
+        return 3
+    try:
+        if args.cmd == "capabilities":
+            result = session.capabilities()
+        elif args.cmd == "at":
+            result = {"command": tel.normalize_at(args.command),
+                      "response": session.at_readonly(args.command)}
+        elif args.cmd == "sim":
+            result = session.sim_status()
+        elif args.cmd == "net":
+            result = session.network_status(include_mipc=getattr(args, "mipc_net", False))
+        elif args.cmd == "radio":
+            result = session.radio_state()
+        elif args.cmd == "set-radio":
+            result = session.set_radio(args.state == "on",
+                                       slot_bit=(1, 2, 4, 8)[args.slot])
+        elif args.cmd == "all":
+            result = {
+                "capabilities": session.capabilities(),
+                "radio": session.radio_state(),
+                "sim": session.sim_status(),
+                "network": session.network_status(include_mipc=getattr(args, "mipc_net", False)),
+            }
+        elif args.cmd == "emergency":
+            session.emergency_call()
+            result = {"ok": False}
+        else:
+            raise AssertionError(args.cmd)
+    except tel.GateRefused as e:
+        if args.json:
+            print(json.dumps({"ok": False, "error": "gate-refused", "message": str(e)}))
+        else:
+            print(f"oulu-probe: refused: {e}", file=sys.stderr)
+        return 2
+    except tel.EmergencyCallUnsupported as e:
+        if args.json:
+            print(json.dumps({"ok": False, "error": "unsupported-no-emergency-call",
+                              "message": str(e)}))
+        else:
+            print(f"oulu-probe: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        if args.json:
+            print(json.dumps({"ok": False, "error": type(e).__name__, "message": str(e)}))
+        else:
+            print(f"oulu-probe: error: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    finally:
+        try:
+            session.backend.close()
+        except Exception:
+            pass
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        if isinstance(result, dict):
+            for k, v in result.items():
+                print(f"{k}: {v}")
+        else:
+            print(result)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Keep ModemManager off MediaTek CCCI/MIPC character devices until a native
+# MIPC/AT bridge for the MT6878 modem (CCCI/DPMAIF/ccmni port) exists and is
+# gated (TEST-MATRIX TG-9). Without a modem driver these nodes do not exist;
+# the ignore rules are harmless and prevent ModemManager from probing a raw
+# vendor interface if a bring-up driver creates one.
+ACTION!="remove", KERNEL=="ttyCMIPC*", ENV{ID_MM_PORT_IGNORE}="1"
+ACTION!="remove", KERNEL=="ttyC[0-9]*", ENV{ID_MM_PORT_IGNORE}="1"
+ACTION!="remove", KERNEL=="ttyCCCI*", ENV{ID_MM_PORT_IGNORE}="1"

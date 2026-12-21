@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=oulu native modem daemon (RAM-only FS/RPC)
+Documentation=file:/usr/share/doc/omamobile-modem-oulu/README.md
+ConditionPathExists=/etc/omamobile/oulu-modem-enable
+ConditionPathExists=/dev/ccci_fs
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=ModemManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/oulu-modemd --config /etc/omamobile/oulu-modem.conf
+Restart=no
+RuntimeDirectory=omamobile-modem
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=/dev/ccci_fs rw
+DeviceAllow=/dev/ccci_rpc rw
+DeviceAllow=/dev/ccci_ipc rw
+DeviceAllow=/dev/ccci_mipc1 rw
+DeviceAllow=/dev/ccci_at rw
+DeviceAllow=/dev/ccci_at2 rw
+DeviceAllow=/dev/null rw
+ReadOnlyPaths=/run/omamobile-modem/ro
+ReadWritePaths=/run/omamobile-modem/rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

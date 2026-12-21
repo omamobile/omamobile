@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: CC0-1.0
+# Compatibility alias: older oulu notes and helper names called the
+# ultra-wide S5KJNS family "s5kjn1s_uw".  Canonical variant name in the
+# kernel2 driver table is "s5kjns-uw" (s5kjns-uw.yaml); the current probe
+# hard-codes both JNSS subdevs to "s5kjns" (s5kjns.yaml).  Uncalibrated first
+# path; owner calibration goes in /etc/libcamera/ipa/simple/.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 5000
+          ccm: [ 1, 0, 0,
+                 0, 1, 0,
+                 0, 0, 1 ]
+  - Adjust:
+      contrast: 1.2
+      saturation: 1.1
+  - Detail:
+      sharpen: 0.6
+      denoise: 0.015
+      chromaDenoise: 0.03
+  - Agc:
+  - Af:
+      coarseSteps: 8
+      fineSteps: 32
+...

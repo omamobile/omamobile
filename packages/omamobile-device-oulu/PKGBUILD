@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-device-oulu
+pkgver=$(cat "${startdir:-.}/version")  # 0.2.4
+pkgrel=3
+pkgdesc="Omamobile support for the Moto Edge 2025 (oulu, MediaTek MT6878): mtk-lk descriptor plus oulu userspace configs/helpers (installed not enabled; no boot/kernel support yet)"
+arch=(aarch64)
+url="https://github.com/derekross/omamobile"
+license=(MIT)
+depends=(bash coreutils systemd omamobile-keyring python python-gobject util-linux
+         bluez bluez-utils networkmanager wpa_supplicant geoclue upower
+         pipewire wireplumber alsa-lib alsa-ucm-conf swh-plugins
+         iio-sensor-proxy gpsd
+         libcamera libcamera-ipa libcamera-tools libfprint fprintd)
+makedepends=(gcc)
+optdepends=('modemmanager: ModemManager ignores the CCCI/MIPC nodes until the native modem path is gated'
+            'gcc: rebuild the NPU client tools on the phone')
+provides=(omamobile-device)
+conflicts=(omamobile-device)
+backup=(etc/pacman.d/omamobile-mirrorlist
+        etc/ssh/sshd_config.d/05-omamobile-oulu.conf
+        etc/geoclue/conf.d/95-omamobile-oulu.conf
+        etc/sysconfig/gpsd
+        etc/libcamera/configuration.yaml
+        etc/pam.d/omarchy-lock-fingerprint
+        etc/omamobile/oulu-modem.conf)
+install=omamobile-device-oulu.install
+
+build() {
+  "$startdir/build" "$srcdir/build"
+}
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  "$startdir/install" "$pkgdir" "$srcdir/build"
+}

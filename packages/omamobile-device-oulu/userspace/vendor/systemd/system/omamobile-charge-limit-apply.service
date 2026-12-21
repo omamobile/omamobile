@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Applies the saved charge limit (/etc/omamobile/charge-limit) to the charger
+# this device declares (/usr/share/omamobile/charge-limit.conf). Pulled in by
+# 75-omamobile-charge-limit.rules when the charger appears; without a saved
+# file the helper does nothing. Same unit as the other phones; not enabled.
+[Unit]
+Description=Apply the saved charge limit
+After=local-fs.target
+ConditionFileIsExecutable=/usr/lib/omamobile-settings/charge-limit
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/omamobile-settings/charge-limit
+TimeoutStartSec=15

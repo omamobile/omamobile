@@ -1,0 +1,186 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Stage omamobile-device-oulu into DESTDIR. Installs the descriptor,
+# mirrorlist, licence, version and the staged oulu userspace artifacts
+# (configs, udev rules, systemd units, helpers, camera/fingerprint/modem/NPU
+# tools, firmware map). Everything is installed NOT enabled: no wants links,
+# no active bring-up modprobe blacklist, no vendor firmware/blob, no boot
+# file, slot/GPT/devinfo writer or service enablement.
+#   ./install DESTDIR [BUILDDIR]   (BUILDDIR holds the compiled NPU tools)
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+destination=${1:?Usage: ./install DESTDIR [BUILDDIR]}
+build=${2:-build}
+[[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+stage() { install -Dm"$1" "$2" "$destination/$3"; }
+
+# --- descriptor, mirrorlist, licence, version ------------------------------
+install -Dm644 device.conf "$destination/usr/share/omamobile/device.conf"
+install -Dm644 etc/omamobile-mirrorlist "$destination/etc/pacman.d/omamobile-mirrorlist"
+install -Dm644 LICENSE "$destination/usr/share/licenses/omamobile-device-oulu/LICENSE"
+install -Dm644 version "$destination/usr/share/omamobile/device-oulu/version"
+
+# --- staged oulu userspace skeleton (device/oulu/userspace, 43 files) -------
+for f in userspace/bin/*; do stage 755 "$f" "usr/bin/${f##*/}"; done
+
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/udev/${f#userspace/vendor/udev/}"
+done < <(find userspace/vendor/udev -type f -print0 | sort -z)
+
+# Bring-up modprobe blacklists are a template for a development phone only.
+stage 644 userspace/vendor/modprobe.d/omamobile-oulu-bringup.conf \
+  usr/share/omamobile/device-oulu/bringup-modprobe.conf
+
+stage 644 userspace/vendor/systemd/system.conf.d/10-omamobile-oulu-watchdog.conf \
+  usr/lib/systemd/system.conf.d/10-omamobile-oulu-watchdog.conf
+stage 644 userspace/vendor/systemd/logind.conf.d/10-omamobile-power-key.conf \
+  usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf
+stage 644 userspace/vendor/systemd/sleep.conf.d/10-omamobile.conf \
+  usr/lib/systemd/sleep.conf.d/10-omamobile.conf
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/systemd/network/${f##*/}"
+done < <(find userspace/vendor/systemd/network -type f -print0 | sort -z)
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/systemd/system/${f##*/}"
+done < <(find userspace/vendor/systemd/system -type f -print0 | sort -z)
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/systemd/user/${f##*/}"
+done < <(find userspace/vendor/systemd/user -type f -print0 | sort -z)
+
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/NetworkManager/${f#userspace/vendor/NetworkManager/}"
+done < <(find userspace/vendor/NetworkManager -type f -print0 | sort -z)
+stage 644 userspace/vendor/ssh/05-omamobile-oulu.conf etc/ssh/sshd_config.d/05-omamobile-oulu.conf
+stage 644 userspace/vendor/geoclue/95-omamobile-oulu.conf etc/geoclue/conf.d/95-omamobile-oulu.conf
+stage 644 userspace/vendor/UPower/UPower.conf.d/50-omamobile-critical.conf \
+  usr/lib/UPower/UPower.conf.d/50-omamobile-critical.conf
+# gpsd.service reads /etc/default/gpsd (from the gpsd package) and then
+# /etc/sysconfig/gpsd; this file is the latter, so pacman has no file
+# conflict with the gpsd package.
+stage 644 userspace/vendor/gpsd/gpsd.default etc/sysconfig/gpsd
+
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/share/alsa/ucm2/${f#userspace/audio/ucm2/}"
+done < <(find userspace/audio/ucm2 -type f -print0 | sort -z)
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/share/wireplumber/wireplumber.conf.d/${f##*/}"
+done < <(find userspace/audio/wireplumber userspace/camera/wireplumber -type f -name '*.conf' -print0 | sort -z)
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/share/pipewire/pipewire.conf.d/${f##*/}"
+done < <(find userspace/audio/pipewire -type f -name '*.conf' -print0 | sort -z)
+
+stage 644 userspace/graphics/uwsm/env.d/20-omamobile-oulu-graphics \
+  usr/share/uwsm/env.d/20-omamobile-oulu-graphics
+stage 644 userspace/graphics/hypr/device.lua usr/share/omamobile/hypr/device.lua
+stage 644 userspace/firmware/firmware.map usr/share/omamobile/device-oulu/firmware.map
+stage 644 userspace/waydroid/NOTES.md usr/share/doc/omamobile-device-oulu/waydroid-NOTES.md
+
+# --- camera userspace (device/oulu/camera/userspace, gated on TG-8) --------
+for f in camera/userspace/bin/*; do stage 755 "$f" "usr/bin/${f##*/}"; done
+for f in camera/userspace/udev/*.rules; do stage 644 "$f" "usr/lib/udev/rules.d/${f##*/}"; done
+for f in camera/userspace/modprobe.d/*.conf; do stage 644 "$f" "usr/lib/modprobe.d/${f##*/}"; done
+for f in camera/userspace/systemd/*.service camera/userspace/systemd/*.timer; do
+  stage 644 "$f" "usr/lib/systemd/system/${f##*/}"
+done
+stage 644 camera/userspace/libcamera/configuration.yaml etc/libcamera/configuration.yaml
+for f in camera/userspace/libcamera/ipa/simple/*.yaml; do
+  stage 644 "$f" "usr/share/libcamera/ipa/simple/${f##*/}"
+done
+stage 644 camera/userspace/omacam/lenses.toml etc/skel/.config/omacam/lenses.toml
+for f in camera/tools/*.py; do
+  stage 755 "$f" "usr/share/omamobile/device-oulu/camera-tools/${f##*/}"
+done
+stage 644 camera/userspace/SENSOR-PROBE-CHECKLIST.md \
+  usr/share/doc/omamobile-device-oulu/camera-SENSOR-PROBE-CHECKLIST.md
+stage 644 camera/userspace/libcamera/README.md \
+  usr/share/doc/omamobile-device-oulu/camera-libcamera-README.md
+
+# --- fingerprint userspace (device/oulu/fingerprint/userspace) ------------
+for f in fingerprint/userspace/bin/*; do
+  stage 755 "$f" "usr/lib/omamobile-fingerprint-oulu/${f##*/}"
+done
+stage 755 fingerprint/on-device-validate.sh \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-validate
+for f in fingerprint/tools/*.py; do
+  stage 755 "$f" "usr/share/omamobile/device-oulu/fingerprint-tools/${f##*/}"
+done
+stage 644 fingerprint/CHROOT-HAL-CLOSURE.md \
+  usr/share/doc/omamobile-device-oulu/fingerprint-CHROOT-HAL-CLOSURE.md
+stage 644 fingerprint/userspace/vendor/udev/rules.d/90-omamobile-fingerprint-oulu.rules \
+  usr/lib/udev/rules.d/90-omamobile-fingerprint-oulu.rules
+stage 644 fingerprint/userspace/vendor/systemd/system/omamobile-fp-oulu.service \
+  usr/lib/systemd/system/omamobile-fp-oulu.service
+stage 644 fingerprint/userspace/vendor/systemd/system/fprintd.service.d/omamobile-oulu-fprintd.conf \
+  usr/lib/systemd/system/fprintd.service.d/omamobile-oulu-fprintd.conf
+stage 755 fingerprint/userspace/vendor/systemd/system-sleep/omamobile-oulu-fprintd-resume \
+  usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume
+stage 644 fingerprint/userspace/vendor/pam.d/omarchy-lock-fingerprint \
+  etc/pam.d/omarchy-lock-fingerprint
+stage 644 fingerprint/userspace/README.md usr/share/doc/omamobile-device-oulu/fingerprint-README.md
+stage 644 fingerprint/userspace/HAL-PROTOCOL.md usr/share/doc/omamobile-device-oulu/fingerprint-HAL-PROTOCOL.md
+stage 644 fingerprint/USERSPACE-PLAN.md usr/share/doc/omamobile-device-oulu/fingerprint-USERSPACE-PLAN.md
+stage 644 fingerprint/VALIDATION-RUNBOOK.md usr/share/doc/omamobile-device-oulu/fingerprint-VALIDATION-RUNBOOK.md
+
+# --- modem userspace (device/oulu/modem/user-tools, gated on TG-9) ---------
+for tool in oulu-modemd oulu-probe oulu-rild; do
+  stage 755 "modem/src/$tool" "usr/bin/$tool"
+done
+for f in modem/src/*.py; do
+  stage 644 "$f" "usr/lib/oulu-modem/${f##*/}"
+done
+stage 644 modem/omamobile-oulu-modemd.service \
+  usr/lib/systemd/system/omamobile-oulu-modemd.service
+stage 644 modem/oulu-modem.conf etc/omamobile/oulu-modem.conf
+stage 644 modem/omamobile-oulu-modem.conf usr/lib/tmpfiles.d/omamobile-oulu-modem.conf
+stage 644 modem/77-omamobile-oulu-mm-ignore.rules \
+  usr/lib/udev/rules.d/77-omamobile-oulu-mm-ignore.rules
+stage 644 modem/specs/mipc-ids.tsv usr/share/omamobile-modem/mipc-ids.tsv
+stage 644 modem/README.md usr/share/doc/omamobile-device-oulu/modem-README.md
+stage 644 modem/TOOLS-README.md usr/share/doc/omamobile-device-oulu/modem-TOOLS-README.md
+stage 644 modem/RUNBOOK.md usr/share/doc/omamobile-device-oulu/modem-RUNBOOK.md
+for f in modem/specs/*.md; do
+  stage 644 "$f" "usr/share/doc/omamobile-device-oulu/modem/${f##*/}"
+done
+
+# --- NPU runtime/tools (device/oulu/npu, gated on the APU driver) ----------
+for tool in omamobile-npu-chroot omamobile-npu-exec omamobile-npu-stack; do
+  stage 755 "npu/runtime/$tool" "usr/bin/$tool"
+done
+stage 755 "$build/apu-mdw-client" usr/bin/apu-mdw-client
+stage 755 "$build/mdw-proto-tool" usr/bin/mdw-proto-tool
+stage 755 npu/runtime/extract-npu-runtime.py usr/lib/omamobile-npu/runtime/extract-npu-runtime.py
+stage 644 npu/runtime/oulu-npu-files.list usr/lib/omamobile-npu/runtime/oulu-npu-files.list
+stage 755 npu/runtime/build.sh usr/lib/omamobile-npu/runtime/build.sh
+for f in npu/runtime/bionic/*; do
+  case $f in
+    *.sh) stage 755 "$f" "usr/lib/omamobile-npu/runtime/bionic/${f##*/}" ;;
+    *)    stage 644 "$f" "usr/lib/omamobile-npu/runtime/bionic/${f##*/}" ;;
+  esac
+done
+for f in npu/runtime/native/*; do
+  case $f in
+    *.sh) stage 755 "$f" "usr/lib/omamobile-npu/runtime/native/${f##*/}" ;;
+    *)    stage 644 "$f" "usr/lib/omamobile-npu/runtime/native/${f##*/}" ;;
+  esac
+done
+for f in npu/runtime/tests/*; do
+  case $f in
+    *.sh) stage 755 "$f" "usr/lib/omamobile-npu/runtime/tests/${f##*/}" ;;
+    *)    stage 644 "$f" "usr/lib/omamobile-npu/runtime/tests/${f##*/}" ;;
+  esac
+done
+for f in npu/firmware-tools/*.py; do
+  stage 755 "$f" "usr/lib/omamobile-npu/firmware-tools/${f##*/}"
+done
+stage 644 npu/firmware-tools/README.md usr/lib/omamobile-npu/firmware-tools/README.md
+stage 644 npu/user-tools/apu-mdw-abi.h usr/lib/omamobile-npu/user-tools/apu-mdw-abi.h
+stage 644 npu/user-tools/README.md usr/lib/omamobile-npu/user-tools/README.md
+for f in npu/user-tools/*.py; do
+  stage 755 "$f" "usr/lib/omamobile-npu/user-tools/${f##*/}"
+done
+stage 644 npu/runtime/README.md usr/share/doc/omamobile-device-oulu/npu-runtime-README.md
+stage 644 npu/BRINGUP-READY.md usr/share/doc/omamobile-device-oulu/npu-BRINGUP-READY.md
+stage 644 npu/USERSPACE-RE.md usr/share/doc/omamobile-device-oulu/npu-USERSPACE-RE.md
+stage 644 npu/HARDWARE-BRINGUP.md usr/share/doc/omamobile-device-oulu/npu-HARDWARE-BRINGUP.md
+
+echo "staged omamobile-device-oulu in $destination"

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# gpsd defaults for oulu (/etc/sysconfig/gpsd: gpsd.service reads it after
+# /etc/default/gpsd, which belongs to the Arch Linux ARM gpsd package).
+# Gated on TG-6: only useful once the connsys GNSS kernel driver exposes
+# /dev/gnss0. gpsd is socket-activated; do not enable it before then.
+# No MediaTek AGPS daemon / no network NMEA service.
+START_DAEMON="true"
+USBAUTO="false"
+DEVICES="/dev/gnss0"
+GPSD_OPTIONS="-n"

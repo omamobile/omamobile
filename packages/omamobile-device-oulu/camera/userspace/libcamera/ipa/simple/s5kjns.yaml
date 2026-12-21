@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: CC0-1.0
+# oulu (Moto Edge 2025) Samsung S5KJNS, GBRG10 4-lane D-PHY 700 MHz link.
+# The current kernel2 driver names BOTH front (4080x3060) and ultra-wide
+# (3840x2880) subdevs "s5kjns" (s5kjn1s.c hard-codes the subdev name), so both
+# cameras share this file and CameraSensorHelperS5kjns.  First usable path,
+# uncalibrated: black level 64 at 10 bits and gain code/32 come from the
+# helper; the identity Ccm is a placeholder so saturation applies, not oulu
+# calibration.  Owner colour-chart calibration belongs in
+# /etc/libcamera/ipa/simple/s5kjns.yaml (never commit).  If the kernel later
+# names the UW variant "s5kjns-uw" it gets s5kjns-uw.yaml instead.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 5000
+          ccm: [ 1, 0, 0,
+                 0, 1, 0,
+                 0, 0, 1 ]
+  - Adjust:
+      contrast: 1.2
+      saturation: 1.1
+  - Detail:
+      sharpen: 0.6
+      denoise: 0.015
+      chromaDenoise: 0.03
+  - Agc:
+  - Af:
+      coarseSteps: 8
+      fineSteps: 32
+...

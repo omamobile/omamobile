@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# oulu GPU (Mali-G615 MC2, Panthor, DT node at 13000000): simple_ondemand
+# devfreq governor. Leave power/control alone: runtime suspend with the
+# GPUEB/GPU power domain off is expected to work and must be tested; no
+# always-on rule (that was Exynos-specific). Do NOT set max_freq here until
+# the OPP table and a thermal guard exist on the phone (TEST-MATRIX TG-5).
+# The devfreq device name (13000000.gpu vs 13000000.mali) is [U] until the
+# display/GPU DT lands; both spellings are matched harmlessly.
+ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="13000000.gpu", ATTR{governor}="simple_ondemand"
+ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="13000000.mali", ATTR{governor}="simple_ondemand"

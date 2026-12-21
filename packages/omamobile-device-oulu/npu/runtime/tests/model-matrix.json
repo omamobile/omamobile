@@ -1,0 +1,65 @@
+{
+  "spdx": "MIT",
+  "note": "Model/license matrix for the oulu (MT6878, MDLA v3.5) NPU. Models are never committed; the owner fetches them into a user-local directory (default ~/android/reference/oulu-npu-models) under the stated license. Only open models (Apache-2.0/BSD) are listed; MediaTek Genio/NeuroPilot packages are non-free, owner-local and reference-only.",
+  "tests": [
+    {
+      "id": "T0-native-uapi",
+      "kind": "uapi",
+      "what": "apu-mdw-client selftest/mock + live /dev/apusys handshake, mem alloc/map, cmd dry-run",
+      "needs": "kernel /dev/apusys (ports/apu.md T4/T5)",
+      "pass": "basic.version=4, MDLA bit 2 set, mem alloc/map returns dma-buf fd + 32-bit IOVA, no SError/SMMU/WDT"
+    },
+    {
+      "id": "T1-chroot-probe",
+      "kind": "chroot",
+      "what": "npu-probe dlopen of owner-extracted libapu_mdw, libneuron_runtime(.7), libneuron_adapter_mgvi, libneuron_wrapper; optional sl driver",
+      "needs": "extract-npu-runtime.py tree; qemu offline or running chroot",
+      "pass": "all core libraries loaded=true; usdk adapter explicit only (constructor busy-waits under qemu)"
+    },
+    {
+      "id": "T2-tinyml-mlp",
+      "kind": "inference",
+      "model": "tiny_mlp_int8.tflite",
+      "dtype": "int8",
+      "input_shape": [1, 8],
+      "source": "owner-generated tiny fully-connected graph (or any int8 TinyML TFLite); Apache-2.0 if generated with TensorFlow/LiteRT",
+      "compile": ["on-device libneuron_adapter_mgvi", "liteRT AOT user-local"],
+      "npu_cmd": "omamobile-npu-exec run /vendor/bin/neuron-run {model} {input} {output} --device mtk-mdla --repeat {repeat}",
+      "cpu_cmd": "python3 -m ai_edge_litert.interpreter {model} {input} {output} (or local CPU runner)",
+      "pass": "all ops on mtk-mdla (no CPU fallback); output equals CPU within 0-1 quantization step; repeated runs identical"
+    },
+    {
+      "id": "T3-mobilenetv2-int8",
+      "kind": "inference",
+      "model": "mobilenet_v2_1.0_224_quantized_1_metadata_1.tflite",
+      "dtype": "uint8/int8",
+      "input_shape": [1, 224, 224, 3],
+      "url": "https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/image_classification/android/mobilenet_v2_1.0_224_quantized_1_metadata_1.tflite",
+      "license": "Apache-2.0 (TensorFlow model)",
+      "compile": ["liteRT AOT Target(SocModel.MT6878) user-local", "on-device libneuron_adapter_mgvi"],
+      "npu_cmd": "omamobile-npu-exec run /vendor/bin/neuron-run {model} {input} {output} --device mtk-mdla --repeat {repeat}",
+      "cpu_cmd": "python3 -m ai_edge_litert.interpreter {model} {input} {output}",
+      "pass": "expected ~66+ ops on mtk-mdla, no CPU fallback for supported graph; top-1 class matches CPU; max abs diff <= 1-2 uint8 steps; latency ~1-4 ms target on stock-like clocks"
+    },
+    {
+      "id": "T4-mobilenetv2-fp32-relax",
+      "kind": "inference",
+      "model": "mobilenet_v2_1.0_224.tflite",
+      "dtype": "float32 model with --relax-fp32 (FP16 compute)",
+      "input_shape": [1, 224, 224, 3],
+      "url": "https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/image_classification/android/mobilenet_v2_1.0_224.tflite",
+      "license": "Apache-2.0 (TensorFlow model)",
+      "compile": ["liteRT AOT Target(SocModel.MT6878) with --relax-fp32 user-local", "on-device libneuron_adapter_mgvi"],
+      "npu_cmd": "omamobile-npu-exec run /vendor/bin/neuron-run {model} {input} {output} --device mtk-mdla --repeat {repeat}",
+      "cpu_cmd": "python3 -m ai_edge_litert.interpreter {model} {input} {output}",
+      "pass": "all ops offloaded; top-1 matches CPU; max abs diff <= 1e-2; note FP16 rounding; version pairing with runtime 8.2.31 must be verified"
+    },
+    {
+      "id": "T5-perf-power",
+      "kind": "bench",
+      "what": "N repeats after 10 warmups; report mean/median/p95/min/max wall ms, APU runtime_active_time delta (apu_top_3 and apusys-rv), thermal_zone apu mC before/after, dmesg SMMU/WDT scan",
+      "needs": "working T2/T3/T4 runner",
+      "pass": "NPU faster than CPU single-thread; active_time delta > 0 per run; idle active_time stops increasing; temp < 119000 mC passive trip; no SMMU/WDT/oops"
+    }
+  ]
+}

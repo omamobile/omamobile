@@ -1,0 +1,92 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-npu-stack: opt-in status/start/stop for the oulu NPU chroot.
+#
+# The NPU stack never starts by itself: it needs the kernel APU driver's
+# /dev/apusys and the owner's explicit /etc/omamobile/npu-enable file.
+#
+#   omamobile-npu-stack status          read-only
+#   omamobile-npu-stack start [--retry] start the chroot namespace (root)
+#   omamobile-npu-stack stop            stop it
+#
+# Hang-safe: a synced marker is written before start and removed when the
+# namespace is ready; a hung boot leaves the marker so the next start refuses
+# until --retry. No module is loaded and no firmware/partition is touched.
+set -u
+R=${OMAMOBILE_NPU_ROOT:-/var/lib/omamobile-npu/chroot}
+LIB=${OMAMOBILE_NPU_LIB:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}
+RUN=${OMAMOBILE_NPU_RUN:-/run/omamobile-npu}
+ENABLE=${OMAMOBILE_NPU_ENABLE:-/etc/omamobile/npu-enable}
+MARKER=${OMAMOBILE_NPU_MARKER:-/var/lib/omamobile/npu-bringup-started}
+CHROOT=$LIB/omamobile-npu-chroot
+
+log() { echo "omamobile-npu-stack: $*" >&2; }
+die() { log "$*"; [ -z "${held:-}" ] || rm -f "$MARKER"; exit 1; }
+
+alive() {
+  local p c
+  p=$(cat "$RUN/ns.pid" 2>/dev/null) || return 1
+  [ -n "$p" ] && c=$(tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null) &&
+    [[ $c == *omamobile-npu-chroot\ inner* ]]
+}
+
+oulu() {
+  local c
+  c=$(tr '\0' ' ' </proc/device-tree/compatible 2>/dev/null || true)
+  case "$c" in
+    *motorola,oulu*|*mediatek,MT6878*|*mediatek,mt6878*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+power_status() {
+  for n in /sys/class/thermal/thermal_zone*/type; do
+    [ -r "$n" ] || continue
+    [ "$(cat "$n" 2>/dev/null)" = apu ] || continue
+    local t=${n%type}temp
+    [ -r "$t" ] && cat "$t" && return 0
+  done
+  return 1
+}
+
+case "${1:-}" in
+status)
+  echo "kernel /dev/apusys: $([ -c /dev/apusys ] && echo present || echo missing)"
+  echo "kernel /dev/apuext: $([ -c /dev/apuext ] && echo present || echo absent)"
+  echo "enable file:        $([ -e "$ENABLE" ] && echo present || echo absent)"
+  echo "runtime tree:       $([ -f "$R/apex/com.android.runtime/bin/linker64" ] && echo present || echo missing)"
+  echo "stack:              $(alive && echo running || echo stopped)"
+  echo "apu thermal (mC):   $(power_status || echo n/a)"
+  for d in /sys/devices/platform/*apu_top*/power/runtime_active_time \
+           /sys/devices/platform/*apusys-rv*/power/runtime_active_time; do
+    [ -r "$d" ] && echo "runtime_active_time $d: $(cat "$d")"
+  done
+  [ ! -e "$MARKER" ] || echo "held: the start of $(cat "$MARKER") never finished (start --retry)"
+  ;;
+start)
+  [ "${2:-}" != --retry ] || rm -f "$MARKER"
+  if [ -e "$MARKER" ]; then
+    log "the last start ($(cat "$MARKER" 2>/dev/null)) never finished; refusing this boot."
+    log "after checking the previous boot's log, retry with: omamobile-npu-stack start --retry"
+    exit 0
+  fi
+  [ "$(id -u)" -eq 0 ] || die "start needs root"
+  oulu || die "not an oulu (MT6878) device-tree compatible"
+  [ -e "$ENABLE" ] || die "opt-in file $ENABLE is missing (create it to enable the NPU stack)"
+  [ -c /dev/apusys ] || die "/dev/apusys is missing: the kernel APU driver (ports/apu.md T4/T5) is not enabled yet"
+  "$CHROOT" check >/dev/null 2>&1 || die "runtime tree check failed; run extract-npu-runtime.py and $CHROOT check"
+  if alive; then log "already running"; exit 0; fi
+  mkdir -p "${MARKER%/*}"
+  date -Is >"$MARKER" && sync "$MARKER" && held=1
+  "$CHROOT" start >&2 || die "the NPU chroot did not start"
+  rm -f "$MARKER"
+  log "ready"
+  ;;
+stop)
+  "$CHROOT" stop
+  ;;
+*)
+  echo "usage: omamobile-npu-stack status|start [--retry]|stop" >&2
+  exit 2
+  ;;
+esac

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# SAR/proximity state for oulu: claims net.hadess.SensorProxy proximity and
+# records near/far in $XDG_RUNTIME_DIR/omamobile-oulu-sar. Screen blanking is
+# opt-in via /etc/omamobile/sar-blank-enable (announce screen changes first);
+# not enabled by the package. Enable after TG-7 sensors pass and a call UI
+# or modem path consumes the state.
+[Unit]
+Description=omamobile oulu SAR/proximity state
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/omamobile-oulu-sar
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

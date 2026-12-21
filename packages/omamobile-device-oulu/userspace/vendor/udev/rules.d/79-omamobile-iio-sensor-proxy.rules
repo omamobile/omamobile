@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Upstream 80-iio-sensor-proxy.rules already tags any IIO device exposing
+# in_accel_* / in_illuminance_* / in_proximity_* (the mtk_scp_rv55 sensorhub
+# and SX937x drivers are expected to expose standard IIO channels) and starts
+# iio-sensor-proxy.service. Do not duplicate those tags here.
+#
+# Only add a mount-matrix override if the SCP accelerometer has no
+# mount_matrix in sysfs and reports the wrong orientation (TEST-MATRIX
+# TG-7, sensors pose check); the kernel DT carries the mount-matrix
+# (ports/sensors.md), so confirm it is exposed before adding:
+# SUBSYSTEM=="iio", KERNEL=="iio:device*", DRIVERS=="mtk_scp_rv55", ENV{ACCEL_MOUNT_MATRIX}="1, 0, 0; 0, 1, 0; 0, 0, 1"
+#
+# Hall / phone-case is an input switch (SW_LID or EV_SW), not an IIO sensor;
+# no iio-sensor-proxy rule is needed for it.

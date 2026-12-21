@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""oulu-rild: minimal native RIL bring-up service (JSON-line Unix socket).
+
+Not the stock Android binder RIL. Provides the safe bring-up subset only;
+voice/SMS/data/IMS return not-implemented and emergency calls are always
+refused. Use --mock for offline testing; device mode requires the oulu DT
+identity gate.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for _p in (HERE, "/usr/lib/oulu-modem"):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import oulu_telephony as tel  # noqa: E402
+import oulu_rild as rild  # noqa: E402
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="oulu-rild")
+    p.add_argument("--mock", action="store_true",
+                   help="use in-memory mock modem (no device access)")
+    p.add_argument("--socket", default="/run/omamobile-modem/rild.sock")
+    p.add_argument("--at-device", default="/dev/ccci_at")
+    p.add_argument("--mipc-device", default="/dev/ccci_mipc1")
+    p.add_argument("--timeout", type=float, default=2.0)
+    p.add_argument("--enable-radio-write", action="store_true",
+                   help="open radio-state write gate (default closed)")
+    p.add_argument("--once", metavar="METHOD",
+                   help="handle one request and exit (debug/offline)")
+    p.add_argument("--params", default="{}", help="JSON params for --once")
+    p.add_argument("--self-test", action="store_true",
+                   help="run offline self-test in mock mode and exit")
+    return p
+
+
+def make_session(args) -> tel.ProbeSession:
+    if args.mock or args.self_test:
+        backend = tel.MockBackend()
+    else:
+        backend = tel.DeviceBackend(
+            args.at_device, args.mipc_device, timeout=args.timeout)
+    return tel.ProbeSession(
+        backend, enable_radio_write=args.enable_radio_write, redact=True)
+
+
+def run_self_test() -> int:
+    session = tel.ProbeSession(tel.MockBackend(), enable_radio_write=False)
+    core = rild.RilCore(session)
+    caps = core.handle_request({"id": 1, "method": "ril.getCapabilities"})
+    assert caps["result"]["voice"] is False
+    assert caps["result"]["ims"] is False
+    assert caps["result"]["emergency_call"] is False
+    em = core.handle_request({"id": 2, "method": "ril.emergencyDial",
+                              "params": {"number": "112"}})
+    assert em["error"]["code"] == -32002
+    sim = core.handle_request({"id": 3, "method": "ril.getSimStatus"})
+    assert sim["result"]["mipc_sim_status"]["ok"] is True
+    reg = core.handle_request({"id": 4, "method": "ril.getRegistrationState"})
+    assert reg["result"]["cereg"]["stat"] == 1
+    gate = core.handle_request({"id": 5, "method": "ril.setRadioState",
+                                "params": {"on": False}})
+    assert gate["error"]["code"] == -32001
+    unknown = core.handle_request({"id": 6, "method": "ril.sendSms"})
+    assert unknown["error"]["code"] == -32003
+    print("oulu-rild: self-test PASS")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    args = build_parser().parse_args(argv)
+    if args.self_test:
+        return run_self_test()
+    try:
+        session = make_session(args)
+    except tel.IdentityError as e:
+        print(f"oulu-rild: identity gate failed: {e}", file=sys.stderr)
+        return 3
+    except Exception as e:
+        print(f"oulu-rild: backend error: {e}", file=sys.stderr)
+        return 3
+    core = rild.RilCore(session)
+    if args.once:
+        try:
+            params = json.loads(args.params)
+            if not isinstance(params, dict):
+                raise ValueError("params must be a JSON object")
+        except Exception as e:
+            print(f"oulu-rild: bad --params: {e}", file=sys.stderr)
+            return 2
+        resp = core.handle_request({"id": 1, "method": args.once, "params": params})
+        print(json.dumps(resp, indent=2, sort_keys=True))
+        session.backend.close()
+        return 0 if "result" in resp else 1
+    if not args.mock:
+        print("oulu-rild: starting on device (oulu identity gate passed)")
+    else:
+        print("oulu-rild: MOCK MODE (no device access)", file=sys.stderr)
+    server = rild.RildServer(
+        args.socket, core,
+        log=lambda msg: print(msg, file=sys.stderr))
+    try:
+        server.bind()
+        print(f"oulu-rild: listening on {args.socket}", file=sys.stderr)
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
+        session.backend.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

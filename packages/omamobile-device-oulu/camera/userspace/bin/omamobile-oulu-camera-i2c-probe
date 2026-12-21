@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Read-only oulu camera I2C probe, run ON the phone.
+
+Safety / scope
+--------------
+* Refuses any I2C transfer unless --confirm-oulu is passed and the running
+  device tree identifies as Motorola oulu / XT2519V.
+* Read-only: the only write-direction bytes are the 2-byte register address
+  (or 16-bit EEPROM address pointer) required before a read.  It never writes
+  sensor registers, EEPROM data, VCM move data, DW9784 MTP/OTP, flash or
+  firmware.
+* The bus number is found from the device-tree controller address
+  (i2c@11e03000 etc.), never assumed from a number seen on another boot.
+* --list only reads sysfs/device-tree and is safe without --confirm-oulu.
+* Sensor/VCM/EEPROM reads need the corresponding rails powered.  A NAK with
+  the sensor driver idle is expected because runtime PM powers it off; rerun
+  while that rail group is active (or rely on the driver probe's dmesg ID).
+* Never prints EEPROM serial/calibration contents; only ACK, CRC result and
+  chip IDs.
+
+Addresses (GPL sensor/calibration sources, see SENSOR-RE.md):
+  main  i2c8 @11e03000  IMX896 @0x10 (ID reg 0x0016=0x0896), VCM 0x0c,
+                        EEPROM 0x50
+  front i2c4 @11c23000  S5KJNS @0x10 (ID reg 0x0000=0x38ee), VCM 0x0c,
+                        EEPROM 0x50
+  uw    i2c2 @11c22000  S5KJNS-UW @0x10 (0x38ee), VCM 0x0c,
+                        EEPROM 0x50 (try 0x52 too)
+  tele  i2c7 @11e02000  S5K3K1 @0x10 (ID reg 0x0000=0x30b1), DW9784 @0x2a
+                        (0x7000=0x9784, 0xD060=0x0020), EEPROM 0x50
+  aux   i2c3 @11e00000  AW37004 0x28, SGM37864 0x63
+        i2c10 @11d70000 AW37004 0x28
+"""
+import argparse
+import ctypes
+import errno
+import fcntl
+import os
+import sys
+import time
+from pathlib import Path
+
+I2C_RDWR = 0x0707
+I2C_SMBUS = 0x0720
+I2C_SMBUS_QUICK = 0
+I2C_M_RD = 0x0001
+
+ROLES = {
+    "main": {
+        "label": "IMX896 main",
+        "dt": "11e03000",
+        "dt_node": "soc/i2c@11e03000/sensor@10",
+        "sensor": "imx896",
+        "eeprom": [0x50],
+        "actuator": "vcm",
+        "vcm_addr": 0x0c,
+    },
+    "front": {
+        "label": "S5KJNS front",
+        "dt": "11c23000",
+        "dt_node": "soc/i2c@11c23000/sensor@10",
+        "sensor": "s5kjns",
+        "eeprom": [0x50],
+        "actuator": "vcm",
+        "vcm_addr": 0x0c,
+    },
+    "uw": {
+        "label": "S5KJNS ultra-wide",
+        "dt": "11c22000",
+        "dt_node": "soc/i2c@11c22000/sensor@10",
+        "sensor": "s5kjns_uw",
+        "eeprom": [0x50, 0x52],
+        "actuator": "vcm",
+        "vcm_addr": 0x0c,
+    },
+    "tele": {
+        "label": "S5K3K1 tele",
+        "dt": "11e02000",
+        "dt_node": "soc/i2c@11e02000/sensor@10",
+        "sensor": "s5k3k1",
+        "eeprom": [0x50],
+        "actuator": "dw9784",
+        "dw9784_addr": 0x2a,
+    },
+}
+
+AUX = [
+    ("i2c3 @11e00000", "11e00000", "AW37004 0x28 / SGM37864 0x63"),
+    ("i2c10 @11d70000", "11d70000", "AW37004 0x28"),
+]
+
+# EEPROM LSC block (offset, length, CRC offset) from SENSOR-RE.md / GPL
+# mot_*_eeprom.c.  Used only for an in-memory CRC check; no contents printed.
+EEPROM_LSC = {
+    "imx896": (0x0C91, 1868, 0x13DD),
+    "s5kjns": (0x0BC8, 1868, 0x1314),
+    "s5kjns_uw": (0x0C96, 1868, 0x13E2),
+    "s5k3k1": (0x0BC8, 1868, 0x1314),
+}
+
+
+class I2cMsg(ctypes.Structure):
+    _fields_ = [
+        ("addr", ctypes.c_uint16),
+        ("flags", ctypes.c_uint16),
+        ("len", ctypes.c_uint16),
+        ("buf", ctypes.POINTER(ctypes.c_uint8)),
+    ]
+
+
+class I2cRdwrIoctlData(ctypes.Structure):
+    _fields_ = [
+        ("msgs", ctypes.POINTER(I2cMsg)),
+        ("nmsgs", ctypes.c_uint32),
+    ]
+
+
+class I2cSmbusIoctlData(ctypes.Structure):
+    _fields_ = [
+        ("read_write", ctypes.c_uint8),
+        ("command", ctypes.c_uint8),
+        ("size", ctypes.c_uint32),
+        ("data", ctypes.c_void_p),
+    ]
+
+
+def crc_rev_byte(data):
+    return (((data * 0x0802 & 0x22110) | (data * 0x8020 & 0x88440))
+            * 0x10101 >> 16) & 0xFF
+
+
+def crc16_variants(data):
+    crc = crc_rev = 0
+    for byte in data:
+        tmp = byte
+        tr = crc_rev_byte(byte)
+        for _ in range(8):
+            if ((crc & 0x8000) >> 8) ^ (tmp & 0x80):
+                crc = ((crc << 1) ^ 0x8005) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+            tmp = (tmp << 1) & 0xFF
+            if ((crc_rev & 0x8000) >> 8) ^ (tr & 0x80):
+                crc_rev = ((crc_rev << 1) ^ 0x8005) & 0xFFFF
+            else:
+                crc_rev = (crc_rev << 1) & 0xFFFF
+            tr = (tr << 1) & 0xFF
+    crc_rev = (crc_rev_byte(crc_rev) << 8) | crc_rev_byte(crc_rev >> 8)
+    return crc, crc_rev
+
+
+def dt_root():
+    for p in (Path("/sys/firmware/devicetree/base"), Path("/proc/device-tree")):
+        if p.is_dir():
+            return p
+    return None
+
+
+def dt_string(path):
+    try:
+        return path.read_bytes().rstrip(b"\0").decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def identity():
+    root = dt_root()
+    if root is None:
+        return False, "no device-tree in sysfs", ""
+    model = dt_string(root / "model")
+    compat = dt_string(root / "compatible")
+    parts = [c for c in compat.split("\0") if c]
+    ok = "motorola,oulu" in parts or "oulu" in compat or "XT2519V" in model
+    return ok, model, " ".join(parts)
+
+
+def find_bus(dt_addr):
+    base = Path("/sys/bus/i2c/devices")
+    if base.is_dir():
+        for entry in sorted(base.glob("i2c-*"), key=lambda p: p.name):
+            suffix = entry.name[4:]
+            if not suffix.isdigit():
+                continue
+            node = entry / "of_node"
+            if node.exists():
+                target = os.path.realpath(node)
+                if f"i2c@{dt_addr}" in target:
+                    return int(suffix)
+    return None
+
+
+def parse_overrides(items):
+    out = {}
+    for item in items or []:
+        if "=" not in item:
+            raise SystemExit(f"--bus expects ROLE=N, got {item!r}")
+        role, num = item.split("=", 1)
+        if role not in ROLES or not num.isdigit():
+            raise SystemExit(f"invalid --bus {item!r}")
+        out[role] = int(num)
+    return out
+
+
+def open_bus(n):
+    path = f"/dev/i2c-{n}"
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return None, f"{path} missing (CONFIG_I2C_CHARDEV or bus {n} not enabled)"
+    except PermissionError:
+        return None, f"{path} not accessible (run as root or grant the user access)"
+    except OSError as e:
+        return None, f"{path}: {e}"
+    return fd, ""
+
+
+def xfer(fd, addr, out=None, rdlen=0):
+    msgs = []
+    keep = []
+    if out is not None:
+        if len(out) > 0xFFFF:
+            raise ValueError("i2c write too long")
+        buf = (ctypes.c_uint8 * len(out)).from_buffer_copy(bytes(out))
+        keep.append(buf)
+        msgs.append(I2cMsg(addr, 0, len(out),
+                           ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint8))))
+    rbuf = None
+    if rdlen:
+        if rdlen > 0xFFFF:
+            raise ValueError("i2c read too long")
+        rbuf = (ctypes.c_uint8 * rdlen)()
+        keep.append(rbuf)
+        msgs.append(I2cMsg(addr, I2C_M_RD, rdlen,
+                           ctypes.cast(rbuf, ctypes.POINTER(ctypes.c_uint8))))
+    arr = (I2cMsg * len(msgs))(*msgs)
+    keep.append(arr)
+    args = I2cRdwrIoctlData(arr, len(msgs))
+    fcntl.ioctl(fd, I2C_RDWR, args)
+    return bytes(rbuf) if rbuf is not None else b""
+
+
+def ack_probe(fd, addr):
+    """Return (ack, detail). Uses SMBus quick read; falls back to 1-byte read."""
+    data = (ctypes.c_uint8 * 34)()
+    args = I2cSmbusIoctlData(1, 0, I2C_SMBUS_QUICK,
+                             ctypes.cast(data, ctypes.c_void_p))
+    try:
+        fcntl.ioctl(fd, I2C_SMBUS, args)
+        return True, "SMBus quick ACK"
+    except OSError as e:
+        if e.errno in (errno.EOPNOTSUPP, errno.EINVAL, errno.ENOTTY):
+            pass
+        elif e.errno in (errno.EREMOTEIO, errno.ENXIO, errno.EIO):
+            return False, f"NAK ({errno.errorcode.get(e.errno, e.errno)})"
+        elif e.errno == errno.ETIMEDOUT:
+            return False, "timeout"
+        else:
+            return False, f"error {errno.errorcode.get(e.errno, e.errno)}"
+    try:
+        rbuf = (ctypes.c_uint8 * 1)()
+        msg = I2cMsg(addr, I2C_M_RD, 1,
+                     ctypes.cast(rbuf, ctypes.POINTER(ctypes.c_uint8)))
+        arr = (I2cMsg * 1)(msg)
+        args = I2cRdwrIoctlData(arr, 1)
+        fcntl.ioctl(fd, I2C_RDWR, args)
+        return True, "read ACK"
+    except OSError as e:
+        if e.errno in (errno.EREMOTEIO, errno.ENXIO, errno.EIO):
+            return False, f"NAK ({errno.errorcode.get(e.errno, e.errno)})"
+        if e.errno == errno.ETIMEDOUT:
+            return False, "timeout"
+        return False, f"error {errno.errorcode.get(e.errno, e.errno)}"
+
+
+def read_reg(fd, addr, reg, rdlen):
+    return xfer(fd, addr, out=reg.to_bytes(2, "big"), rdlen=rdlen)
+
+
+def read_eeprom(fd, addr, offset, length, chunk=64):
+    out = bytearray()
+    pos = 0
+    while pos < length:
+        n = min(chunk, length - pos)
+        out.extend(xfer(fd, addr, out=(offset + pos).to_bytes(2, "big"), rdlen=n))
+        pos += n
+    return bytes(out)
+
+
+def devnode_status(bus, addr):
+    base = Path(f"/sys/bus/i2c/devices/i2c-{bus}")
+    dev = Path(f"/sys/bus/i2c/devices/{bus}-{addr:04x}")
+    if not dev.exists():
+        # 7-bit addr with leading zero minimal width: e.g. 8-0010, 8-000c
+        dev = Path(f"/sys/bus/i2c/devices/{bus}-{addr:02x}")
+    if dev.exists():
+        drv = ""
+        try:
+            drv = os.path.basename(os.path.realpath(dev / "driver"))
+        except OSError:
+            pass
+        return f"i2c device {dev.name} present" + (f", driver {drv}" if drv else ", no driver")
+    return "no i2c device bound"
+
+
+def probe_sensor(fd, role, cfg):
+    addr = 0x10
+    name = cfg["label"]
+    if cfg["sensor"] == "imx896":
+        try:
+            raw = read_reg(fd, addr, 0x0016, 2)
+        except OSError as e:
+            print(f"FAIL sensor {name} @0x10 reg 0x0016: {errno.errorcode.get(e.errno, e)}")
+            return False
+        val = int.from_bytes(raw, "big")
+        ok = val == 0x0896
+        extra = "" if ok else (" (vendor +2 value 0x0898; wire ID is 0x0896)" if val == 0x0898 else "")
+        print(f"{'PASS' if ok else 'FAIL'} sensor {name} @0x10: reg 0x0016=0x{val:04x}"
+              f" (expect 0x0896){extra}")
+        return ok
+    try:
+        raw = read_reg(fd, addr, 0x0000, 2)
+    except OSError as e:
+        print(f"FAIL sensor {name} @0x10 reg 0x0000: {errno.errorcode.get(e.errno, e)}")
+        return False
+    val = int.from_bytes(raw, "big")
+    sw = ((val & 0xff) << 8) | (val >> 8)
+    if cfg["sensor"] == "s5k3k1":
+        good = {0x30B1, 0x30B3}
+        exp = "0x30b1"
+    else:
+        good = {0x38EE, 0x38F0, 0x38F1}
+        exp = "0x38ee"
+    ok = val in good or sw in good
+    print(f"{'PASS' if ok else 'FAIL'} sensor {name} @0x10: reg 0x0000=0x{val:04x}"
+          f" (swab 0x{sw:04x}, expect {exp})")
+    return ok
+
+
+def probe_eeprom(fd, role, cfg):
+    sensor = cfg["sensor"]
+    any_ok = False
+    for addr in cfg["eeprom"]:
+        ack, detail = ack_probe(fd, addr)
+        if not ack:
+            print(f"INFO eeprom {cfg['label']} @0x{addr:02x}: {detail}")
+            continue
+        any_ok = True
+        print(f"PASS eeprom {cfg['label']} @0x{addr:02x}: ACK")
+        off, length, crc_off = EEPROM_LSC[sensor]
+        try:
+            blob = read_eeprom(fd, addr, off, length + 2)
+            ref = int.from_bytes(blob[length:length + 2], "big")
+            c1, c2 = crc16_variants(blob[:length])
+            crc_ok = ref in (c1, c2)
+            blank = all(b in (0x00, 0xFF) for b in blob[:64])
+            print(f"{'PASS' if crc_ok and not blank else 'FAIL'} eeprom {cfg['label']} "
+                  f"@0x{addr:02x}: LSC block 0x{off:04x}+{length} CRC "
+                  f"{'OK' if crc_ok else 'BAD'} (ref 0x{ref:04x}, calc 0x{c1:04x}/0x{c2:04x}"
+                  f"{', blank' if blank else ''})")
+            if not crc_ok:
+                any_ok = False
+        except OSError as e:
+            print(f"FAIL eeprom {cfg['label']} @0x{addr:02x}: LSC read "
+                  f"{errno.errorcode.get(e.errno, e)}")
+            any_ok = False
+    if not any_ok:
+        print(f"FAIL eeprom {cfg['label']}: no EEPROM ACK at "
+              + "/".join(f"0x{a:02x}" for a in cfg["eeprom"]))
+    return any_ok
+
+
+def probe_actuator(fd, role, cfg):
+    label = cfg["label"]
+    if cfg["actuator"] == "vcm":
+        addr = cfg["vcm_addr"]
+        ack, detail = ack_probe(fd, addr)
+        print(f"{'PASS' if ack else 'FAIL'} vcm {label} @0x{addr:02x}: {detail}"
+              " (read-only probe; no init/move)")
+        return ack
+    addr = cfg["dw9784_addr"]
+    checks = [(0x7000, 0x9784), (0xD060, 0x0020)]
+    ok = True
+    for reg, exp in checks:
+        try:
+            raw = read_reg(fd, addr, reg, 2)
+        except OSError as e:
+            print(f"FAIL dw9784 {label} @0x{addr:02x} reg 0x{reg:04x}: "
+                  f"{errno.errorcode.get(e.errno, e)}")
+            ok = False
+            continue
+        val = int.from_bytes(raw, "big")
+        good = val == exp
+        ok &= good
+        print(f"{'PASS' if good else 'FAIL'} dw9784 {label} @0x{addr:02x} "
+              f"reg 0x{reg:04x}=0x{val:04x} (expect 0x{exp:04x})")
+    try:
+        raw = read_reg(fd, addr, 0x7010, 2)
+        print(f"INFO dw9784 {label} @0x{addr:02x} reg 0x7010 status=0x"
+              f"{int.from_bytes(raw, 'big'):04x} (0x1001 = servo ready; read-only)")
+    except OSError as e:
+        print(f"INFO dw9784 {label} status read: {errno.errorcode.get(e.errno, e)}")
+    return ok
+
+
+def list_buses(overrides):
+    ok_id, model, compat = identity()
+    print(f"identity: {'PASS' if ok_id else 'WARN'} model={model!r} compatible={compat!r}")
+    if not ok_id:
+        print("WARN: this does not look like a Motorola oulu (XT2519V) device tree")
+    print("camera buses (number found from DT controller address):")
+    for role, cfg in ROLES.items():
+        num = overrides.get(role, find_bus(cfg["dt"]))
+        if num is None:
+            print(f"  {role:5s} i2c@{cfg['dt']} : bus not found in sysfs")
+            continue
+        st = devnode_status(num, 0x10)
+        dev = Path(f"/dev/i2c-{num}")
+        print(f"  {role:5s} i2c@{cfg['dt']} -> /dev/i2c-{num}"
+              f" ({'present' if dev.exists() else 'missing'}), sensor @0x10: {st}")
+        for addr in cfg["eeprom"]:
+            print(f"        eeprom candidate @0x{addr:02x}: "
+                  f"{devnode_status(num, addr)}")
+        if cfg["actuator"] == "vcm":
+            print(f"        vcm candidate @0x{cfg['vcm_addr']:02x}: "
+                  f"{devnode_status(num, cfg['vcm_addr'])}")
+        else:
+            print(f"        dw9784 candidate @0x{cfg['dw9784_addr']:02x}: "
+                  f"{devnode_status(num, cfg['dw9784_addr'])}")
+    print("auxiliary buses:")
+    for label, dt, what in AUX:
+        num = find_bus(dt)
+        print(f"  {label} -> " + (f"/dev/i2c-{num}" if num is not None
+                                  else "bus not found") + f" ({what})")
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--list", action="store_true",
+                    help="list camera bus mapping from sysfs (no I2C transfers)")
+    ap.add_argument("--role", action="append", choices=sorted(ROLES),
+                    help="probe one role (repeatable): main, front, uw, tele")
+    ap.add_argument("--all", action="store_true", help="probe all four roles")
+    ap.add_argument("--confirm-oulu", action="store_true",
+                    help="explicitly confirm this is the XT2519V before any I2C read")
+    ap.add_argument("--bus", action="append", default=[], metavar="ROLE=N",
+                    help="override bus number for a role (only if sysfs cannot map it)")
+    args = ap.parse_args()
+
+    overrides = parse_overrides(args.bus)
+    if not args.role and not args.all:
+        list_buses(overrides)
+        return 0
+
+    ok_id, model, compat = identity()
+    if not ok_id:
+        print(f"REFUSE: device tree is not oulu/XT2519V (model={model!r}, "
+              f"compatible={compat!r})", file=sys.stderr)
+        return 2
+    if not args.confirm_oulu:
+        print("REFUSE: pass --confirm-oulu after confirming the attached phone "
+              "is the XT2519V (oulu)", file=sys.stderr)
+        return 2
+
+    roles = sorted(ROLES) if args.all else args.role
+    # de-duplicate preserving order
+    roles = list(dict.fromkeys(roles))
+    rc = 0
+    for role in roles:
+        cfg = ROLES[role]
+        num = overrides.get(role, find_bus(cfg["dt"]))
+        if num is None:
+            print(f"FAIL {role}: i2c controller i2c@{cfg['dt']} not found in sysfs")
+            rc = 1
+            continue
+        fd, err = open_bus(num)
+        if fd is None:
+            print(f"FAIL {role}: {err}")
+            rc = 1
+            continue
+        print(f"== {role}: {cfg['label']} on /dev/i2c-{num} (i2c@{cfg['dt']}) ==")
+        try:
+            if not probe_sensor(fd, role, cfg):
+                rc = 1
+            if not probe_eeprom(fd, role, cfg):
+                rc = 1
+            if not probe_actuator(fd, role, cfg):
+                rc = 1
+        finally:
+            os.close(fd)
+        time.sleep(0.01)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

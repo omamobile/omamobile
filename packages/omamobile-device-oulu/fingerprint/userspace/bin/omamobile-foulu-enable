@@ -1,0 +1,148 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-foulu-enable: opt-in, reversible systemd enablement for the oulu
+# fingerprint stack (omamobile-fp-oulu.service). It never starts the stack,
+# never creates or removes the human opt-in marker /etc/omamobile/fp-oulu-enable,
+# never loads modules, never touches persist/RPMB or any block device.
+#
+#   omamobile-foulu-enable status   read-only summary
+#   omamobile-foulu-enable check    read-only preconditions (runs chroot check)
+#   omamobile-foulu-enable enable   enable for the NEXT boot only (no --now)
+#   omamobile-foulu-enable disable  disable the boot unit (does not stop a
+#                                   running stack; see printed hint)
+#
+# The marker is created by a human only after checksummed off-repo backups
+# and the T0/T1/T2/F0 gates; see VALIDATION-RUNBOOK.md and
+# KERNEL-AND-SERVICE-READY.md. enable refuses when the chroot runner's
+# precondition check fails (missing owner staging, private mcRegistry copy,
+# tee-args, device nodes, marker, or a running mcDriverDaemon).
+#
+# OMAMOBILE_FOULU_TEST=1 is for offline tests only (never set by the unit):
+# it allows --root DIR and the OMAMOBILE_FOULU_* path/systemctl overrides.
+set -euo pipefail
+
+TEST=${OMAMOBILE_FOULU_TEST:-0}
+UNIT=omamobile-fp-oulu.service
+root=
+if [[ ${1:-} == --root ]]; then
+  [[ $TEST == 1 ]] || {
+    echo "omamobile-foulu-enable: --root is test-only (OMAMOBILE_FOULU_TEST=1)" >&2
+    exit 2
+  }
+  root=${2:?--root needs a directory}
+  [[ -d $root && $root != / ]] || { echo "omamobile-foulu-enable: bad root $root" >&2; exit 2; }
+  root=${root%/}
+  shift 2
+fi
+cmd=${1:-status}
+[[ $cmd == status || $cmd == check || $cmd == enable || $cmd == disable ]] || {
+  echo "usage: omamobile-foulu-enable [--root DIR] status|check|enable|disable" >&2
+  exit 2
+}
+
+if [[ $TEST == 1 ]]; then
+  UNIT_FILE=${OMAMOBILE_FOULU_UNIT_FILE:-$root/usr/lib/systemd/system/$UNIT}
+  CHROOT=${OMAMOBILE_FOULU_CHROOT:-$root/usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-chroot}
+  ENABLE=${OMAMOBILE_FOULU_ENABLE:-$root/etc/omamobile/fp-oulu-enable}
+  VENDOR_FILE=${OMAMOBILE_FOULU_VENDOR_FILE:-$root/etc/omamobile/fp-oulu-vendor}
+  SYSTEMCTL=${OMAMOBILE_FOULU_SYSTEMCTL:-systemctl}
+else
+  UNIT_FILE=/usr/lib/systemd/system/$UNIT
+  CHROOT=/usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-chroot
+  ENABLE=/etc/omamobile/fp-oulu-enable
+  VENDOR_FILE=/etc/omamobile/fp-oulu-vendor
+  SYSTEMCTL=systemctl
+fi
+
+say() { printf 'omamobile-foulu-enable: %s\n' "$*"; }
+die() { say "error: $*" >&2; exit 1; }
+
+need_root() {
+  [[ $TEST == 1 || $(id -u) == 0 ]] || die "must run as root"
+}
+
+vendor() {
+  local v=jiiov
+  if [[ -e $VENDOR_FILE ]]; then
+    [[ -f $VENDOR_FILE && ! -L $VENDOR_FILE ]] || die "$VENDOR_FILE is not a regular file"
+    v=$(tr -d '[:space:]' < "$VENDOR_FILE")
+  fi
+  case $v in
+    jiiov|goodix) printf '%s\n' "$v" ;;
+    *) die "bad vendor '$v' in $VENDOR_FILE (expected jiiov or goodix)" ;;
+  esac
+}
+
+unit_state() {
+  "$SYSTEMCTL" is-enabled "$UNIT" 2>/dev/null || true
+}
+
+preconditions() {
+  local rc=0 v
+  [[ -f $UNIT_FILE ]] || { say "missing unit file $UNIT_FILE"; rc=1; }
+  [[ -e $ENABLE ]] || {
+    say "opt-in marker $ENABLE missing: a human must create it only after checksummed off-repo backups and the T0/T1/T2/F0 gates"
+    rc=1
+  }
+  [[ ! -L $ENABLE ]] || { say "opt-in marker $ENABLE is a symlink; refusing"; rc=1; }
+  v=$(vendor) || rc=1
+  [[ -n ${v:-} ]] || rc=1
+  [[ -r $CHROOT ]] || { say "missing chroot runner $CHROOT"; rc=1; }
+  if ((rc == 0)); then
+    if ! bash "$CHROOT" check; then
+      say "chroot precondition check failed; not enabling the service"
+      rc=1
+    fi
+  fi
+  return "$rc"
+}
+
+case $cmd in
+  status)
+    state=$(unit_state)
+    active=$("$SYSTEMCTL" is-active "$UNIT" 2>/dev/null || true)
+    [[ -f $UNIT_FILE ]] && unit_txt=present || unit_txt=missing
+    if [[ -e $ENABLE && ! -L $ENABLE ]]; then marker=present; else marker=missing; fi
+    vendor_txt=$(vendor 2>/dev/null || echo invalid)
+    printf 'unit_file: %s (%s)\n' "$unit_txt" "$UNIT_FILE"
+    printf 'enabled: %s\n' "${state:-unknown}"
+    printf 'active: %s\n' "${active:-unknown}"
+    printf 'opt_in_marker: %s (%s)\n' "$marker" "$ENABLE"
+    printf 'vendor: %s (%s)\n' "$vendor_txt" "$VENDOR_FILE"
+    printf 'chroot_runner: %s\n' "$([[ -r $CHROOT ]] && echo present || echo missing)"
+    ;;
+  check)
+    need_root
+    if preconditions; then
+      say "check ok: prerequisites present (unit still $(unit_state || echo unknown); nothing started)"
+    else
+      die "check failed"
+    fi
+    ;;
+  enable)
+    need_root
+    preconditions || die "preconditions failed; refusing to enable (nothing was changed)"
+    state=$(unit_state)
+    case $state in
+      masked|masked-runtime)
+        die "$UNIT is $state; unmask it explicitly before enabling" ;;
+      enabled|enabled-runtime)
+        say "$UNIT is already enabled; not starting it"
+        exit 0 ;;
+    esac
+    "$SYSTEMCTL" enable "$UNIT" ||
+      die "systemctl enable $UNIT failed"
+    say "enabled $UNIT for the next boot ONLY (not started now)"
+    say "T0/T1/T2/F0 and backups are still required before booting with it; disable with: omamobile-foulu-enable disable"
+    ;;
+  disable)
+    need_root
+    "$SYSTEMCTL" disable "$UNIT" ||
+      die "systemctl disable $UNIT failed"
+    say "disabled $UNIT; no running process was stopped and the opt-in marker was left untouched"
+    active=$("$SYSTEMCTL" is-active "$UNIT" 2>/dev/null || true)
+    if [[ $active == active* ]]; then
+      say "NOTE: $UNIT is currently active; do not restart the TEE stack in the same boot. Stop it with 'systemctl stop $UNIT' only if the runbook says so"
+    fi
+    ;;
+esac

@@ -1,0 +1,73 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run a risky bring-up step behind a hang marker (AGENTS.md safety net,
+# device/oulu/USERSPACE-PLAN.md "Hang markers and watchdogs").
+#
+# Writes a synced marker before the command touches hardware; removes it
+# once the command returns (even on a normal failure, so the next boot may
+# retry). If the phone hangs or the command is killed by timeout, the marker
+# stays and the next run skips the command until --retry is passed.
+#
+#   omamobile-oulu-guarded-load [--retry] [--timeout SEC] [--state DIR] NAME -- CMD [ARG...]
+#   OMAMOBILE_STATE_DIR overrides the marker directory (default /var/lib/omamobile).
+set -uo pipefail
+
+state=${OMAMOBILE_STATE_DIR:-/var/lib/omamobile}
+retry=0
+timeout_sec=${OMAMOBILE_LOAD_TIMEOUT:-30}
+name=
+
+usage() {
+  echo "usage: omamobile-oulu-guarded-load [--retry] [--timeout SEC] [--state DIR] NAME -- CMD [ARG...]" >&2
+  exit 2
+}
+
+while (( $# > 0 )); do
+  case $1 in
+    --retry) retry=1; shift ;;
+    --timeout) [[ $# -ge 2 ]] || usage; timeout_sec=$2; shift 2 ;;
+    --state) [[ $# -ge 2 ]] || usage; state=$2; shift 2 ;;
+    --) shift; break ;;
+    -*) usage ;;
+    *) break ;;
+  esac
+done
+[[ $# -ge 3 && $2 == -- ]] || usage
+name=$1
+shift 2
+cmd=("$@")
+[[ $name =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { echo "invalid marker name: $name" >&2; exit 2; }
+[[ $timeout_sec =~ ^[0-9]{1,4}$ ]] || { echo "invalid timeout" >&2; exit 2; }
+[[ $state == /* ]] || { echo "--state must be absolute" >&2; exit 2; }
+
+log() { echo "omamobile-oulu-guarded-load($name): $*"; }
+marker=$state/oulu-$name-started
+
+[[ $retry == 1 ]] && rm -f "$marker"
+
+if [[ -e $marker ]]; then
+  log "last bring-up ($(cat "$marker" 2>/dev/null)) never finished; skipped this boot."
+  log "check the previous boot's log, then retry with --retry"
+  exit 0
+fi
+
+mkdir -p "$state"
+printf '%s: %s\n' "$(date -Is)" "$name" > "$marker"
+sync -f "$marker" 2>/dev/null || sync
+
+if (( timeout_sec > 0 )); then
+  timeout --kill-after=5 "$timeout_sec" "${cmd[@]}"
+  rc=$?
+else
+  "${cmd[@]}"
+  rc=$?
+fi
+
+if (( rc == 124 || rc == 137 )); then
+  log "command timed out after ${timeout_sec}s; leaving hang marker $marker"
+  exit "$rc"
+fi
+
+rm -f "$marker"
+sync -f "$state" 2>/dev/null || sync
+exit "$rc"

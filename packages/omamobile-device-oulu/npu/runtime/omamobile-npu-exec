@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""omamobile-npu-exec - run a bionic program inside the NPU chroot.
+
+  omamobile-npu-exec run [--timeout SEC] [--env K=V]... PATH [ARGS...]
+  omamobile-npu-exec qemu [--timeout SEC] [--env K=V]... PATH [ARGS...]
+
+`run` joins the namespace of omamobile-npu-chroot (mount, network, PID),
+chroots into OMAMOBILE_NPU_ROOT, drops to the omamobile-npu user and executes
+the bionic program with the vendor library path. It is what a systemd unit or
+the test matrix uses; no root-owned process is left behind.
+
+`qemu` is the offline-only host helper: it runs the same bionic program with
+qemu-aarch64-static -L ROOT through linker64, no root or namespaces needed.
+It is how this repo validates the chroot tree without a phone.
+"""
+import argparse
+import os
+import pwd
+import signal
+import sys
+import time
+
+ROOT = os.environ.get("OMAMOBILE_NPU_ROOT", "/var/lib/omamobile-npu/chroot")
+RUN = os.environ.get("OMAMOBILE_NPU_RUN", "/run/omamobile-npu")
+USER = os.environ.get("OMAMOBILE_NPU_USER", "omamobile-npu")
+LIBRARY_PATH = (
+    "/apex/com.android.runtime/lib64/bionic:/vendor/lib64/mt6878:"
+    "/vendor/lib64:/system_ext/lib64:/system/lib64"
+)
+QEMU = os.environ.get("QEMU_AARCH64", "qemu-aarch64-static")
+
+
+def fail(msg):
+    sys.stderr.write("omamobile-npu-exec: %s\n" % msg)
+    return 1
+
+
+def bionic_env(extra):
+    env = {
+        "LD_LIBRARY_PATH": LIBRARY_PATH,
+        "PATH": "/system/bin:/vendor/bin",
+        "ANDROID_ROOT": "/system",
+        "ANDROID_DATA": "/data",
+        "TMPDIR": "/tmp",
+    }
+    if os.environ.get("PRELOAD"):
+        env["LD_PRELOAD"] = os.environ["PRELOAD"]
+    for item in extra:
+        k, _, v = item.partition("=")
+        env[k] = v
+    return env
+
+
+def ids():
+    if os.environ.get("NPU_UID"):
+        uid = int(os.environ["NPU_UID"])
+        gid = int(os.environ.get("NPU_GID") or uid)
+    else:
+        try:
+            ent = pwd.getpwnam(USER)
+        except KeyError:
+            raise OSError("no user %s (create it or pass NPU_UID/NPU_GID)"
+                          % USER)
+        uid, gid = ent.pw_uid, ent.pw_gid
+    if uid == 0 or gid == 0:
+        raise OSError("the NPU user must not be root")
+    return uid, gid
+
+
+def namespace():
+    try:
+        with open(os.path.join(RUN, "ns.pid")) as f:
+            pid = int(f.read().strip())
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            if b"omamobile-npu-chroot\0inner" not in f.read():
+                return None
+        return ("/proc/%d/ns/mnt" % pid, "/proc/%d/ns/net" % pid,
+                "/proc/%d/ns/pid" % pid)
+    except (OSError, ValueError):
+        return None
+
+
+def join_pid(path):
+    fd = os.open(path, os.O_RDONLY)
+    os.setns(fd, os.CLONE_NEWPID)
+    os.close(fd)
+    child = os.fork()
+    if not child:
+        return
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda n, frame: os.kill(child, n))
+    _, status = os.waitpid(child, 0)
+    code = os.waitstatus_to_exitcode(status)
+    os._exit(code if code >= 0 else 128 - code)
+
+
+def run_live(path, args, extra_env, timeout):
+    ns = namespace()
+    if not ns:
+        return fail("no running NPU chroot (start omamobile-npu-chroot first)")
+    uid, gid = ids()
+    if not path.startswith("/"):
+        return fail("program path must be absolute inside the chroot")
+    pid = os.fork()
+    if pid == 0:
+        os.setsid()
+        mnt, net, pidns = ns
+        fd = os.open(net, os.O_RDONLY)
+        os.setns(fd, os.CLONE_NEWNET)
+        os.close(fd)
+        fd = os.open(mnt, os.O_RDONLY)
+        os.setns(fd, os.CLONE_NEWNS)
+        os.close(fd)
+        fd = os.open(pidns, os.O_RDONLY)
+        os.setns(fd, os.CLONE_NEWPID)
+        os.close(fd)
+        # first child becomes PID 1 of the joined namespace; this process
+        # waits outside and propagates its status
+        inner = os.fork()
+        if inner:
+            _, status = os.waitpid(inner, 0)
+            code = os.waitstatus_to_exitcode(status)
+            os._exit(code if code >= 0 else 128 - code)
+        os.chroot(ROOT)
+        os.chdir("/")
+        os.setgroups([])
+        os.setgid(gid)
+        os.setuid(uid)
+        os.execvpe(path, [path] + args, bionic_env(extra_env))
+        os._exit(127)
+    deadline = time.monotonic() + timeout if timeout > 0 else None
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            code = os.waitstatus_to_exitcode(status)
+            return code if code >= 0 else 128 - code
+        if deadline and time.monotonic() > deadline:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            os.waitpid(pid, 0)
+            return fail("timeout after %ss" % timeout)
+        time.sleep(0.05)
+
+
+def run_qemu(path, args, extra_env, timeout):
+    if not path.startswith("/"):
+        return fail("program path must be absolute inside the chroot")
+    if not os.path.exists(os.path.join(ROOT, "apex/com.android.runtime/bin/linker64")):
+        return fail("no runtime tree at %s (run extract-npu-runtime.py)" % ROOT)
+    if not os.path.exists(os.path.join(ROOT, path.lstrip("/"))):
+        return fail("%s is not in %s" % (path, ROOT))
+    env = bionic_env(extra_env)
+    cmd = [QEMU, "-L", ROOT]
+    for k, v in env.items():
+        cmd += ["-E", "%s=%s" % (k, v)]
+    cmd += [os.path.join(ROOT, "apex/com.android.runtime/bin/linker64"),
+            path] + args
+    import subprocess
+    try:
+        p = subprocess.run(cmd, timeout=timeout if timeout > 0 else None)
+        return p.returncode
+    except subprocess.TimeoutExpired:
+        return fail("timeout after %ss" % timeout)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="mode", required=True)
+    for name in ("run", "qemu"):
+        p = sub.add_parser(name)
+        p.add_argument("--timeout", type=int, default=60)
+        p.add_argument("--env", action="append", default=[])
+        p.add_argument("program")
+        p.add_argument("args", nargs=argparse.REMAINDER)
+    a = ap.parse_args()
+    args = a.args
+    if args and args[0] == "--":
+        args = args[1:]
+    if a.mode == "run":
+        return run_live(a.program, args, a.env, a.timeout)
+    return run_qemu(a.program, args, a.env, a.timeout)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except OSError as e:
+        sys.exit(fail(str(e)))

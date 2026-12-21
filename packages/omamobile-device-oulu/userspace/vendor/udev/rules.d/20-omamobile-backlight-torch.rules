@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Display backlight bl_power (Omarchy display off/on) and brightness, and the
+# oulu torch LED (leds-sgm37864, expected name white:torch as the shell's
+# OwlPhoneHost/brightnessctl expects). Both are used by the seat's user, in
+# the video group like the other phones. Brightness itself also goes through
+# logind; the torch tile uses brightnessctl --device=white:torch.
+# Announce any brightness/DPMS/torch change on the phone (AGENTS.md).
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video /sys%p/bl_power /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/bl_power /sys%p/brightness"
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="white:torch", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"

@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Apply the saved charge limit when oulu's charger appears, through
+# omamobile-charge-limit-apply.service. Gated on TG-7: only useful once the
+# MT6375 charger driver exposes charge_control_end_threshold; the supply
+# name mt6375-charger is [U] until the kernel driver lands. The helper
+# (omamobile-settings' charge-limit) writes nothing without a declaration in
+# /usr/share/omamobile/charge-limit.conf; do not ship that declaration until
+# the driver name and threshold are verified on the phone.
+SUBSYSTEM=="power_supply", KERNEL=="mt6375-charger", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-charge-limit-apply.service"

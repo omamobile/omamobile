@@ -1,0 +1,65 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Charging safety policy for oulu (MT6375 charger, NFG1000 gauge).
+# Skeleton modelled on packages/omamobile-device-gta7litewifi/bin/
+# omamobile-gta7litewifi-charge (MIT) for the MediaTek charger class.
+# NOT enabled by the package: enable only after TEST-MATRIX TG-7 confirms
+# the MT6375 charger driver, its power_supply names and battery temperature
+# and the kernel itself enforces a thermal limit.
+#
+# Policy while it runs (one pass every 30 s, writes only on change):
+#   - battery temperature outside 0..45 C -> inhibit-charge
+#   - input limit = advertised Type-C source current, capped at 1.5 A,
+#     500 mA when unknown
+#   - charge current 1.5 A when >= 1.5 A source and 15..45 C, else 0.9 A
+# Reads only sysfs; missing nodes mean "nothing to do" (exit 0).
+#
+#   omamobile-oulu-charge [--once]
+#   OMAMOBILE_CHARGE_SYSFS=/sys/class/power_supply  (or a fake dir for tests)
+set -u
+
+ps=${OMAMOBILE_CHARGE_SYSFS:-/sys/class/power_supply}
+chg=${OMAMOBILE_CHARGE_CHARGER:-$ps/mt6375-charger}
+bat=${OMAMOBILE_CHARGE_BATTERY:-}
+once=${1:-}
+last=
+
+if [[ -z $bat ]]; then
+  # Prefer a known name once confirmed; otherwise take the first Battery.
+  for cand in "$ps"/nfg1000-battery "$ps"/battery "$ps"/*battery*; do
+    [[ -r $cand/temp ]] && { bat=$cand; break; }
+  done
+fi
+
+put() { [[ $(cat "$1" 2>/dev/null) == "$2" ]] || echo "$2" > "$1" 2>/dev/null; }
+
+pass() {
+  [[ -n $bat && -r $bat/temp ]] || return 0
+  [[ -w $chg/charge_behaviour || -w $chg/input_current_limit ]] || return 0
+  local t in=500000 ichg=900000 want c f
+  t=$(cat "$bat/temp" 2>/dev/null) || t=
+  for f in "$ps"/tcpm-source-psy-*/current_now; do
+    [[ -r $f && $(cat "${f%/*}/online" 2>/dev/null) == 1 ]] || continue
+    c=$(cat "$f" 2>/dev/null) || continue
+    [[ $c =~ ^[0-9]+$ ]] || continue
+    (( c > in )) && in=$c
+  done
+  (( in > 1500000 )) && in=1500000
+  if [[ -z $t || ! $t =~ ^-?[0-9]+$ ]] || (( t < 0 || t >= 450 )); then
+    want=inhibit-charge
+  else
+    want=auto
+    (( t >= 150 && in >= 1500000 )) && ichg=1500000
+  fi
+  if [[ "$want $in $ichg" != "$last" ]]; then
+    echo "omamobile-oulu-charge: temp=${t:-none} -> $want, input $((in / 1000)) mA, charge $((ichg / 1000)) mA"
+    last="$want $in $ichg"
+  fi
+  put "$chg/input_current_limit" "$in"
+  [[ $want == auto ]] && put "$chg/constant_charge_current" "$ichg"
+  # charge_behaviour reads back with the active value in brackets
+  [[ $(cat "$chg/charge_behaviour" 2>/dev/null) == *"[$want]"* ]] || put "$chg/charge_behaviour" "$want"
+}
+
+if [[ $once == --once ]]; then pass; exit 0; fi
+while :; do pass; sleep 30; done
