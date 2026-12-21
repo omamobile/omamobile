@@ -1,0 +1,396 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline tests for BOOT_METHOD=mtk-lk (Moto Edge 2025 oulu boot layout):
+# descriptor validation, refusals before phone access, and the three v4
+# images built by bin/omamobile images from synthetic dummy kernel/initramfs
+# and a locally generated synthetic stock-style vendor_boot. No real vendor
+# blob or generated image is committed; everything lives in a temp dir.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+
+# Locate a pinned/AOSP mkbootimg.py (same choices as bin/omamobile) and the
+# host tools. The image-build half skips if they are absent; the descriptor
+# and refusal checks still run.
+if [[ -z ${SRC_DIR:-} ]]; then
+  SRC_DIR=$(source ./omamobile.conf; [[ -f omamobile.local.conf ]] && source ./omamobile.local.conf; echo "${SRC_DIR:-}")
+fi
+mkbootimg_dir=""
+for d in "$HOME/.cache/omamobile/toolchain/mkbootimg" "${SRC_DIR:+$SRC_DIR/system/tools/mkbootimg}"; do
+  [[ -n $d && -f $d/mkbootimg.py ]] && { mkbootimg_dir=$d; break; }
+done
+
+R=$t/repo KO=$t/out
+mkdir -p "$R/bin" "$R/tools/lib" "$R/device/probe" "$t/bin"
+cp bin/omamobile "$R/bin/omamobile"
+cp tools/lib/mtk-lk.py "$R/tools/lib/mtk-lk.py"
+printf 'DEVICE="${DEVICE:-probe}"\nSRC_DIR=%s\nMKBOOTIMG_DIR=%s\n' "${SRC_DIR:-/no-sources}" "$mkbootimg_dir" > "$R/omamobile.conf"
+
+# Any phone or container command is a failure, including read-only queries.
+for cmd in fastboot adb ssh docker; do
+  # shellcheck disable=SC2016 # fake command reads the exported fixture path
+  printf '#!/bin/sh\necho called >> "$CALLS"\nexit 97\n' > "$t/bin/$cmd"
+  chmod +x "$t/bin/$cmd"
+done
+export PATH="$t/bin:$PATH" CALLS="$t/calls"
+
+good=$t/probe.conf
+cat > "$good" <<'EOF'
+CODENAME=probe
+NAME="Test probe"
+SOC=mt6878
+COMPATIBLE="test,oulu-probe"
+PACKAGE=omamobile-device-probe
+BOOT_METHOD=mtk-lk
+BOOT_IMAGES="boot init_boot vendor_boot"
+UFS_RW=""
+DTB=mediatek/mt6878-oulu.dtb
+VENDOR_PAGESIZE=4096
+VENDOR_CMDLINE="bootopt=64S3,32N2,64N2"
+KERNEL_COMPRESSION=gzip
+OS_VERSION=0
+OS_PATCH_LEVEL=0
+INITRAMFS_INIT=initramfs/init
+PANEL_SIZE=1220x2712
+EOF
+cp "$good" "$R/device/probe/device.conf"
+om() { (cd "$R" && KERNEL_OUT="$KO" DEVICE=probe bin/omamobile "$@") > "$t/log" 2>&1; }
+bad() { # what sed-expression expected-message
+  cp "$good" "$R/device/probe/device.conf"
+  sed -i "$2" "$R/device/probe/device.conf"
+  if om images; then fail "descriptor accepted: $1"; fi
+  grep -qF -- "$3" "$t/log" || { cat "$t/log"; fail "descriptor '$1' fails for the wrong reason (wanted: $3)"; }
+  cp "$good" "$R/device/probe/device.conf"
+  pass "refuses $1"
+}
+bad "dtbo in BOOT_IMAGES" 's/^BOOT_IMAGES=.*/BOOT_IMAGES="boot init_boot vendor_boot dtbo"/' \
+  "mtk-lk refuses dtbo in BOOT_IMAGES"
+bad "vendor_kernel_boot in BOOT_IMAGES" 's/^BOOT_IMAGES=.*/BOOT_IMAGES="boot vendor_kernel_boot vendor_boot"/' \
+  "mtk-lk does not support vendor_kernel_boot"
+bad "missing init_boot in BOOT_IMAGES" 's/^BOOT_IMAGES=.*/BOOT_IMAGES="boot vendor_boot"/' \
+  "mtk-lk BOOT_IMAGES must include init_boot"
+bad "an unknown image in BOOT_IMAGES" 's/^BOOT_IMAGES=.*/BOOT_IMAGES="boot init_boot vendor_boot recovery"/' \
+  "mtk-lk BOOT_IMAGES may hold only boot, init_boot and vendor_boot"
+bad "a duplicate boot image" 's/^BOOT_IMAGES=.*/BOOT_IMAGES="boot boot init_boot vendor_boot"/' \
+  "BOOT_IMAGES names boot twice"
+bad "a VENDOR_PAGESIZE other than 4096" 's/^VENDOR_PAGESIZE=.*/VENDOR_PAGESIZE=2048/' \
+  "VENDOR_PAGESIZE must be 4096 for mtk-lk"
+bad "a VENDOR_CMDLINE not starting with the stock bootopt" 's/^VENDOR_CMDLINE=.*/VENDOR_CMDLINE="console=tty0"/' \
+  "VENDOR_CMDLINE must start with bootopt=64S3,32N2,64N2"
+bad "an invalid KERNEL_COMPRESSION" 's/^KERNEL_COMPRESSION=.*/KERNEL_COMPRESSION=zstd/' \
+  "KERNEL_COMPRESSION must be gzip or lz4-legacy"
+bad "a nonzero OS_VERSION" 's/^OS_VERSION=.*/OS_VERSION=17.0.0/' \
+  "OS_VERSION must be 0 for mtk-lk"
+bad "a nonzero OS_PATCH_LEVEL" 's/^OS_PATCH_LEVEL=.*/OS_PATCH_LEVEL=2026-09/' \
+  "OS_PATCH_LEVEL must be 0 for mtk-lk"
+bad "an MTK_KERNEL_ADDR other than stock" '$a MTK_KERNEL_ADDR=0x50000000' \
+  "MTK_KERNEL_ADDR must be 0x40000000 for mtk-lk"
+bad "a DTB_TABLE_PAGE_SIZE other than 2048" '$a DTB_TABLE_PAGE_SIZE=4096' \
+  "DTB_TABLE_PAGE_SIZE must be 2048 for mtk-lk"
+bad "AVB_FOOTERS on mtk-lk" '$a AVB_FOOTERS="boot:0x4000000"' \
+  "mtk-lk builds no AVB footers"
+bad "a slot A partition in UFS_RW" 's/^UFS_RW=.*/UFS_RW="boot_a userdata"/' \
+  "UFS_RW may hold only *_b partitions and userdata, not boot_a"
+bad "an empty VENDOR_BOOT_STOCK" '$a VENDOR_BOOT_STOCK=""' \
+  "VENDOR_BOOT_STOCK is empty"
+
+# flash, push and fastboot refuse mtk-lk before any phone access.
+for cmd in flash push fastboot; do
+  if om "$cmd"; then fail "$cmd accepts BOOT_METHOD=mtk-lk"; fi
+  grep -qF -- "$cmd refuses BOOT_METHOD=mtk-lk" "$t/log" || { cat "$t/log"; fail "$cmd refuses mtk-lk for the wrong reason"; }
+  pass "$cmd refuses mtk-lk before phone access"
+done
+[[ ! -e $CALLS ]] || fail "an mtk-lk refusal touched a phone command"
+pass "mtk-lk refusals touch no phone command"
+
+# The shipped oulu descriptor passes load_device, packs the approved
+# allowlist and root label with initramfs-config, and is refused by install-phone.
+if ! DEVICE=oulu KERNEL_OUT="$t/no-kernel" bin/omamobile initramfs-config "$t/oulu-cfg" > "$t/log" 2>&1; then
+  cat "$t/log"; fail "shipped device/oulu/device.conf is refused by initramfs-config"
+fi
+[[ -f $t/oulu-cfg/omamobile-ufs-rw ]] || fail "initramfs-config wrote no UFS_RW file"
+[[ $(cat "$t/oulu-cfg/omamobile-ufs-rw") == "boot_b init_boot_b vendor_boot_b userdata" ]] \
+  || fail "shipped oulu descriptor must pack the approved UFS_RW allowlist (got $(cat "$t/oulu-cfg/omamobile-ufs-rw"))"
+[[ $(cat "$t/oulu-cfg/omamobile-root-label") == omamobile-root ]] \
+  || fail "shipped oulu descriptor must pack the approved root label"
+if DEVICE=oulu KERNEL_OUT="$t/no-kernel" bin/omamobile images > "$t/log" 2>&1; then
+  fail "oulu images succeeds without a kernel build"
+fi
+grep -qF 'build the kernel first' "$t/log" || { cat "$t/log"; fail "shipped oulu descriptor does not reach the kernel check"; }
+pass "shipped oulu descriptor parses (mtk-lk), packs the approved UFS_RW/root label, reaches the kernel check"
+if tools/install-phone --device oulu --dry-run --work "$t/install-work" > "$t/install.log" 2>&1; then
+  fail "install-phone accepts mtk-lk"
+fi
+grep -qF 'unsupported BOOT_METHOD=mtk-lk;' "$t/install.log" || { cat "$t/install.log"; fail "install-phone refuses mtk-lk for the wrong reason"; }
+[[ ! -e $t/install-work ]] || fail "install-phone prepared work for mtk-lk"
+pass "install-phone refuses mtk-lk before preparing images or phone access"
+
+# --- Image build half (needs mkbootimg.py, lz4, gzip, python3) ---
+if [[ -z $mkbootimg_dir ]]; then
+  printf 'ok - # skip: no mkbootimg.py (pinned toolchain or SRC_DIR/system/tools/mkbootimg)\n'
+  exit 0
+fi
+for tool in lz4 gzip python3 od; do
+  command -v "$tool" >/dev/null || { printf 'ok - # skip: no %s for the mtk-lk image build\n' "$tool"; exit 0; }
+done
+
+K=$KO
+mkdir -p "$K/arch/arm64/boot/dts/mediatek" "$K/scripts/dtc"
+# Deterministic dummy raw kernel and initramfs (LZ4 legacy cpio).
+python3 -I -c 'import sys; sys.stdout.buffer.write(bytes(range(256)) * 197)' > "$K/arch/arm64/boot/Image"
+python3 -I tools/lib/mtk-lk.py empty-cpio "$t/initramfs.cpio" >/dev/null
+lz4 -l -9 -q -f "$t/initramfs.cpio" "$K/initramfs.cpio.lz4"
+
+make_fdt() { # FILE LABEL: a real minimal FDT when dtc exists, else a synthetic header
+  local out=$1 label=$2 dtc=${DTC:-$(command -v dtc || true)}
+  if [[ -n $dtc && -x $dtc ]]; then
+    printf '/dts-v1/;\n/ {\n\tcompatible = "test,%s";\n\t#address-cells = <2>;\n\t#size-cells = <2>;\n\tchosen { bootargs = ""; };\n};\n' "$label" \
+      | "$dtc" -q -I dts -O dtb -o "$out" -
+  else
+    python3 -I - "$out" <<'PY'
+import struct, sys
+body = b'test synthetic fdt payload\0'
+total = 8 + len(body)
+open(sys.argv[1], 'wb').write(b'\xd0\x0d\xfe\xed' + struct.pack('>I', total) + body)
+PY
+  fi
+}
+make_fdt "$K/arch/arm64/boot/dts/mediatek/mt6878-oulu.dtb" oulu-probe
+python3 -I tools/lib/mtk-lk.py wrap-dtb "$K/arch/arm64/boot/dts/mediatek/mt6878-oulu.dtb" \
+  "$t/mainline_dtb_table.bin" >/dev/null
+make_fdt "$t/stock_fdt.dtb" oulu-stock-synthetic
+python3 -I tools/lib/mtk-lk.py wrap-dtb "$t/stock_fdt.dtb" "$t/stock_dtb_table.bin" >/dev/null
+
+# A synthetic stock-style vendor_boot.img: v4, stock addresses/cmdline,
+# platform + recovery fragments, and the synthetic dt_table. It is generated
+# locally for this test only (never a real vendor blob).
+printf 'synthetic-platform-fragment' > "$t/stock_platform.bin"
+printf 'synthetic-recovery-fragment' > "$t/stock_recovery.bin"
+python3 "$mkbootimg_dir/mkbootimg.py" --header_version 4 --pagesize 4096 \
+  --base 0 --kernel_offset 0x40000000 --ramdisk_offset 0x66f00000 \
+  --tags_offset 0x47c80000 --dtb_offset 0x47c80000 \
+  --vendor_cmdline 'bootopt=64S3,32N2,64N2' --board '' \
+  --dtb "$t/stock_dtb_table.bin" \
+  --ramdisk_type platform --ramdisk_name '' --vendor_ramdisk_fragment "$t/stock_platform.bin" \
+  --ramdisk_type recovery --ramdisk_name recovery --vendor_ramdisk_fragment "$t/stock_recovery.bin" \
+  --vendor_boot "$t/stock_vendor_boot.img" >/dev/null
+
+# Independent header/layout check (Python, not the helper bin/omamobile calls).
+verify_images() { # EXPECTED_DTB_TABLE EXPECTED_CMDLINE COMPRESSION [EXPECTED_KERNEL_PAYLOAD]
+  python3 -I - "$K/images" "$K/initramfs.cpio.lz4" "$1" "$2" "$3" "${4:-}" <<'PY'
+import struct, sys
+img, initrd, dtb_expect, cmd_expect, comp, kernel_expect = sys.argv[1:7]
+def rd(name): return open(f'{img}/{name}', 'rb').read()
+def u32(b, o): return struct.unpack_from('<I', b, o)[0]
+def align(n): return (n + 4095) // 4096 * 4096
+def be32(b, o): return struct.unpack_from('>I', b, o)[0]
+
+initrd_b = open(initrd, 'rb').read()
+dtb_expect_b = open(dtb_expect, 'rb').read()
+
+# boot.img
+b = rd('boot.img')
+assert b[:8] == b'ANDROID!', 'boot magic'
+assert len(b) <= 0x4000000, 'boot partition size'
+assert u32(b, 12) == 0, 'boot ramdisk_size must be 0'
+assert u32(b, 16) == 0, 'boot os_version must be 0'
+assert u32(b, 20) == 1584, 'boot header_size'
+assert u32(b, 40) == 4, 'boot header_version'
+assert not any(b[44:44 + 1536]), 'boot cmdline must be empty'
+assert u32(b, 1580) == 0, 'boot signature_size'
+ksize = u32(b, 8)
+assert ksize > 0
+assert len(b) == 4096 + align(ksize), 'boot layout/footer'
+kpayload = b[4096:4096 + ksize]
+if comp == 'gzip':
+    assert kpayload[:2] == b'\x1f\x8b', 'boot kernel not gzip'
+elif comp == 'lz4-legacy':
+    assert kpayload[:4] == b'\x02\x21\x4c\x18', 'boot kernel not LZ4 legacy'
+assert kernel_expect == '' or kpayload == open(kernel_expect, 'rb').read(), 'boot kernel payload differs'
+
+# init_boot.img
+i = rd('init_boot.img')
+assert i[:8] == b'ANDROID!', 'init_boot magic'
+assert len(i) <= 0x800000, 'init_boot partition size'
+assert u32(i, 8) == 0, 'init_boot kernel_size must be 0'
+assert u32(i, 12) == len(initrd_b), 'init_boot ramdisk_size'
+assert u32(i, 16) == 0, 'init_boot os_version must be 0'
+assert u32(i, 20) == 1584, 'init_boot header_size'
+assert u32(i, 40) == 4, 'init_boot header_version'
+assert not any(i[44:44 + 1536]), 'init_boot cmdline must be empty'
+assert u32(i, 1580) == 0, 'init_boot signature_size'
+assert len(i) == 4096 + align(len(initrd_b)), 'init_boot layout/footer'
+assert i[4096:4096 + len(initrd_b)] == initrd_b, 'init_boot ramdisk differs from initramfs.cpio.lz4'
+assert i[4096:4100] == b'\x02\x21\x4c\x18', 'init_boot ramdisk not LZ4 legacy'
+
+# vendor_boot.img
+v = rd('vendor_boot.img')
+assert v[:8] == b'VNDRBOOT', 'vendor_boot magic'
+assert len(v) <= 0x4000000, 'vendor_boot partition size'
+assert u32(v, 8) == 4, 'vendor_boot header version'
+assert u32(v, 12) == 4096, 'vendor_boot page size'
+assert u32(v, 16) == 0x40000000, 'kernel_addr'
+assert u32(v, 20) == 0x66f00000, 'ramdisk_addr'
+rsize = u32(v, 24)
+cmd = v[28:28 + 2048].split(b'\0', 1)[0].decode()
+assert cmd == cmd_expect, f'vendor cmdline {cmd!r} != {cmd_expect!r}'
+assert u32(v, 2076) == 0x47c80000, 'tags_addr'
+assert v[2080:2096] == b'\0' * 16, 'board name must be empty'
+assert u32(v, 2096) == 2128, 'vendor_boot header_size'
+dsize = u32(v, 2100)
+daddr = struct.unpack_from('<Q', v, 2104)[0]
+assert daddr == 0x47c80000, 'dtb_addr'
+tsize, tnum, tesz, bcsz = struct.unpack_from('<4I', v, 2112)
+assert (tsize, tnum, tesz, bcsz) == (108, 1, 108, 0), 'vendor ramdisk table must be one platform entry, no bootconfig'
+dtb_off = (4096 + rsize + 4095) // 4096 * 4096
+table_off = (dtb_off + dsize + 4095) // 4096 * 4096
+assert len(v) == (table_off + tsize + 4095) // 4096 * 4096, 'vendor_boot layout/footer'
+frag = v[4096:4096 + rsize]
+assert frag[:4] == b'\x02\x21\x4c\x18', 'platform fragment not LZ4 legacy'
+assert struct.unpack_from('<3I', v, table_off) == (rsize, 0, 1), 'ramdisk entry not platform at offset 0'
+assert v[table_off + 12:table_off + 44] == b'\0' * 32, 'ramdisk entry name not empty'
+assert v[table_off + 44:table_off + 108] == b'\0' * 64, 'ramdisk entry board_id not zero'
+dtb = v[dtb_off:dtb_off + dsize]
+assert dtb == dtb_expect_b, 'vendor_boot DTB table differs from expected dt_table'
+assert dtb[:4] == b'\xd7\xb7\xab\x1e', 'dt_table magic'
+assert be32(dtb, 4) == len(dtb), 'dt_table total_size'
+assert be32(dtb, 8) == 32 and be32(dtb, 12) == 32, 'dt_table header/entry size'
+assert be32(dtb, 16) >= 1 and be32(dtb, 20) == 32, 'dt_table count/entries offset'
+assert be32(dtb, 24) == 2048 and be32(dtb, 28) == 0, 'dt_table page_size/version'
+dsize0, doff0, id0, rev0 = struct.unpack_from('>4I', dtb, 32)
+assert struct.unpack_from('>4I', dtb, 48) == (0, 0, 0, 0), 'dt_table entry custom fields'
+assert id0 == 0 and rev0 == 0, 'dt_table entry id/rev'
+assert doff0 == 64, 'dt_table entry offset'
+assert dsize0 > 0 and doff0 + dsize0 <= len(dtb), 'dt_table entry bounds'
+assert dtb[doff0:doff0 + 4] == b'\xd0\x0d\xfe\xed', 'dt_table entry is not an FDT'
+PY
+}
+
+check_empty_fragment() {
+  python3 -I - "$K/images/vendor_boot.img" "$t/frag.lz4" <<'PY'
+import struct, sys
+v = open(sys.argv[1], 'rb').read()
+rsize = struct.unpack_from('<I', v, 24)[0]
+open(sys.argv[2], 'wb').write(v[4096:4096 + rsize])
+PY
+  lz4 -d -c "$t/frag.lz4" > "$t/frag.cpio"
+  python3 -I - "$t/frag.cpio" <<'PY'
+import sys
+d = open(sys.argv[1], 'rb').read()
+pos = 0
+names = []
+while pos < len(d):
+    if d[pos:pos + 6] != b'070701':
+        if not any(d[pos:]):
+            break
+        raise SystemExit(f'not a newc cpio at {pos}')
+    hdr = d[pos:pos + 110]
+    namesize = int(hdr[6 + 11 * 8:6 + 12 * 8], 16)
+    filesize = int(hdr[6 + 6 * 8:6 + 7 * 8], 16)
+    name = d[pos + 110:pos + 110 + namesize - 1].decode()
+    names.append(name)
+    pos = (pos + 110 + namesize + 3) // 4 * 4
+    pos = (pos + filesize + 3) // 4 * 4
+    if name == 'TRAILER!!!':
+        break
+assert names == ['.', 'TRAILER!!!'], names
+assert all(n.lstrip('./') != 'init' for n in names), names
+PY
+}
+
+# Mainline DTB mode, gzip compressed from the raw Image.
+KO=$K om images || { cat "$t/log"; fail "mtk-lk mainline images build"; }
+built=$(cd "$K/images" && ls *.img | sort | tr '\n' ' ')
+[[ $built == "boot.img init_boot.img vendor_boot.img " ]] || fail "images outputs exactly the three images (got '$built')"
+for f in dtbo.img vbmeta.img vbmeta_system.img preloader.img vendor_kernel_boot.img; do
+  [[ ! -e $K/images/$f ]] || fail "mtk-lk images must not write $f"
+done
+[[ $(cat "$K/images/DEVICE") == probe ]] || fail "images records the device"
+grep -q '^mtk-lk: header v4' "$K/images/TOOLCHAIN" || fail "TOOLCHAIN records mtk-lk"
+grep -q 'dtbo/vbmeta/preloader: not built' "$K/images/TOOLCHAIN" || fail "TOOLCHAIN records the forbidden outputs"
+[[ -s $K/images/HEADERS ]] || fail "images writes HEADERS validation metadata"
+grep -q '^boot.img: ok' "$K/images/HEADERS" || fail "HEADERS has the boot validation"
+verify_images "$t/mainline_dtb_table.bin" "bootopt=64S3,32N2,64N2" gzip ""
+check_empty_fragment
+pass "mtk-lk mainline build: boot (gzip kernel), init_boot (initramfs), vendor_boot (dt_table + empty platform fragment), no dtbo/vbmeta/preloader"
+
+# Deterministic bytes.
+before=$(cd "$K/images" && sha256sum boot.img init_boot.img vendor_boot.img)
+KO=$K om images || { cat "$t/log"; fail "second mtk-lk images build"; }
+after=$(cd "$K/images" && sha256sum boot.img init_boot.img vendor_boot.img)
+[[ $before == "$after" ]] || fail "mtk-lk images are not deterministic"
+pass "mtk-lk images are deterministic run to run"
+
+# Built Image.gz is accepted as the compressed kernel.
+gzip -9 -n -c "$K/arch/arm64/boot/Image" > "$K/arch/arm64/boot/Image.gz"
+mv "$K/arch/arm64/boot/Image" "$t/Image.raw"
+KO=$K om images || { cat "$t/log"; fail "mtk-lk images with built Image.gz"; }
+verify_images "$t/mainline_dtb_table.bin" "bootopt=64S3,32N2,64N2" gzip "$K/arch/arm64/boot/Image.gz"
+pass "mtk-lk accepts a built Image.gz as the boot kernel"
+# A raw Image renamed Image.gz must be rejected.
+cp "$t/Image.raw" "$K/arch/arm64/boot/Image.gz"
+if KO=$K om images; then fail "mtk-lk accepted a raw Image named Image.gz"; fi
+grep -qF 'is not gzip' "$t/log" || { cat "$t/log"; fail "raw Image named Image.gz refused for the wrong reason"; }
+rm -f "$K/arch/arm64/boot/Image.gz"
+mv "$t/Image.raw" "$K/arch/arm64/boot/Image"
+pass "mtk-lk rejects a raw Image masquerading as Image.gz"
+
+# Built Image.lz4 + KERNEL_COMPRESSION=lz4-legacy.
+lz4 -l -9 -f -q "$K/arch/arm64/boot/Image" "$t/Image.lz4"
+mv "$K/arch/arm64/boot/Image" "$t/Image.raw"
+cp "$t/Image.lz4" "$K/arch/arm64/boot/Image.lz4"
+sed -i 's/^KERNEL_COMPRESSION=.*/KERNEL_COMPRESSION=lz4-legacy/' "$R/device/probe/device.conf"
+KO=$K om images || { cat "$t/log"; fail "mtk-lk images with built Image.lz4"; }
+verify_images "$t/mainline_dtb_table.bin" "bootopt=64S3,32N2,64N2" lz4-legacy "$t/Image.lz4"
+cp "$good" "$R/device/probe/device.conf"
+mv "$t/Image.raw" "$K/arch/arm64/boot/Image"
+rm -f "$K/arch/arm64/boot/Image.lz4"
+pass "mtk-lk accepts a built Image.lz4 under KERNEL_COMPRESSION=lz4-legacy"
+
+# First-light stock DTB table extracted from a local synthetic stock
+# vendor_boot.img (env override), verbatim in the rebuilt vendor_boot.
+VENDOR_BOOT_STOCK="$t/stock_vendor_boot.img" KO=$K om images \
+  || { cat "$t/log"; fail "mtk-lk stock DTB build"; }
+verify_images "$t/stock_dtb_table.bin" "bootopt=64S3,32N2,64N2" gzip ""
+check_empty_fragment
+pass "mtk-lk stock DTB mode extracts the stock dt_table verbatim and drops stock/recovery fragments"
+
+# Determinism in stock mode too.
+before=$(cd "$K/images" && sha256sum boot.img init_boot.img vendor_boot.img)
+VENDOR_BOOT_STOCK="$t/stock_vendor_boot.img" KO=$K om images || { cat "$t/log"; fail "second stock build"; }
+after=$(cd "$K/images" && sha256sum boot.img init_boot.img vendor_boot.img)
+[[ $before == "$after" ]] || fail "stock-mode mtk-lk images are not deterministic"
+pass "stock-mode mtk-lk images are deterministic run to run"
+
+# Descriptor VENDOR_BOOT_STOCK path (used when the env var is unset), and an
+# appended vendor cmdline from the descriptor.
+cp "$good" "$R/device/probe/device.conf"
+printf 'VENDOR_BOOT_STOCK=%s\n' "$t/stock_vendor_boot.img" >> "$R/device/probe/device.conf"
+sed -i 's|^VENDOR_CMDLINE=.*|VENDOR_CMDLINE="bootopt=64S3,32N2,64N2 console=tty0 rdinit=/init panic=10"|' \
+  "$R/device/probe/device.conf"
+KO=$K om images || { cat "$t/log"; fail "mtk-lk descriptor VENDOR_BOOT_STOCK/cmdline build"; }
+verify_images "$t/stock_dtb_table.bin" "bootopt=64S3,32N2,64N2 console=tty0 rdinit=/init panic=10" gzip ""
+# The environment overrides the descriptor path.
+make_fdt "$t/stock2_fdt.dtb" oulu-stock-synthetic-2
+python3 -I tools/lib/mtk-lk.py wrap-dtb "$t/stock2_fdt.dtb" "$t/stock2_dtb_table.bin" >/dev/null
+python3 "$mkbootimg_dir/mkbootimg.py" --header_version 4 --pagesize 4096 \
+  --base 0 --kernel_offset 0x40000000 --ramdisk_offset 0x66f00000 \
+  --tags_offset 0x47c80000 --dtb_offset 0x47c80000 \
+  --vendor_cmdline 'bootopt=64S3,32N2,64N2' --board '' \
+  --dtb "$t/stock2_dtb_table.bin" \
+  --ramdisk_type platform --ramdisk_name '' --vendor_ramdisk_fragment "$t/stock_platform.bin" \
+  --ramdisk_type recovery --ramdisk_name recovery --vendor_ramdisk_fragment "$t/stock_recovery.bin" \
+  --vendor_boot "$t/stock2_vendor_boot.img" >/dev/null
+VENDOR_BOOT_STOCK="$t/stock2_vendor_boot.img" KO=$K om images \
+  || { cat "$t/log"; fail "mtk-lk env VENDOR_BOOT_STOCK override build"; }
+verify_images "$t/stock2_dtb_table.bin" "bootopt=64S3,32N2,64N2 console=tty0 rdinit=/init panic=10" gzip ""
+cp "$good" "$R/device/probe/device.conf"
+pass "descriptor VENDOR_BOOT_STOCK path and appended vendor cmdline work (env overrides descriptor if both)"
+
+if VENDOR_BOOT_STOCK="$t/no-such-vendor_boot.img" KO=$K om images; then
+  fail "mtk-lk accepts a missing VENDOR_BOOT_STOCK path"
+fi
+grep -qF 'VENDOR_BOOT_STOCK: no file at' "$t/log" || { cat "$t/log"; fail "missing VENDOR_BOOT_STOCK refused for the wrong reason"; }
+pass "mtk-lk fails closed when VENDOR_BOOT_STOCK names a missing file"

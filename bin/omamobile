@@ -113,6 +113,15 @@ die() { printf '\e[31merror:\e[0m %s\n' "$*" >&2; exit 1; }
 # phone runs from, and leaves the other slot read-only (ACTIVE-SLOT-PLAN §4).
 UFS_RW_ALLOWED="boot_b init_boot_b vendor_boot_b vendor_kernel_boot_b dtbo_b userdata"
 
+# MediaTek LK (mtk-lk) v4 layout constants, from the stock oulu vendor_boot
+# (device/oulu/BOOT-PLAN.md §1.3, §3.5). A descriptor may repeat them; a
+# different value is refused by load_device.
+MTK_KERNEL_ADDR=0x40000000
+MTK_RAMDISK_ADDR=0x66f00000
+MTK_TAGS_ADDR=0x47c80000
+MTK_DTB_ADDR=0x47c80000
+MTK_DTB_TABLE_PAGESIZE=2048
+
 # Load device/$DEVICE/device.conf into DEV_* variables. The descriptor is data,
 # not shell: only KEY=value and KEY="value" lines, no $, backticks or
 # backslashes, so other tools can read it too. Nothing in it is executed.
@@ -132,8 +141,8 @@ load_device() {
     fi
   done < "$file"
   case $DEV_BOOT_METHOD in
-    android-v4|android-v0|qcom-abl|ram-only) ;;
-    *) die "$file: unsupported BOOT_METHOD=$DEV_BOOT_METHOD; this command supports android-v4, android-v0, qcom-abl and ram-only" ;;
+    android-v4|android-v0|qcom-abl|ram-only|mtk-lk) ;;
+    *) die "$file: unsupported BOOT_METHOD=$DEV_BOOT_METHOD; this command supports android-v4, android-v0, qcom-abl, mtk-lk and ram-only" ;;
   esac
   [[ $DEV_CODENAME == "$DEVICE" ]] || die "$file: CODENAME=$DEV_CODENAME, expected $DEVICE"
   if [[ $DEV_BOOT_METHOD == ram-only ]]; then
@@ -146,18 +155,37 @@ load_device() {
   # initramfs packs this list into the image, and the init checks it again.
   # Shared across boot methods: never *_a, never persist/efs/modem/vbmeta.
   local rw_chars='^[a-z0-9_ ]+$' seen_rw=" "
-  [[ -n ${DEV_UFS_RW:-} ]] || die "$file: UFS_RW is missing"
-  [[ $DEV_UFS_RW =~ $rw_chars ]] || die "$file: UFS_RW may hold only partition names ([a-z0-9_]) separated by spaces"
-  for p in $DEV_UFS_RW; do
-    [[ $p == *_b || $p == userdata ]] || die "$file: UFS_RW may hold only *_b partitions and userdata, not $p"
-    [[ " $UFS_RW_ALLOWED " == *" $p "* ]] \
-      || die "$file: UFS_RW may hold only slot B boot images ($UFS_RW_ALLOWED), not $p"
-    [[ $seen_rw != *" $p "* ]] || die "$file: UFS_RW names $p twice"
-    seen_rw+="$p "
-  done
-  [[ $seen_rw == *" userdata "* ]] || die "$file: UFS_RW must include userdata"
-  # Optional: LUNs besides sda that hold UFS_RW partitions; the init guards
-  # each as it guards sda (whole-disk node removed, partitions one by one)
+  if [[ $DEV_BOOT_METHOD == mtk-lk ]]; then
+    # Images-only by default: UFS_RW may be empty (the guard then leaves
+    # every partition read-only), or hold the same slot-form list as other
+    # methods once a slot layout has been approved. Never *_a.
+    [[ -n ${DEV_UFS_RW+x} ]] || die "$file: UFS_RW is missing"
+    if [[ -n ${DEV_UFS_RW:-} ]]; then
+      [[ $DEV_UFS_RW =~ $rw_chars ]] || die "$file: UFS_RW may hold only partition names ([a-z0-9_]) separated by spaces"
+      for p in $DEV_UFS_RW; do
+        [[ $p == *_b || $p == userdata ]] || die "$file: UFS_RW may hold only *_b partitions and userdata, not $p"
+        [[ " $UFS_RW_ALLOWED " == *" $p "* ]] \
+          || die "$file: UFS_RW may hold only slot B boot images ($UFS_RW_ALLOWED), not $p"
+        [[ $seen_rw != *" $p "* ]] || die "$file: UFS_RW names $p twice"
+        seen_rw+="$p "
+      done
+      [[ $seen_rw == *" userdata "* ]] || die "$file: UFS_RW must include userdata"
+    fi
+  else
+    [[ -n ${DEV_UFS_RW:-} ]] || die "$file: UFS_RW is missing"
+    [[ $DEV_UFS_RW =~ $rw_chars ]] || die "$file: UFS_RW may hold only partition names ([a-z0-9_]) separated by spaces"
+    for p in $DEV_UFS_RW; do
+      [[ $p == *_b || $p == userdata ]] || die "$file: UFS_RW may hold only *_b partitions and userdata, not $p"
+      [[ " $UFS_RW_ALLOWED " == *" $p "* ]] \
+        || die "$file: UFS_RW may hold only slot B boot images ($UFS_RW_ALLOWED), not $p"
+      [[ $seen_rw != *" $p "* ]] || die "$file: UFS_RW names $p twice"
+      seen_rw+="$p "
+    done
+    [[ $seen_rw == *" userdata "* ]] || die "$file: UFS_RW must include userdata"
+  fi
+  # Optional: LUNs besides the discovered main LUN that hold UFS_RW
+  # partitions; the init guards each as it guards the main LUN (whole-disk
+  # node removed, partitions one by one)
   if [[ -n ${DEV_UFS_RW_LUNS:-} && ! $DEV_UFS_RW_LUNS =~ ^sd[b-z]( sd[b-z])*$ ]]; then
     die "$file: UFS_RW_LUNS may hold only disk names sdb to sdz separated by spaces"
   fi
@@ -194,6 +222,70 @@ load_device() {
     done
     [[ $seen == *" boot "* ]] || die "$file: BOOT_IMAGES must include boot"
     slot_b_allowed boot || die "$file: boot_b is not in UFS_RW"
+  elif [[ $DEV_BOOT_METHOD == mtk-lk ]]; then
+    # MediaTek LK v4 layout (oulu): boot + init_boot + vendor_boot only. No
+    # dtbo, vbmeta, preloader or AVB footer; stock dtbo is MTK-cert-gated.
+    for key in CODENAME SOC PACKAGE DTB VENDOR_CMDLINE VENDOR_PAGESIZE \
+        BOOT_IMAGES INITRAMFS_INIT PANEL_SIZE; do
+      p="DEV_$key"
+      [[ -n ${!p:-} ]] || die "$file: $key is missing"
+    done
+    [[ $DEV_DTB =~ ^[a-z0-9_./-]+$ && $DEV_DTB != *..* ]] \
+      || die "$file: DTB must be a relative path under the kernel's dts directory, not '$DEV_DTB'"
+    local seen=" "
+    for p in $DEV_BOOT_IMAGES; do
+      case $p in
+        dtbo)
+          die "$file: mtk-lk refuses dtbo in BOOT_IMAGES: a custom dtbo is gated by the MTK certificate check; keep the stock dtbo partition untouched" ;;
+        vendor_kernel_boot)
+          die "$file: mtk-lk does not support vendor_kernel_boot (BOOT_IMAGES must be boot init_boot vendor_boot)" ;;
+        boot|init_boot|vendor_boot) ;;
+        *)
+          die "$file: mtk-lk BOOT_IMAGES may hold only boot, init_boot and vendor_boot, not $p" ;;
+      esac
+      [[ $seen != *" $p "* ]] || die "$file: BOOT_IMAGES names $p twice"
+      seen+="$p "
+    done
+    for p in boot init_boot vendor_boot; do
+      [[ $seen == *" $p "* ]] || die "$file: mtk-lk BOOT_IMAGES must include $p"
+    done
+    if [[ -n ${DEV_UFS_RW:-} ]]; then
+      for p in $DEV_BOOT_IMAGES; do
+        slot_b_allowed "$p" || die "$file: ${p}_b is not in UFS_RW"
+      done
+    fi
+    [[ $DEV_VENDOR_PAGESIZE =~ ^(0x[0-9a-fA-F]+|[0-9]+)$ ]] \
+      || die "$file: VENDOR_PAGESIZE is missing or not a number"
+    (( DEV_VENDOR_PAGESIZE == 4096 )) || die "$file: VENDOR_PAGESIZE must be 4096 for mtk-lk"
+    local vc_re='^bootopt=64S3,32N2,64N2( [[:print:]]+)?$'
+    [[ $DEV_VENDOR_CMDLINE =~ $vc_re ]] \
+      || die "$file: VENDOR_CMDLINE must start with bootopt=64S3,32N2,64N2 for mtk-lk (extra args after a space)"
+    (( ${#DEV_VENDOR_CMDLINE} < 2048 )) \
+      || die "$file: VENDOR_CMDLINE is too long for the vendor_boot header (max 2047 characters)"
+    local pair key val
+    for pair in "MTK_KERNEL_ADDR:$MTK_KERNEL_ADDR" "MTK_RAMDISK_ADDR:$MTK_RAMDISK_ADDR" \
+        "MTK_TAGS_ADDR:$MTK_TAGS_ADDR" "MTK_DTB_ADDR:$MTK_DTB_ADDR" \
+        "DTB_TABLE_PAGE_SIZE:$MTK_DTB_TABLE_PAGESIZE"; do
+      key=${pair%%:*} val=${pair#*:}
+      p="DEV_$key"
+      [[ -z ${!p:-} ]] && continue
+      [[ ${!p} =~ ^(0x[0-9a-fA-F]+|[0-9]+)$ ]] || die "$file: $key must be a number, not ${!p}"
+      (( ${!p} == val )) || die "$file: $key must be $val for mtk-lk, not ${!p}"
+    done
+    case ${DEV_KERNEL_COMPRESSION:-gzip} in
+      gzip|lz4-legacy) ;;
+      *) die "$file: KERNEL_COMPRESSION must be gzip or lz4-legacy, not '$DEV_KERNEL_COMPRESSION'" ;;
+    esac
+    for key in OS_VERSION OS_PATCH_LEVEL; do
+      p="DEV_$key"
+      [[ -z ${!p:-} ]] || [[ ${!p} =~ ^0(\.0(\.0)?)?$ ]] \
+        || die "$file: $key must be 0 for mtk-lk (stock v4 headers carry os_version 0)"
+    done
+    [[ -z ${DEV_AVB_FOOTERS:-}${DEV_AVB_ROLLBACK_INDEX:-}${DEV_AVB_SECURITY_PATCH:-} ]] \
+      || die "$file: mtk-lk builds no AVB footers; AVB_FOOTERS, AVB_ROLLBACK_INDEX and AVB_SECURITY_PATCH are unsupported"
+    if [[ -n ${DEV_VENDOR_BOOT_STOCK+x} && -z $DEV_VENDOR_BOOT_STOCK ]]; then
+      die "$file: VENDOR_BOOT_STOCK is empty (give the path to the local stock vendor_boot.img, or omit the key)"
+    fi
   else
     for key in CODENAME SOC PACKAGE DTB DTBO_SOURCE DTBO_BOARD_ID DTBO_BOARD_REV VENDOR_CMDLINE \
         VENDOR_PAGESIZE OS_VERSION OS_PATCH_LEVEL BOOT_IMAGES UFS_RW INITRAMFS_INIT PANEL_SIZE; do
@@ -944,6 +1036,143 @@ cmd_initramfs() {
   ls -lh "$KERNEL_OUT/initramfs.cpio.lz4"
 }
 
+# MediaTek LK (mtk-lk) images: boot (compressed kernel only), init_boot
+# (Omamobile initramfs only) and vendor_boot (fixed stock addresses/cmdline,
+# one empty platform ramdisk fragment, stock or wrapped-mainline DTB table).
+# Never builds dtbo/vbmeta/preloader; see device/oulu/BOOT-PLAN.md §3.5/§4.2.
+build_mtk_lk_images() {
+  local img=$1 boot=$2 dtb=$3 tools=$4
+  local mkbootimg="$tools/mkbootimg.py" helper="$ROOT/tools/lib/mtk-lk.py"
+  local comp=${DEV_KERNEL_COMPRESSION:-gzip}
+  local vb_stock=${VENDOR_BOOT_STOCK:-${DEV_VENDOR_BOOT_STOCK:-}}
+  local kimg initrd dtb_table fragment vb_cmdline=$DEV_VENDOR_CMDLINE magic headers
+  [[ -f $helper ]] || die "missing $helper (the mtk-lk image helper)"
+  [[ -f $mkbootimg ]] || die "no mkbootimg.py at $mkbootimg: run tools/fetch-toolchain, or set SRC_DIR (or MKBOOTIMG_DIR)"
+  local tool
+  for tool in lz4 gzip od python3; do
+    command -v "$tool" >/dev/null || die "mtk-lk images need $tool"
+  done
+  initrd="$KERNEL_OUT/initramfs.cpio.lz4"
+  [[ -f $initrd ]] || die "build the initramfs first: omamobile initramfs"
+  magic=$(od -An -tx1 -N4 "$initrd" | tr -d ' \n')
+  [[ $magic == 02214c18 ]] \
+    || die "$initrd is not LZ4 legacy (needs lz4 -l; omamobile initramfs writes initramfs.cpio.lz4 that way)"
+
+  # The kernel must be compressed: MTK LK only accepts gzip (1f 8b) or LZ4
+  # legacy (02 21 4c 18). A built Image.gz/Image.lz4 is taken as is when its
+  # magic matches; otherwise the build's raw Image is compressed here.
+  case $comp in
+    gzip)
+      kimg="$img/Image.gz"
+      if [[ -f "$boot/Image.gz" ]]; then
+        magic=$(od -An -tx1 -N2 "$boot/Image.gz" | tr -d ' \n')
+        [[ $magic == 1f8b ]] \
+          || die "$boot/Image.gz is not gzip (MTK LK accepts gzip or LZ4-legacy, not a raw Image)"
+        cp -- "$boot/Image.gz" "$kimg"
+      elif [[ -f "$boot/Image" ]]; then
+        gzip -9 -n -c "$boot/Image" > "$kimg"
+      else
+        die "mtk-lk KERNEL_COMPRESSION=gzip needs $boot/Image.gz or $boot/Image (build the kernel first: omamobile kernel)"
+      fi
+      magic=$(od -An -tx1 -N2 "$kimg" | tr -d ' \n')
+      [[ $magic == 1f8b ]] || die "$kimg is not gzip (magic $magic)"
+      gzip -t "$kimg" || die "$kimg is not a valid gzip stream"
+      ;;
+    lz4-legacy)
+      kimg="$img/Image.lz4"
+      if [[ -f "$boot/Image.lz4" ]]; then
+        magic=$(od -An -tx1 -N4 "$boot/Image.lz4" | tr -d ' \n')
+        [[ $magic == 02214c18 ]] \
+          || die "$boot/Image.lz4 is not LZ4 legacy (needs lz4 -l; MTK LK rejects a raw Image and other frames)"
+        cp -- "$boot/Image.lz4" "$kimg"
+      elif [[ -f "$boot/Image" ]]; then
+        lz4 -l -9 -f -q "$boot/Image" "$kimg" || die "lz4 failed to compress $boot/Image"
+      else
+        die "mtk-lk KERNEL_COMPRESSION=lz4-legacy needs $boot/Image.lz4 or $boot/Image (build the kernel first: omamobile kernel)"
+      fi
+      magic=$(od -An -tx1 -N4 "$kimg" | tr -d ' \n')
+      [[ $magic == 02214c18 ]] || die "$kimg is not LZ4 legacy (magic $magic)"
+      ;;
+  esac
+  [[ -s $kimg ]] || die "compressed kernel $kimg is empty"
+  say "Kernel: $comp (MTK LK accepts gzip or LZ4-legacy; raw Image is rejected)"
+
+  say "Boot image (header v4, page 4096, kernel only, empty cmdline, os_version 0): boot.img"
+  python3 "$mkbootimg" --header_version 4 --pagesize 4096 \
+    --kernel "$kimg" --cmdline '' --output "$img/boot.img" \
+    || die "mkbootimg failed for boot.img"
+
+  say "Init_boot image (header v4, page 4096, Omamobile initramfs, no kernel): init_boot.img"
+  python3 "$mkbootimg" --header_version 4 --pagesize 4096 \
+    --ramdisk "$initrd" --output "$img/init_boot.img" \
+    || die "mkbootimg failed for init_boot.img"
+
+  # One empty platform fragment (no recovery fragment): a deterministic
+  # empty newc cpio compressed with lz4 legacy, matching stock's fragment
+  # compression. Stock RD0/RD1 are never reused (stock RD0 has its own /init).
+  fragment="$img/empty.cpio.lz4"
+  python3 -I "$helper" empty-cpio "$img/empty.cpio" \
+    || die "could not write the empty vendor ramdisk cpio"
+  lz4 -l -9 -q -f "$img/empty.cpio" "$fragment" \
+    || die "could not compress the empty vendor ramdisk fragment with lz4 -l"
+  magic=$(od -An -tx1 -N4 "$fragment" | tr -d ' \n')
+  [[ $magic == 02214c18 ]] || die "empty vendor ramdisk fragment is not LZ4 legacy"
+
+  # DTB table: first-light uses the stock DTB table verbatim, extracted from
+  # the user's own local stock vendor_boot.img (VENDOR_BOOT_STOCK, env wins
+  # over the descriptor; never committed). Otherwise wrap the mainline DTB
+  # in a dt_table (magic 0xd7b7ab1e, page_size 2048, count 1).
+  dtb_table="$img/dtb_table.bin"
+  if [[ -n $vb_stock ]]; then
+    [[ -f $vb_stock ]] \
+      || die "VENDOR_BOOT_STOCK: no file at $vb_stock (give the path to the user's own local stock vendor_boot.img; never commit it)"
+    say "DTB table: stock, extracted from the local stock vendor_boot.img"
+    python3 -I "$helper" extract-dtb "$vb_stock" "$dtb_table" \
+      || die "could not extract the stock DTB table from $vb_stock"
+  else
+    [[ -f $dtb ]] \
+      || die "build the kernel first: no DTB at $dtb (or set VENDOR_BOOT_STOCK to the user's local stock vendor_boot.img for the first-light stock DTB)"
+    say "DTB table: wrapped $DEV_DTB"
+    python3 -I "$helper" wrap-dtb "$dtb" "$dtb_table" \
+      || die "could not wrap $dtb in a dt_table"
+  fi
+
+  say "Vendor_boot image (header v4, page 4096, stock addresses/cmdline): vendor_boot.img"
+  python3 "$mkbootimg" --header_version 4 --pagesize 4096 \
+    --base 0 --kernel_offset "$MTK_KERNEL_ADDR" --ramdisk_offset "$MTK_RAMDISK_ADDR" \
+    --tags_offset "$MTK_TAGS_ADDR" --dtb_offset "$MTK_DTB_ADDR" \
+    --vendor_cmdline "$vb_cmdline" --board '' \
+    --dtb "$dtb_table" \
+    --ramdisk_type platform --ramdisk_name '' \
+    --vendor_ramdisk_fragment "$fragment" \
+    --vendor_boot "$img/vendor_boot.img" \
+    || die "mkbootimg failed for vendor_boot.img"
+
+  headers=$(python3 -I "$helper" validate "$img" --cmdline "$vb_cmdline" \
+      --dtb-table "$dtb_table" --fragment "$fragment" --compression "$comp") \
+    || die "the built images failed MTK LK header validation"
+  printf '%s\n' "$headers"
+  printf '%s\n' "$headers" > "$img/HEADERS"
+
+  # Leave only the three images and metadata: no vendor table/fragment copy,
+  # no dtbo/vbmeta/preloader, no AVB footer.
+  rm -f "$img/Image.gz" "$img/Image.lz4" "$img/empty.cpio" "$img/empty.cpio.lz4" \
+    "$img/dtb_table.bin" "$img/dtb.img"
+  printf '%s\n' "$DEV_CODENAME" > "$img/DEVICE"
+  {
+    cat "$KERNEL_OUT/toolchain.txt" 2>/dev/null || echo "clang: not recorded (the kernel build predates toolchain.txt)"
+    echo "mkbootimg.py: sha256 $(sha256sum < "$mkbootimg" | cut -d' ' -f1)"
+    echo "mtk-lk: header v4, pagesize 4096, kernel compression $comp, vendor cmdline $vb_cmdline"
+    if [[ -n $vb_stock ]]; then
+      echo "dtb_table: page_size 2048, one entry, extracted from a local stock vendor_boot.img"
+    else
+      echo "dtb_table: page_size 2048, one entry, wrapped from $DEV_DTB"
+    fi
+    echo "dtbo/vbmeta/preloader: not built (stock dtbo required; MTK cert gate)"
+  } > "$img/TOOLCHAIN"
+  ls -lh "$img"/*.img
+}
+
 cmd_images() {
   load_device
   local img="$KERNEL_OUT/images" rp
@@ -970,7 +1199,16 @@ cmd_images() {
     [[ -d $chainload && -f $chainload/init && -f $chainload/stage2-dtb.py ]] ||
       die "qcom-abl needs device/$DEVICE/chainload/ (init + stage2-dtb.py); refusing so the next phone does not inherit dodge's splash/panel/RSC"
   fi
-  [[ -f "$boot/Image" && -f "$dtb" ]] || die "build the kernel first: omamobile kernel"
+  if [[ $DEV_BOOT_METHOD == mtk-lk ]]; then
+    [[ -f "$boot/Image" || -f "$boot/Image.gz" || -f "$boot/Image.lz4" ]] \
+      || die "build the kernel first: omamobile kernel"
+    if [[ -z ${VENDOR_BOOT_STOCK:-}${DEV_VENDOR_BOOT_STOCK:-} ]]; then
+      [[ -f "$dtb" ]] \
+        || die "build the kernel first: omamobile kernel (no $DEV_DTB; or set VENDOR_BOOT_STOCK to the local stock vendor_boot.img)"
+    fi
+  else
+    [[ -f "$boot/Image" && -f "$dtb" ]] || die "build the kernel first: omamobile kernel"
+  fi
   [[ -f "$KERNEL_OUT/initramfs.cpio.lz4" ]] || die "build the initramfs first: omamobile initramfs"
   # The init insmods INITRAMFS_MODULES, which only load into the kernel they
   # were built with: an initramfs from an older build loses them silently.
@@ -999,6 +1237,10 @@ cmd_images() {
   # The descriptor's bring-up overlays, compiled from device/<codename>/overlays
   # and applied onto the kernel's DTB, in order. The kernel's own DTB is left
   # as built; the images carry the overlaid copy.
+  if [[ $DEV_BOOT_METHOD == mtk-lk && -n ${VENDOR_BOOT_STOCK:-}${DEV_VENDOR_BOOT_STOCK:-} ]]; then
+    [[ -z ${DEV_DTB_OVERLAYS:-} ]] \
+      || die "mtk-lk: DTB_OVERLAYS cannot apply to the stock DTB table from VENDOR_BOOT_STOCK"
+  fi
   if [[ -n ${DEV_DTB_OVERLAYS:-} ]]; then
     local ov ovdir="$img/overlays" ovs=() fdtoverlay="${FDTOVERLAY:-$KERNEL_OUT/scripts/dtc/fdtoverlay}"
     mkdir -p "$ovdir"
@@ -1011,6 +1253,11 @@ cmd_images() {
     done
     "$fdtoverlay" -i "$dtb" -o "$img/$DEV_CODENAME-overlaid.dtb" "${ovs[@]}" || die "applying the overlays failed"
     dtb="$img/$DEV_CODENAME-overlaid.dtb"
+  fi
+
+  if [[ $DEV_BOOT_METHOD == mtk-lk ]]; then
+    build_mtk_lk_images "$img" "$boot" "$dtb" "$tools"
+    return 0
   fi
 
   if [[ $DEV_BOOT_METHOD == android-v0 ]]; then
@@ -1354,6 +1601,8 @@ cmd_fastboot() {
     die "fastboot refuses BOOT_METHOD=android-v0 (RAM-only: reach fastboot by the buttons, see device/$DEVICE/NOTES.md)"
   [[ $DEV_BOOT_METHOD != qcom-abl ]] ||
     die "fastboot refuses BOOT_METHOD=qcom-abl (panic path uncharacterized on this ABL; use the buttons — see device/$DEVICE/BRINGUP-M1.md)"
+  [[ $DEV_BOOT_METHOD != mtk-lk ]] ||
+    die "fastboot refuses BOOT_METHOD=mtk-lk (no verified fastboot recovery path on MTK LK; use the buttons — see device/$DEVICE/BRINGUP-M1.md)"
   in_fastboot && { say "Already in fastboot"; return 0; }
   for i in $(seq 1 12); do
     if adb get-state 2>/dev/null | grep -c device >/dev/null; then
@@ -1401,6 +1650,8 @@ cmd_flash() {
     die "flash refuses BOOT_METHOD=android-v0 (RAM-only: fastboot boot \$KERNEL_OUT/images/boot.img)"
   [[ $DEV_BOOT_METHOD != qcom-abl ]] ||
     die "flash refuses BOOT_METHOD=qcom-abl (no in-tree day-2 update path yet; see device/$DEVICE/BRINGUP-M1.md)"
+  [[ $DEV_BOOT_METHOD != mtk-lk ]] ||
+    die "flash refuses BOOT_METHOD=mtk-lk (no approved slot layout: stock Android boots slot B and the slot-A exception needs human approval; images only — see device/$DEVICE/BOOT-PLAN.md §2.2)"
   images_for_device "$img"
   check_avb_image_sizes "$img"
   in_fastboot || die "phone not in fastboot (try: omamobile fastboot)"
@@ -1465,6 +1716,8 @@ cmd_push() {
     die "push refuses BOOT_METHOD=android-v0 (RAM-only: fastboot boot \$KERNEL_OUT/images/boot.img)"
   [[ $DEV_BOOT_METHOD != qcom-abl ]] ||
     die "push refuses BOOT_METHOD=qcom-abl (no in-tree day-2 update path yet; see device/$DEVICE/BRINGUP-M1.md)"
+  [[ $DEV_BOOT_METHOD != mtk-lk ]] ||
+    die "push refuses BOOT_METHOD=mtk-lk (no approved slot layout or write path; images only — see device/$DEVICE/BOOT-PLAN.md §2.2)"
   images_for_device "$img"
   check_avb_image_sizes "$img"
   "$ssh" true || die "phone not reachable at 172.16.42.1"
@@ -1511,10 +1764,19 @@ cmd_push() {
   # AVB_FOOTERS image is padded to the descriptor's partition size, with its
   # footer at the end, so that size must be the partition's exactly.
   local -A devs=()
-  local sectors bytes avb e sys globs="" l
-  # The LUNs the init guards: sda, plus the descriptor's UFS_RW_LUNS
-  # (load_device checked those are sdb..sdz)
-  for l in sda ${DEV_UFS_RW_LUNS:-}; do globs+=" /sys/block/$l/$l*"; done
+  local sectors bytes avb e sys globs="" l main_list main_disk
+  # Discover the main GPT LUN by PARTNAME=userdata, as the init guard does:
+  # never assume sda (oulu's main GPT is LU2 and can enumerate as any sdX).
+  # A missing, duplicate or ambiguous userdata refuses before any write.
+  main_list=$("$ssh" "for s in /sys/block/sd*/sd*/uevent; do grep -qx PARTNAME=userdata \$s 2>/dev/null || continue; s=\${s#/sys/block/}; echo \${s%%/*}; done; true") \
+    || die "cannot read the phone's main LUN; refusing to write"
+  [[ -n $main_list ]] || die "no main LUN found by PARTNAME=userdata (looked in /sys/block/sd*/sd*/uevent); refusing to write"
+  [[ $main_list != *$'\n'* ]] || die "ambiguous main LUN (userdata on multiple partitions: ${main_list//$'\n'/, }); refusing to write"
+  main_disk=$main_list
+  [[ $main_disk =~ ^sd[a-z]$ ]] || die "unexpected main LUN '$main_disk' from the phone; refusing to write"
+  # The LUNs the init guards: the discovered main LUN, plus the descriptor's
+  # UFS_RW_LUNS (load_device checked those are sdb..sdz)
+  for l in "$main_disk" ${DEV_UFS_RW_LUNS:-}; do globs+=" /sys/block/$l/$l*"; done
   for p in $DEV_BOOT_IMAGES; do
     slot_b_allowed "$p" || die "${p}_b is not on device/$DEVICE's storage-guard allowlist; refusing"
     [[ -f "$img/$p.img" ]] || die "missing $img/$p.img (run: omamobile images)"

@@ -12,10 +12,10 @@ cases=[('f2fs',0,1,False),('android_ext4',0,0,False),('no_label',0,0,False),
        ('uncorrected',4,0,False),('operational_error',8,0,False)]
 for name,fsck,header_error,can_mount in cases:
  with tempfile.TemporaryDirectory() as tmp:
-  p=Path(tmp);(p/'block/sda48').mkdir(parents=True)
-  (p/'block/sda48/uevent').write_text('PARTNAME=userdata\n')
-  (p/'block/sda48/ro').write_text('0\n');(p/'cmdline').write_text('rdinit=/init\n');(p/'policy').write_text('omamobile-root\n')
-  script=body.replace('/etc/omamobile-root-label',str(p/'policy')).replace('/sys/block/sda',str(p/'block')).replace('/proc/cmdline',str(p/'cmdline'))
+  p=Path(tmp);(p/'block/sda/sda48').mkdir(parents=True)
+  (p/'block/sda/sda48/uevent').write_text('PARTNAME=userdata\n')
+  (p/'block/sda/sda48/ro').write_text('0\n');(p/'cmdline').write_text('rdinit=/init\n');(p/'policy').write_text('omamobile-root\n')
+  script=body.replace('/etc/omamobile-root-label',str(p/'policy')).replace('/sys/block',str(p/'block')).replace('/proc/cmdline',str(p/'cmdline'))
   label='userdata' if name=='android_ext4' else '' if name=='no_label' else 'omamobile-root'
   spies=f'''
 say() {{ printf 'say %s\n' "$*" >> "$LOG"; }}
