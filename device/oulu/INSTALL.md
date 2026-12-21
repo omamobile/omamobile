@@ -28,13 +28,39 @@ git clone https://github.com/robertzas/omarchy-mobile.git omarchy-mobile
 cd omarchy-mobile
 git checkout oulu-pr
 
-# companion kernel PR branch (public fork; replace the ref with the final
-# kernel PR branch/tag once it is pushed)
+# Companion kernel PR: use the final kernel PR branch/tag from the
+# companion linux-omamobile PR. Current fork branches, all based on
+# 228a3870510e1213a6d0335da8438a49ca09bef1:
+#   oulu-core-pr               86e9169807c67050d374debca3597cf38acf4038 (170)
+#   oulu-followup-connectivity 39980195d8646a06c264ec5acd5d347b7ca9931d (core+34: Wi-Fi/BT/GNSS)
+#   oulu-followup-audio        f2a9d002b1056071fd5625c2f8fc893f8951ccbd (core+12)
+#   oulu-followup-camera       d48cabe9f1c5f671cd1d5a6df6a830e06aab9f67 (core+26)
 export KERNEL_BASE=$HOME/omamobile-kernel
 export KERNEL_OUT=$KERNEL_BASE/out-int
 mkdir -p "$KERNEL_BASE" "$HOME/android"
-git clone --branch omamobile-oulu-int16 \
-  https://github.com/robertzas/linux-omamobile.git "$KERNEL_BASE/linux"
+KERNEL_REPO=${KERNEL_REPO:-https://github.com/robertzas/linux-omamobile.git}
+KERNEL_REF=${KERNEL_REF:-oulu-followup-connectivity}  # or the combined kernel PR branch/tag
+git clone "$KERNEL_REPO" "$KERNEL_BASE/linux"
+git -C "$KERNEL_BASE/linux" checkout "$KERNEL_REF"
+git -C "$KERNEL_BASE/linux" merge-base --is-ancestor \
+  228a3870510e1213a6d0335da8438a49ca09bef1 HEAD
+```
+
+`oulu-followup-connectivity` includes the core series plus the verified
+Wi-Fi/BT/GNSS series; use the combined kernel PR branch/tag for all
+subsystems (audio/camera follow-up branches are separate branches based on
+`oulu-core-pr`). If you have the kernel PR patch files instead of a pushed
+branch, the same base plus `core-series/*.patch` and
+`followup-series/connectivity/*.patch` applies cleanly with `git am` (204
+commits, tree `9ded94871f580cd3f86f34d4f478eb8dd7ca527b`):
+
+```sh
+git clone "$KERNEL_REPO" "$KERNEL_BASE/linux"
+git -C "$KERNEL_BASE/linux" checkout -B oulu-install \
+  228a3870510e1213a6d0335da8438a49ca09bef1
+PATCH_ROOT=/path/to/out/oulu-upstream-pr-20261221   # kernel PR files
+git -C "$KERNEL_BASE/linux" am "$PATCH_ROOT/core-series"/*.patch
+git -C "$KERNEL_BASE/linux" am "$PATCH_ROOT/followup-series/connectivity"/*.patch
 ```
 
 The kernel tree is intentionally outside this repository (docs/RELEASES.md
@@ -83,7 +109,7 @@ key is not needed). Import the signed published packages (including the
 pinned Omarchy release and Hyprland) from pkgs.omamobile.org with
 `tools/fetch-published`, then build the two changed slow packages on top
 (libcamera 0.7.2-4.24, Mesa 26.2.4-1.5), then the rest of the local packages
-(including `omamobile-device-oulu` 0.2.4-3):
+(including `omamobile-device-oulu` 0.2.4-4):
 
 ```sh
 tools/local-key-init oulu
@@ -135,13 +161,22 @@ rm -f out/oulu/rootfs-firmware.img
 The overlay adds the AW88261 ACF, DW9784 tele program and diagnostic APU
 firmware under `/usr/lib/firmware/updates/`, plus the owner-only archive
 under `/usr/share/omamobile/device-oulu/owner-firmware/`. It is not loaded
-automatically from the archive. **Known gap:** Wi-Fi's phone-specific NVRAM
-(`mediatek/mt6878-wifi-nvram.bin`, the 256-byte settings + TLV blob from the
-phone's `nvram` partition entry `nvdata/APCFG/APRDEB/WIFI`) is not in the
-stock flashfile zip; without it the Wi-Fi driver probes but cannot bring up
-the radio. If you extract your own, place it at
-`/usr/lib/firmware/updates/mediatek/mt6878-wifi-nvram.bin` in the raw image
-before recompressing; keep it on your own machine and do not share it.
+automatically from the archive.
+
+Wi-Fi NVRAM (`mediatek/mt6878-wifi-nvram.bin`) is **not** in the stock zip
+and does not need to be pre-extracted by the owner. The device package's
+enabled first-boot oneshot `omamobile-oulu-wifi-nvram.service` reads the
+phone's own `nvram` partition read-only (`PARTNAME=nvram`, sysfs `ro=1`
+required; opened `O_RDONLY|O_NOFOLLOW`; only bounded reads of the bin-region
+header/table and the `nvdata/APCFG/APRDEB/WIFI` and `BT_Addr` records),
+extracts `/mnt/vendor/nvdata/APCFG/APRDEB/WIFI` to
+`/usr/lib/firmware/updates/mediatek/mt6878-wifi-nvram.bin`, derives a stable
+locally-administered MAC when the stock record's MAC bytes are zero, and
+rebinds `mt7921_soc` if it already failed to probe. It never writes `nvram`,
+NV/calibration partitions or any block device. If an owner-staged firmware
+file is already present the unit is skipped. On the phone inspect with
+`systemctl status omamobile-oulu-wifi-nvram.service` or
+`omamobile-oulu-wifi-nvram --check`.
 
 ## 5. Prepare the root image with your answers and key
 
@@ -230,11 +265,14 @@ creates the user from `firstboot.conf` and deletes it.
 ```sh
 for i in $(seq 1 60); do timeout 5 tools/phone-ssh 'true' && break; sleep 5; done
 timeout 10 tools/phone-ssh 'uname -r; findmnt -no SOURCE,FSTYPE,OPTIONS /; test -e /etc/omamobile/firstboot.conf && echo pending || echo done'
+timeout 10 tools/phone-ssh 'systemctl is-active omamobile-oulu-wifi-nvram.service; ls -l /usr/lib/firmware/updates/mediatek/mt6878-wifi-nvram.bin'
 ```
 
 Expect the kernel release built in step 2, ext4 root on the discovered
-`/dev/sdX96` (`userdata`), and `done`. See [NOTES.md](NOTES.md) for what
-works and the explicit gaps. To roll back to Android: restore your stock slot
+`/dev/sdX96` (`userdata`), `done`, and the Wi-Fi NVRAM extraction unit
+active with the firmware file staged (when the kernel includes the
+connectivity series and `PARTNAME=nvram` exists). See [NOTES.md](NOTES.md)
+for what works and the explicit gaps. To roll back to Android: restore your stock slot
 B `boot`/`init_boot`/`vendor_boot` images, then factory-reset `userdata` from
 stock recovery; never hand-flash calibration/NV partitions.
 
@@ -247,7 +285,11 @@ stock recovery; never hand-flash calibration/NV partitions.
 - An initramfs built without `--release` contains the builder's
   `$HOME/.ssh/*.pub`; keep that image (and derived boot images) private or
   build with a separate release/initramfs key setup once supported.
-- Wi-Fi NVRAM and per-phone calibration are not in the stock zip (see §4);
-  the vendor firmware overlay is owner-local and must not be committed.
+- Wi-Fi NVRAM is extracted read-only on the phone on first boot (see §4);
+  other per-phone calibration and vendor firmware are not in the stock zip,
+  and the vendor firmware overlay is owner-local and must not be committed.
+- The full combined kernel PR branch/tag must include the core plus the
+  connectivity/audio/camera follow-up series; the current fork branch
+  `oulu-followup-connectivity` includes core + Wi-Fi/BT/GNSS.
 - Modem telephony, fingerprint auth, sensors, NFC, suspend and video codecs
   are not working yet; see [NOTES.md](NOTES.md).

@@ -10,12 +10,12 @@ package, boot-image/initramfs support, install helpers and firmware tools.
 ## Install
 
 The fresh-clone source-build install is in [INSTALL.md](INSTALL.md). The
-device package is `packages/omamobile-device-oulu` 0.2.4-3.
+device package is `packages/omamobile-device-oulu` 0.2.4-4.
 
 ## Verified on the phone (2026-12-21)
 
 These results were observed on the reference XT2519V with the companion
-kernel branch and package 0.2.4-3; they are not claims about untested
+kernel branch and package 0.2.4-4; they are not claims about untested
 hardware:
 
 - **Boot / storage:** slot B `boot`/`init_boot`/`vendor_boot` + ext4
@@ -36,7 +36,15 @@ hardware:
   GPIO conflict remain open.
 - **Wi-Fi / Bluetooth / GNSS:** MT7921/MT6637 Wi-Fi, BT and GNSS connsys
   bring-up verified with the owner-extracted firmware/config on the phone;
-  connfem/FEM and RF calibration quality remain open.
+  connfem/FEM and RF calibration quality remain open. On a fresh install the
+  device package's enabled first-boot `omamobile-oulu-wifi-nvram.service`
+  reads the phone's own `nvram` partition read-only (sysfs `ro=1`), extracts
+  `nvdata/APCFG/APRDEB/WIFI` to
+  `/usr/lib/firmware/updates/mediatek/mt6878-wifi-nvram.bin` (deriving a
+  stable locally-administered MAC when the stock MAC bytes are zero), and
+  rebinds `mt7921_soc` if it failed to probe; no owner-pre-extracted file is
+  needed. This path is validated offline with synthetic nvram fixtures; the
+  first-boot on-device run is still an owner step.
 - **Cameras:** all four sensors (IMX896 main, S5KJNS front/UW, S5K3K1
   telephoto) and their VCMs enumerate and capture through libcamera's
   simple pipeline with the software ISP; focus ACK was observed on all
@@ -58,8 +66,10 @@ hardware:
   SCP sensors, NFC, video codecs/VCP, suspend/auto-sleep, USB host/OTG/dock.
 - Keys, haptics and torch have drivers/DTS but lack full physical
   validation.
-- Wi-Fi NVRAM is phone-specific and not in the factory firmware zip; see
-  [INSTALL.md](INSTALL.md) for the owner-side step.
+- Wi-Fi NVRAM is phone-specific and not in the factory firmware zip; the
+  first-boot read-only extractor handles it on the phone (offline-tested;
+  on-device first-boot confirmation pending). Other per-phone calibration and
+  vendor firmware still come from the owner's own stock firmware.
 - Release bundle/guided install (`tools/install-phone`, `tools/make-bundle`)
   does not yet accept `BOOT_METHOD=mtk-lk`; fresh installs use the
   source-build flow in [INSTALL.md](INSTALL.md).
@@ -75,7 +85,8 @@ hardware:
 - `oulu-install`, `oulu-install-stream`, `verify-device.sh` — host install
   and identity-gate helpers.
 - `firstboot/` — answers-file generator and laptop USB-network helper.
-- `packages/omamobile-device-oulu/` — device userspace package.
+- `packages/omamobile-device-oulu/` — device userspace package (0.2.4-4,
+  including `omamobile-oulu-wifi-nvram` and its enabled first-boot oneshot).
 - `tools/extract-oulu-firmware`, `tools/build-oulu-firmware-overlay`,
   `tools/install-oulu-firmware-overlay` — owner-side firmware staging from
   the user's own stock firmware (never committed/distributed).
