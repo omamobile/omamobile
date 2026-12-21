@@ -169,6 +169,16 @@ Smoother than llvmpipe, still far from stock: every frame is a linear
 buffer that simpledrm copies with the CPU (14.6 MB a full frame, no page
 flip), at 60 Hz. The fix is the real display controller (`gs_decon`).
 
+## Battery through the `battery` overlay
+
+`overlays/battery.dtso` adds tegu's `fuel-gauge@36` and `charger@69` (MAX77779,
+shunt 2 mOhm) to `hsi2c6`; the TCPC at 0x25 stays disabled. Read-only on the
+phone: 0x36 DEVNAME 0x5100, RepSOC 0x08c0; 0x69 reg 0x00 0xbb. Neither
+driver (`max77779_battery`, `max77779_charger`) takes an interrupt or charge
+limits: the charger keeps its OTP current and voltage and writes nothing at
+bind. Only `vendor_kernel_boot` changes (the overlaid DTB); both modules are
+already built (`omamobile.config`), loaded by hand on the boot that tests it.
+
 ## Real display (gs_decon), opt-in
 
 The board DTS leaves `decon0` disabled; the panel overlay enables it with
