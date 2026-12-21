@@ -31,19 +31,30 @@ Target upstream project: [`mesa/mesa`](https://gitlab.freedesktop.org/mesa/mesa)
     Khronos `VK_KHR_pipeline_binary` / `vkGetPipelineCacheData` (`470` captured
     payloads across `14` ISA families and `9` canonical banks), tagging
     every entry of `pco_volcanic_sc_table[128]`, `fop_tst_swap[8]`,
-    `vmap_pck_conv_fmt[44]` (`14` `[V-PROBE]` + `[V-HW]`), ISA bit/bank maps,
-    and the `af32`/`smp`/`bit_lut16` guards cleanly in
+    `vmap_pck_conv_fmt[44]` (`14` `[V-PROBE]` + `[V-HW]`, `30` `[V-HW]`-only),
+    ISA bit/bank maps, and the `af32`/`smp`/`bit_lut16` guards cleanly in
     `proof/volcanic-provenance/provenance_manifest.json`.
   - `[V-HW:*]` (live Vulkan `vkQueueSubmit` functional proof): live GPU
     compute/storage-image/3D execution checks (`vk_provenance_verify`,
     confirming `128/128` SC, `8/8` `fop_tst`, `6/6` `af32` trig, `7/7`
-    `bit_lut16`, `25/25` `pck_conv_fmt`, `5/5` `smp_int_lod` on FreePVR Mesa,
-    and `pvr_volcanic_formats` live format execution). Those `[V-HW]` runs
-    executed through the `pvrsrvkm` path on stock Android on retail Pixel 10
-    silicon (which `-D imagination-srv=false` omits from `vulkan-freepvr`),
-    covering specifically the 30 `[V-HW]`-only `conv_fmt` entries; `vkCreateDevice`
-    and live Vulkan compute dispatch have also been verified on Linux
-    `drm/imagination` (`1.0.0`) on Pixel 10 (`mustang`).
+    `bit_lut16`, `25/25` `hw_pck_conv_fmt` checks [`16` compute PCK/UNPCK
+    shaders + `9` live storage-image `imageStore` conversion shaders], `5/5`
+    `smp_int_lod` on FreePVR Mesa, and `hw_pvr_formats`: `28/43` live pass on
+    FreePVR Mesa, `30/43` on stock, `0` fail). Those `25` checks do not map
+    1:1 to every individual `conv_fmt` ID: `vmap_pck_conv_fmt` holds `44`
+    total entries (`14` tagged `[V-PROBE]` + `[V-HW:hw_pck_conv_fmt]` and
+    `30` tagged `[V-HW:hw_pck_conv_fmt]` only). The `[V-HW]` runs executed
+    through the `pvrsrvkm` path on stock Android on retail Pixel 10 silicon
+    (which `-D imagination-srv=false` omits from `vulkan-freepvr`).
+    `vkCreateDevice` and live Vulkan compute dispatch have also been verified
+    on Linux `drm/imagination` (`1.0.0`) on Pixel 10 (`mustang`) running
+    `7.3.0-rc6-omamobile-g41b84d22276b` (built from
+    `omamobile/linux-omamobile` `4155155aa` stacked with `#417` → `#419` →
+    `#418` → `#421` → `#420` (`b63d5fbaa`) → `#423` (`bc76798d7..fce82f93f`)
+    → `#416` (`34845c335..11d24678f`) → `#422` (`0d3a1a95f..26999085f`),
+    plus local Slot B enablement commit `41b84d222` enabling the Laguna
+    Slot B peripherals, `brcmfmac` `runtime_resume` guard, and
+    `android,trusty-smc-v1` in the `vendor_kernel_boot_b` DTB).
   - `[UPSTREAM-ROGUE]` / `[UPSTREAM-DRM]`: upstream Mesa Rogue `src/imagination/`
     (`cff2896e3297`) and dual-licensed `MIT OR GPL-2.0` Linux
     `drivers/gpu/drm/imagination/`.
