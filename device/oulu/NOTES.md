@@ -3,9 +3,15 @@
 
 Device: Motorola Moto Edge 2025 XT2519V, codename `oulu`, MediaTek MT6878
 (MT6878 SoC, 8 GB RAM, 256 GB UFS, 1220x2712 CSOT/Tianma NT37706 120 Hz).
-Kernel source and DTS live in the companion `linux-omamobile` PR; this
-repository carries the device descriptor, kernel config fragment, device
-package, boot-image/initramfs support, install helpers and firmware tools.
+Kernel source and DTS live in the companion `linux-omamobile` PR (complete
+fresh-install branch `oulu-fresh-install` / tag
+`oulu-fresh-install-20261221`, tag object
+`cc47e1323d33429ae8cd1987600effcd10bcafc6`, commit
+`b2cdada4beab906362c11a3bff7d2ae41dd6b5d2`, tree
+`aa8d58e3b973a34b76b4d261bd3f56ae1fe20765`, 302 commits on base
+`228a3870510e...`, release `7.3.0-rc6-omamobile-push1-gb2cdada4beab`); this repository carries the device
+descriptor, kernel config fragment, device package, boot-image/initramfs
+support, install helpers and firmware tools.
 
 ## Install
 

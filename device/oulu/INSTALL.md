@@ -28,43 +28,54 @@ git clone https://github.com/robertzas/omarchy-mobile.git omarchy-mobile
 cd omarchy-mobile
 git checkout oulu-pr
 
-# Companion kernel PR: use the final kernel PR branch/tag from the
-# companion linux-omamobile PR. Current fork branches, all based on
-# 228a3870510e1213a6d0335da8438a49ca09bef1:
+# Companion kernel PR: the complete fresh-install branch/tag is
+#   branch oulu-fresh-install, tag oulu-fresh-install-20261221
+#   tag    cc47e1323d33429ae8cd1987600effcd10bcafc6 (annotated)
+#   commit b2cdada4beab906362c11a3bff7d2ae41dd6b5d2
+#   tree   aa8d58e3b973a34b76b4d261bd3f56ae1fe20765
+#   base   228a3870510e1213a6d0335da8438a49ca09bef1 (302 commits, all
+#          core + 7 follow-up groups: connectivity/audio/camera/APU-NPU/
+#          modem-CCCI/sensors-NFC/TEE-fingerprint)
+# Phased upstream options (all on the same base 228a3870510e):
 #   oulu-core-pr               86e9169807c67050d374debca3597cf38acf4038 (170)
-#   oulu-followup-connectivity 39980195d8646a06c264ec5acd5d347b7ca9931d (core+34: Wi-Fi/BT/GNSS)
+#   oulu-followup-connectivity 39980195d8646a06c264ec5acd5d347b7ca9931d (core+34)
 #   oulu-followup-audio        f2a9d002b1056071fd5625c2f8fc893f8951ccbd (core+12)
 #   oulu-followup-camera       d48cabe9f1c5f671cd1d5a6df6a830e06aab9f67 (core+26)
 export KERNEL_BASE=$HOME/omamobile-kernel
 export KERNEL_OUT=$KERNEL_BASE/out-int
 mkdir -p "$KERNEL_BASE" "$HOME/android"
 KERNEL_REPO=${KERNEL_REPO:-https://github.com/robertzas/linux-omamobile.git}
-KERNEL_REF=${KERNEL_REF:-oulu-followup-connectivity}  # or the combined kernel PR branch/tag
+KERNEL_REF=${KERNEL_REF:-oulu-fresh-install-20261221}  # tag or branch oulu-fresh-install
 git clone "$KERNEL_REPO" "$KERNEL_BASE/linux"
 git -C "$KERNEL_BASE/linux" checkout "$KERNEL_REF"
 git -C "$KERNEL_BASE/linux" merge-base --is-ancestor \
   228a3870510e1213a6d0335da8438a49ca09bef1 HEAD
+# For the default tag (detached HEAD is fine; the tree is clean):
+git -C "$KERNEL_BASE/linux" rev-parse HEAD
+# expect b2cdada4beab906362c11a3bff7d2ae41dd6b5d2
 ```
 
-`oulu-followup-connectivity` includes the core series plus the verified
-Wi-Fi/BT/GNSS series; use the combined kernel PR branch/tag for all
-subsystems (audio/camera follow-up branches are separate branches based on
-`oulu-core-pr`). If you have the kernel PR patch files instead of a pushed
-branch, the same base plus `core-series/*.patch` and
-`followup-series/connectivity/*.patch` applies cleanly with `git am` (204
-commits, tree `9ded94871f580cd3f86f34d4f478eb8dd7ca527b`):
+`git checkout` accepts either the annotated tag `oulu-fresh-install-20261221`
+(tag object `cc47e132…`) or the branch `oulu-fresh-install`; both point at
+commit `b2cdada4…`. The checkout must be clean (no local edits) so
+`bin/omamobile kernel` records the same commit/release and does not add
+`-dirty`. If you have the kernel PR patch files instead of a pushed
+branch/tag, the same base plus `fresh-install-series/*.patch` applies cleanly
+with `git am` (302 patches, tree `aa8d58e3…`; `SHA256SUMS` manifest sha256
+`5acfa1abc7241249fea14ccad533c35700a5ec1d3f252a6709e15b570cd1c24c`);
+`core-series` + `followup-series/*` remain the phased upstream-review series:
 
 ```sh
 git clone "$KERNEL_REPO" "$KERNEL_BASE/linux"
 git -C "$KERNEL_BASE/linux" checkout -B oulu-install \
   228a3870510e1213a6d0335da8438a49ca09bef1
 PATCH_ROOT=/path/to/out/oulu-upstream-pr-20261221   # kernel PR files
-git -C "$KERNEL_BASE/linux" am "$PATCH_ROOT/core-series"/*.patch
-git -C "$KERNEL_BASE/linux" am "$PATCH_ROOT/followup-series/connectivity"/*.patch
+git -C "$KERNEL_BASE/linux" am "$PATCH_ROOT/fresh-install-series"/*.patch
 ```
 
 The kernel tree is intentionally outside this repository (docs/RELEASES.md
-§4); `KERNEL_OUT` defaults to `$KERNEL_BASE/out-int` and `DEVICE=oulu` selects
+§4). `KERNEL_OUT` is set explicitly above so `bin/omamobile` and
+`tools/build-rootfs` use the same output; `DEVICE=oulu` selects
 `device/oulu/device.conf` and `device/oulu/kernel.config`.
 
 Build the build container and fetch the pinned toolchain (public AOSP
@@ -97,10 +108,35 @@ bin/omamobile images
 `kernel` merges `kernel/configs/omamobile.config` and `device/oulu/kernel.config`
 into arm64 defconfig and builds `$KERNEL_OUT/arch/arm64/boot/Image.gz` and
 `mediatek/mt6878-motorola-oulu.dtb`. `modules` writes
-`$KERNEL_OUT/modules-<release>.tar.zst`. `initramfs` packs the shared init,
-the oulu `UFS_RW` allowlist, `omamobile-root` label and your `$HOME/.ssh/*.pub`
-keys. `images` writes `$KERNEL_OUT/images/{boot,init_boot,vendor_boot}.img`,
-`DEVICE`, and MTK LK v4 header evidence (no dtbo/vbmeta/preloader).
+`$KERNEL_OUT/modules-<release>.tar.zst` from the same tree/config/output
+(including `ak7375.ko`, `imx896.ko`, `s5kjn1s.ko`, `s5k3k1.ko`, `dw9784.ko`,
+`mt7921-soc.ko`, `btmtk_connsys.ko`, `kinibi-mobicore.ko`, etc.).
+`initramfs` packs the shared init, the oulu `UFS_RW` allowlist,
+`omamobile-root` label and your `$HOME/.ssh/*.pub` keys. `images` writes
+`$KERNEL_OUT/images/{boot,init_boot,vendor_boot}.img`, `DEVICE`, and MTK LK v4
+header evidence (no dtbo/vbmeta/preloader).
+
+For the default tag `oulu-fresh-install-20261221` the verified release is
+`7.3.0-rc6-omamobile-push1-gb2cdada4beab` (detached tag checkout still gives
+that commit's `g<sha12>` suffix). The built DTB
+(`mediatek/mt6878-motorola-oulu.dtb`, 167,308 B) is stable across clean
+rebuilds at sha256
+`76547710f57eca8621d2f861b6c2913132dca07804f4576ab4cc3d9036f59c02`
+(441 symbols including the 110 stock-DTBO placeholders, 64 KiB pad); 1,825
+modules build. Full `kernel-pr-check` is ALL PASS (302 human signoffs,
+checkpatch 0 errors, W=1, 91 bindings dt_binding_check, 106 DTs dtbs_check
+with 0 new warnings). The compressed `Image.gz` hash is not bit-reproducible
+(gzip output differs by build host; observed `1d7eb8d2…` on the final build,
+earlier tips differed), so don't compare it as a fixed value. Check that the
+kernel and module builds agree before continuing:
+
+```sh
+REL=$(cat "$KERNEL_OUT/include/config/kernel.release")
+echo "$REL"    # default tag: 7.3.0-rc6-omamobile-push1-gb2cdada4beab
+ls -l "$KERNEL_OUT/modules-$REL.tar.zst"
+tar --zstd -tf "$KERNEL_OUT/modules-$REL.tar.zst" | \
+  grep -E '/(ak7375|imx896|s5kjn1s|s5k3k1|dw9784)\.ko$'
+```
 
 ## 3. Build the packages and root image
 
@@ -125,7 +161,13 @@ This builds the Arch Linux ARM + Omarchy root image
 `out/oulu/omamobile-rootfs-oulu-2026.12.21-oulu-aarch64.img.zst` (the root
 image build runs `tests/rootfs-smoke`). The `--import` run replaces the
 published Mesa/libcamera with the patched builds from this branch; the next
-run keeps them because slow packages are skipped unless named.
+run keeps them because slow packages are skipped unless named. Confirm the
+image carries the same kernel release/modules as the boot images:
+
+```sh
+grep -E '^kernel (release|modules):' \
+  out/oulu/omamobile-rootfs-oulu-2026.12.21-oulu-aarch64.MANIFEST
+```
 
 ## 4. Stage the phone's own firmware (proprietary, never committed)
 
@@ -138,10 +180,10 @@ FW=$HOME/oulu-firmware   # outside the repository: the extractor refuses out/
 tools/extract-oulu-firmware --stage --from-zip STOCK.zip \
   --out "$FW" --tiers required,optional
 # also pull the stock apusys.img for the overlay builder
-unzip -j STOCK.zip apusys.img -d "$FW-stock"
+unzip -j STOCK.zip apusys.img -d "${FW}-stock"
 tools/build-oulu-firmware-overlay \
   --from-dir "$FW" \
-  --apusys-stock "$FW-stock/apusys.img" \
+  --apusys-stock "${FW}-stock/apusys.img" \
   --out out/oulu-firmware-overlay
 
 V=2026.12.21-oulu
@@ -181,6 +223,7 @@ file is already present the unit is skipped. On the phone inspect with
 ## 5. Prepare the root image with your answers and key
 
 ```sh
+V=2026.12.21-oulu
 W=$HOME/.cache/omamobile-oulu
 mkdir -p "$W"
 # create a private password file (never commit it) and generate answers:
@@ -288,8 +331,13 @@ stock recovery; never hand-flash calibration/NV partitions.
 - Wi-Fi NVRAM is extracted read-only on the phone on first boot (see §4);
   other per-phone calibration and vendor firmware are not in the stock zip,
   and the vendor firmware overlay is owner-local and must not be committed.
-- The full combined kernel PR branch/tag must include the core plus the
-  connectivity/audio/camera follow-up series; the current fork branch
-  `oulu-followup-connectivity` includes core + Wi-Fi/BT/GNSS.
+- Both PR branches must be published before a fresh clone can fetch them:
+  this branch as `oulu-pr` on the `robertzas/omarchy-mobile` fork, and the
+  kernel tag/branch on `robertzas/linux-omamobile` (the complete default is
+  tag `oulu-fresh-install-20261221` / branch `oulu-fresh-install`, commit
+  `b2cdada4…`, all core + follow-up groups). The local kernel clone is
+  shallow: run `git fetch --unshallow origin` (or push from a full clone)
+  before pushing. Phased review options `oulu-core-pr` + `oulu-followup-*`
+  are incomplete for a full install one at a time.
 - Modem telephony, fingerprint auth, sensors, NFC, suspend and video codecs
   are not working yet; see [NOTES.md](NOTES.md).
