@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Tests for omamobile-device-oulu 0.2.4 (offline; no phone or hardware).
+# Tests for omamobile-device-oulu 0.2.4-4 (offline; no phone or hardware).
 # Verifies the staged userspace, camera, fingerprint, modem and NPU artifacts
-# are installed with the expected mapping/modes and nothing is enabled.
+# are installed with the expected mapping/modes and only the read-only Wi-Fi
+# NVRAM extraction oneshot is enabled.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
@@ -163,6 +164,7 @@ for p in \
   usr/bin/omamobile-oulu-autorotate usr/bin/omamobile-oulu-sar \
   usr/bin/omamobile-oulu-charge usr/bin/omamobile-oulu-bt-addr \
   usr/bin/omamobile-oulu-guarded-load usr/bin/omamobile-oulu-firmware-stage \
+  usr/bin/omamobile-oulu-wifi-nvram \
   usr/lib/udev/rules.d/10-omamobile-storage.rules \
   usr/lib/udev/rules.d/20-omamobile-backlight-torch.rules \
   usr/lib/udev/rules.d/70-omamobile-feedbackd.rules \
@@ -174,6 +176,7 @@ for p in \
   usr/lib/udev/rules.d/99-omamobile-udisks-ignore.rules \
   usr/lib/systemd/system/omamobile-oulu-charge.service \
   usr/lib/systemd/system/omamobile-oulu-bt-addr@.service \
+  usr/lib/systemd/system/omamobile-oulu-wifi-nvram.service \
   usr/lib/systemd/system/omamobile-charge-limit-apply.service \
   usr/lib/systemd/user/omamobile-autorotate.service \
   usr/lib/systemd/user/omamobile-oulu-sar.service \
@@ -282,12 +285,14 @@ pass "oulu camera tuning/start/conf and omacam skel lens table match live hashes
 [[ ! -e $tmp/root/etc/modprobe.d/omamobile-oulu-bringup.conf ]] \
   || fail "bring-up modprobe template installed as an active blacklist"
 [[ ! -e $tmp/root/etc/systemd ]] || fail "install created /etc/systemd enable links or masks"
-[[ -z $(find "$tmp/root" -type l -print -quit) ]] \
-  || fail "install created symlinks (must enable nothing)"
-pass "install enables nothing and installs no active bring-up blacklist"
+want_link=usr/lib/systemd/system/multi-user.target.wants/omamobile-oulu-wifi-nvram.service
+[[ $(find "$tmp/root" -type l -printf '%P -> %l\n') == "$want_link -> ../omamobile-oulu-wifi-nvram.service" ]] \
+  || fail "install symlinks are not exactly the Wi-Fi NVRAM extraction oneshot"
+pass "only the read-only Wi-Fi NVRAM extraction oneshot is enabled; no active bring-up blacklist"
 
 # --- modes, backups, no blobs ----------------------------------------------
 for f in usr/bin/omamobile-oulu-bt-addr usr/bin/omamobile-oulu-camera-start \
+         usr/bin/omamobile-oulu-wifi-nvram \
          usr/bin/oulu-modemd usr/bin/omamobile-npu-stack usr/bin/apu-mdw-client \
          usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-chroot \
          usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-enable \
@@ -325,7 +330,11 @@ for u in $(find "$tmp/root/usr/lib/systemd/system" "$tmp/root/usr/lib/systemd/us
 done
 [[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-oulu-charge.service.wants ]] \
   || fail "charge unit enabled"
-pass "systemd units parse and nothing is enabled"
+pass "systemd units parse and only the Wi-Fi NVRAM extraction oneshot is enabled"
+
+# --- read-only Wi-Fi NVRAM extraction from synthetic nvram fixtures ---------
+echo "# wifi-nvram"
+python3 test/wifi-nvram || fail "wifi-nvram fixture tests"
 
 # --- package metadata ------------------------------------------------------
 for f in README.md LICENSE PKGBUILD device.conf version; do

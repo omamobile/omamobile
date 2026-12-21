@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+# Extract the phone's own Wi-Fi NVRAM calibration from the read-only nvram
+# partition on first boot, before NetworkManager/wpa_supplicant start. The
+# helper verifies the partition is read-only (sysfs ro=1), reads only the
+# bin-region table and the APCFG/APRDEB/WIFI record, writes the firmware
+# file with a locally-administered MAC if the record's MAC is empty, and
+# rebinds mt7921_soc if it already failed to probe. It never writes nvram,
+# NV/calibration partitions or any block device. If a firmware file was
+# already staged (owner overlay) the unit is skipped.
+[Unit]
+Description=Extract oulu Wi-Fi NVRAM from the read-only nvram partition
+After=local-fs.target
+Before=NetworkManager.service wpa_supplicant.service
+ConditionPathExists=/usr/bin/omamobile-oulu-wifi-nvram
+ConditionPathExists=!/usr/lib/firmware/updates/mediatek/mt6878-wifi-nvram.bin
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-oulu-wifi-nvram
+TimeoutStartSec=30
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/usr/lib/firmware
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

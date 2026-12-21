@@ -3,9 +3,10 @@
 # Stage omamobile-device-oulu into DESTDIR. Installs the descriptor,
 # mirrorlist, licence, version and the staged oulu userspace artifacts
 # (configs, udev rules, systemd units, helpers, camera/fingerprint/modem/NPU
-# tools, firmware map). Everything is installed NOT enabled: no wants links,
-# no active bring-up modprobe blacklist, no vendor firmware/blob, no boot
-# file, slot/GPT/devinfo writer or service enablement.
+# tools, firmware map). Everything is installed NOT enabled except the
+# read-only Wi-Fi NVRAM extraction oneshot (multi-user.target.wants): no
+# active bring-up modprobe blacklist, no vendor firmware/blob, no boot file,
+# slot/GPT/devinfo writer or other service enablement.
 #   ./install DESTDIR [BUILDDIR]   (BUILDDIR holds the compiled NPU tools)
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
@@ -46,6 +47,13 @@ done < <(find userspace/vendor/systemd/system -type f -print0 | sort -z)
 while IFS= read -r -d '' f; do
   stage 644 "$f" "usr/lib/systemd/user/${f##*/}"
 done < <(find userspace/vendor/systemd/user -type f -print0 | sort -z)
+
+# The fresh-install Wi-Fi NVRAM extraction oneshot: reads the phone's own
+# read-only nvram partition on first boot so Wi-Fi works without an
+# owner-pre-extracted file. All other units stay installed not enabled.
+install -d "$destination/usr/lib/systemd/system/multi-user.target.wants"
+ln -sfn ../omamobile-oulu-wifi-nvram.service \
+  "$destination/usr/lib/systemd/system/multi-user.target.wants/omamobile-oulu-wifi-nvram.service"
 
 while IFS= read -r -d '' f; do
   stage 644 "$f" "usr/lib/NetworkManager/${f#userspace/vendor/NetworkManager/}"
