@@ -253,3 +253,24 @@ resets the phone (tegu NOTES). `CONFIG_ARM_PSCI_CPUIDLE=y` is in the running
 kernel; `omamobile.config` does not set it. Not yet tested on the phone; the
 sleep must disable `cpuidle/state1` (tegu's hook) before any s2idle, because
 tegu's C2 never woke from s2idle.
+
+## 2026-12-21: panel brightness, SoC power domains, battery power
+
+- Panel (CM4): overlay `panel` enables DSIM0 and `panel@0`; kernel
+  `panel-google-cm4` (branch `omamobile-caiman-panel`) registers
+  `/sys/class/backlight/19440000.dsi.0`, max 3271 (top of the normal DBV
+  range, HBM closed), default 1209. dmesg: `19440000.dsi.0 attached: 4 lanes`;
+  gs-decon still runs flip-only at 60 Hz, its port unlinked. With
+  `gs_dsim_cmd.allow_tx=1` the shell slider moves the brightness end to end
+  and `bl_power` 4/0 blanks and restores the panel (owner watched both).
+- Power domains: overlay `pd` turns `pd_bw` (BigWave, PMU 0x2380) on and
+  drops `pd_ignore_unused`; kernel branch `omamobile-caiman-pd` whitelists
+  0x2380/0x2384 in the zuma PMU regmap. `pm_genpd_summary`: `bw off-0`, no
+  SMC or SError. The stock domain list is in the factory DTB
+  (`zumapro-pm-domains.dtsi` upstream of it): 21 `samsung,exynos-pd`.
+- Idle drain before any domain off: about 500 mA with CPUs idle in C2;
+  panel 30-100 mA, modem about 50 mA, Wi-Fi power save nothing measurable,
+  MIF 2028 to 421 MHz awake nothing measurable.
+- Battery: `power_now` gives UPower its energy rate (2.0-2.3 W idle);
+  `charge_control_end_threshold` stops charging at the threshold and 100
+  resumes it (branch `omamobile-caiman-battery2`).

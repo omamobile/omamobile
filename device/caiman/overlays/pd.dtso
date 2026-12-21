@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 9 Pro bring-up only. Lets genpd power
+ * off stock's pd_bw (BigWave, unused here) as a probe of exynos-pm-domains
+ * on zumapro. pd_ignore_unused is what keeps unused domains on, so it comes
+ * off the command line; clk_ignore_unused stays.
+ */
+&pd_bw {
+	status = "okay";
+};
+
+&{/chosen} {
+	bootargs = "clk_ignore_unused panic=10 mem_sleep_default=s2idle";
+};

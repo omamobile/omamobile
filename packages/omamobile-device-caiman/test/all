@@ -80,7 +80,8 @@ for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-u
   usr/bin/omamobile-bootctl usr/bin/omamobile-boot-success \
   usr/lib/systemd/system/omamobile-boot-success.service usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
   usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
-  usr/lib/modprobe.d/omamobile-caiman-guards.conf usr/share/uwsm/env.d/omamobile-caiman-graphics \
+  usr/lib/modprobe.d/omamobile-caiman-guards.conf usr/lib/modprobe.d/omamobile-caiman-display.conf \
+  usr/share/uwsm/env.d/omamobile-caiman-graphics \
   usr/lib/systemd/system/omamobile-sitd.service.d/10-device-modem.conf \
   etc/pacman.d/omamobile-mirrorlist; do
   [[ -e $tmp/root/$f ]] || fail "stages $f"
