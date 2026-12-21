@@ -545,3 +545,94 @@ r=vendor/udev/rules.d/80-omamobile-bt-addr.rules
 grep -c '^ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci\[0-9\]\*", ENV{DEVTYPE}=="host", .*omamobile-bt-addr@%k\.service"$' "$r" >/dev/null ||
   fail "the Bluetooth address rule matches controllers only (DEVTYPE host), not their connections"
 pass "the Bluetooth address rule matches controllers only, not their connections"
+
+# --- omamobile-usb-rescue: udev wakeup, soft_connect on stuck UDC (#1313) ---
+grep -q '10d60000.i2c' bin/omamobile-usb-rescue || fail "the USB rescue watches cheetah's bus (USI13)"
+grep -q 'i2cset -f -y "$bus" $tcpc 0x93 0x09' bin/omamobile-usb-rescue || fail "the USB rescue closes the data switch"
+[[ $(grep -c 'i2cset' bin/omamobile-usb-rescue) -eq 1 ]] || fail "the USB rescue writes one register only"
+grep -q 'udevadm monitor --kernel --subsystem-match=power_supply' bin/omamobile-usb-rescue || fail "the USB rescue waits on udev events"
+
+# Early udevadm monitor exit falls back to polling and keeps running.
+ur=$tmp/usbrescue; mkdir -p "$ur/bin" "$ur/sys/bus/i2c/devices" "$ur/dev/10d60000.i2c/i2c-7"
+ln -s "$ur/dev/10d60000.i2c/i2c-7" "$ur/sys/bus/i2c/devices/i2c-7"
+printf '#!/bin/sh\nexit 0\n' >"$ur/bin/udevadm"
+printf '#!/bin/sh\necho 0x09\n' >"$ur/bin/i2cget"
+printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$ur" >"$ur/bin/i2cset"
+chmod +x "$ur/bin/"*
+PATH="$ur/bin:$PATH" OMAMOBILE_USB_RESCUE_SYS="$ur/sys" OMAMOBILE_USB_RESCUE_RECHECK=1 OMAMOBILE_USB_RESCUE_POLL=0.1 \
+  timeout 3 bash bin/omamobile-usb-rescue >"$ur/log" 2>&1 && rc=0 || rc=$?
+[[ $rc -eq 124 ]] || fail "the USB rescue keeps running after udevadm monitor ends: $(cat "$ur/log")"
+grep -q 'udevadm monitor ended; looking every 2 s' "$ur/log" || fail "the USB rescue falls back to polling: $(cat "$ur/log")"
+if grep -q 'unbound variable' "$ur/log"; then fail "the USB rescue survives the reaped coproc"; fi
+[[ ! -e $ur/writes ]] || fail "the USB rescue leaves a closed switch alone"
+
+# Negative: when a Type-C driver owns 0x25, the rescue stands aside and writes nothing.
+ut=$tmp/usbtcpm; mkdir -p "$ut/bin" "$ut/sys/bus/i2c/devices/7-0025/driver" "$ut/dev/10d60000.i2c/i2c-7"
+ln -s "$ut/dev/10d60000.i2c/i2c-7" "$ut/sys/bus/i2c/devices/i2c-7"
+printf '#!/bin/sh\nexit 0\n' >"$ut/bin/udevadm"
+printf '#!/bin/sh\necho 0x00\n' >"$ut/bin/i2cget"
+printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$ut" >"$ut/bin/i2cset"
+chmod +x "$ut/bin/"*
+out=$(PATH="$ut/bin:$PATH" OMAMOBILE_USB_RESCUE_SYS="$ut/sys" timeout 3 bash bin/omamobile-usb-rescue 2>&1) || fail "the USB rescue exits 0 when a Type-C driver owns the chip: $out"
+grep -q 'a Type-C driver owns the chip' <<<"$out" || fail "the USB rescue logs why it stood aside: $out"
+[[ ! -e $ut/writes ]] || fail "the USB rescue does not write when a Type-C driver owns the chip"
+
+# Replug with no udev event still closes the switch within a few seconds.
+rescue_until_write() { # dir
+  PATH="$1/bin:$PATH" OMAMOBILE_USB_RESCUE_SYS="$1/sys" bash bin/omamobile-usb-rescue >"$1/log" 2>&1 &
+  local pid=$! i
+  for i in $(seq 80); do [[ -s $1/writes ]] && break; sleep 0.1; done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || :
+}
+uq=$tmp/usbquiet; mkdir -p "$uq/bin" "$uq/sys/bus/i2c/devices" "$uq/dev/10d60000.i2c/i2c-7"
+ln -s "$uq/dev/10d60000.i2c/i2c-7" "$uq/sys/bus/i2c/devices/i2c-7"
+printf '#!/bin/sh\nexec sleep 30\n' >"$uq/bin/udevadm"
+printf '#!/bin/sh\nif [ "$5" = 0xb5 ]; then [ -e %s/plugged ] && echo 0x60 || echo 0x00; else echo 0x00; fi\n' "$uq" >"$uq/bin/i2cget"
+printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$uq" >"$uq/bin/i2cset"
+chmod +x "$uq/bin/"*
+(sleep 0.5; : >"$uq/plugged") &
+rescue_until_write "$uq"
+wait
+[[ -s $uq/writes ]] || fail "the USB rescue closes the switch soon after a quiet replug: $(cat "$uq/log")"
+
+# Stuck in "default": soft_connect cycles at most TRIES times and leaves pull-up on.
+us=$tmp/usbstuck; mkdir -p "$us/bin" "$us/sys/bus/i2c/devices" "$us/dev/10d60000.i2c/i2c-7" "$us/sys/class/udc/11210000.usb"
+ln -s "$us/dev/10d60000.i2c/i2c-7" "$us/sys/bus/i2c/devices/i2c-7"
+echo default >"$us/sys/class/udc/11210000.usb/state"
+: >"$us/sys/class/udc/11210000.usb/soft_connect"
+printf '#!/bin/sh\nexit 0\n' >"$us/bin/udevadm"
+printf '#!/bin/sh\n[ "$5" = 0xb5 ] && echo 0x60 || echo 0x09\n' >"$us/bin/i2cget"
+printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$us" >"$us/bin/i2cset"
+chmod +x "$us/bin/"*
+PATH="$us/bin:$PATH" OMAMOBILE_USB_RESCUE_SYS="$us/sys" OMAMOBILE_USB_RESCUE_POLL=0.1 OMAMOBILE_USB_RESCUE_STUCK=1 \
+  timeout 8 bash bin/omamobile-usb-rescue >"$us/log" 2>&1 || :
+n=$(grep -c 'reconnecting the gadget' "$us/log")
+(( n == 3 )) || fail "the USB rescue stops after 3 reconnects (got $n): $(cat "$us/log")"
+[[ $(cat "$us/sys/class/udc/11210000.usb/soft_connect") == connect ]] || fail "the USB rescue leaves the gadget's pull-up on"
+[[ ! -e $us/writes ]] || fail "the USB rescue leaves a closed switch alone while reconnecting"
+
+# Stuck in "not attached" at full-speed (#757 / #1313): reconnected; UNKNOWN speed (wall charger) left alone.
+rescue_udc() { # dir state speed
+  local d=$1
+  mkdir -p "$d/bin" "$d/sys/bus/i2c/devices" "$d/dev/10d60000.i2c/i2c-7" "$d/sys/class/udc/11210000.usb"
+  ln -s "$d/dev/10d60000.i2c/i2c-7" "$d/sys/bus/i2c/devices/i2c-7"
+  echo "$2" >"$d/sys/class/udc/11210000.usb/state"
+  echo "$3" >"$d/sys/class/udc/11210000.usb/current_speed"
+  : >"$d/sys/class/udc/11210000.usb/soft_connect"
+  printf '#!/bin/sh\nexit 0\n' >"$d/bin/udevadm"
+  printf '#!/bin/sh\n[ "$5" = 0xb5 ] && echo 0x60 || echo 0x09\n' >"$d/bin/i2cget"
+  printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$d" >"$d/bin/i2cset"
+  chmod +x "$d/bin/"*
+  PATH="$d/bin:$PATH" OMAMOBILE_USB_RESCUE_SYS="$d/sys" OMAMOBILE_USB_RESCUE_POLL=0.1 OMAMOBILE_USB_RESCUE_STUCK=1 \
+    timeout 6 bash bin/omamobile-usb-rescue >"$d/log" 2>&1 || :
+}
+rescue_udc "$tmp/usbna" 'not attached' full-speed
+grep -q 'UDC not attached (full-speed) for [0-9]* s with VBUS valid: reconnecting the gadget (1/3)' "$tmp/usbna/log" \
+  || fail "the USB rescue reconnects a gadget left not attached at full-speed: $(cat "$tmp/usbna/log")"
+[[ $(cat "$tmp/usbna/sys/class/udc/11210000.usb/soft_connect") == connect ]] || fail "the USB rescue leaves the not-attached gadget's pull-up on"
+[[ ! -e $tmp/usbna/writes ]] || fail "the USB rescue leaves a closed switch alone while reconnecting a not-attached gadget"
+rescue_udc "$tmp/usbwall" 'not attached' UNKNOWN
+grep -q 'udc=not attached' "$tmp/usbwall/log" || fail "the USB rescue logged the not-attached UDC state: $(cat "$tmp/usbwall/log")"
+if grep -q 'reconnecting' "$tmp/usbwall/log"; then fail "the USB rescue reconnected a not-attached gadget at an unknown speed (a wall charger): $(cat "$tmp/usbwall/log")"; fi
+[[ ! -s $tmp/usbwall/sys/class/udc/11210000.usb/soft_connect ]] || fail "the USB rescue touched soft_connect on a wall charger"
+pass "the USB rescue: udev wakeup with polling fallback, Type-C stand-aside, and soft_connect on default or full-speed not attached"
