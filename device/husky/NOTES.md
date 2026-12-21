@@ -89,6 +89,13 @@ tries before each run and was never marked successful; every start from off spen
   [linux-omamobile#301](https://github.com/derekross/linux-omamobile/pull/301). Each time
   logind logged `poweroff requested from client … ('upowerd')` and systemd powered off
   cleanly.
+- **An upgrade to a version without the gate** [V, the phone; added 2026-12-21]: this phone
+  had 0.1.25 of this change from `tools/phone-install-package` (2026-12-05), then
+  `omarchy update` on 2026-12-18 installed the repository's 0.1.32, which has no gate. pacman
+  kept the `/etc` copy (no package owns it, and the hook ran only on Remove), and the gate,
+  its unit and the hook were gone. upower powered the phone off at 3 % on 2026-12-19 05:47 and
+  2026-12-20 11:12, which is right on this kernel, but on one without linux-omamobile#262 that
+  copy is the restart loop the gate is for. So the hook runs on Upgrade too.
 - **Not tested:** this file on a kernel without linux-omamobile#262 (the restart at 3 % is
   expected from #578, not run); power off with the cable in on this unit (Somnius ran it for
   linux-omamobile#262); what plugging in the off phone does (the 7 Pro starts a dark

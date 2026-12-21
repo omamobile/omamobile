@@ -541,14 +541,14 @@ grep -c '^RemainAfterExit=yes' "$uu" >/dev/null && fail "the gate must run again
 bash -n bin/omamobile-upower-critical || fail "the gate script parses"
 pass "the gate unit is pulled in by upower and runs before it"
 # No package owns the copy in /etc, so a pacman hook removes it when this
-# package goes; otherwise it would outlive the gate.
+# package goes or changes version; otherwise it would outlive the gate.
 uh="$tmp/root/usr/share/libalpm/hooks/90-omamobile-upower-critical.hook"
 [[ -f $uh ]] || fail "install stages the removal hook"
-[[ $(grep -vE '^[[:space:]]*(#|$)' "$uh") == $'[Trigger]\nOperation = Remove\nType = Package\nTarget = omamobile-device-husky\n[Action]\nDescription = Removing the upower power-off drop-in with its kernel check...\nWhen = PreTransaction\nExec = /usr/bin/rm -f /etc/UPower/UPower.conf.d/50-omamobile-critical.conf' ]] \
-  || fail "the hook removes the drop-in before this package's removal, and only then"
+[[ $(grep -vE '^[[:space:]]*(#|$)' "$uh") == $'[Trigger]\nOperation = Upgrade\nOperation = Remove\nType = Package\nTarget = omamobile-device-husky\n[Action]\nDescription = Removing the upower power-off drop-in with its kernel check...\nWhen = PreTransaction\nExec = /usr/bin/rm -f /etc/UPower/UPower.conf.d/50-omamobile-critical.conf' ]] \
+  || fail "the hook removes the drop-in before this package is upgraded or removed, and only then"
 grep -c 'OMAMOBILE_UPOWER_CRITICAL_DROPIN:-/etc/UPower/UPower.conf.d/50-omamobile-critical.conf}' bin/omamobile-upower-critical >/dev/null \
   || fail "the hook and the gate name the same drop-in"
-pass "a pacman hook removes the drop-in when the package goes"
+pass "a pacman hook removes the drop-in when the package is upgraded or goes"
 
 # The gate itself, on made-up access files (regmap_access_show's format:
 # "reg: readable writable volatile precious"). Registers 02 (SMPL) and 03
