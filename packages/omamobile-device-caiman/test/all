@@ -103,6 +103,20 @@ grep -q '^blacklist max77779_battery$' vendor/modprobe.d/omamobile-caiman-guards
   && fail "the gauge loads at boot: the charge guard reads its temperature"
 bash test/charge-guard
 pass "charge-guard inhibits at 45 C, releases at 40 C, leaves a missing reading alone"
+
+grep -qx 'supply=max77779-charger' "$tmp/root/usr/share/omamobile/charge-limit.conf" \
+  || fail "the charge limit is declared on max77779-charger"
+rule=$tmp/root/usr/lib/udev/rules.d/75-omamobile-charge-limit.rules
+unit=$tmp/root/usr/lib/systemd/system/omamobile-charge-limit-apply.service
+[[ $(grep -v '^#' "$rule" | grep -c .) -eq 1 ]] \
+  && grep -qx 'SUBSYSTEM=="power_supply", KERNEL=="max77779-charger", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-charge-limit-apply.service"' "$rule" \
+  || fail "one udev rule wants the apply unit on every max77779-charger event"
+[[ ! -f ../omamobile-device-cheetah/vendor/systemd/system/omamobile-charge-limit-apply.service ]] \
+  || cmp -s "$unit" ../omamobile-device-cheetah/vendor/systemd/system/omamobile-charge-limit-apply.service \
+  || fail "the charge limit apply unit drifted from the cheetah package"
+[[ -z $(find "$tmp/root/usr/lib/systemd" -name omamobile-charge-limit-apply.service -path '*.wants/*') ]] \
+  || fail "the apply unit is pulled in by udev, not enabled"
+pass "charge limit is declared and applied by udev"
 grep -q '^blacklist gs_decon$' vendor/modprobe.d/omamobile-caiman-guards.conf \
   || fail "gs_decon stays blacklisted: only the graphics start loads it"
 bash test/wifi-start
