@@ -154,9 +154,13 @@
 # carries no revision. Select this set only for an independently identified
 # G6BB V27 module. The image alone cannot identify the installed radio.
 #
-# The Pixel 9 Pro (-d caiman, <board> is "google,zumapro-caiman") takes only
-# the radio set, and needs -r G6BB_V27_CM4: the komodo files above under
-# caiman's board name, its BCM_200.hcd carrying G6BB_V27_CM4.
+# The Pixel 9 Pro (-d caiman, <board> is "google,zumapro-caiman") takes the
+# radio set, and needs -r G6BB_V27_CM4: the komodo files above under
+# caiman's board name, its BCM_200.hcd carrying G6BB_V27_CM4. It also takes
+# the AoC and its sensor registry, as the 9a does:
+#
+#   vendor/firmware/aoc.bin                   -> aoc-caiman.bin
+#   vendor/etc/sensors/registry/              -> /usr/share/omamobile/sensors/registry/
 #
 # The Pixel 8 Pro (-d husky; <board> is "google,zuma-husky"): Wi-Fi, Bluetooth
 # and haptics:
@@ -428,8 +432,8 @@ case $DEVICE_OPT in
     if [[ $DEVICE == komodo ]]; then
       MAP=("firmware/cs40l26.wmfw|cs40l26.wmfw") want=G6BB_V27_KM4
     else
-      MAP=() want=G6BB_V27_CM4
-      [[ -n $RADIO ]] || die "caiman stages only the radio set: pass -r $want"
+      MAP=("firmware/aoc.bin|aoc-caiman.bin") want=G6BB_V27_CM4
+      [[ -n $RADIO ]] || die "caiman needs the radio set: pass -r $want"
     fi
     if [[ -n $RADIO ]]; then
       [[ $RADIO == "$want" ]] || die "unsupported $DEVICE radio (expected $want)"
@@ -847,8 +851,8 @@ done
 
 # The AoC's sensor registry (which sensors this board has, their buses and
 # settings), read by omamobile-sensor-proxy; without it only virtual sensors.
-# No AoC staged for akita, lynx, komodo, caiman, dipper or enchilada.
-if [[ $DEVICE != akita && $DEVICE != lynx && $DEVICE != komodo && $DEVICE != caiman && -z $OWN_PARTS ]]; then
+# No AoC staged for akita, lynx, komodo, dipper or enchilada.
+if [[ $DEVICE != akita && $DEVICE != lynx && $DEVICE != komodo && -z $OWN_PARTS ]]; then
   reg="$new/usr/share/omamobile/sensors"
   get_dir etc/sensors/registry "$reg" ||
     die "/vendor/etc/sensors/registry is missing from this image or could not be copied"
@@ -1038,7 +1042,7 @@ fi
 [[ $DEVICE == komodo ]] && say "Haptics firmware: cs40l26.wmfw only"
 [[ $DEVICE == panther ]] &&
   say "Video codec firmware: s5p-mfc-v15.fw (version 0x$mfc_ver)"
-[[ $DEVICE == tegu || $DEVICE == kodiak ]] &&
+[[ $DEVICE == tegu || $DEVICE == kodiak || $DEVICE == caiman ]] &&
   say "AoC firmware: aoc-$DEVICE.bin ($(stat -c %s "$dest/aoc-$DEVICE.bin") bytes)"
 [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == raven ]] &&
   say "Speaker protection: cs35l41-dsp1-spk-prot-$DEVICE.wmfw and the top and bottom tunings"
