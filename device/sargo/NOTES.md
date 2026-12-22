@@ -68,7 +68,7 @@ On a second Pixel 3a, with the modem up, stopping `tqftpserv`, then
 `rmtfs`, then writing `stop` to `/sys/class/remoteproc/remoteproc0/state`
 ended in an abrupt reset about thirty seconds later: that boot's journal
 stops dead, with none of the shutdown units
-([#1070](https://github.com/derekross/omamobile/pull/1070#issuecomment-7292966741)).
+([#1070](https://github.com/omamobile/omamobile/pull/1070#issuecomment-7292966741)).
 Masking the unit and rebooting brought the phone up with no remoteproc,
 no `rmtfs`, no `tqftpserv` and no `wlan0`, which is the state
 `tools/nv-backup` wants. `androidboot.bootreason` reads `watchdog` after
@@ -472,9 +472,9 @@ card probes).
    the shared config, or the phone keeps a development kernel.
 3. This phone's CONTRIBUTING.md §3.1 entry (slot B's GPT mark), then
    `flash`/`push` and the installer for `android-v2`.
-4. The fuel gauge and modem branches into linux-omamobile:
-   linux-omamobile #302 (fuel gauge) and #304 (modem and Wi-Fi), in
-   review. #303 (UART6 and Bluetooth) is merged.
+4. Done: the fuel gauge, Bluetooth and modem branches are merged into
+   linux-omamobile (#302 fuel gauge, #303 UART6 and Bluetooth, #304 modem
+   and Wi-Fi).
 5. The modem and Wi-Fi as packages: the shared `qrtr`, `rmtfs` and
    `tqftpserv` (#1215), with this phone's own rmtfs unit or a drop-in that
    resets `ExecStart=`. The shared `rmtfs.service` carries the S20 FE's
