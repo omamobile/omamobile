@@ -13,7 +13,7 @@
 # (README.md). Build: cargo fetches the crates, omatel's from git at the
 # pinned tag, in prepare(), and builds offline.
 pkgname=omamessages
-pkgver=0.2.2
+pkgver=0.2.3
 pkgrel=1
 pkgdesc="Messages: SMS conversations with search, drafts, delivery reports and blocking"
 arch=(aarch64)
@@ -24,7 +24,7 @@ makedepends=(cargo git pkgconf gtk4 libadwaita sqlite)
 install=omamessages.install
 options=('!debug' '!lto')
 source=("omamessages-$pkgver.tar.gz::https://github.com/omamobile/omamessages/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('063786445c822b8e915ea9097fbaa53986e9f02633fa3681e90206f865d8a0ee')
+sha256sums=('ee4d393de64095d8ffa6e29658761c1f1cf1bf1a76c341de012368255f4817d0')
 
 prepare() {
   cd "omamessages-$pkgver"
