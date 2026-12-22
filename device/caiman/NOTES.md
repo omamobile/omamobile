@@ -274,3 +274,10 @@ tegu's C2 never woke from s2idle.
 - Battery: `power_now` gives UPower its energy rate (2.0-2.3 W idle);
   `charge_control_end_threshold` stops charging at the threshold and 100
   resumes it (branch `omamobile-caiman-battery2`).
+
+## 2026-12-22: modem at boot
+
+- [V] `omamobile-modem-boot.target` enabled on the phone. After a reboot, at
+  2 min uptime: eSIM ready, home LTE, the internet bearer on `rmnet0`, a ping
+  through it answers. IMS still fails ("data call did not become active",
+  sitd serves data only), so no calls or SMS.
