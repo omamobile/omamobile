@@ -13,7 +13,9 @@ build=${2:-build}
 for file in bin/*; do install -Dm755 "$file" "$destination/usr/bin/${file##*/}"; done
 for tool in omamobile-bootctl caiman-tcpc-switch reboot-to; do install -Dm755 "$build/$tool" "$destination/usr/bin/$tool"; done
 while IFS= read -r -d '' file; do
-  install -Dm644 "$file" "$destination/usr/lib/${file#vendor/}"
+  mode=644
+  [[ $file == vendor/systemd/system-sleep/* ]] && mode=755
+  install -Dm$mode "$file" "$destination/usr/lib/${file#vendor/}"
 done < <(find vendor -type f -print0)
 while IFS= read -r -d '' file; do
   install -d "$destination/usr/lib/$(dirname "${file#vendor/}")"

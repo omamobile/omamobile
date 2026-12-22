@@ -117,6 +117,19 @@ unit=$tmp/root/usr/lib/systemd/system/omamobile-charge-limit-apply.service
 [[ -z $(find "$tmp/root/usr/lib/systemd" -name omamobile-charge-limit-apply.service -path '*.wants/*') ]] \
   || fail "the apply unit is pulled in by udev, not enabled"
 pass "charge limit is declared and applied by udev"
+
+hook=$tmp/root/usr/lib/systemd/system-sleep/omamobile-caiman-cpuidle
+[[ -x $hook ]] || fail "the cpuidle sleep hook is staged executable"
+grep -qx 'SuspendState=freeze' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" \
+  || fail "the sleep is s2idle"
+r=$tmp/hook; c=$r/sys/devices/system/cpu
+for n in 0 7; do mkdir -p $c/cpu$n/cpuidle/state0 $c/cpu$n/cpuidle/state1; echo 0 > $c/cpu$n/cpuidle/state0/disable; echo 0 > $c/cpu$n/cpuidle/state1/disable; done
+echo 1 > $c/cpu7/cpuidle/state1/disable
+OMAMOBILE_CAIMAN_ROOT=$r bash "$hook" pre
+[[ $(cat $c/cpu0/cpuidle/state1/disable) == 1 && $(cat $c/cpu0/cpuidle/state0/disable) == 0 ]] || fail "pre disables C2 and keeps WFI"
+OMAMOBILE_CAIMAN_ROOT=$r bash "$hook" post
+[[ $(cat $c/cpu0/cpuidle/state1/disable) == 0 && $(cat $c/cpu7/cpuidle/state1/disable) == 1 ]] || fail "post restores only what pre disabled"
+pass "the sleep hook takes C2 out of the sleep and puts it back"
 grep -q '^blacklist gs_decon$' vendor/modprobe.d/omamobile-caiman-guards.conf \
   || fail "gs_decon stays blacklisted: only the graphics start loads it"
 bash test/wifi-start
