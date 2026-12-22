@@ -33,7 +33,7 @@ Lef's phone (the Kioxia unit), slot B. The kernel was a local test build, not th
 ## 2026-11-21: power off with the RTC fix, and upower at a critical battery
 
 Colin's phone, `omamobile` at `d832a9890f63` (`7.3.0-rc6-omamobile-push1-gd832a9890f63`), the
-last commit of [linux-omamobile#262](https://github.com/derekross/linux-omamobile/pull/262)
+last commit of [linux-omamobile#262](https://github.com/omamobile/linux-omamobile/pull/262)
 and nothing after it: built in WSL, written to slot B with `bin/omamobile flash`, modules
 from `bin/omamobile modules-push`. The device tree, `dtbo`, `init_boot` and `vendor_boot`
 images are byte for byte the ones of `82f31d3a7`, which the phone ran before. Slot B read 2
@@ -86,7 +86,7 @@ tries before each run and was never marked successful; every start from off spen
   drop-in, upower powered the phone off at 3 % three times: 2026-11-26 09:14, before the
   battery model (it stayed off until it was plugged in, 2 h 29 min later), and 2026-11-27
   23:15 and 2026-11-29 20:50, with the ATL model from
-  [linux-omamobile#301](https://github.com/derekross/linux-omamobile/pull/301). Each time
+  [linux-omamobile#301](https://github.com/omamobile/linux-omamobile/pull/301). Each time
   logind logged `poweroff requested from client … ('upowerd')` and systemd powered off
   cleanly.
 - **An upgrade to a version without the gate** [V, the phone; added 2026-12-21]: this phone

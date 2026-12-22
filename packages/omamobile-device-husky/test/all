@@ -511,7 +511,7 @@ pass "the sensor proxy starts when the USF node appears"
 # off holds only on a kernel with linux-omamobile#262 (#578), and 8 Pro owners
 # flash their own kernels, so the package stages the drop-in in /usr/share and
 # omamobile-upower-critical puts it in /etc only when the running kernel has
-# the fix (Derek, #997).
+# the fix (#997).
 [[ ! -e $tmp/root/etc/UPower ]] || fail "install stages nothing in /etc/UPower: the drop-in is placed at run time"
 uf="$tmp/root/usr/share/omamobile/device-husky/upower-critical.conf"
 # Exactly these settings. upower resets all three percentages to its defaults

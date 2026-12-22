@@ -244,7 +244,7 @@ the whole run.
 - **UPower's critical action:** the husky device package powers off at 3 %
   (`PercentageAction=3`, `CriticalPowerAction=PowerOff`), as device-cheetah does
   since 0.1.55. It needs a kernel with
-  [linux-omamobile#262](https://github.com/derekross/linux-omamobile/pull/262)
+  [linux-omamobile#262](https://github.com/omamobile/linux-omamobile/pull/262)
   (section 4, 2026-11-21), so since 0.1.39 the package puts the drop-in in
   place before each start of upower only when the running kernel has that
   fix, read from the RTC regmap's debugfs `access` file, and removes it
@@ -382,7 +382,7 @@ that upower cuts fractional percentages to whole numbers, are in
 [NOTES.md, 2026-11-21](NOTES.md#2026-11-21-power-off-with-the-rtc-fix-and-upower-at-a-critical-battery).
 With the package built from this change installed, upower's critical
 action reads `PowerOff`.
-Not tested: a real 3 %; this file on a kernel without
+A real 3 % powers off too (NOTES). Not tested: this file on a kernel without
 linux-omamobile#262; power off with the cable in on this unit;
 upower at 3 % with the cable in (upower acts on the battery's own
 `Discharging` reading, which at full charge with the cable in showed up
