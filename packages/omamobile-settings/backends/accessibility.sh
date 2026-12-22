@@ -3,7 +3,8 @@
 # Accessibility settings for the Settings app. Prints one line of JSON. Both controls drive Omarchy's own commands, so
 # Settings is never a second writer:
 #   accessibility.sh get                 {"text":{"available":true,"size":12,"sizes":[12,14,16,18]},
-#                                         "animations":{"available":true,"on":true}}
+#                                         "animations":{"available":true,"on":true},
+#                                         "longpress":{"available":true,"on":false}}
 #   accessibility.sh set text N          N is 12 (the default), 14, 16 or 18. omarchy-display-text-size N, or `reset`
 #                                        for 12: the Omarchy shell's font base-size (~/.config/omarchy/shell.toml
 #                                        [font]), GNOME/GTK's text-scaling-factor and the terminals' font size, together.
@@ -15,6 +16,13 @@
 #                                        The answer is read back from the running Hyprland (animations:enabled), else
 #                                        from the flag file when no Hyprland answers; then the flag is kept for the next
 #                                        start and the answer carries "no running Hyprland answered" as its error.
+#   accessibility.sh set longpress on|off
+#                                        Long press for the context menu in Chromium-family browsers (omamobile-shell's
+#                                        omamobile-longpress-menu): creates or removes its toggle file
+#                                        (~/.local/state/omarchy/toggles/omamobile-longpress-menu) and starts or stops
+#                                        its user unit, which runs only while the file exists. Available when the unit
+#                                        is installed and wlrctl, which sends the click, is on PATH. The answer is read
+#                                        back from the file.
 # A control whose Omarchy command is missing reads {"available":false}. A set that does not read back as asked
 # answers with the value read and an "error". Only what is named above is read back: the GTK factor and the terminal
 # sizes are Omarchy's command's own business and are not checked here. Every command runs under `timeout`.
@@ -26,15 +34,16 @@ verb=${1:-}; key=${2:-}; value=${3:-}
 fail() { printf '{"error":"%s"}\n' "$1"; exit 2; }
 sizes=(12 14 16 18)
 case $verb in
-  get) [[ $# -eq 1 ]] || fail "usage: get | set text N | set animations on|off" ;;
+  get) [[ $# -eq 1 ]] || fail "usage: get | set text N | set animations on|off | set longpress on|off" ;;
   set)
-    [[ $# -eq 3 ]] || fail "usage: get | set text N | set animations on|off"
+    [[ $# -eq 3 ]] || fail "usage: get | set text N | set animations on|off | set longpress on|off"
     case $key in
       text) [[ " ${sizes[*]} " == *" $value "* ]] || fail "text size must be 12, 14, 16 or 18" ;;
       animations) [[ $value == on || $value == off ]] || fail "animations must be on or off" ;;
-      *) fail "usage: get | set text N | set animations on|off" ;;
+      longpress) [[ $value == on || $value == off ]] || fail "longpress must be on or off" ;;
+      *) fail "usage: get | set text N | set animations on|off | set longpress on|off" ;;
     esac ;;
-  *) fail "usage: get | set text N | set animations on|off" ;;
+  *) fail "usage: get | set text N | set animations on|off | set longpress on|off" ;;
 esac
 export OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
 
@@ -55,6 +64,9 @@ find_hypr
 
 have() { command -v "$1" >/dev/null 2>&1; }
 flagfile=$HOME/.local/state/omarchy/toggles/hypr/no-animations.lua
+lpfile=$HOME/.local/state/omarchy/toggles/omamobile-longpress-menu
+lpunit=omamobile-longpress-menu.service
+lp_available() { have wlrctl && have systemctl && timeout 3 systemctl --user cat "$lpunit" >/dev/null 2>&1; }
 
 # The shell's base-size under [font] in ~/.config/omarchy/shell.toml, read the way omarchy-display-text-size reads it;
 # 12 (Omarchy's default) when it is not set. A value that is not a whole number reads as -1 (set elsewhere by hand).
@@ -98,6 +110,17 @@ if [[ $verb == set && $key == text ]]; then
   if [[ $(text_size) != "$value" ]]; then
     if ((rc != 0)); then err="the text size command failed"; else err="the text size did not change"; fi
   fi
+elif [[ $verb == set && $key == longpress ]]; then
+  lp_available || fail "the long-press menu or wlrctl is not installed"
+  if [[ $value == on ]]; then
+    mkdir -p "${lpfile%/*}" && : > "$lpfile" || err="the long-press setting could not be saved"
+    if [[ -z $err ]] && ! timeout 5 systemctl --user start "$lpunit" >/dev/null 2>&1; then
+      rm -f "$lpfile"; err="the long-press menu did not start"
+    fi
+  else
+    rm -f "$lpfile" || err="the long-press setting could not be removed"
+    timeout 5 systemctl --user stop "$lpunit" >/dev/null 2>&1 || true
+  fi
 elif [[ $verb == set && $key == animations ]]; then
   have omarchy-hyprland-toggle || fail "Omarchy's Hyprland toggle command is not installed"
   if [[ $value == on ]]; then flag=off; want=true; else flag=on; want=false; fi
@@ -132,9 +155,13 @@ anim_json() {
   if have omarchy-hyprland-toggle; then printf '{"available":true,"on":%s}' "${anim:-$(animations_on)}"
   else printf '{"available":false}'; fi
 }
+lp_json() {
+  if lp_available; then printf '{"available":true,"on":%s}' "$([[ -f $lpfile ]] && echo true || echo false)"
+  else printf '{"available":false}'; fi
+}
 [[ -n ${nolive:-} ]] && err="no running Hyprland answered; saved for its next start"
 if [[ -n $err ]]; then
-  printf '{"text":%s,"animations":%s,"error":"%s"}\n' "$(text_json)" "$(anim_json)" "$err"
+  printf '{"text":%s,"animations":%s,"longpress":%s,"error":"%s"}\n' "$(text_json)" "$(anim_json)" "$(lp_json)" "$err"
 else
-  printf '{"text":%s,"animations":%s}\n' "$(text_json)" "$(anim_json)"
+  printf '{"text":%s,"animations":%s,"longpress":%s}\n' "$(text_json)" "$(anim_json)" "$(lp_json)"
 fi

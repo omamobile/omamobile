@@ -110,9 +110,14 @@ for f in usr/bin/omamobile-bootctl usr/bin/reboot-to usr/bin/omamobile-boot-succ
          usr/lib/udev/rules.d/72-omamobile-feedbackd.rules \
          usr/bin/omamobile-bt-addr usr/lib/systemd/system/omamobile-bt-addr@.service usr/lib/udev/rules.d/80-omamobile-bt-addr.rules \
          usr/lib/modprobe.d/omamobile-bluetooth.conf \
-         usr/bin/omamobile-wifi-start usr/lib/systemd/system/omamobile-wifi.service usr/lib/modprobe.d/omamobile-wifi.conf; do
+         usr/bin/omamobile-wifi-start usr/lib/systemd/system/omamobile-wifi.service usr/lib/modprobe.d/omamobile-wifi.conf \
+         usr/bin/omamobile-touch-watchdog usr/lib/systemd/system/omamobile-touch-watchdog.service; do
   [[ -e $tmp/root/$f ]] || fail "install stages $f"
 done
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-touch-watchdog.service") == ../omamobile-touch-watchdog.service ]] \
+  || fail "the touch watchdog is enabled by a vendor wants link"
+grep -qx 'ConditionPathExists=/etc/omamobile/touch-watchdog-enable' "$tmp/root/usr/lib/systemd/system/omamobile-touch-watchdog.service" \
+  || fail "the touch watchdog runs only when its owner enables it"
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-boot-success.service") == ../omamobile-boot-success.service ]] \
   || fail "the boot-success unit is enabled by a vendor wants link"
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-wifi.service") == ../omamobile-wifi.service ]] \

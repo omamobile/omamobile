@@ -378,6 +378,20 @@ for app in grok-bot chromium; do
 done
 pass "Grok Bot's scale factor gives about 578 px of layout width on any panel"
 
+# 1Password: when installed, omamobile-browser-setup fits its 640 px minimum
+# width via a user .desktop override and systemd autostart drop-in, once.
+printf '[Desktop Entry]\nName=1Password\nExec=/opt/1Password/1password --force-device-scale-factor=1 %%U\nType=Application\n' >"$A/1password.desktop"
+h1p=$t/onepass; mkdir -p "$h1p/.config/hypr" "$h1p/.config/omarchy/extensions"
+cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$h1p/.config/hypr/"
+RUN_HOME=$h1p run
+grep -cx 'Exec=/opt/1Password/1password --force-device-scale-factor=0\.75 --enable-wayland-ime --wayland-text-input-version=3 %U' \
+  "$h1p/.local/share/applications/1password.desktop" >/dev/null || fail "1Password .desktop fits 480 px at 0.75"
+grep -cx 'ExecStart=:/opt/1Password/1password --force-device-scale-factor=0\.75 --enable-wayland-ime --wayland-text-input-version=3 --silent' \
+  "$h1p/.config/systemd/user/app-com.onepassword.OnePassword@autostart.service.d/omamobile.conf" >/dev/null \
+  || fail "1Password autostart drop-in fits 480 px at 0.75"
+rm "$A/1password.desktop"
+pass "1Password: fitted to 640 px via .desktop override and systemd autostart drop-in"
+
 # Voxtype (phase 3): base.en stays the model, and Whisper's context is cut to
 # the clip (context_window_optimization) once; 0.2.58-0.2.62's tiny.en is
 # undone once if nobody changed the config since; a user's model and a

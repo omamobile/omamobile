@@ -2,7 +2,8 @@
 import QtQuick
 import QtQuick.Layouts
 import "."
-// Accessibility (backends/accessibility.sh): text size and animations through Omarchy's own commands. Each control shows only when its Omarchy command is there; the size and the animations state
+// Accessibility (backends/accessibility.sh): text size and animations through Omarchy's own commands, and the long press
+// for the context menu in Chromium-family browsers (omamobile-shell's omamobile-longpress-menu). Each control shows only when its Omarchy command is there; the size and the animations state
 // shown are the ones read back after each change.
 ColumnLayout {
     id: page
@@ -11,6 +12,8 @@ ColumnLayout {
     property int textSize: 0
     property bool animAvailable: false
     property string anim: ""          // "on", "off", or "" before the first read
+    property bool lpAvailable: false
+    property string lp: ""            // "on", "off", or "" before the first read
     property string status: qsTr("Reading accessibility settings...")
     property bool busy: true
     property int reqId: -1
@@ -28,6 +31,10 @@ ColumnLayout {
         if (r.animations !== undefined) {
             animAvailable = r.animations.available === true
             anim = animAvailable && typeof r.animations.on === "boolean" ? (r.animations.on ? "on" : "off") : ""
+        }
+        if (r.longpress !== undefined) {
+            lpAvailable = r.longpress.available === true
+            lp = lpAvailable && typeof r.longpress.on === "boolean" ? (r.longpress.on ? "on" : "off") : ""
         }
         if (r.error) { if (wasSet) failed = true; if (wasSet || !failed) status = r.error; return }
         if (!failed) status = !textAvailable && !animAvailable ? qsTr("Omarchy's text size and animation commands are not installed.") : ""
@@ -79,6 +86,25 @@ ColumnLayout {
     SettingsLabel {
         visible: page.animAvailable
         text: qsTr("Off stops window and screen animations, blur and shadows (Omarchy's animations switch). The shell's own transitions are not changed.")
+        color: backend.muted; font.pixelSize: SettingsStyle.fontPx(13); wrapMode: Text.Wrap; Layout.fillWidth: true
+    }
+
+    SettingsLabel { visible: page.lpAvailable; text: qsTr("Long press menu"); font.weight: Font.DemiBold; color: backend.foreground; Layout.fillWidth: true; Layout.topMargin: 8 }
+    Flow {
+        visible: page.lpAvailable
+        Layout.fillWidth: true; spacing: 8
+        Repeater {
+            model: [{ v: "on", t: qsTr("On") }, { v: "off", t: qsTr("Off") }]
+            delegate: SettingsButton {
+                required property var modelData
+                text: modelData.t; highlighted: page.lp === modelData.v; enabled: !page.setting
+                onClicked: if (page.lp !== modelData.v) page.run(["set", "longpress", modelData.v])
+            }
+        }
+    }
+    SettingsLabel {
+        visible: page.lpAvailable
+        text: qsTr("Holding a finger still in Brave, Chromium and other Chromium-based browsers opens their right-click menu, which they never show from touch. Other apps keep their own long press.")
         color: backend.muted; font.pixelSize: SettingsStyle.fontPx(13); wrapMode: Text.Wrap; Layout.fillWidth: true
     }
 

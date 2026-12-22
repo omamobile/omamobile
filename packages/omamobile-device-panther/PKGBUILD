@@ -8,7 +8,9 @@ arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT)
 depends=(bash systemd omamobile-keyring i2c-tools 'omamobile-audio>=0.5.16')
-provides=(omamobile-device)
+# The modem and SIT policies (omamobile-modem, omamobile-modem-sit): the
+# 7 Pro's blacklists, sitd drop-in and defaults; no boot target.
+provides=(omamobile-device omamobile-modem-policy omamobile-sitd-policy)
 conflicts=(omamobile-device)
 backup=(etc/pacman.d/omamobile-mirrorlist)
 install=omamobile-device-panther.install

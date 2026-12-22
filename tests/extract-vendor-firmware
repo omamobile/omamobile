@@ -119,13 +119,17 @@ make_vendor() {
   fi
   if [[ $dev == akita ]]; then
     # The chip revision's four Wi-Fi files, beside a region NVRAM the tool
-    # must not take, and the Bluetooth patch
+    # must not take, the Bluetooth patch, and the haptics files beside a
+    # calibration coefficient file the tool must not take
     printf 'fictional 4383a3-roml Version=20.0.1 (%s)\n' "$g" > "$v/firmware/fw_bcmdhd.bin_4383_a3"
     printf 'NVRAMRev=%s\n' "$g" > "$v/firmware/bcmdhd.cal_4383_a3"
     printf 'NVRAMRev=region-%s\n' "$g" > "$v/firmware/bcmdhd.cal_MMW"
     echo "clm $g" > "$v/firmware/bcmdhd_clm.blob_4383_a3"
     echo "txcap $g" > "$v/firmware/bcmdhd_txcap.blob_4383_a3"
     echo "fictional BCM4383A3 REL M24 AK3_COB_ePA $g" > "$v/firmware/brcm/BCM.hcd"
+    halo "FIRMWARE_CS40L26 BUZZ_EFFECTS2_BUZZ_LEVEL $g" > "$v/firmware/cs40l26.wmfw"
+    halo "calib $g" > "$v/firmware/cs40l26-calib.wmfw"
+    for f in cs40l26.bin cs40l26-svc.bin cs40l26-dvl.bin cs40l26-calib.bin; do echo "WMDR $f $g" > "$v/firmware/$f"; done
     echo "{\"accel\": \"$g\"}" > "$v/etc/sensors/registry/fictional_accel.json"
     return
   fi
@@ -594,9 +598,10 @@ o=$t/akita-reuse n=$failed
 seed "$o"
 if run "$t/akita" "$t/ext4.img" -d akita -o "$o"; then
   [[ ! -e $o/usr/share/omamobile/sensors ]] || fail "akita: no sensor registry (no AoC driver yet)"
-  [[ $(listed "$o" | tr '\n' ' ') == "brcm/BCM.google,zuma-akita.hcd brcm/brcmfmac4383-pcie.google,zuma-akita.bin brcm/brcmfmac4383-pcie.google,zuma-akita.clm_blob brcm/brcmfmac4383-pcie.google,zuma-akita.txcap_blob brcm/brcmfmac4383-pcie.google,zuma-akita.txt " ]] ||
-    fail "akita: the checksum list names akita's four Wi-Fi files and its Bluetooth patch only"
-  [[ $(find "$o/$FW" -type f | wc -l) == 5 ]] || fail "akita: no cheetah firmware stays"
+  [[ $(listed "$o" | tr '\n' ' ') == "brcm/BCM.google,zuma-akita.hcd brcm/brcmfmac4383-pcie.google,zuma-akita.bin brcm/brcmfmac4383-pcie.google,zuma-akita.clm_blob brcm/brcmfmac4383-pcie.google,zuma-akita.txcap_blob brcm/brcmfmac4383-pcie.google,zuma-akita.txt cs40l26-calib.wmfw cs40l26-dvl.bin cs40l26-svc.bin cs40l26.bin cs40l26.wmfw " ]] ||
+    fail "akita: the checksum list names akita's four Wi-Fi files, its Bluetooth patch and the five haptics files only"
+  [[ $(find "$o/$FW" -type f | wc -l) == 10 ]] || fail "akita: no cheetah firmware stays"
+  [[ ! -e $o/$FW/cs40l26-calib.bin ]] || fail "akita: stock's cs40l26-calib.bin is not copied"
   [[ $(cat "$o/$FW/brcm/brcmfmac4383-pcie.google,zuma-akita.txt") == "NVRAMRev=gen5" ]] ||
     fail "akita: the NVRAM is the chip revision's, not a region's"
   grep -qF 'Bluetooth patch: BCM4383A3 REL M24 AK3_COB_ePA gen5' "$t/log" || fail "akita: the Bluetooth patch's release is reported"

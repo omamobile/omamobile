@@ -30,6 +30,8 @@ Omamobile's first userspace package for the Google Pixel 7 (codename panther, Te
 | `omamobile-device-panther.install` | pacman hook | Adds `[omamobile]` to `pacman.conf` before `[omarchy]`, once. Same script as the Pixel 7 Pro package |
 | `src/reboot-to.c` | `/usr/bin/reboot-to` | Reboot with a reason the bootloader understands. Same bytes as the Pixel 7 Pro package; the test checks. On this phone `reboot-to bootloader` does not reach fastboot yet (device/panther/NOTES.md) |
 | `device.conf` | `/usr/share/omamobile/device.conf` | The descriptor, the same bytes as `device/panther/device.conf` |
+| `vendor/modprobe.d/omamobile-modem.conf`, `vendor/modprobe.d/omamobile-cpif.conf` | `/usr/lib/modprobe.d` | The modem's policy (`omamobile-modem-policy`), the Pixel 7 Pro's: `pcie_gs201_cp`, `cpif` and `shm_ipc` never autoload, so only omamobile-modem's guarded start loads them. Nothing wants `omamobile-modem-boot.target`: the modem starts by hand (`systemctl start omamobile-modem`) after `tools/phone-provision -d panther`. device/panther/MODEM-PLAN.md |
+| `vendor/systemd/system/omamobile-sitd.service.d/10-device-modem.conf`, `vendor/omamobile/modem-sit.conf.d/50-panther.conf` | `/usr/lib/systemd/system/omamobile-sitd.service.d`, `/usr/lib/omamobile/modem-sit.conf.d` | The SIT RIL's policy (`omamobile-sitd-policy`), the Pixel 7 Pro's: sitd requires the modem's unit; call audio through the AoC card in earpiece mode, and the screen state told to the modem. MODEM-PLAN M4-M5 |
 
 `./build [DIR]` compiles `reboot-to` from this directory, `./install DESTDIR [DIR]` stages the files, and `test/all` checks the copies when it is run from the repository.
 

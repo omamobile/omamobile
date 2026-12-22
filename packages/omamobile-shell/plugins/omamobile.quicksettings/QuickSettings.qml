@@ -1142,7 +1142,9 @@ Item {
 
   Process {
     id: locationRead
-    command: ["omamobile-gnss", "status", "--json"]
+    // Look on PATH first: without omamobile-gnss, starting it would log a
+    // missing-binary warning at every opening of the shade.
+    command: ["sh", "-c", "command -v omamobile-gnss >/dev/null 2>&1 || exit 127; exec omamobile-gnss status --json"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {

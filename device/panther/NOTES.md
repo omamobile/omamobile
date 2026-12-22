@@ -5,6 +5,52 @@ Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the
 
 The board file (`gs201-panther.dts`) was merged as [linux-omamobile#108](https://github.com/omamobile/linux-omamobile/pull/108), and the FT3658 driver as [#109](https://github.com/omamobile/linux-omamobile/pull/109); the test kernels below add one local commit each on top.
 
+## 2026-12-20: AoC, speakers, microphones, sensors and auto-sleep on a second Pixel 7
+
+A second Pixel 7, after its first `omarchy update` from the published
+channel (Omarchy 4.5.0-3, omamobile-shell 0.2.181, omamobile-omarchy
+0.1.66, omamobile-audio 0.5.22, omamobile-sensors 0.2.5) with a local
+omamobile-device-panther (0.1.20 plus #788 and the Wi-Fi check). Kernel: a
+local `7.3.0-rc6` build, `omamobile` at `59e340b49` plus open pull requests
+(kernel #181 among them), with device.conf's default overlays (AoC,
+amplifiers, sound card). The firmware and the sensor registry come from this
+phone's own factory image (`tools/extract-vendor-firmware -d panther`),
+copied to `/usr/lib/firmware/updates` and
+`/usr/share/omamobile/sensors/registry` as `tools/phone-provision` does.
+
+- **The AoC** starts at every boot through `omamobile-aoc-start`: 82
+  services, the `googleaocsndcar` sound card and `/dev/acd-com.google.usf`.
+- **Microphones** (EP1 capture, 48 kHz, two channels): a quiet room at -65
+  and -67 dBFS, speech from about 30 cm at -43 to -48 dBFS.
+- **Speakers.** Unlike the phone in [AUDIO-PLAN](AUDIO-PLAN.md) section 2,
+  this one has `speaker.cal` in persist: `omamobile-speaker-protection` read
+  both records (read-only, "both records valid"), wrote them to both DSPs and
+  read them back. The firmware (v0.45.0, the P10 top and bottom tunings)
+  isn't in the verified list, so it runs at stage media (digital 737, analog
+  10 on both). A 1 kHz tone at -20 dBFS for 2 s at 20 % volume, then 10 s
+  of speech at 30 %: clean by ear, the left channel from the top speaker
+  and the right from the bottom one. The protection reported both coils at
+  25.00 °C, `errorno` 0, no over-temperature, over-excursion or abnormal
+  mute, and at most 0.036 mm (top) and 0.025 mm (bottom) of excursion. Both
+  showed `vmon low 1` at these levels, as the Pixel 7 Pro does at low levels
+  (cheetah's AOC-PLAN).
+- **Sensors.** `omamobile-sensor-proxy` loads the registry and this phone's
+  factory calibration (read-only from persist) and offers the
+  accelerometer, light, proximity, compass and gyroscope. Read through the
+  AoC: gravity 9.8 m/s², the barometer 992 hPa, 45 to 135 lux indoors,
+  proximity far, then near when covered. Auto-rotation follows the phone in
+  a video player.
+- **Auto-sleep** ([SUSPEND-PLAN](SUSPEND-PLAN.md) Z5): with the
+  `omamobile-sleep` toggle on, Power darkens the screen and the phone sleeps
+  about 2 s later; Power wakes it and `omamobile-sleepd` lights the lock
+  screen, 5 of 5 at the first press. Omarchy's Stay awake, on since this
+  phone's install, kept it awake until it was turned off: the new shell
+  respects it.
+- **Not enabled by the packages:** `omamobile-speaker-protection` (or
+  `omamobile-audio-mics` for the microphones alone) takes a
+  `systemctl enable`, which the Pixel 7 Pro's `omamobile-setup-system`
+  does for that phone. `omamobile-sensor-proxy` starts at boot by itself.
+
 ## 2026-11-17: GNSS, bring-up overlay (overlays/gnss.dtso)
 
 The Pixel 7's stock dtbo (board 0x30406) describes the BCM4775x receiver

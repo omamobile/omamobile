@@ -86,7 +86,7 @@
 #                  (with --restore-td, also a TD already on the phone)
 #   --dry-run      stage locally and print every extraction and push; touch
 #                  nothing on the phone
-#   -d DEV         cheetah (default), raven or lynx. Raven (device/raven): the
+#   -d DEV         cheetah (default), raven, lynx or panther. Raven (device/raven): the
 #                  firmware (Wi-Fi, Bluetooth, the AoC, the speaker amplifiers),
 #                  the AoC sensor registry and the gnss and modem chroots from
 #                  the factory image; the modem's per-phone files, its board id
@@ -101,6 +101,8 @@
 #                  hardware name, and writes its board id from the phone's own
 #                  bootconfig. omamobile-modem and omamobile-modem-sit are
 #                  installed separately. Same refusals as raven's
+#                  Panther (the Pixel 7): the same as lynx, with its own
+#                  hardware name (device/panther/MODEM-PLAN.md)
 #   --getprop FILE raven: stock Android's getprop capture (default
 #                  ~/android/reference/raven-stock/getprop.txt)
 #   --nv-backup DIR  the read-only NV backup with SHA256SUMS. Cheetah: with
@@ -156,11 +158,11 @@ done
 [[ -z $factory || -f $factory ]] || die "no $factory"
 ((restore_td == 0 || fingerprint)) || die "--restore-td goes with --fingerprint"
 [[ -n $factory ]] && factory=$(readlink -f "$factory")
-[[ $device == cheetah || $device == raven || $device == lynx ]] || die "unknown device $device (cheetah, raven or lynx)"
+[[ $device == cheetah || $device == raven || $device == lynx || $device == panther ]] || die "unknown device $device (cheetah, raven, lynx or panther)"
 [[ $device == cheetah ]] || ((skip_extract == 0)) || die "-d $device needs the factory image"
 # Raven's run does none of cheetah's backup and fingerprint steps: refuse
 # their options rather than ignore them and report "Done"
-if [[ $device == raven || $device == lynx ]]; then
+if [[ $device == raven || $device == lynx || $device == panther ]]; then
   unsupported=()
   ((fingerprint)) && unsupported+=(--fingerprint)
   ((restore_td)) && unsupported+=(--restore-td)
@@ -444,8 +446,10 @@ if [[ $device == raven ]]; then
   exit 0
 fi
 
-# --- Lynx (Pixel 7a): the modem chroot, its per-phone files and the board id --
-if [[ $device == lynx ]]; then
+# --- Lynx (Pixel 7a) and panther (Pixel 7): the modem chroot, its per-phone --
+# files and the board id. The Pixel 7's stock modem description is the 7 Pro's
+# (device/panther/MODEM-PLAN.md); only the hardware name differs.
+if [[ $device == lynx || $device == panther ]]; then
   [[ -n $nv_backup && -f $nv_backup/SHA256SUMS ]] || die "no NV backup with SHA256SUMS in '${nv_backup}': take one with tools/nv-backup and give it with --nv-backup DIR"
   check_nv_sums "$nv_backup/SHA256SUMS"
   if ((dry == 0)); then
@@ -460,19 +464,19 @@ if [[ $device == lynx ]]; then
   fi
   say "Extracting from $(basename "$factory") (on this laptop)"
   if ((dry)); then
-    note "would run: tools/extract-vendor-chroot -d lynx -p modem -o $W/chroot-modem -w $W $factory"
+    note "would run: tools/extract-vendor-chroot -d $device -p modem -o $W/chroot-modem -w $W $factory"
   else
-    tools/extract-vendor-chroot -d lynx -p modem -o "$W/chroot-modem" -w "$W" "$factory" > "$W/extract.log" 2>&1 ||
+    tools/extract-vendor-chroot -d "$device" -p modem -o "$W/chroot-modem" -w "$W" "$factory" > "$W/extract.log" 2>&1 ||
       { tail -20 "$W/extract.log"; die "extraction failed (modem chroot)"; }
   fi
   # The modem's per-phone files, staged (never printed). The board id is
   # written on the phone afterwards, from its own bootconfig.
   mkdir -p "$W/modem-stage/var/lib/omamobile-vendor/modem" "$W/modem-stage/etc/omamobile"
   props=$W/modem-stage/var/lib/omamobile-vendor/modem/props.conf
-  printf 'ro.hardware=lynx\nro.boot.hardware.platform=gs201\n' > "$props"
+  printf 'ro.hardware=%s\nro.boot.hardware.platform=gs201\n' "$device" > "$props"
   chmod 600 "$props"
   stage_nv_sums "$W/modem-stage/etc/omamobile/modem-nv.sha256"
-  note "modem: NV checksums from $(basename "$nv_backup"), hardware name lynx"
+  note "modem: NV checksums from $(basename "$nv_backup"), hardware name $device"
   say "Pushing Google's files"
   if ((dry)); then
     note "would replace /usr/lib/omamobile-vendor/modem/{root,MANIFEST,SOURCE,...}"
@@ -483,9 +487,9 @@ if [[ $device == lynx ]]; then
     board_id write || die "couldn't write the board id into props.conf (the file may be incomplete: rerun)"
     note "board id written to the phone's props.conf (not shown)"
   fi
-  say "Done (lynx)"
+  say "Done ($device)"
   for d in "${DID[@]}"; do note "$d"; done
-  note "next (bring-up only on a 7a; the stages are in device/lynx/NOTES.md): omamobile-modem and omamobile-modem-sit on the phone, and the modem's device-tree overlays"
+  note "next (bring-up only; the stages are in device/$device/NOTES.md or MODEM-PLAN.md): omamobile-modem and omamobile-modem-sit on the phone, and the modem's device-tree overlays"
   exit 0
 fi
 
