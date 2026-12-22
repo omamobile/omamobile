@@ -81,6 +81,7 @@ for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-u
   usr/lib/systemd/system/omamobile-boot-success.service usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
   usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
   usr/lib/modprobe.d/omamobile-caiman-guards.conf usr/lib/modprobe.d/omamobile-caiman-display.conf \
+  usr/bin/omamobile-caiman-aoc-start usr/lib/systemd/system/omamobile-caiman-aoc.service usr/lib/modprobe.d/omamobile-caiman-aoc.conf \
   usr/share/uwsm/env.d/omamobile-caiman-graphics \
   usr/lib/systemd/system/omamobile-sitd.service.d/10-device-modem.conf \
   etc/pacman.d/omamobile-mirrorlist; do
@@ -137,6 +138,13 @@ OMAMOBILE_CAIMAN_ROOT=$r bash "$tmp/root/usr/lib/systemd/system-sleep/omamobile-
   && [[ ! -e $r/run/omamobile/wifi-unloaded-for-sleep ]] || fail "the Wi-Fi hook leaves a boot without brcmfmac alone"
 OMAMOBILE_CAIMAN_ROOT=$r bash "$tmp/root/usr/lib/systemd/system-sleep/omamobile-caiman-wifi" post || fail "post without a mark is a no-op"
 pass "the Wi-Fi sleep hook does nothing without brcmfmac"
+bash test/aoc-start
+pass "aoc-start is hang-safe and loads Trusty, the GSA, then the AoC"
+grep -q '^ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-aoc.service" \
+  || fail "the AoC unit is gated on the AoC node"
+for m in trusty_core trusty_log trusty_ipc trusty_virtio gsa gs201_aoc_sysmmu mailbox_wc aoc_core aoc_channel_dev aoc_alsa_dev aoc_char_dev; do
+  grep -qx "blacklist $m" vendor/modprobe.d/omamobile-caiman-aoc.conf || fail "$m stays blacklisted: only the AoC start loads it"
+done
 grep -q '^blacklist gs_decon$' vendor/modprobe.d/omamobile-caiman-guards.conf \
   || fail "gs_decon stays blacklisted: only the graphics start loads it"
 bash test/wifi-start
