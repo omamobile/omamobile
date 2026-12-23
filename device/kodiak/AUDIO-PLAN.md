@@ -156,3 +156,19 @@ Ask the human before any flash, reboot, haptic buzz, or speaker tone (`AGENTS.md
 1. What role does `aw88083@34` (`awinic,aw882xx_smartpa`) play alongside dual `ti,tas25xx` (`15-0048`, `15-0049`) on `da21000.i3c` (e.g., earpiece/boost/ancillary amp vs board-variant node), and which `ti,tas25xx` vs `tas2781-i2c` / `aw88081` driver path binds each cleanly?
 2. Which exact `persist` calibration path and `60-omamobile-speaker-loudness.conf` filter-chain tuning apply to `kodiak`'s speaker pair once `aoc_alsa` exposes PCM devices?
 3. Does `kodiak`'s `hci0` (`da24000.uart` / BCM4390) support HCI-transport SCO routing cleanly under PipeWire/BlueZ, or must HFP/HSP use AoC `BT_RX`/`BT_TX` PCM?
+
+## Mainline 7.3 hardware findings (2026-12-10)
+
+Evidence labels: `[V]` = measured on the phone, `[C]` = compiled or tested offline only, `[U]` = unknown or not yet measured. `M/` = mainline `7.3.0-rc6-omamobile-kodiak-slotb` (a `linux-omamobile` build) booted on Slot B only, RAM-backed rootfs, all UFS LUNs kept `ro=1`; Slot A, `userdata` and the calibration partitions were never written. Kernel patches behind these findings are in unmerged draft PRs on `omamobile/linux-omamobile` (author sign-off pending).
+
+- `[V]` **AoC card on M/:** with the Trusty/GSA prerequisites (`gsa-ns`, `aurdsp`, `amb_smmu`) and the AoC mailbox controller (`google,mba-ctrl`, draft PR `omamobile/linux-omamobile#393`) booted, `google,malibu-aoc` (draft PR `#394` with `#397`; `google,aoc-snd-card.yaml` omitted there to coordinate with `#193`/`#313`/`#324`) exposes ALSA card `0` (`googleaocsndcar`, `google,aoc-snd-card`). PipeWire `1.6.x` and WirePlumber run on it with a UCM2 profile and expose speaker (`EP6`) and microphone (`EP1`) endpoints; an `S32LE` format and capture ring-pointer buffer-wrap fix (`#394`) were needed for clean capture.
+- `[V]` **Playback and capture:** real speech playback to the speaker (at a quiet desk level with sink volume capped `<= 8%`) and microphone capture through the AoC DSP, plus a loopback measurement, worked on hardware. A second AoC boot after `AoC unload` is rejected with `-5` (`-EIO`) until reboot, so the AoC modules are not unloaded at runtime.
+- `[V]` **UCM2 caveat:** a profile copied from `cheetah` and left in an overlay shadowed the kodiak profile and left PipeWire on a dummy output; the kodiak UCM file must win, and the sink must stay capped to a quiet volume before playback.
+- `[V]` **Bluetooth voice path:** `BCM4390B1` `sco_routing` reads back `1` (HCI); see [`CONNECTIVITY-PLAN.md`](CONNECTIVITY-PLAN.md) M2. Manual A2DP playback and HFP mic capture worked on paired Bluetooth headphones; automatic headset reconnect across `s2idle` wake is `[U]`.
+- `[U]` The `tas25xx` amplifier tuning and speaker EQ are not final, and multi-device `zuma`/`gs201` regressions on `#394` are untested; levels above a quiet desk volume were not tested.
+
+### Mainline 7.3 follow-up (2026-12-13)
+
+- `[V]` **Haptics (`cs40l27b@43`) post-wake retry on `M/`:** `cs40l26-vibra` (`omamobile/linux-omamobile#384`) verified `FF_RUMBLE` and `-EAGAIN` DEVID read retry across sleep on `kodiak` Slot B (`0` first-probe `-EAGAIN` failures).
+- `[V]` **PipeWire / WirePlumber UCM2 binding on `M/`:** inside the RAM-backed Omamobile Wayland session, PipeWire and WirePlumber bind `googleaocsndcar` (`aoc-snd-card` `HiFi.conf` with `S32LE`) cleanly while keeping sink volume capped `<= 8%` and capture quieted by default.
+- `[U]` `tas25xx` (`da21000.i3c`) EQ tuning, `aw88083@34`, and automatic Bluetooth headset reconnection across `s2idle` remain `[U]`.

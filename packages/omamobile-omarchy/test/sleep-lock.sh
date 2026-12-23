@@ -56,6 +56,9 @@ run 2000 || fail "a secure lock exits 0"
 [[ $(<"$t/calls") == off ]] || fail "the display goes off once the lock is secure (got '$(<"$t/calls")')"
 pass "a panel with a writable bl_power: the display goes off after a secure lock"
 
+ms() { local t; t=$(date +%s%N); echo $((t / 1000000)); }   # not %3N: uutils' date drops leading zeros first
+
+if [[ $series == patches ]]; then
 # Async DPMS disable: wait until the internal DRM connector reports Off so
 # systemd-sleep does not freeze the compositor with the display still scanning.
 mkdir -p "$t/drm/card0-DSI-1"
@@ -68,8 +71,6 @@ wait
 [[ $at_return == Off ]] || fail "returned while the DRM connector still read $at_return"
 pass "waits for connected internal DRM connector to reach dpms=Off before returning"
 
-ms() { local t; t=$(date +%s%N); echo $((t / 1000000)); }   # not %3N: uutils' date drops leading zeros first
-
 # A connector that never reports Off still returns 0 within the 2 s cap and logs.
 echo On >"$t/drm/card0-DSI-1/dpms"
 start=$(ms)
@@ -79,6 +80,9 @@ elapsed=$(($(ms) - start))
 ((elapsed >= 1800 && elapsed < 3000)) || fail "stuck DRM connector waited ${elapsed} ms instead of ~2000 ms cap"
 grep -q 'still not Off' "$t/stderr" || fail "stuck DRM connector logged no warning"
 pass "a connector stuck On returns 0 at the 2 s cap and logs a warning"
+else
+  pass "the DRM dpms=Off wait # SKIP only the 4.5 family waits (legacy-4.0.6 takes update fixes only)"
+fi
 
 rm "$t/backlight/panel/bl_power"
 run 2000 || fail "a secure lock exits 0 without bl_power"

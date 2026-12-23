@@ -6,7 +6,7 @@ Status (2026-12-05): **Read-only Stock D1 Wi-Fi (`49de08c.pcie` / `bcmdhd4390`),
 Goal, in order of value:
 
 1. **Preserve NV/calibration integrity (`ro=1`)** across `persist`, `mfg_data`, `nvdata`, `nvram`, and `devinfo` before any radio or UWB/NFC calibration read.
-2. **Wi-Fi 7 (`brcmfmac` / BCM4390 on `49de08c.pcie`)**: bring up `pcie1` (`49de08c.pcie`) independently of modem `pcie0` (`49de024.pcie`), extract firmware via `tools/extract-vendor-firmware -d kodiak` (proposed in PR `#1281`), and resolve interface-selection / regdom behavior cleanly.
+2. **Wi-Fi 7 (`brcmfmac` / BCM4390 on `49de08c.pcie`)**: bring up `pcie1` (`49de08c.pcie`) independently of modem `pcie0` (`49de024.pcie`), extract firmware via `tools/extract-vendor-firmware -d kodiak` (added in `#1281`), and resolve interface-selection / regdom behavior cleanly.
 3. **Bluetooth (`hci0` on `da24000.uart`)**: verify `hci_bcm` + GPIO power sequencing (`gpiochip4` `aoss` / `gpiochip9` `da9188-vgpio`) without mutating GPIOs unexpectedly.
 4. **NFC (`st21nfc@8` on `3a1cd000.i2c`) & UWB (`samsung,u100` on `da2a000.spi`)**: validate read-only bus probing and calibration guards (`uwb_cal` absent in Stock-D1 GPT).
 5. **GNSS roadmap**: identify Stock DT / firmware / chroot boundaries before writing GNSS kernel patches.
@@ -60,7 +60,7 @@ Path abbreviations:
 | What | Value | Evidence |
 | --- | --- | --- |
 | Rescue baseline | No GNSS character/serial device or `lhd`/`gpsd` service was active in Stock-D1 rescue captures | `D1/live sysfs`, `D1/devfs` [V] |
-| Expected Pixel pattern | On `cheetah`, Broadcom GNSS uses an SPI/UART kernel transport plus Google's extracted GNSS binaries in a restricted chroot (`omamobile-gnss` behind GeoClue), fed from `tools/extract-vendor-firmware` (`-d kodiak` proposed in PR `#1281`) | `device/cheetah/GNSS-PLAN.md`, `omamobile#1281` [I — DT node, clocks, rails, and chip ID on `kodiak` not yet captured] |
+| Expected Pixel pattern | On `cheetah`, Broadcom GNSS uses an SPI/UART kernel transport plus Google's extracted GNSS binaries in a restricted chroot (`omamobile-gnss` behind GeoClue), fed from `tools/extract-vendor-chroot` (`gnss` profile; `extract-vendor-firmware -d kodiak` was added in `#1281` for non-chroot firmware) | `device/cheetah/GNSS-PLAN.md`, `omamobile#1281` [I — DT node, clocks, rails, and chip ID on `kodiak` not yet captured] |
 
 ---
 
@@ -73,7 +73,7 @@ Path abbreviations:
 3. **Treat `uwb_cal` absence gracefully and keep all calibration partitions `ro=1`:**
    - `kodiak`'s Stock-D1 GPT lacks a standalone `uwb_cal` partition; calibration lives within the guarded `persist`/`mfg_data`/`nvdata`/`nvram` set (`5/5 ro=1`). Read calibration exclusively through read-only `debugfs`/copies (`CONTRIBUTING.md` §3.3).
 4. **Defer GNSS driver/DTS work until Stock DT node & firmware capture:**
-   - Do not guess GNSS SPI/UART bus indices or Broadcom vs Qualcomm silicon from `cheetah`; capture `/sys/firmware/devicetree/base` GNSS entries and inspect `extract-vendor-firmware -d kodiak` outputs first.
+   - Do not guess GNSS SPI/UART bus indices or Broadcom vs Qualcomm silicon from `cheetah`; capture `/sys/firmware/devicetree/base` GNSS entries and inspect extracted GNSS chroot/firmware manifests (`tools/extract-vendor-chroot` / `tools/extract-vendor-firmware -d kodiak`) first.
 
 ---
 
@@ -120,7 +120,7 @@ Ask the human before any flash, reboot, or radio bring-up step (`AGENTS.md` §1)
 
 ### Gate C2 — `3a1cd000.i2c` (`st21nfc@8`) & `da2a000.spi` (`u100@0`) read-only bus probe
 
-- **Commands:** RAM-boot Slot B with an overlay enabling `lsioe_i2c0` + `st21nfc@8` (or `aoss_pg_spi0` + `u100@0`), drivers blacklisted at boot; stream `/dev/kmsg`, `modprobe` one driver per boot under `--watchdog`, check `i2cdetect`/`spi` bind and `ro=1`.
+- **Commands:** RAM-boot Slot B with an overlay enabling `lsioe_i2c0` + `st21nfc@8` (or `aoss_pg_spi0` + `u100@0`), drivers blacklisted at boot; stream `/dev/kmsg`, `modprobe` one driver per boot under `--watchdog`, read `/sys/bus/i2c/devices/*/driver` and `/sys/bus/spi/devices/*/driver` (do not run `i2cdetect`, which issues quick-write probes on the bus shared with `cs40l27b@43`), and check `ro=1`.
 - **Expect/Pass:** `i2c_designware` (`google,i2c-mbu`) probes `3a1cd000.i2c` and `st-nci` binds `0x08` without NACK storms; `dw_spi_mmio` (`google,spi`) probes `da2a000.spi` cleanly.
 - **Stop if:** I2C/SPI controller timeout, IRQ storm, or `ro != 1`.
 - **Rollback:** Reboot without overlay (`status = "disabled"`).
@@ -128,7 +128,7 @@ Ask the human before any flash, reboot, or radio bring-up step (`AGENTS.md` §1)
 
 ### Gate C3 — `da24000.uart` Bluetooth (`hci0`) & `49de08c.pcie` Wi-Fi (`pcie1`) bring-up
 
-- **Commands:** After `pcie-google-malibu` host driver is staged on mainline (`status = "disabled"` -> overlay, module blacklisted at boot) and firmware is extracted via `tools/extract-vendor-firmware -d kodiak`, test `da24000.uart` + `hci_bcm` in one boot and `pcie1` (`49de08c.pcie`) + `brcmfmac` in a separate boot with `/dev/kmsg` streaming and `--watchdog`.
+- **Commands:** Confirm `pcie1` (`49de08c.pcie`) DMA is confined via `&amb_smmu` (`iommu-map = <0x100 &amb_smmu 0x8308 1>` in the Malibu DTS, preventing unrestricted DMA before `wifi@0,0` runs vendor firmware). After `pcie-google-malibu` host driver is staged on mainline (`status = "disabled"` -> overlay, module blacklisted at boot) and firmware is extracted via `tools/extract-vendor-firmware -d kodiak`, test `da24000.uart` + `hci_bcm` in one boot and `pcie1` (`49de08c.pcie`) + `brcmfmac` in a separate boot with `/dev/kmsg` streaming and `--watchdog`.
 - **Expect/Pass:** `hci0` registers (`BlueZ` scan succeeds) without GPIO faults; `pcie1` trains link cleanly (`49de024.pcie` untouched), `brcmfmac` loads firmware and brings up `wlan0` with valid regulatory domain and `device/driver` sysfs link.
 - **Stop if:** PCIe SError, link training failure, SMMU fault, or USB NCM disconnect.
 - **Rollback:** Reboot without overlay.
@@ -160,3 +160,29 @@ Ask the human before any flash, reboot, or radio bring-up step (`AGENTS.md` §1)
 1. Which `pcie-google-malibu` host controller driver sequences (`phy` init, PERST/CLKREQ GPIOs, ATU, MSI) cleanly train `49de08c.pcie` (`pcie1`) under mainline `linux-omamobile`, and what regulatory/NVRAM files does mainline `brcmfmac` expect for `pci14e4,4390` (`14e4:4438`)?
 2. Which exact `samsung,u100` UWB kernel driver and userspace UCI daemon interface cleanly without touching `persist` or `mfg_data` read-write?
 3. What exact GNSS hardware node, bus (`spi` vs `uart` vs `aoc`), and firmware/daemon stack does `kodiak` expose in its full stock DT and vendor partition?
+
+## Mainline 7.3 hardware findings (2026-12-10)
+
+Evidence labels: `[V]` = measured on the phone, `[C]` = compiled or tested offline only, `[U]` = unknown or not yet measured. `M/` = mainline `7.3.0-rc6-omamobile-kodiak-slotb` (a `linux-omamobile` build) booted on Slot B only, RAM-backed rootfs, all UFS LUNs kept `ro=1`; Slot A, `userdata` and the calibration partitions were never written. Kernel patches behind these findings are in unmerged draft PRs on `omamobile/linux-omamobile` (author sign-off pending).
+
+### M1. BCM4390 Wi-Fi (`brcmfmac`, `49de08c.pcie`)
+
+- `[V]` **Link and driver (M/):** the Malibu root port (`1ae0:c001`, `google-malibu-pcie`) trains Gen3 x1 (`8.0 GT/s`) and enumerates the endpoint `14e4:4438` (chip id `0x4390`). `brcmfmac` plus `brcmfmac-wcc` create `wlan0`; `iw` and `nl80211` scans return networks on `2412/2437/2462 MHz`. Firmware, `nvram` and `clm_blob` come from the phone's own vendor partition (`tools/extract-vendor-firmware -d kodiak`) and are not redistributed.
+- `[C]` **DMA confinement:** the Malibu DTS routes the endpoint through `&amb_smmu` (`iommu-map`). `[U]` Not yet read on the phone: the endpoint's `iommu_group` link (`/sys/bus/pci/devices/0001:01:00.0/iommu_group`) has not been recorded, so confinement stays unproven until that link is read.
+- `[V]` **Coexistence with Bluetooth:** BCM4390 Wi-Fi and Bluetooth share `WL_REG_ON` (`hsios_ufs_gpio` line 10), so the regulator is reference-counted (`wlan-reg-on`). Loading `hci_uart` while `brcmfmac` is still downloading firmware can make Bluetooth patchram fail with `0xfc4c` `-110`; the Bluetooth driver paces the patchram chunks and retries (see M2).
+- `[V]` **Across `s2idle`:** the PCIe endpoint goes to D3cold and `wlan0` comes back after every wake (`13` of `13` wakes in a `19.5 min` loop of `75 s` RTC sleeps, `0` suspend failures). Cold firmware reprobe after resume takes `~2.0–2.2 s` before `wlan0` is registered (`brcmf_pcie_exit()` returns `-EBUSY` if re-suspended before registration completes, so rapid dark-resume re-sleep waits for `wlan0`), and the interface index changes on resume, so anything bound to `wlan0` must re-resolve it. With a non-blocking single-frequency `iw` pre-scan and cached-lease `ip -4 addr replace`, `10` of `10` wakes reconnected (`~0.3 s` median DHCP in an initial loop, improved to `6.82 s` median association and `0.13 s` median DHCP across `4` interactive wakes, `0` retries, `0` escan timeouts). Whether the reconnect step belongs in the kernel driver or stays in userspace is `[U]`.
+- `[C]` **Kernel patches:** draft PRs `omamobile/linux-omamobile#390` (`brcmfmac` BCM4390/D3/escan) and `#367` (`google-malibu-pcie` + `pcie1` `s2idle` PM fixes), unmerged, author sign-off pending.
+
+### M2. BCM4390B1 Bluetooth (`da24000` UART, `hci_bcm`, `btbcm`)
+
+- `[V]` **Attach:** `da24000.serial` (`base_baud` 2.4 MHz) binds `serial0-0` to `hci_uart_bcm` and registers `hci0` (`BCM: chip id 200`, `BCM4390B1 002.002.008`). The patchram is the vendor `.hcd` loaded as `brcm/BCM4390B1.google,malibu-kodiak.hcd`; the subver table in `btbcm.c` needs the `0x4208` entry.
+- `[V]` **Power sequencing:** the controller needs the "regon-ff" latch pulses (`~4.3 ms` pulse, `~8.6 ms` gap, `20-30 ms` settle), `WL_REG_ON` held, a `30 ms` power-on delay and no early baud-rate change; holding RTS asserted while powering on starves the first `HCI_OP_RESET` (`0x0c03` timeout).
+- `[V]` **`sco_routing` (HFP voice over HCI):** reading the Broadcom `Read_SCO_PCM_Int_Param` vendor command (`0x3f 0x001d`) over a raw HCI socket returns routing byte `1` (HCI) on the live phone, and resumes leave it at `1` with no TX timeouts. The write path (`0x3f 0x001c`) only runs when the byte is not `1` and was not exercised in that run. BlueZ systems that ship without `hcitool` need the raw-socket path.
+- `[V]` **Across `s2idle`:** `hci0` stayed `Powered` through `14` `s2idle` cycles in one session. An earlier build hit `Opcode 0x0c03 failed: -110` on `bluetoothctl power on` after wake.
+- `[U]` Manual A2DP playback and HFP mic capture worked on paired Bluetooth headphones; automatic headset reconnect across `s2idle` wake has not been verified (`[U]`). Draft PRs: `omamobile/linux-omamobile#385` (`serial: 8250_dw`) and `#386` (`hci_bcm`/`btbcm`).
+
+### Mainline 7.3 follow-up (2026-12-15)
+
+- `[V]` **BT 192 MHz `8250_dw` / `hci_uart` + `s2idle` (M/):** syncing `malibu-aoss-uart0` (`38.4 MHz` pre-AoC -> `192 MHz` post-AoC, `base_baud=12000000`) in `8250_dw` + `hci_uart` brought up `hci0` on Attempt 0 (`0` reloads, `0` `0xfc4c`/`0x1001`/`-110` errors), resolved `bluetoothctl power off` -> `power on` (`0` `0x2039`/`-84` errors), and preserved BT power toggling after `3` completed `s2idle` wakes (`suspend_stats=3/1` including 1 tight `-EBUSY` retry).
+- `[V]` **`wlan0` post-`s2idle` DNS settle (M/):** under a normal desktop session, `wlan0` HTTPS (`200` pre-sleep) failed DNS immediately on wake (`t=0s`, `curl (6)`), stepped through NetworkManager states `20 -> 30 -> 50 -> 70`, and reached `100 (connected)` with `systemd-resolved` DNS and HTTPS `200` at `t=11s`.
+- `[V]` **A900A GNSS NMEA `/dev/gnss0`, L3 `s2idle`, and NFC (M/):** on `davidsilvasmith/linux-omamobile` branch `kodiak-t7xx-gnss-cldma4-c406` at commit `fa88caa7c6e5` (stacked on `5dbdf456a977` for `kodiak-gnss-timesync.dtso` and `mediatek,timesync.yaml`), modular `mtk_t7xx` `WWAN_PORT_NMEA` (`wwan_port_register_gnss`) + `mediatek,timesync` overlay exposed `/dev/gnss0` (`type=NMEA`) and `/dev/gps_sync_eintcnt` and toggled `a900a_gnss_ctrl` CLDMA4 (`acc=1 late=1 irq_id=7`), while `a900a` L3 (`wwan0mipc0`, `mmcli`, `EMPTY_EUICC`) survived one attended `s2idle` cycle on USB-C power (`echo freeze > /sys/power/state`, `rtc0` `+15 s`, `1/0`, `0` `0x0301` faults; boot ended in a reboot, live pre/post `sha256sum -c` against the off-repo backup was not run during that boot, see [`MODEM-PLAN.md`](MODEM-PLAN.md) Gate M4). Passive `/dev/gnss0` read returned `0` bytes pending userspace MIPC/GNSS session activation (`[U]`). `st21nfc` responded to `nfctool` (`-1` rc `0`, `-p` 2s poll, `-0` rc `0`, I2C IRQ `+532`).

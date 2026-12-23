@@ -1,0 +1,37 @@
+# Notifications: a card no wider than the screen. Omarchy's toast deck is
+# a fixed 380 logical pixels in a right-anchored layer, so on an output
+# narrower than that (the Pixel 10a's 1080-wide panel at scale 3 is 360
+# wide) the layer starts left of the screen and every card's left edge is
+# cut off. The card takes the output's width less the deck's own insets
+# when the output is narrower; wider outputs keep the 380-pixel card.
+--- a/shell/plugins/notifications/Service.qml
++++ b/shell/plugins/notifications/Service.qml
+@@ -1555,6 +1555,11 @@
+       screen: modelData
+       readonly property bool showingNotifications: service.showsOn(String(modelData.name))
+       readonly property var margins: service.marginsFor(String(modelData.name))
++      // A card no wider than the output: the surface is right-anchored, so a
++      // card wider than the screen runs off its left edge (a 1080-wide panel
++      // at scale 3 is 360 logical pixels; the card alone is 380).
++      readonly property int cardWidth: Math.min(service.notificationWidth,
++          modelData.width - Style.spacing.sm - margins.right - Style.space(10))
+       readonly property bool stepAside: service.fullscreenOn(String(modelData.name))
+       readonly property bool hasSomethingToShow: showingNotifications && toasts.count > 0
+       visible: !stepAside || hasSomethingToShow
+@@ -1588,14 +1593,14 @@
+         anchors.topMargin: surface.margins.top
+         // Room for the arrival's scale animation, and the gap from the edge.
+         readonly property int motionInset: Style.spacing.sm
+-        width: service.notificationWidth + motionInset + surface.margins.right
++        width: surface.cardWidth + motionInset + surface.margins.right
+         height: deck.y + deck.height + motionInset
+         clip: true
+ 
+         Item {
+           id: deck
+           x: clipper.motionInset
+-          width: service.notificationWidth
++          width: surface.cardWidth
+           height: service.deckHeight
+ 
+           // One hover region over the whole deck, so crossing between cards does
