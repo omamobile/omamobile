@@ -181,6 +181,39 @@ class Reconnect(unittest.TestCase):
         release.assert_called_once_with(self.client, 3)
         self.assertEqual(order, ['release', 'setup'])
 
+    def test_a_release_that_also_ends_ims_sets_up_at_once(self):
+        # #1170: the release of a held internet bearer took the IMS bearer
+        # with it. deactivate() no longer fails on that, and the IMS record
+        # is checked against the list after the release, so the first try
+        # sets the bearer up instead of waiting 15 s.
+        self.ims_state.write_text('{"cid": 2, "session": 0}')
+        self.ims_response.write_bytes(item(2))
+        self.response.unlink()                       # a setup that timed out kept only the record
+        lists = [listing(item(2), item(3)), listing()]
+        def request(ident, *a, **k):
+            if ident == 0x0701:
+                return b'\x01\x00\x00\x0e'
+            if ident == 0x0602:
+                return lists[0] if len(lists) == 1 else lists.pop(0)
+            return b''
+        self.client.request.side_effect = request
+        self.service.reconnect_at = 0
+        seen = []
+        with patch.object(data_call, 'STATE', self.state), \
+                patch.object(data_call, 'MODEM_OWNED', self.state.with_name('modem-owned-bearers.json')), \
+                patch.object(data_call, 'DATA_INTERFACE', self.state.with_name('data-interface')), \
+                patch.object(data_call, 'NET', self.state.with_name('net')), \
+                patch.object(data_call, 'paths', lambda cid: (self.ims_state, self.ims_response)
+                             if cid == data_call.IMS_CID else (self.state, self.response)), \
+                patch.object(data_call, 'activate',
+                             side_effect=lambda *a, **k: seen.append(self.ims_state.exists())) as activate:
+            self.service.reconnect()
+        activate.assert_called_once()
+        self.assertEqual(seen, [False])
+        self.assertFalse(self.state.exists())
+        self.assertIsNone(self.service.reconnect_at)
+        self.assertEqual(self.service.reconnect_tries, 0)
+
     def test_radio_off_cancels(self):
         self.service.radio = 'off'
         self.service.reconnect_at = 0

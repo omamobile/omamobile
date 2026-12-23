@@ -78,13 +78,21 @@ fp_device() {
   c=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null || true)
   case $c in
     *google,zumapro-tegu*) echo tegu ;;
+    *google,zuma-husky*) echo husky ;;
+    *google,zumapro-stallion*) echo stallion ;;
     *google,gs201-panther*) echo panther ;;
+    *samsung,r8q*) echo r8q ;;
     *) echo cheetah ;;
   esac
 }
 # From the board's compatible string; only test/preflight may override it
 DEVICE=$(fp_device)
 [[ ${OMAMOBILE_FP_TEST:-} == 1 ]] && DEVICE=${OMAMOBILE_FP_DEVICE:-$DEVICE}
+# r8q (Samsung Galaxy S20 FE) uses its own QSEE-based runner; everything
+# else is the Pixel stack below.
+if [[ $DEVICE == r8q ]]; then
+  exec "$(dirname -- "${BASH_SOURCE[0]}")/omamobile-fp-chroot-r8q" "$@"
+fi
 # Our touchscreen driver's input device name (synaptics_tcm); panther's
 # case replaces it.
 TOUCH_NAME="Synaptics TouchComm Touchscreen"
@@ -106,6 +114,17 @@ case $DEVICE in
     # ("On: WxH@Hz") and captures at pointer down, so the circle comes first
     PANEL=1080x2424 PANEL_HZ=120 PANEL_STATE="On: 1080x2424@120" LHBM_FIRST=1
     PANEL_NAME=google-tg4c MAP_STORES=1 ;;
+  stallion)
+    # the Pixel 10a: the 9a's HAL family and Rust KeyMint against g7b.app,
+    # its STAEA panel (the bootloader's "google-staea", driven by
+    # panel-google-tg4c at 120 Hz like the 9a's) and FocalTech touchscreen
+    # (focaltech_ft3658's FT3683U); Trusty's stores as block devices, as on
+    # the 9a
+    TA=g7b.app
+    KEYMINT=/vendor/bin/hw/android.hardware.security.keymint-service.rust.trusty
+    PANEL=1080x2424 PANEL_HZ=120 PANEL_STATE="On: 1080x2424@120" LHBM_FIRST=1
+    PANEL_NAME=google-staea MAP_STORES=1
+    TOUCH_NAME="FocalTech FT3683U" ;;
   panther)
     # the Pixel 7: the 7 Pro's TA and HALs (its vendor image ships the same
     # files), its own panel (ABL's exynos_drm.panel_name) and touchscreen
@@ -115,7 +134,21 @@ case $DEVICE in
     PANEL=1080x2400 PANEL_HZ=60 PANEL_STATE=on LHBM_FIRST=0
     PANEL_NAME=sdc-s6e3fc3-p10 MAP_STORES=0
     TOUCH_NAME="FocalTech FT3658" ;;
-  *) echo "omamobile-fp: unknown device '$DEVICE' (cheetah, tegu, panther)" >&2; exit 1 ;;
+  husky)
+    # the Pixel 8 Pro: its vendor image ships g7.app and the 9a's Rust
+    # KeyMint (no C++ one), and its storageproxyd maps no stores (-r
+    # /dev/sg1 -p /data/vendor/ss -t ufs, as the 7 Pro). Its HAL has the
+    # 9a's "Failed to parse refresh rate", so it gets the 9a's state line
+    # and circle order; the panel name is ABL's exynos_drm.panel_name as-is
+    # (as cheetah, panther, tegu and stallion); touchscreen from the phone.
+    # Rate, state line, name and circle order are not verified on the
+    # phone yet (device/husky/FINGERPRINT-PLAN.md).
+    TA=g7.app
+    KEYMINT=/vendor/bin/hw/android.hardware.security.keymint-service.rust.trusty
+    PANEL=1344x2992 PANEL_HZ=120 PANEL_STATE="On: 1344x2992@120" LHBM_FIRST=1
+    PANEL_NAME=google-hk3.20800a MAP_STORES=0
+    TOUCH_NAME="SALIXP Touchscreen" ;;
+  *) echo "omamobile-fp: unknown device '$DEVICE' (cheetah, tegu, stallion, panther, husky)" >&2; exit 1 ;;
 esac
 PANEL_NAME=${OMAMOBILE_FP_PANEL_NAME:-$PANEL_NAME}
 PROPS_DEVICE=${OMAMOBILE_FP_PROPS_DEVICE:-/usr/lib/omamobile-fp/props-$DEVICE.conf}
@@ -338,7 +371,14 @@ same_file() { # $1 $2
 # provenance) has its TDP copy checked against persist:/ss/0 and adopted.
 provision() {
   local p m tmp
-  [[ -f $PROVENANCE ]] && return 0
+  # A record left empty (a hang right after the first start, before the
+  # rename reached the disk) is no record: provision again.
+  [[ -s $PROVENANCE ]] && return 0
+  # An empty record with no TDP copy: what Linux's storageproxyd did to
+  # TDP since the first start can't be known, so the copy is never
+  # recreated behind it (as for a missing copy beside a record)
+  [[ ! -f $PROVENANCE || -e $STATE/persist-ss/0 ]] ||
+    refuse "$PROVENANCE is empty and there is no TDP copy ($STATE/persist-ss/0): not recreating it. Don't recreate it by hand: ask (FINGERPRINT-PLAN F19)"
   p=$(ro_part persist)
   m=$(ro_part mfg_data)
   command -v debugfs >/dev/null || die "no debugfs (e2fsprogs): can't read persist without mounting it"
@@ -382,7 +422,12 @@ provision() {
     echo "$(sha "$STATE/mfg_data.img")  mfg_data.img"
   } > "$PROVENANCE.new"
   chmod 0600 "$PROVENANCE.new"
+  # On disk before the rename: a phone that hangs right after this start
+  # must not come back with an empty record or empty copies.
+  sync "$STATE/persist-ss/0" "$STATE/mfg_data.img" "$PROVENANCE.new"
+  [[ ! -f $STATE/persist-ss/nsp ]] || sync "$STATE/persist-ss/nsp"
   mv "$PROVENANCE.new" "$PROVENANCE"
+  sync "$STATE"
   say "recorded in $PROVENANCE: $(awk '!/^#/ {printf "%s %.16s  ", $2, $1}' "$PROVENANCE")"
 }
 

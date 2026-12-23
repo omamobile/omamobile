@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import data_network
-from data_network import Resolver, SleepHold, configuration, counters, guarded, looks_silent, sleep_signal
+from data_network import Resolver, SleepHold, configuration, counters, guarded, internet_path, looks_silent, sleep_signal
 
 class ResolverTests(unittest.TestCase):
     def test_fallback_restoration_preserves_new_wifi_dns(self):
@@ -81,6 +81,12 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(counters(stats),(0,12))
     def test_sending_without_receiving_looks_silent(self):
         self.assertTrue(looks_silent(True,(0,10),(0,14)))
+    def test_the_journal_names_the_path_and_says_none_when_nothing_leads_out(self):
+        wifi={'dst':'default','gateway':'192.168.178.1','dev':'wlp1s0','metric':600}
+        self.assertEqual(internet_path(True,[]),'cellular')
+        self.assertEqual(internet_path(True,[wifi]),'Wi-Fi/other')    # the bearer behind Wi-Fi
+        self.assertEqual(internet_path(False,[wifi]),'Wi-Fi/other')
+        self.assertEqual(internet_path(False,[]),'none')              # no default route at all
     def test_receiving_idle_or_unrouted_is_not_silent(self):
         self.assertFalse(looks_silent(True,(100,10),(900,40)))
         self.assertFalse(looks_silent(True,(0,10),(0,10)))

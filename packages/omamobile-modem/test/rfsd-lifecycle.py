@@ -22,7 +22,10 @@ class RfsdLifecycle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake = root / 'fake-rfsd'
-            fake.write_text('#!/bin/bash\necho $$ > "$FAKE_PID"\ntrap "exit 1" USR1\nwhile :; do sleep 0.05; done\n')
+            # The trap is set before the pid is published, and the pid file appears
+            # whole (rename), so the test never reads it empty or signals too early.
+            fake.write_text('#!/bin/bash\ntrap "exit 1" USR1\necho $$ > "$FAKE_PID.tmp"\n'
+                            'mv "$FAKE_PID.tmp" "$FAKE_PID"\nwhile :; do sleep 0.05; done\n')
             fake.chmod(0o700)
             stop_dir = root / 'run'
             stop_dir.mkdir()

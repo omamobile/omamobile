@@ -81,7 +81,7 @@ fi
 
 # omamobile-firstboot s_login, as is
 mkdir -p /etc/sddm.conf.d /var/lib/sddm
-printf '[Autologin]\nUser=%s\nSession=%s.desktop\n' "$U" "$session" > "$conf"
+printf '[Autologin]\nUser=%s\nSession=%s.desktop\nRelogin=true\n' "$U" "$session" > "$conf"
 printf '[Last]\nSession=%s.desktop\nUser=%s\n' "$session" "$U" > "$state"
 chown -R sddm:sddm /var/lib/sddm 2>/dev/null || true
 

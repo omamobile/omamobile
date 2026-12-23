@@ -10,6 +10,7 @@ for f in bin/omamobile-gnss lib/omamobile-vendor-chroot lib/omamobile-gnss-start
   bash -n "$f" || fail "syntax: $f"
 done
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' lib/omamobile-gnss-nmea || fail "python: omamobile-gnss-nmea"
+bash test/hosts.sh || fail "vendor chroot host lookups"
 bash test/install-hook.sh || fail "the upgrade hook and the Location switch"
 # The Pixel 9a's path: gnss-slsi from the start script, its FIFO in the bridge and the units.
 grep -c 'gnss-slsi start' lib/omamobile-gnss-start >/dev/null || fail "the 9a starts gnss-slsi"
@@ -75,6 +76,12 @@ run_start "$tmp/dt" "$tmp/unix" --retry
 if TEST_STUB_FAIL=1 run_start "$tmp/dt" "$tmp/unix" --stop; then fail "failed profile stop succeeded"; fi
 TEST_SERVICE_RESULT=exit-code run_start "$tmp/dt" "$tmp/unix" --stopped
 [[ -e "$tmp/var/lib/omamobile/gnss-bringup-started" ]] || fail "a failed profile stop cleared the marker"
+# The 10a takes the same branch (its GNSS is the S5400's Kepler core too)
+mkdir -p "$tmp/dt10"; printf 'google,zumapro-stallion\0google,zumapro\0' > "$tmp/dt10/compatible"
+rm -f "$tmp/var/lib/omamobile/gnss-bringup-started" "$tmp/run/omamobile-gnss/session"; : > "$tmp/log"
+run_start "$tmp/dt10" "$tmp/unix"
+grep -c 'chroot gnss-slsi start' "$tmp/log" >/dev/null || fail "10a branch: gnss-slsi start ran"
+run_start "$tmp/dt10" "$tmp/unix" --stop; run_start "$tmp/dt10" "$tmp/unix" --stopped
 # --retry by hand on the 9a (no invocation ID) only clears the marker; the
 # next location request starts GNSS in its unit, so nothing starts here.
 : > "$tmp/log"

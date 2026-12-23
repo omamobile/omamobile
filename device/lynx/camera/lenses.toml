@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+[[lens]]
+role = "main"
+name = "Main"
+id = "/base/soc@0/usi@109000c0/i2c@10900000/camera@1a"
+zoom = 1.0
+preview = [2312, 1736]
+still = [2312, 1736]
+autofocus = true
+
+[[lens]]
+role = "ultrawide"
+name = "Ultrawide"
+id = "/base/soc@0/usi@109200c0/i2c@10920000/camera@1a"
+zoom = 0.5
+preview = [2104, 1536]
+still = [2104, 1536]
+autofocus = false
+
+[[lens]]
+role = "front"
+name = "Front"
+id = "/base/soc@0/usi@109100c0/i2c@10910000/camera@1a"
+zoom = 1.0
+preview = [2104, 1536]
+still = [2104, 1536]
+autofocus = false

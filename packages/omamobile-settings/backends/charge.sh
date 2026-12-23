@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Charge limit for the Settings app's Battery page. Prints one line of JSON.
 #   charge.sh get            {"available":true,"limit":80}  (read from the charger), or {"available":false}
-#   charge.sh set limit N    N is 80, 85, 90, 95 or 100; saved and applied as root by
+#   charge.sh set limit N    N is 50 to 100 in steps of 5 (100: no limit); saved and applied as root by
 #                            omamobile-charge-limit@N.service, which the polkit rule lets the active local user start
 # Available only on a phone whose device package declares its charge limit in /usr/share/omamobile/charge-limit.conf
 # (a line supply=NAME; omamobile-device-husky ships it for max77759-charger), and only while that supply has
@@ -40,7 +40,7 @@ case $verb in
 get) get ;;
 set)
   [[ $key == limit ]] || fail "unknown key"
-  case $value in 80|85|90|95|100) ;; *) fail "bad value" ;; esac
+  case $value in 50|55|60|65|70|75|80|85|90|95|100) ;; *) fail "bad value" ;; esac
   [[ -n $supply && -e $end ]] || fail "this phone has no charge limit"
   if [[ -n $fake ]]; then echo "$value" > "$end"
   else

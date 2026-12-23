@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""iio-sensor-proxy's D-Bus service (net.hadess.SensorProxy) for the Galaxy Tab A7 Lite.
+
+omamobile-sensors serves that API from the Pixel's sensor DSP and conflicts with
+the real iio-sensor-proxy, so this reuses its D-Bus side (Proxy) with a backend
+that polls the tablet's two IIO sensors, and only while a client holds a claim:
+
+  accelerometer  mCube MC3419 (kernel driver mc34x9, SPI4)   -> orientation, tilt
+  light          ams TSL2540 (kernel driver tsl2540, I2C1)   -> lux (approximate)
+
+There is no proximity sensor, compass driver or gyroscope.
+
+The accelerometer's axes come from the kernel's mount matrix (device tree).
+/etc/omamobile/accel-rotation (0, 90, 180 or 270) turns them further about the
+screen's normal, for a quick fix without a new kernel.
+
+  omamobile-gta7litewifi-sensor-proxy            the service
+  omamobile-gta7litewifi-sensor-proxy --print    print readings once a second
+"""
+import glob
+import os
+import signal
+import sys
+
+sys.path.insert(0, '/usr/lib/omamobile-sensors')
+import gi  # noqa: E402
+gi.require_version('Gio', '2.0')
+gi.require_version('GLibUnix', '2.0')
+from gi.repository import Gio, GLib, GLibUnix  # noqa: E402
+import sensor_proxy  # noqa: E402
+
+ACCEL_MS = 300
+LIGHT_MS = 1000
+ROTATION_FILE = '/etc/omamobile/accel-rotation'
+
+
+def find(name):
+    for path in glob.glob('/sys/bus/iio/devices/iio:device*'):
+        try:
+            if open(path + '/name').read().strip() == name:
+                return path
+        except OSError:
+            pass
+    return None
+
+
+def read(path, cast=float):
+    with open(path) as f:
+        return cast(f.read().strip())
+
+
+class IioBackend:
+    def __init__(self, report):
+        self.report = report
+        self.accel = find('mc34x9')
+        self.light = find('tsl2540')
+        self.has = {'accel': bool(self.accel), 'light': bool(self.light),
+                    'proximity': False, 'compass': False, 'gyro': False}
+        self.timers = {}
+        self.matrix = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        self.scale = 1.0
+        if self.accel:
+            self.scale = read(self.accel + '/in_accel_scale')
+            try:
+                rows = open(self.accel + '/in_mount_matrix').read().strip().split(';')
+                self.matrix = [[float(v) for v in row.split(',')] for row in rows]
+            except (OSError, ValueError):
+                pass
+        self.rotation = 0
+        try:
+            self.rotation = int(open(ROTATION_FILE).read().strip()) % 360
+        except (OSError, ValueError):
+            pass
+        self.light_scale = read(self.light + '/in_illuminance_scale') if self.light else 1.0
+
+    def read_accel(self):
+        """Android device frame (reaction to gravity), m/s^2: upright portrait reads +y, face up +z."""
+        fake = os.environ.get('OMAMOBILE_FAKE_ACCEL')   # test hook: "x,y,z" in m/s^2
+        if fake:
+            return tuple(float(v) for v in fake.split(','))
+        raw = [read(f'{self.accel}/in_accel_{a}_raw') * self.scale for a in 'xyz']
+        x, y, z = (sum(m * v for m, v in zip(row, raw)) for row in self.matrix)
+        if self.rotation == 90:
+            x, y = y, -x
+        elif self.rotation == 180:
+            x, y = -x, -y
+        elif self.rotation == 270:
+            x, y = -y, x
+        return x, y, z
+
+    def read_light(self):
+        lux = read(self.light + '/in_illuminance_raw') * self.light_scale
+        # two significant digits: no D-Bus signal for every flicker
+        return float(f'{lux:.2g}')
+
+    @staticmethod
+    def screen_off():
+        for path in glob.glob('/sys/class/backlight/*/bl_power'):
+            try:
+                return read(path, int) != 0
+            except (OSError, ValueError):
+                pass
+        return False
+
+    def _tick(self, kind):
+        if self.screen_off():   # nothing to rotate or dim: leave the buses alone
+            return True
+        try:
+            self.report(kind, self.read_accel() if kind == 'accel' else self.read_light())
+        except OSError as e:
+            print(f'{kind}: {e}', file=sys.stderr, flush=True)
+        return True
+
+    def start(self, kind):
+        if kind in self.timers or not self.has.get(kind):
+            return
+        self._tick(kind)
+        self.timers[kind] = GLib.timeout_add(ACCEL_MS if kind == 'accel' else LIGHT_MS, self._tick, kind)
+
+    def stop(self, kind):
+        if kind in self.timers:
+            GLib.source_remove(self.timers.pop(kind))
+
+    def stream_range(self, kind):
+        return 0.0, 0.0
+
+    def start_stream(self, kind, period_ns):
+        pass
+
+    def stop_stream(self, kind):
+        pass
+
+
+def main():
+    if '--print' in sys.argv:
+        import time
+        b = IioBackend(lambda *a: None)
+        prev = 'undefined'
+        while True:
+            line = []
+            if b.accel:
+                x, y, z = b.read_accel()
+                prev = sensor_proxy.orientation(prev, -x, -y, -z)
+                line.append(f'accel x {x:+.1f} y {y:+.1f} z {z:+.1f} m/s2 -> {prev}, {sensor_proxy.tilt(-x, -y, -z)}')
+            if b.light:
+                line.append(f'light {b.read_light():g} lux')
+            print('; '.join(line) or 'no sensors', flush=True)
+            time.sleep(1)
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    proxy = None
+    backend = IioBackend(lambda kind, value: proxy.report(kind, value))
+    proxy = sensor_proxy.Proxy(bus, backend)
+    loop = GLib.MainLoop()
+
+    def lost(conn, name):
+        print(f'{sensor_proxy.NAME} is owned by another process', file=sys.stderr)
+        loop.quit()
+
+    Gio.bus_own_name_on_connection(bus, sensor_proxy.NAME, Gio.BusNameOwnerFlags.NONE, None, lost)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
+    print(f'sensors: accel {backend.accel}, light {backend.light}, rotation {backend.rotation}',
+          file=sys.stderr, flush=True)
+    loop.run()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

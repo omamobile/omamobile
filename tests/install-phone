@@ -180,7 +180,7 @@ EOF
 answers() {
   # user name(s), password twice, host, time zone, name, email, Wi-Fi, key, confirmation
   # FIRST, when set: a line piped ahead of the answers (the slot check must not take it)
-  printf '%s\n' ${FIRST+"$FIRST"} "${USERS:-alice}" 1234 1234 "" UTC "Alice Example" "" "${SSID:-Home Net}" "${PSK:-correct horse}" "" "${CONFIRM:-testdev}"
+  printf '%s\n' ${FIRST+"$FIRST"} "${USERS:-alice}" 1234 1234 "" "${ZONE:-UTC}" "Alice Example" "" "${SSID:-Home Net}" "${PSK:-correct horse}" "" "${CONFIRM:-testdev}"
 }
 install() {
   : > "$t/fastboot.log"
@@ -1419,6 +1419,15 @@ fb getvar all 2>&1' ]] || fail "fb is called twice: getvar all, and run()'s writ
 1 "$FASTBOOT" debugfs
 2 "$FASTBOOT" devices' ]] || fail "fastboot itself is run by fb(), pfb() and the two device listings only"
 pass "one guarded write path; no -w, --slot, flashing, erase, format or oem; --set-active=<slot> and reboot bootloader in the slot check only"
+
+# The time zone is looked up where the laptop keeps its zones: TZDIR when it is
+# set (NixOS has no /usr/share/zoneinfo), and a zone found nowhere is asked again
+mkdir -p "$t/tz/Test"; : > "$t/tz/Test/Zone"
+ZONE=Test/Zone TZDIR=$t/tz install --dry-run --bootloader-slots-match cloudripper-17.0-15199429 || { cat "$t/out"; fail "a zone found only in TZDIR is taken"; }
+grep -c 'time zone Test/Zone' "$t/out" >/dev/null || fail "the TZDIR zone is the one used"
+if ZONE=Test/Nowhere TZDIR=$t/tz install --dry-run --bootloader-slots-match cloudripper-17.0-15199429; then fail "a zone in no zone directory is refused"; fi
+grep -c 'not a time zone' "$t/out" >/dev/null || fail "a zone in no zone directory is asked again"
+pass "time zones from TZDIR are accepted, unknown ones refused"
 
 # Reserved names agree with omamobile-firstboot's
 a=$(sed -n "s/^RESERVED='\(.*\)'$/\1/p" tools/install-phone)

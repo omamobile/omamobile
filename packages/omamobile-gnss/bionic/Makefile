@@ -10,10 +10,14 @@
 #                                       pinned one: tools/fetch-ndk
 #                                       --accept-google-terms, then
 #                                       make NDK="$(tools/fetch-ndk --print)")
-#   make CLANG=... BIONIC=... CHROOT=...
-#                                      (an AOSP/LineageOS tree's prebuilt
-#                                       clang and bionic headers, linked
-#                                       against an extracted chroot's libc)
+#   make CLANG=... BIONIC=... BINDER=... CHROOT=...
+#                                      (no NDK: an Android clang with lld,
+#                                       such as the kernel's pinned one,
+#                                       AOSP's bionic/libc (headers and
+#                                       arch-common's crtbegin.c) and
+#                                       frameworks/native's
+#                                       libs/binder/ndk, linked against an
+#                                       extracted chroot's libraries)
 #
 # Installed on the phone under /usr/lib/omamobile-vendor/ by omamobile-gnss.
 
@@ -41,8 +45,15 @@ LIBS     := -nostdlib $(CHROOT)/apex/com.android.runtime/lib64/bionic/libc.so \
 	    $(CHROOT)/apex/com.android.runtime/lib64/bionic/libdl.so
 STUBLIBS := -nostdlib
 CLIENTLIBS := $(LIBS) $(CHROOT)/system/lib64/libbinder_ndk.so
+# No NDK sysroot: the client's start-up objects are built here, crtbegin
+# from bionic's source and crtend (the .eh_frame terminator) from ours,
+# and the binder NDK headers come from frameworks/native.
+CC       += -fuse-ld=lld -isystem $(BINDER)/include_ndk -isystem $(BINDER)/include_platform
+CRTBEGIN := $(OUT)/crt/crtbegin_dynamic.o
+CRTEND   := $(OUT)/crt/crtend_android.o
+CLIENTLD := -Wl,--dynamic-linker=/system/bin/linker64
 else
-$(error set NDK=<android-ndk> or CLANG=, BIONIC= and CHROOT=)
+$(error set NDK=<android-ndk> or CLANG=, BIONIC=, BINDER= and CHROOT=)
 endif
 
 all: $(OUT)/omamobile-fp-shim.so $(STUB) $(SITRIL) $(CLIENT)
@@ -63,11 +74,19 @@ $(SITRIL): stubs/sitril_gps_stub.c
 	$(CC) $(CFLAGS) $(WARN) -fPIC -fvisibility=hidden -shared \
 		-Wl,-soname,$(notdir $@) -o $@ $< $(STUBLIBS)
 
-$(CLIENT): gnss-aidl/omamobile-gnss-client.c
+$(CLIENT): gnss-aidl/omamobile-gnss-client.c $(CRTBEGIN) $(CRTEND)
 	@mkdir -p $(OUT)
-	$(CC) $(CFLAGS) $(WARN) -o $@ $< $(CLIENTLIBS)
+	$(CC) $(CFLAGS) $(WARN) $(if $(CRTBEGIN),-fPIE -pie $(CLIENTLD)) -o $@ $(CRTBEGIN) $< $(CLIENTLIBS) $(CRTEND)
+
+$(OUT)/crt/crtbegin_dynamic.o: $(BIONIC)/arch-common/bionic/crtbegin.c
+	@mkdir -p $(OUT)/crt
+	$(CC) $(CFLAGS) -Wno-unused-command-line-argument -fPIE -c -o $@ $<
+
+$(OUT)/crt/crtend_android.o: crt/crtend_android.S
+	@mkdir -p $(OUT)/crt
+	$(CC) -Wno-unused-command-line-argument -c -o $@ $<
 
 clean:
-	rm -f $(OUT)/*.so $(OUT)/stubs/*.so $(CLIENT)
+	rm -f $(OUT)/*.so $(OUT)/stubs/*.so $(CLIENT) $(OUT)/crt/*.o
 
 .PHONY: all clean

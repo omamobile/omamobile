@@ -82,6 +82,15 @@ def looks_silent(routed, before, after):
     return routed and after[1] > before[1] and after[0] == before[0]
 
 
+def internet_path(routed, others):
+    """What leads out, as the journal names it: the bearer alone, something
+    else (Wi-Fi, a VPN, the USB gadget's route; the bearer may be behind it),
+    or nothing at all, the moment before the cellular route is put back."""
+    if routed and not others:
+        return 'cellular'
+    return 'Wi-Fi/other' if others else 'none'
+
+
 def guarded(step):
     """One pass of the route watch; the error of a failed or stalled `ip`, or
     None. Such a failure is retried: when this service exits the cellular
@@ -436,9 +445,10 @@ def main():
             # NetworkManager's own check failing and Wi-Fi penalised.
             cellular = routed and not others
             resolver.update(cellular, dns)
-            if cellular != last:
-                print('Default internet path', 'cellular' if cellular else 'Wi-Fi/other', flush=True)
-                last = cellular
+            path = internet_path(routed, others)
+            if path != last:
+                print('Default internet path', path, flush=True)
+                last = path
             if hold.active:
                 if hold.returns(bool(others), time.monotonic()):
                     if not routed:

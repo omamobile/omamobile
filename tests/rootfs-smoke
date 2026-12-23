@@ -18,7 +18,7 @@ img=${1:?usage: tests/rootfs-smoke IMAGE[.zst] [MANIFEST]}
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$1"; }
 # Scratch space beside the image: it holds a full decompressed copy
-t=$(mktemp -d "$(dirname "$(readlink -f "$img")")/.rootfs-smoke.XXXXXX"); trap 'chmod -R u+rwX "$t" 2>/dev/null; rm -rf "$t"' EXIT
+t=$(mktemp -d "$(dirname "$(readlink -f "$img")")/.rootfs-smoke.XXXXXX"); trap 'chmod -R u+rwX "$t" 2>/dev/null || true; rm -rf "$t"' EXIT
 
 placeholders=$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")/../rootfs/placeholders
 beside=${2:-}

@@ -319,6 +319,48 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(json.loads((self.root/'active.json').read_text()))
 
 
+class AnswerOnceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.paths = patch.object(paths, 'RUN', self.root); self.paths.start()
+        self.db = app_service.database(self.root/'db')
+        self.client = Mock(); self.client.next_indication.return_value = None
+        self.service = app_service.Service(self.client, self.db)
+        self.service.ready = Mock()
+        self.service.audio_start = Mock()
+        self.call = self.service.new_call('+12025550123', 'incoming', 'ringing-in', 3)
+
+    def tearDown(self):
+        self.db.close(); self.paths.stop(); self.tmp.cleanup()
+
+    def answers(self):
+        return [c for c in self.client.request.call_args_list if c.args and c.args[0] == 0x0d02]
+
+    def test_a_second_accept_while_answering_is_not_sent(self):
+        self.client.request.return_value = b''
+        self.service.dispatch(dict(action='accept', id=self.call['id']))
+        self.service.dispatch(dict(action='accept', id=self.call['id']))   # still ringing-in: no state yet
+        self.assertEqual(len(self.answers()), 1)
+        self.assertIsNone(self.service.hangup_deadline)
+
+    def test_a_refused_answer_arms_no_release_deadline(self):
+        self.client.request.side_effect = app_service.ModemError(2, b'')
+        with self.assertRaises(app_service.ModemError):
+            self.service.dispatch(dict(action='accept', id=self.call['id']))
+        self.assertIsNone(self.service.hangup_deadline)
+        self.client.request.side_effect = None
+        self.client.request.return_value = b''
+        self.service.dispatch(dict(action='accept', id=self.call['id']))   # may be tried again
+        self.assertEqual(len(self.answers()), 2)
+
+    def test_an_answer_with_no_reply_still_arms_it(self):
+        self.client.request.side_effect = TimeoutError('SIT AIMS_ANSWER')
+        with self.assertRaises(TimeoutError):
+            self.service.dispatch(dict(action='accept', id=self.call['id']))
+        self.assertIsNotNone(self.service.hangup_deadline)
+
+
 class RefusedAudioTests(unittest.TestCase):
     def test_a_refused_audio_route_does_not_stop_the_call(self):
         import service as service_module

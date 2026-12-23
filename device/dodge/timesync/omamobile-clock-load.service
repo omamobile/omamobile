@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# Before sysinit, set the clock from systemd-timesyncd's clock file so
+# early journal and EFS snapshots are not stamped 1970. The RTC on dodge
+# stays at 1970; timesyncd's own NTP sync is later (After=resolved).
+# Does not write the RTC.
+[Unit]
+Description=Restore the clock from the timesyncd clock file
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target time-set.target systemd-timesyncd.service omamobile-modem-efs.service
+ConditionPathExists=/var/lib/systemd/timesync/clock
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/omamobile/omamobile-clock-load
+
+[Install]
+WantedBy=sysinit.target

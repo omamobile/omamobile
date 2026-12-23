@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MIT
+# eMMC HS400 needs no complex I/O scheduler (reduces per-I/O CPU overhead vs kyber).
+ACTION=="add|change", KERNEL=="mmcblk[0-9]", ATTR{queue/scheduler}="none", ATTR{queue/read_ahead_kb}="256"
