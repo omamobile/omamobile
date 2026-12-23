@@ -19,7 +19,7 @@
 #    frame in as Android does (283 ms, 383 for a half turn, the old frame
 #    fading out over it on Android's alpha-out curve).
 #    Only with OMAMOBILE_ROTATION_HOLD=1 in Hyprland's environment, which
-#    device-panther sets; other phones rotate as before.
+#    device-panther and device-husky set; other phones rotate as before.
 #  - pkgrel 3.2: the higher of Omarchy's (0.57.0-2) and Arch Linux ARM's
 #    (0.57.0-3) release plus .1, so it sorts above both, and .2 for the
 #    rotation hold (3.1 is published); [omamobile] comes before [omarchy] and
@@ -39,6 +39,9 @@
 #    a lock screen of the old size, drawn stretched over the turned output
 #    until it was unlocked (#522). The lock surface now follows the monitor
 #    layout too. pkgrel 3.5 (3.4 is published).
+#  - pkgrel 3.7: no source change, a rebuild against Arch Linux ARM's
+#    hyprgraphics 0.8.0 (libhyprgraphics.so=7, built 2026-12-06), which
+#    replaced 0.7.0 (so=6); 3.5 still needed so=6 (#1302).
 #  - arch=(aarch64) only.
 #  - build() runs the two cmake steps of `make release` itself, with
 #    CMAKE_SKIP_RPATH (Arch's Makefile sed) and the job count from MAKEFLAGS
@@ -49,7 +52,7 @@
 
 pkgname=(hyprland hyprpm)
 pkgver=0.57.0
-pkgrel=3.5
+pkgrel=3.7
 pkgdesc='a highly customizable dynamic tiling Wayland compositor (Omamobile: DPMS retry, rotation hold, lock surface follows a turn)'
 arch=(aarch64)
 url="https://github.com/hyprwm/Hyprland"

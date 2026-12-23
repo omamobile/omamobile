@@ -1,15 +1,16 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel 8 Pro GNSS plan (husky, Broadcom BCM4775x on spi21)
 
-Status (2026-11-26): the stage overlays are in `overlays/` (compile and apply checked); nothing of this plan has run on the phone, and I have no record that the chip has ever been powered. `pmic-2` itself has probed on a test kernel (linux-omamobile#313, the AoC sensor rails); the GNSS bus and rails have not been switched.
+Status (2026-12-22): the chip was powered and got a fix on 2026-12-13, and again through the package on 2026-12-20, both by hand on local test kernels; what ran is in [NOTES](NOTES.md) under those dates. The nodes are still disabled in `zuma-husky.dts`. The rest of this file is the plan as written before those runs.
 This is the runbook @derekross asked for on
-[linux-omamobile#239](https://github.com/derekross/linux-omamobile/pull/239) before the bring-up overlay:
+[linux-omamobile#239](https://github.com/omamobile/linux-omamobile/pull/239) before the bring-up overlay:
 what the first boots do, in which order, and what stops them. It changes no device tree and runs nothing.
 Changed on 2026-11-15 after his review on #739: `sec_acpm` is built in, so the late-load stage and its blacklist are
 gone, and stages 2 to 4 run with the SoC watchdog armed, except stage 3's first read, which is before the 30 s cleanup
 and so before the watchdog can be armed (only the panics cover it).
 Changed on 2026-11-26: the stage overlays are in `device/husky/overlays/` (the list is under the stages), and the
 watchdog gate has the battery limits of `noop` that @derekross pointed out on #739.
+Changed on 2026-12-06: the real extractor run from the factory zip is at the end (no phone).
 
 [V] = read in source, in a maintainer's comment or in a capture of mine. [I] = inferred, with the step that would
 settle it. [U] = unknown. References like `linux-omamobile#210` are the kernel repository; a bare `#578` is
@@ -38,7 +39,8 @@ this one.
   compatible `brcm,bcm4775-gnss`, module `bcm4775x-gnss`.
 - [I] The chip also needs Google's `lhd` and `gpsd` and their configuration from a vendor image before it gives a
   fix. This plan touches none of that: it can show the bus, the rails and the chip's answer, not a position.
-  Stage 1's userspace check settles whether anything on the phone would open the chip.
+  Stage 1's userspace check settles whether anything on the phone would open the chip. That userspace comes from
+  `tools/extract-vendor-chroot -d husky -p gnss` with a husky factory zip, installed through `omamobile-gnss`.
 
 ## What @derekross wrote for the overlay (three optional notes and the first-boot rules, on #239)
 
@@ -226,3 +228,22 @@ The USI3 gate offsets on hardware; the rail state the bootloader leaves; the val
 native chip select works at 26 MHz as it is; whether `swap-mode` and `dma-mode` matter on this bus; whether ssh is
 up before the regulator cleanup; how long the watchdog takes to reset this phone, and whether `husky-deadman`'s
 `noop` checks pass on these images.
+
+## Real run (2026-12-06)
+
+[V] `tools/extract-vendor-chroot -p gnss -d husky` on main, in an Arch container, against Google's
+`husky-cp4a.261105.040.a1-factory-03e02c8b.zip` (build CP4A.261105.040.A1, sha256
+`03e02c8b011c39546f058af2f9195a7ed0494b74e9dd253c37c576adc8b1a277`, the one Google lists). Exit 0, and the
+MANIFEST has 244 entries, the same as the file count below. No phone: this checks the extraction, not the chip.
+
+```
+==> Unpacking husky-cp4a.261105.040.a1/image-husky-cp4a.261105.040.a1.zip from the factory zip
+==> Unpacking vendor.img
+==> Unpacking system.img
+==> Vendor partition: google/husky/husky:17/CP4A.261105.040.A1/16581829:user/release-keys
+==> Reading the vendor partition
+==> Reading the system partition
+==> Reading com.android.runtime
+==> 244 files, 29M, in /s/out/gnss/root
+==> Source: google/husky/husky:17/CP4A.261105.040.A1/16581829:user/release-keys
+```

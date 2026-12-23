@@ -11,6 +11,7 @@ import Quickshell.Services.Mpris
 import "plugins/lock"
 import "plugins/lock/LockGlance.js" as Glance
 import "TestEnv.js" as TestEnv
+import qs.Commons as Commons
 
 Item {
   id: harness
@@ -188,10 +189,23 @@ Item {
       writeFile(".local/state/omamobile/weather.json", "")
       writeFile(".config/omarchy/shell.json", "")
       writeFile(".local/state/omarchy/toggles/credential-password", "")
+      setSensor("")
+      harness.width = 480
+      harness.height = 1040
       harness.view = createTemporaryObject(lockComponent, harness)
       verify(harness.view)
       settle()
     }
+
+    // The fingerprint bridge's sensor (patch 0039), "" for no file.
+    function setSensor(text) {
+      var files = Quickshell.files
+      files["/run/omamobile-fp-ui/state.json"] = text
+      Quickshell.files = files
+      Quickshell.diskChanged()
+    }
+    function topOf(name) { return one(name).mapToItem(harness.view, 0, 0).y }
+    function bottomOf(name) { var i = one(name); return i.mapToItem(harness.view, 0, i.height).y }
 
     // A wake, and past the moment after it in which a touch only wakes.
     function show() {
@@ -314,6 +328,19 @@ Item {
       compare(glance().showing, false)
       idle.since = Date.now() - 20000
       tryCompare(glance(), "showing", true, 2500)
+    }
+
+    // Patch 0038: Quickshell's clock sleeps through a sleep, so it is off
+    // while the display is dark and on again at a wake, which reads the time.
+    function test_clock_is_off_while_dark_and_on_at_a_wake() {
+      var clock = findChild(glance(), "lockGlanceClock")
+      if (!clock) skip("this family has no patch 0038")
+      compare(clock.enabled, true, "lit: the clock runs")
+      blank()
+      compare(clock.enabled, false, "dark: the clock is off")
+      harness.view.wakeSerial += 1
+      harness.view.displayDark = false
+      compare(clock.enabled, true, "woken: the clock is on again")
     }
 
     function test_blank_on_pin_view_returns_to_glance() {
@@ -815,6 +842,21 @@ Item {
       compare(one("lockBattery").visible, false)
     }
 
+    function test_dark_preview_does_not_poll_battery() {
+      var darkView = lockComponent.createObject(harness, { displayDark: true })
+      verify(darkView !== null)
+      var before = Quickshell.started.length
+      settle()
+      var battery = findChild(darkView, "lockBattery")
+      verify(battery !== null)
+      compare(battery.lit, false, "hidden preview LockView keeps LockBattery dark")
+      var started = Quickshell.started.slice(before).filter(function(argv) {
+        return argv.join(" ").indexOf("/sys/class/power_supply") >= 0
+      })
+      compare(started.length, 0, "no power_supply poll spawned while dark on creation")
+      darkView.destroy()
+    }
+
     // ------------------------------------------------ patch 0027: media
 
     function player(props) { return playerComponent.createObject(harness, props || {}) }
@@ -1003,6 +1045,129 @@ Item {
       settle()
       compare(one("lockGlanceMedia").visible, false)
       compare(one("lockPinMedia").visible, false)
+    }
+
+    // Patch 0039: a phone that asks for it (OMAMOBILE_LOCK_AROUND_SENSOR=1)
+    // has the PIN view laid out around the bridge's sensor, here on the
+    // Pixel 7 Pro, Pixel 7a and Pixel 10a.
+    // Only the 4.5 series has 0039; the legacy 4.0.6 lock has no sensor layout.
+    function needs0039() {
+      if (harness.view.sensorKnown === undefined) skip("this family has no patch 0039")
+    }
+    function aroundSensor() {
+      Quickshell.vars = Object.assign({}, Quickshell.vars, { OMAMOBILE_LOCK_AROUND_SENSOR: "1" })
+    }
+    function test_pin_view_around_the_sensor_data() {
+      return [
+        { tag: "7a", w: 432, h: 960, sensor: { x: 540, y: 1717, r: 102, w: 1080, h: 2400 } },
+        { tag: "7 Pro", w: 480, h: 1040, sensor: { x: 717, y: 2360, r: 121, w: 1440, h: 3120 } },
+        { tag: "10a", w: 360, h: 808, sensor: { x: 540, y: 1756, r: 101, w: 1080, h: 2424 } },
+      ]
+    }
+    function test_pin_view_around_the_sensor(data) {
+      needs0039()
+      harness.width = data.w
+      harness.height = data.h
+      var s = data.sensor
+      aroundSensor()
+      setSensor(JSON.stringify({ op: "idle", x: s.x, y: s.y, r: s.r, w: s.w, h: s.h }))
+      settle()
+      verify(harness.view.sensorKnown, "the lock read the sensor")
+      var sensorTop = data.h * (s.y - s.r) / s.h, sensorBottom = data.h * (s.y + s.r) / s.h
+      verify(bottomOf("lockGlanceHint") <= sensorTop, "the glance's hint is above the sensor: "
+             + bottomOf("lockGlanceHint") + " > " + sensorTop)
+      toPin()
+      verify(bottomOf("lockKeypad") <= sensorTop, "the pad ends above the sensor")
+      verify(topOf("lockEmergencyCall") >= sensorBottom, "emergency call is below the sensor")
+      verify(bottomOf("lockEmergencyCall") <= data.h, "and on the screen")
+      var field = one("lockPinField")
+      var left = field.mapToItem(harness.view, 0, 0).x
+      verify(left >= 0 && left + field.width <= data.w, "the field fits the width: " + left + " + " + field.width)
+      verify(bottomOf("keypadFingerprintHint") <= topOf("lockPinField"), "the hint is above the field")
+      verify(bottomOf("lockPinClock") <= topOf("keypadFingerprintHint"), "the small clock is above the hint")
+      verify(topOf("lockPinClock") >= harness.view.pinClockTop, "the small clock is below the status line")
+      verify(bottomOf("lockPinField") <= topOf("lockKeypad"), "the field is above the pad")
+    }
+
+    // Without the setting the bridge's file is not read and nothing moves,
+    // on a wide screen or a narrow one.
+    function test_without_the_setting_is_laid_out_as_before_data() {
+      return [ { tag: "7 Pro", w: 480, h: 1040 }, { tag: "10a", w: 360, h: 808 } ]
+    }
+    function test_without_the_setting_is_laid_out_as_before(data) {
+      needs0039()
+      harness.width = data.w
+      harness.height = data.h
+      setSensor(JSON.stringify({ op: "idle", x: 540, y: 1756, r: 101, w: 1080, h: 2424 }))
+      settle()
+      compare(harness.view.layoutAroundSensor, false)
+      compare(harness.view.sensorKnown, false, "the file is not read")
+      compare(harness.view.keypadBottomMargin, Math.round(data.h * 0.34))
+      compare(harness.view.fieldWidth, 381)
+      compare(harness.view.pinClockTop, Commons.Style.space(24))
+      compare(harness.view.pinTopReserve, Commons.Style.space(48))
+    }
+
+    function test_no_sensor_file_is_laid_out_as_before() {
+      needs0039()
+      aroundSensor()
+      settle()
+      compare(harness.view.sensorKnown, false)
+      compare(harness.view.keypadBottomMargin, Math.round(1040 * 0.34))
+      setSensor("not json")
+      settle()
+      compare(harness.view.sensorKnown, false, "a file that makes no sense is no file")
+      // A sensor that starts in the upper half would leave the pad no room.
+      setSensor(JSON.stringify({ op: "idle", x: 540, y: 1100, r: 101, w: 1080, h: 2424 }))
+      settle()
+      compare(harness.view.sensorKnown, false, "a sensor in the upper half is refused")
+      compare(harness.view.keypadBottomMargin, Math.round(1040 * 0.34))
+      setSensor(JSON.stringify({ op: "idle", x: 540, y: 1756, r: 101, w: 1080, h: 2424 }))
+      settle()
+      compare(harness.view.sensorKnown, true, "and a sensor in the lower half is read")
+    }
+
+    // The fingerprint stack writes the file after the lock is up (it starts
+    // later at boot): with nothing on disk to watch, no change is signalled,
+    // so the lock finds the file by looking again while it is shown, and
+    // stops looking once it has the sensor.
+    function sensorFileAppears(text) {
+      var files = Quickshell.files
+      files["/run/omamobile-fp-ui/state.json"] = text
+      Quickshell.files = files   // no diskChanged(): nothing was watched
+    }
+    function sensorRetry() {
+      var t = findChild(harness.view, "lockSensorRetry")
+      verify(t, "found lockSensorRetry")
+      return t
+    }
+    function test_a_sensor_file_written_after_the_lock_is_read() {
+      needs0039()
+      harness.view.loadBackground = true
+      aroundSensor()
+      settle()
+      compare(harness.view.sensorKnown, false, "no file yet")
+      var retry = sensorRetry()
+      verify(retry.running, "the lock looks for the file")
+      sensorFileAppears(JSON.stringify({ op: "idle", x: 540, y: 1756, r: 101, w: 1080, h: 2424 }))
+      tryCompare(harness.view, "sensorKnown", true, 5000, "the layout arrives with the file")
+      compare(harness.view.keypadBottomMargin, 1040 - Math.round(1040 * 1655 / 2424) + Commons.Style.space(16))
+      compare(retry.running, false, "and stops looking")
+    }
+    function test_a_lock_not_shown_does_not_look_for_the_file() {
+      needs0039()
+      aroundSensor()
+      settle()
+      compare(sensorRetry().running, false, "loadBackground is off: not shown")
+      sensorFileAppears(JSON.stringify({ op: "idle", x: 540, y: 1756, r: 101, w: 1080, h: 2424 }))
+      wait(2500)
+      compare(harness.view.sensorKnown, false)
+    }
+    function test_without_the_setting_the_lock_does_not_look_for_the_file() {
+      needs0039()
+      harness.view.loadBackground = true
+      settle()
+      compare(sensorRetry().running, false)
     }
   }
 }

@@ -1,8 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # extract-fingerprint-vendor: build the fingerprint chroot's Android files for
-# the Pixel 7 Pro (cheetah), the Pixel 7 (-d panther) or, with -d tegu, the
-# Pixel 9a out of a Google factory image, on the user's own machine.
+# the Pixel 7 Pro (cheetah), the Pixel 7 (-d panther), the Pixel 8 Pro
+# (-d husky) or, with -d tegu or -d stallion, the Pixel 9a or Pixel 10a out
+# of a Google factory image, on
+# the user's own machine.
 #
 # Fingerprint on Omamobile runs Google's own fingerprint HAL against the
 # Goodix trusted application (g7.app) in Trusty, inside a small chroot
@@ -61,7 +63,7 @@ Usage: extract-fingerprint-vendor [-d DEVICE] [-o OUTDIR] [-w WORKDIR] [-f] SOUR
 
   SOURCE   Google factory zip (DEVICE-*-factory-*.zip) or the
            image-DEVICE-*.zip inside it
-  -d NAME  cheetah (default), panther or tegu
+  -d NAME  cheetah (default), panther, lynx, husky, tegu or stallion
   -o DIR   output directory (default: ./out/fingerprint-vendor)
   -w DIR   scratch directory for vendor.img and system.img, about 2.5 GB
            (default: a temp dir in \$TMPDIR)
@@ -93,11 +95,13 @@ shift $((OPTIND - 1))
 case $DEVICE in
   # The Pixel 7's vendor image ships the 7 Pro's files under the same names
   # (device/panther/FINGERPRINT-PLAN.md).
-  cheetah|panther) ;;
-  tegu)
+  cheetah|panther|lynx) ;;
+  tegu|stallion|husky)
     # The Pixel 9a: the same Goodix HAL family against g7a.app, and the Rust
     # KeyMint (device/tegu/FINGERPRINT-PLAN.md). fp_utils.so and
     # biometricsuez.so are the HAL's DT_NEEDED, so the closure walk finds them.
+    # The Pixel 10a has the same files, against g7b.app; the Pixel 8 Pro
+    # has them against the 7 Pro's g7.app (device/husky/FINGERPRINT-PLAN.md).
     VENDOR_BINS=(
       bin/hw/android.hardware.biometrics.fingerprint-service.goodix
       bin/hw/android.hardware.gatekeeper-service.trusty
@@ -107,8 +111,10 @@ case $DEVICE in
       bin/vndservicemanager
     )
     VENDOR_FILES=(firmware/g7a.app build.prop)
+    [[ $DEVICE == stallion ]] && VENDOR_FILES=(firmware/g7b.app build.prop)
+    [[ $DEVICE == husky ]] && VENDOR_FILES=(firmware/g7.app build.prop)
     ;;
-  *) die "unknown device '$DEVICE' (cheetah, panther, tegu)" ;;
+  *) die "unknown device '$DEVICE' (cheetah, panther, lynx, husky, tegu, stallion)" ;;
 esac
 # Copy replaces $OUT/root and writes $OUT/MANIFEST, so OUT=/ would remove /root
 source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/lib/out-dir.sh" || die "can't load lib/out-dir.sh"
@@ -349,7 +355,11 @@ while read -r l; do
 done < <(find "$root" -type l)
 
 # Sanity checks: the TA is a signed Trusty app; the HAL is the Goodix one.
-ta=g7.app; [[ $DEVICE == tegu ]] && ta=g7a.app
+case $DEVICE in
+  tegu) ta=g7a.app ;;
+  stallion) ta=g7b.app ;;
+  *) ta=g7.app ;;
+esac
 head -c 64 "$root/vendor/firmware/$ta" | grep -ac TrustyApp >/dev/null ||
   die "$ta does not look like a Trusty application package"
 grep -aq 'g7_trusty' "$root/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.goodix" ||

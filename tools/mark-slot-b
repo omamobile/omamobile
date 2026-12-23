@@ -53,7 +53,9 @@ SUCCESSFUL, ACTIVE, UNBOOTABLE = 54, 50, 55
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The phone side: a private node for the LUN, removed on exit whatever happens.
 # $1 is the LUN (sd[b-z]); every command runs as `phone-ssh sh -c ... `.
-NODE = ('set -e; l=$1; shift; d=/run/omamobile-mark-slot-b; '
+# The node goes under /dev (devtmpfs): /run is a tmpfs mounted nodev, where a
+# device node cannot be opened.
+NODE = ('set -e; l=$1; shift; d=/dev/.omamobile-mark-slot-b; '
         'rm -rf "$d"; mkdir -m 700 "$d"; trap \'rm -rf "$d"\' EXIT; '
         'IFS=: read -r ma mi < /sys/block/$l/dev; mknod "$d/$l" b "$ma" "$mi"; n="$d/$l"; ')
 

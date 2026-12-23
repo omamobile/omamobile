@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 command -v sfdisk >/dev/null || { echo "ok - # skip: no sfdisk for tests/mark-slot-b"; exit 0; }
 fail() { echo "not ok - $*"; exit 1; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-mkdir -p "$t/repo/tools" "$t/repo/device/probe" "$t/bin" "$t/run" "$t/sys/block/sde/queue"
+mkdir -p "$t/repo/tools" "$t/repo/device/probe" "$t/bin" "$t/dev" "$t/run" "$t/sys/block/sde/queue"
 cp tools/mark-slot-b "$t/repo/tools/"
 
 # The phone: a 16384-sector LUN, 40 partitions, boot_b the 39th (entry 38, in
@@ -30,11 +30,20 @@ echo 4096 > "$t/sys/block/sde/queue/logical_block_size"
 echo 0 > "$t/sys/block/sde/ro"
 echo "console=tty0 androidboot.slot_suffix=_b" > "$t/cmdline"
 printf 'acme,probe\0qcom,sdm845\0' > "$t/compatible"
-printf '#!/bin/sh\nln -s "%s/disk.img" "$1"\n' "$t" > "$t/bin/mknod"
+# The phone's mounts, as the tool sees them: $T/dev is devtmpfs, $T/run is a
+# tmpfs mounted nodev, as the phone's /run is. A node can be made in both, but
+# one under a nodev directory cannot be opened, so the fake refuses it there.
+cat > "$t/bin/mknod" <<'EOF'
+#!/bin/sh
+case $1 in
+  "$MARK_TEST/run/"*) echo "mknod: $1: Operation not permitted" >&2; exit 1 ;;
+esac
+ln -s "$MARK_TEST/disk.img" "$1"
+EOF
 cat > "$t/ssh" <<'EOF'
 #!/bin/bash
 T=$MARK_TEST
-c=$1; c=${c//\/proc\/cmdline/$T/cmdline}; c=${c//\/proc\/device-tree\/compatible/$T/compatible}; c=${c//\/sys\/block\//$T/sys/block/}; c=${c//\/run\//$T/run/}
+c=$1; c=${c//\/proc\/cmdline/$T/cmdline}; c=${c//\/proc\/device-tree\/compatible/$T/compatible}; c=${c//\/sys\/block\//$T/sys/block/}; c=${c//\/run\//$T/run/}; c=${c//\/dev\/.omamobile-mark-slot-b/$T/dev/.omamobile-mark-slot-b}
 printf '%s\n' "$c" >> "$T/log"
 count() { local n; n=$(( $(cat "$T/$1" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/$1"; echo $n; }
 if [[ $c == *'of="$n"'* ]]; then
@@ -63,6 +72,7 @@ chmod +x "$t/ssh" "$t/bin/mknod"
 export OMAMOBILE_MARK_SSH=$t/ssh MARK_TEST=$t HOME=$t/home
 saved=$t/home/android/reference/probe/mark-slot-b-sde
 fresh() { rm -f "$t/reads" "$t/writes"; : > "$t/log"; }
+node_clean() { [[ -z $(ls -A "$t/dev") && -z $(ls -A "$t/run") ]]; }
 
 # The four LBAs, read from the image as the §3.1 entry would record them
 lbas=$(/usr/bin/python3 - "$t/disk.img" <<'EOF'
@@ -89,7 +99,11 @@ grep -q "would set bit 54: 0x007e000000000000" "$t/out" || { cat "$t/out"; fail 
 grep -q "dry run: nothing written" "$t/out" || fail "dry run does not say so"
 [[ $(sum) == "$before" ]] || fail "dry run changed the disk"
 grep -c 'dd of=' "$t/log" >/dev/null && fail "dry run ran a write"
-[[ -z $(ls -A "$t/run") ]] || fail "the private node was left behind"
+node_clean || fail "the private node was left behind"
+grep -q "d=$t/dev/.omamobile-mark-slot-b" "$t/log" || { cat "$t/log"; fail "the private node is not under /dev"; }
+grep -q "$t/run/omamobile-mark-slot-b" "$t/log" && fail "the private node is under /run, a nodev tmpfs"
+# The model the check above rests on: a node made under the nodev /run fails.
+PATH="$t/bin:$PATH" mknod "$t/run/probe" b 8 64 2>/dev/null && fail "the nodev model accepts a node under /run"
 
 echo "yes" | mark --write > "$t/out" 2>&1 && fail "--write takes a wrong confirmation"
 grep -q "not confirmed; nothing written" "$t/out" || fail "wrong confirmation fails for the wrong reason"
@@ -98,7 +112,7 @@ grep -q "not confirmed; nothing written" "$t/out" || fail "wrong confirmation fa
 echo "mark boot_b" | CUT=1 mark --write > "$t/out" 2>&1 && fail "--write takes a sector cut short"
 grep -q "arrived damaged on the phone; nothing written" "$t/out" || { cat "$t/out"; fail "a cut transfer fails for the wrong reason"; }
 [[ $(sum) == "$before" ]] || fail "a cut transfer reached the disk"
-[[ -z $(ls -A "$t/run") ]] || fail "the private directory was left behind after a cut transfer"
+node_clean || fail "the private directory was left behind after a cut transfer"
 fresh
 echo "mark boot_b" | mark --write > "$t/out" 2>&1 || { cat "$t/out"; fail "--write fails"; }
 grep 'dd of=' "$t/log" | grep -vc 'dd if="$d/sector" of="$n"' >/dev/null && fail "--write pipes into the disk instead of writing from the checked file"
@@ -112,7 +126,7 @@ cmp -s "$saved/$b.old" <(dd if="$t/disk.orig" bs=4096 skip="$b" count=1 status=n
 # the cut transfer above saved a set first: it is kept under a dated name
 earlier=("$saved".*)
 [[ -d ${earlier[0]} ]] && (cd "${earlier[0]}" && sha256sum --quiet -c SHA256SUMS) || fail "an earlier saved set was not kept"
-[[ -z $(ls -A "$t/run") ]] || fail "the private node was left behind after --write"
+node_clean || fail "the private node was left behind after --write"
 changed=$(cmp -l "$t/disk.orig" "$t/disk.img" | awk '{print int(($1 - 1) / 4096)}' | sort -nu | xargs)
 [[ $changed == "$lbas" ]] || fail "--write changed sectors '$changed', not '$lbas'"
 sfdisk -q --sector-size 4096 -V "$t/disk.img" > "$t/verify" 2>&1 || { cat "$t/verify"; fail "sfdisk rejects the marked GPT"; }

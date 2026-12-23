@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT
+# Builds r8q's bionic (aarch64) fingerprint chroot preload shim and bridge
+# directly using the repo's pinned Android clang + lld and the extracted
+# bionic libc.so / libdl.so from out/fingerprint-vendor-r8q/root.
+
+CLANG    ?= $(HOME)/.cache/omamobile/toolchain/clang-r596125/bin/clang
+CHROOT   ?= ../out/fingerprint-vendor-r8q/root
+OUT      ?= ../out/fingerprint-r8q
+CFLAGS   ?= -O2
+WARN     := -Wall -Wextra -Werror
+
+LIBC     := $(CHROOT)/apex/com.android.runtime/lib64/bionic/libc.so
+LIBDL    := $(CHROOT)/apex/com.android.runtime/lib64/bionic/libdl.so
+
+CC       := $(CLANG) --target=aarch64-linux-android30 -fuse-ld=lld \
+	    -nostdinc -isystem $(shell $(CLANG) -print-resource-dir)/include
+
+all: $(OUT)/omamobile-fp-shim-r8q.so $(OUT)/omamobile-fp-bridge-r8q
+
+$(OUT)/omamobile-fp-shim-r8q.so: shim/omamobile-fp-shim-r8q.c bionic-min.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(WARN) -fPIC -fvisibility=hidden -shared -nostdlib \
+		-Wl,--no-undefined -Wl,-soname,omamobile-fp-shim-r8q.so \
+		-o $@ $< $(LIBC) $(LIBDL)
+
+$(OUT)/omamobile-fp-bridge-r8q: bridge/omamobile-fp-bridge-r8q.c bionic-min.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(WARN) -fPIE -pie -nostdlib -fno-stack-protector \
+		-Wl,--dynamic-linker=/system/bin/linker64 -Wl,-z,now \
+		-Wl,-z,relro -Wl,--hash-style=gnu -Wl,--no-undefined \
+		-o $@ $< $(LIBC) $(LIBDL)
+
+clean:
+	rm -rf $(OUT)
+
+.PHONY: all clean

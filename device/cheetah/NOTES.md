@@ -2,6 +2,79 @@
 
 Findings from real hardware, newest first. `BRINGUP-M1.md` is the research map written before first boot.
 
+## 2026-12-14: aftermarket replacement panel needs the touch SPI at 5 MHz
+
+On my Pixel 7 Pro with an aftermarket replacement OLED, the Synaptics
+TouchComm controller misframes its SPI reads at the device tree's 10 MHz: dmesg
+streams `synaptics-tcm spi0.0: bad continued read header` and `unexpected status
+0x01`, the touch report shifts, and a single touch registers several times
+(multi-fire). Rebinding the driver (a local script) recovers framing for only a
+few seconds before it drifts back, so it is not a one-time probe desync.
+
+Halving the touchscreen SPI clock to 5 MHz frames the reads reliably: with the
+`touch-spi-5mhz` overlay applied, framing stayed clean across a boot and touch
+went from multi-firing to working well.
+
+Kernel at the time: `7.3.0-rc6-omamobile-push1-ge45059b431a4`, carrying
+linux-omamobile#319 (the touchscreen rails and the 2 µs CS setup delay) applied
+to the DTB, but not the touch-driver read-framing changes in #346 / #361 (open
+at the time). So 5 MHz was needed on top of #319's CS setup delay alone; whether
+#346 / #361 reduce or remove that need on this panel is untested.
+
+The stock panel is fine at 10 MHz, so the overlay is opt-in (not in the default
+`DTB_OVERLAYS`); enable it only on a phone with an affected aftermarket panel.
+Release-install owners: using it means building and flashing your own images,
+since the release update only stages the default overlay list.
+
+## 2026-12-07: the eSIM chip through lpac (omamobile-esim)
+
+On a Pixel 7 Pro with the tray empty and no profile on the eSIM, running
+`7.3.0-rc6-omamobile-g00860bdedea4`, radio `g5300q-260317`, with sitd
+stopped (it had failed its SIM wait):
+
+- **Which stack:** GET_SIM_STATUS on `umts_ipc0` answered card absent,
+  physical slot 1, no EID; on `umts_ipc1` card present, no application,
+  physical slot 0, a 16-byte EID and the no-profile flag set. With no slot
+  mapping the eUICC is on the second stack.
+- **The channel:** OPEN_SIM_CHANNEL to the ISD-R answered channel 1, 9000.
+  STORE DATA with class 0x80 was answered 6E00; with 0x81 (the channel in
+  the class byte) 9000. CLOSE_SIM_CHANNEL answered.
+- **lpac** (main at 2b8cfbc, `packages/lpac`) through `omamobile-esim`:
+  `chip info` (SGP.22 2.3.1, firmware 66.113.0, the GSMA CI key, about
+  850 KB free), `profile list` (empty) and `notification list` (empty), all
+  code 0. Every APDU was STORE DATA; none needed GET RESPONSE.
+- **A whole profile lifecycle**, the same day, with a free test profile from
+  a production SM-DP+ (Truphone's `QRF-SPEEDTEST`, no service on it):
+  - **Download:** mutual authentication passed (the eUICC's production
+    certificates are accepted). The first two tries failed in the bound
+    profile package load: one STORE DATA (the first block of a new element)
+    got no answer for 30 s, then 180 s, and the answer arrived at once when
+    the next request was sent. `legacy_queues` sampled every second showed
+    no `cp2ap_wakeup` and an empty FMT ring meanwhile, so the modem itself
+    held it (cause unknown). With a read-only GET_SIM_STATUS sent after 3 s
+    of silence, the answer came after 6 s and the download finished, code 0.
+    Other load steps took 1-2 s, CLOSE after the load about 5 s.
+  - **Enable** without lpac's refresh flag: the profile reads enabled, but
+    GET_SIM_STATUS on `umts_ipc1` still showed no application. **With the
+    refresh flag** (`profile enable ICCID 1`): within 5 s the stack showed
+    two applications, the USIM ready, with no reboot. `disable ICCID 1`
+    took them away again.
+  - **Delete**, then `notification process -a -r`: the six notices
+    (install, enable twice, disable twice, delete) were accepted by the
+    SM-DP+ and removed. The chip ended empty.
+- **Not tried yet:** sitd on the enabled profile (needs the slot mapping,
+  #1207); a profile with service; a channel number above 3.
+- **2026-12-11, after review:** lpac (now built against Arch's `cjson`) runs
+  as `nobody` with no capabilities (`setpriv`), and checks the SM-DP+'s TLS
+  certificate and host name. `rsp.truphone.com` presents a certificate under
+  "GSM Association - RSP2 Root CI1", which the system's trust store doesn't
+  have (curl: unable to get local issuer certificate); against that one CI
+  (`share/gsma-ci.pem`, the only CI key the chip lists) it verifies. The same
+  test profile downloaded with the checks on, was deleted through the new
+  terminal confirmation, and its notices were sent; the chip ended empty.
+  The preview and delete prompts had never worked on a terminal: Python's
+  `open('/dev/tty', 'r+')` needs a seekable file, so they read as "no".
+
 ## 2026-11-25: the 2026.11.24 test install
 
 The release's signed bundle, `omamobile-cheetah-2026.11.24`, installed on the
@@ -58,9 +131,11 @@ The kernel that will be tagged `kernel-2026.11.24` is linux-omamobile's
 `omamobile` at `00860bdedea4`: `kernel-2026.11.15` plus 76 commits. For the
 Pixel 7 Pro the ones that touch shared code are the gs201 memory-interface
 devfreq driver (#279, its node disabled on cheetah), the gs201 CSIS memory
-floor (#293, a no-op without a MIF node), the S2MPG12/13 power meters (#278's
-MFD cells, disabled `power-meter` children on cheetah) and the PCI `dwc`
-gs201 changes; the rest are the zuma MFC (#289, node disabled), the Pixel 7's
+floor (#293, a no-op without a MIF node) and the PCI `dwc` gs201 changes
+(corrected 2026-12-02: this entry also listed the S2MPG12/13 power meters,
+linux-omamobile#278, which are not in `00860bdedea4`: its `sec-common.c` has
+no meter cell and cheetah's device tree no `power-meter` node, so the 7 Pro
+has not booted them); the rest are the zuma MFC (#289, node disabled), the Pixel 7's
 speaker amplifiers and Wi-Fi (#287, #195), the Pixel 9a's fingerprint (#165)
 and device trees for other phones. Its release build,
 `7.3.0-rc6-omamobile-g00860bdedea4` (`bin/omamobile kernel --release` from a

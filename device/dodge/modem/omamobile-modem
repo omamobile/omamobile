@@ -8,7 +8,7 @@ set -u
 KO=/usr/local/lib/omamobile/modem/qcom_rmtfs_mem.ko
 log() { echo "omamobile-modem: $*"; }
 EFS=/var/lib/omamobile/modem-efs
-SNAPS=/var/lib/omamobile/efs-snapshots   # automatic, rotated (auto-*)
+SNAPS=/var/lib/omamobile/efs-snapshots   # automatic, rotated (auto-s<seq>-*)
 GOODDIR=/var/lib/omamobile/efs-good      # named good sets, never rotated or deleted here
 GOODCONF=/etc/omamobile/modem-efs-good   # one line: name of the good set under $GOODDIR
 KEEP=${OMAMOBILE_EFS_KEEP:-12}
@@ -26,12 +26,27 @@ ipa_up() {
 	grep -q '^rmnet ' /proc/modules || insmod "$k/ethernet/qualcomm/rmnet/rmnet.ko" || return 1
 	log "IPA up"
 }
+next_seq() {
+	# Rotation key: a 6-digit sequence in the name, one above the highest
+	# existing auto-s<seq>-*. The phone's clock is 1970 until the host sets it
+	# (dodge-timesync), so mtime and the date in the name cannot order
+	# snapshots: a boot-time prev-end snapshot would look oldest and be pruned.
+	local m=0 n
+	for n in "$SNAPS"/auto-s[0-9][0-9][0-9][0-9][0-9][0-9]-*; do
+		[ -d "$n" ] || continue
+		n=${n##*/auto-s}; n=$((10#${n%%-*}))
+		[ "$n" -gt "$m" ] && m=$n
+	done
+	printf '%06d' $((m + 1))
+}
 snapshot() {
 	# Consistent snapshot of the live copies: fs1/fs2 hashes equal before and after the tar.
-	local d i a b ok=""
+	local d i a b ok="" ts
 	install -d -m 700 "$SNAPS"
 	for i in 1 2 3; do
-		d=$SNAPS/auto-$(date +%Y%m%d-%H%M%S)-$1; mkdir -m 700 "$d" || return 1
+		# Date for people only; "nosync" while the clock is before 2024.
+		if [ "$(date +%s)" -ge 1704067200 ]; then ts=$(date +%Y%m%d-%H%M%S); else ts=nosync; fi
+		d=$SNAPS/auto-s$(next_seq)-$ts-$1; mkdir -m 700 "$d" || return 1
 		a=$(cd "$EFS" && sha256sum modem_fs1 modem_fs2) &&
 			tar cf "$d/modem-efs.tar" -C "$(dirname "$EFS")" "$(basename "$EFS")" &&
 			{ [ ! -d /var/lib/tqftpserv ] || tar cf "$d/tqftpserv.tar" -C /var/lib tqftpserv; } &&
@@ -43,8 +58,10 @@ snapshot() {
 		[ "$a" = "$b" ] && { log "snapshot $(basename "$d") consistent"; ok=1; break; }
 		log "snapshot $(basename "$d") changed during tar, retrying"; sleep 2
 	done
-	# Rotation: only auto-* in $SNAPS, newest $KEEP kept. Named good sets live elsewhere.
-	ls -1dt "$SNAPS"/auto-* 2>/dev/null | tail -n +"$((KEEP + 1))" | while read -r d; do rm -rf -- "$d"; done
+	# Rotation: only auto-s<seq>-* in $SNAPS, by sequence (names sort by it),
+	# newest $KEEP kept. Older date-named auto-2* snapshots are left alone, and
+	# so are the named good sets (elsewhere).
+	ls -1d "$SNAPS"/auto-s[0-9][0-9][0-9][0-9][0-9][0-9]-* 2>/dev/null | sort -r | tail -n +"$((KEEP + 1))" | while read -r d; do rm -rf -- "$d"; done
 	[ -n "$ok" ]
 }
 modem_rproc() {

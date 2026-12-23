@@ -6,6 +6,7 @@ import QtQuick
 QtObject {
   property string shellDir: "/stub/shell"
   property var executed: []
+  property var envVars: ({})
   function execDetached(argv) { executed = executed.concat([argv]) }
-  function env(name) { return "" }
+  function env(name) { return envVars[name] !== undefined ? String(envVars[name]) : "" }
 }

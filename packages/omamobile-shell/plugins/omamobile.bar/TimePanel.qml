@@ -36,7 +36,7 @@ Panel {
     }
   }
 
-  SystemClock { id: clock; precision: SystemClock.Seconds }
+  SystemClock { id: clock; precision: SystemClock.Seconds; enabled: root.opened }
 
   BarIconButton {
     id: button

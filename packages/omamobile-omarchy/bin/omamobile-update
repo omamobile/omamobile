@@ -202,6 +202,11 @@ def battery():
     except OSError:
         supplies = []
     for name in supplies:
+        # TCPM's port supply is online whenever a USB-C source is attached,
+        # charging or not (a kernel with no charger driver drains on the
+        # cable); a charger driver's own supply is online beside it.
+        if name.startswith("tcpm-source-psy-"):
+            continue
         d = os.path.join(POWER, name)
         kind = read_sys(os.path.join(d, "type"))
         # A keyboard's, mouse's or controller's battery is a Battery too, with

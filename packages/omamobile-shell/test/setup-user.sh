@@ -80,16 +80,64 @@ run() {
     OMAMOBILE_SQUEEKBOARD_SHARE="$pkg/squeekboard/keyboards" \
     GSETTINGS_NO_CLICK_POLICY="${GSETTINGS_NO_CLICK_POLICY:-}" \
     OMAMOBILE_VOICE_MODELS="${RUN_VOICE_MODELS:-$t/no-voice-models}" OMAMOBILE_VOXTYPE="${RUN_VOXTYPE:-voxtype}" \
-    OMARCHY_PATH="${RUN_OMARCHY_PATH:-$t/omarchy}" \
+    OMARCHY_PATH="${RUN_OMARCHY_PATH:-$t/omarchy}" OMAMOBILE_SDDM_CONF_D="$t/sddm" \
     OMAMOBILE_USER_UNITS="${RUN_USER_UNITS:-$t/no-user-units}" \
     OMAMOBILE_AUTO_SLEEP_DEFAULT="${RUN_AUTO_SLEEP:-$t/no-auto-sleep-default}" \
+    OMAMOBILE_PORTALS_CONF="$pkg/portal/hyprland-portals.conf" \
     bash bin/omamobile-setup-user "$@" >"$t/out" 2>&1 || { cat "$t/out"; fail "omamobile-setup-user runs"; }
 }
 run
-# A user who wants Logout back gives the row their own entry
+# Logout: Omarchy's row, carried whole, shown only where SDDM logs in again
 ext=$H/.config/omarchy/extensions/omarchy-menu.jsonc
-sed -i 's|^  "system.logout": {"when": "false"},$|  "system.logout": {"when": "true"},|' "$ext"
+when='grep -qsx Relogin=true '"$t"'/sddm/*.conf'
+row=$(python3 -I - "$ext" <<'PY3'
+import json, re, sys
+text = open(sys.argv[1]).read()
+text = re.sub(r'^\s*//.*$', '', text, flags=re.M)
+text = re.sub(r',(\s*[}\]])', r'\1', text)
+r = json.loads(text)["system.logout"]
+print(r["icon"] == "\U000f0343", r["label"], r["action"], r["when"], sep="|")
+PY3
+) || fail "the menu extension file with the Logout row stays valid JSONC"
+[[ $row == "True|Logout|omarchy-system logout|$when" ]] || fail "the Logout row is Omarchy's, shown on a condition ($row)"
+[[ $(grep -c '"system.logout"' "$ext") == 1 ]] || fail "the Logout row is named once"
+mkdir -p "$t/sddm"
+bash -c "$when" && fail "Logout is hidden without an SDDM drop-in"
+printf '[Autologin]\nUser=u\nSession=omarchy.desktop\n' >"$t/sddm/autologin.conf"
+bash -c "$when" && fail "Logout is hidden when autologin has no Relogin"
+printf '[Autologin]\nUser=u\nSession=omarchy.desktop\nRelogin=true\n' >"$t/sddm/autologin.conf"
+bash -c "$when" || fail "Logout shows when SDDM logs in again (Relogin=true)"
+# A user who set the row themselves keeps it at the next login
+sed -i 's|^  "system.logout": {.*},$|  "system.logout": {"when": "true"},|' "$ext"
 run
+# An older setup's hidden Logout row (and its comment) is replaced once
+LH=$t/home-logout; lext=$LH/.config/omarchy/extensions/omarchy-menu.jsonc
+mkdir -p "$LH/.config/omarchy/extensions" "$LH/.config/hypr"
+cp "$H"/.config/hypr/*.lua "$LH/.config/hypr/"
+printf '{\n  // Omamobile: no logout on a phone\n  "system.logout": {"when": "false"},\n  "x.mine": {"when": "false"},\n}\n' >"$lext"
+RUN_HOME=$LH run
+! grep -q 'no logout on a phone\|"system.logout": {"when": "false"}' "$lext" || fail "an older setup's hidden Logout row is replaced"
+[[ $(grep -c '"system.logout"' "$lext") == 1 ]] && grep -qF "\"when\": \"$when\"" "$lext" ||
+  fail "an older setup gets the conditional Logout row, once"
+grep -qF '"x.mine": {"when": "false"},' "$lext" || fail "the user's other rows stay when the Logout row is replaced"
+python3 -I -c 'import json,re,sys; t=open(sys.argv[1]).read(); t=re.sub(r"^\s*//.*$","",t,flags=re.M); json.loads(re.sub(r",(\s*[}\]])",r"\1",t))' "$lext" ||
+  fail "the migrated extension file stays valid JSONC"
+cp "$lext" "$t/lext.1"; RUN_HOME=$LH run
+cmp -s "$lext" "$t/lext.1" || fail "a second login changes nothing in the migrated file"
+# A hide line the user puts back after the migration stays
+sed -i 's|^  "system.logout": {.*},$|  "system.logout": {"when": "false"},|' "$lext"
+RUN_HOME=$LH run
+grep -qx '  "system.logout": {"when": "false"},' "$lext" && [[ $(grep -c '"system.logout"' "$lext") == 1 ]] ||
+  fail "a hide line the user put back after the migration stays"
+# One not yet migrated, where the user had set the row themselves: kept
+LO=$t/home-own; oext=$LO/.config/omarchy/extensions/omarchy-menu.jsonc
+mkdir -p "$LO/.config/omarchy/extensions" "$LO/.config/hypr"
+cp "$H"/.config/hypr/*.lua "$LO/.config/hypr/"
+printf '{\n  "system.logout": {"when": "true"},\n}\n' >"$oext"
+RUN_HOME=$LO run
+grep -qx '  "system.logout": {"when": "true"},' "$oext" && [[ $(grep -c '"system.logout"' "$oext") == 1 ]] ||
+  fail "a Logout row the user set before the migration is kept"
+pass "Logout: Omarchy's row, only where SDDM logs in again; older hide lines replaced once"
 
 # The extension file as the menu reads it: JSONC with trailing commas
 menu=$(python3 -I - "$ext" <<'PY'
@@ -329,6 +377,20 @@ for app in grok-bot chromium; do
   grep -cx -- --force-device-scale-factor=0.62 "$hg/.config/$app-flags.conf" >/dev/null || fail "$app retries with geometry"
 done
 pass "Grok Bot's scale factor gives about 578 px of layout width on any panel"
+
+# 1Password: when installed, omamobile-browser-setup fits its 640 px minimum
+# width via a user .desktop override and systemd autostart drop-in, once.
+printf '[Desktop Entry]\nName=1Password\nExec=/opt/1Password/1password --force-device-scale-factor=1 %%U\nType=Application\n' >"$A/1password.desktop"
+h1p=$t/onepass; mkdir -p "$h1p/.config/hypr" "$h1p/.config/omarchy/extensions"
+cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$h1p/.config/hypr/"
+RUN_HOME=$h1p run
+grep -cx 'Exec=/opt/1Password/1password --force-device-scale-factor=0\.75 --enable-wayland-ime --wayland-text-input-version=3 %U' \
+  "$h1p/.local/share/applications/1password.desktop" >/dev/null || fail "1Password .desktop fits 480 px at 0.75"
+grep -cx 'ExecStart=:/opt/1Password/1password --force-device-scale-factor=0\.75 --enable-wayland-ime --wayland-text-input-version=3 --silent' \
+  "$h1p/.config/systemd/user/app-com.onepassword.OnePassword@autostart.service.d/omamobile.conf" >/dev/null \
+  || fail "1Password autostart drop-in fits 480 px at 0.75"
+rm "$A/1password.desktop"
+pass "1Password: fitted to 640 px via .desktop override and systemd autostart drop-in"
 
 # Voxtype (phase 3): base.en stays the model, and Whisper's context is cut to
 # the clip (context_window_optimization) once; 0.2.58-0.2.62's tiny.en is
@@ -752,3 +814,69 @@ run
 grep -q 'browser setup failed; continuing' "$t/out" || fail "browser helper failure is reported"
 [[ -f $H/.local/state/omarchy/done/omamobile-menu-hide-unlock ]] || fail "user setup continues after browser helper failure"
 pass "browser helper failure does not stop later user setup"
+
+# Omarchy's Secret-portal migration writes the user's own hyprland-portals.conf,
+# which hides the phone's in /etc. Each login adds the phone's lines the file
+# doesn't name yet, once, restarts the portal only then, and keeps the user's own.
+hp=$t/portals; mkdir -p "$hp/.config/hypr" "$hp/.config/xdg-desktop-portal"; cp "$H"/.config/hypr/*.lua "$hp/.config/hypr/"
+up=$hp/.config/xdg-desktop-portal/hyprland-portals.conf
+printf '[preferred]\ndefault=hyprland;gtk\norg.freedesktop.impl.portal.Secret=gnome-keyring\n' >"$up"
+RUN_HOME=$hp run; RUN_HOME=$hp run
+grep -qx 'org.freedesktop.impl.portal.FileChooser=gnome;gtk' "$up" || fail "the user's portals file gets the phone's file chooser"
+grep -qx 'org.freedesktop.impl.portal.Access=omamobile;gtk' "$up" || fail "the user's portals file gets the phone's permission sheet"
+grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' "$up" || fail "Omarchy's Secret line stays"
+[[ $(grep -c '^org.freedesktop.impl.portal.FileChooser=' "$up") == 1 ]] || fail "two logins add the file chooser once"
+[[ $(grep -c 'try-restart xdg-desktop-portal' "$hp/calls") == 1 ]] || fail "the portal restarts once, when lines were added"
+sed -i 's|^org.freedesktop.impl.portal.FileChooser=.*|org.freedesktop.impl.portal.FileChooser=gtk|' "$up"
+RUN_HOME=$hp run
+grep -qx 'org.freedesktop.impl.portal.FileChooser=gtk' "$up" || fail "a file chooser the user picked stays"
+[[ $(grep -c '^org.freedesktop.impl.portal.FileChooser=' "$up") == 1 ]] || fail "a user's own file chooser line isn't joined by the phone's"
+[[ ! -e $H/.config/xdg-desktop-portal/hyprland-portals.conf ]] || fail "without a user portals file none is made"
+# A user's line written with blanks around the = counts as theirs, and a dot
+# in the key isn't a wildcard (an "orgXfreedesktop" line doesn't count).
+printf '[preferred]\ndefault=hyprland;gtk\norg.freedesktop.impl.portal.FileChooser = kde\norgXfreedesktopXimplXportalXAccess=gtk\n' >"$up"
+RUN_HOME=$hp run
+[[ $(grep -c 'portal.FileChooser' "$up") == 1 ]] || fail "a user's 'FileChooser = kde' isn't joined by the phone's line"
+grep -qx 'org.freedesktop.impl.portal.Access=omamobile;gtk' "$up" || fail "a key with other characters in place of the dots doesn't hide the phone's line"
+# The lines go at the end, so only while [preferred] is the last group.
+printf '[preferred]\ndefault=hyprland;gtk\n[other]\nkey=value\n' >"$up"
+cp "$up" "$t/portals-other.conf"
+RUN_HOME=$hp run
+cmp -s "$up" "$t/portals-other.conf" || fail "a file whose last group isn't [preferred] is left alone"
+grep -q "doesn't end in its \[preferred\] group" "$t/out" || fail "a file left alone for its last group says so"
+# A symlinked file (dotfiles) or a read-only one is left alone, and the login goes on.
+printf '[preferred]\ndefault=hyprland;gtk\n' >"$t/dotfiles-portals.conf"
+rm "$up"; ln -s "$t/dotfiles-portals.conf" "$up"
+RUN_HOME=$hp run
+[[ -L $up ]] || fail "the symlink stays a symlink"
+[[ $(cat "$t/dotfiles-portals.conf") == $'[preferred]\ndefault=hyprland;gtk' ]] || fail "nothing is written through a symlinked portals file"
+grep -q 'is a symlink or not writable' "$t/out" || fail "a symlinked portals file left alone says so"
+rm "$up"; printf '[preferred]\ndefault=hyprland;gtk\n' >"$up"; chmod a-w "$up"
+RUN_HOME=$hp run
+[[ $(grep -c '^org.freedesktop.impl.portal.' "$up") == 0 ]] || fail "a read-only portals file is left alone"
+grep -q 'is a symlink or not writable' "$t/out" || fail "a read-only portals file left alone says so"
+chmod u+w "$up"
+pass "the user's portals file (Omarchy's Secret migration) gets the phone's file chooser and permission sheet, once, and a symlinked, read-only or other-group file is left alone"
+
+# A plugin folder that is the user's own copy (a real directory, which the
+# shell loads in place of the package's) stays as it is. `ln -sfn` onto a
+# directory puts the link inside it: none is put there, the one an earlier
+# login left is taken back, a file of the user's by that name is not, and the
+# plugins without a copy are still linked.
+hc=$t/home-copy; pc=$hc/.config/omarchy/plugins
+mkdir -p "$hc/.config/hypr" "$pc/omamobile.bar" "$pc/omamobile.call" "$pc/omamobile.back"
+cp "$H"/.config/hypr/*.lua "$hc/.config/hypr/"
+for p in bar call back; do echo mine >"$pc/omamobile.$p/manifest.json"; done
+ln -s "$pkg/plugins/omamobile.bar" "$pc/omamobile.bar/omamobile.bar"      # an earlier login's
+echo mine >"$pc/omamobile.call/omamobile.call"                             # the user's own file
+ln -s "$t/elsewhere" "$pc/omamobile.back/omamobile.back"                   # the user's own link
+copy_state() { (cd "$pc" && find omamobile.bar omamobile.call omamobile.back -printf '%p %y %l\n' | sort; cat omamobile.bar/manifest.json omamobile.call/manifest.json omamobile.back/manifest.json omamobile.call/omamobile.call); }
+RUN_HOME=$hc run
+want=$(printf '%s\n' 'omamobile.back d ' "omamobile.back/manifest.json f " "omamobile.back/omamobile.back l $t/elsewhere" \
+  'omamobile.bar d ' 'omamobile.bar/manifest.json f ' 'omamobile.call d ' 'omamobile.call/manifest.json f ' \
+  'omamobile.call/omamobile.call f ' mine mine mine mine)
+[[ $(copy_state) == "$want" ]] || { copy_state; fail "a user's own copy of a plugin is left as it is, but for an earlier login's link inside it"; }
+[[ -L $pc/omamobile.home && $(readlink "$pc/omamobile.home") == "$pkg/plugins/omamobile.home" ]] || fail "a plugin without a copy is linked"
+RUN_HOME=$hc run
+[[ $(copy_state) == "$want" ]] || { copy_state; fail "a second login leaves a user's own copy of a plugin as it is"; }
+pass "a user's own copy of a plugin stays as it is: no link inside it, an earlier login's taken back, the other plugins linked"

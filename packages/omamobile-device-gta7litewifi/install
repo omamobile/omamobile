@@ -1,0 +1,119 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+destination=${1:?Usage: ./install DESTDIR [BUILDDIR]}
+build=${2:-build}
+[[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+
+for file in bin/*; do install -Dm755 "$file" "$destination/usr/bin/${file##*/}"; done
+install -Dm755 "$build/reboot-to" "$destination/usr/bin/reboot-to"
+install -Dm644 vendor/udev/rules.d/10-omamobile-storage.rules \
+  "$destination/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+install -Dm644 vendor/udev/rules.d/99-omamobile-emmc-scheduler.rules \
+  "$destination/usr/lib/udev/rules.d/99-omamobile-emmc-scheduler.rules"
+install -Dm644 vendor/systemd/network/20-usb-gadget.network \
+  "$destination/usr/lib/systemd/network/20-usb-gadget.network"
+install -Dm644 vendor/systemd/logind.conf.d/10-omamobile-power-key.conf \
+  "$destination/usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf"
+install -Dm644 vendor/NetworkManager/conf.d/10-omamobile-usb.conf \
+  "$destination/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+install -Dm644 vendor/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf \
+  "$destination/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf"
+install -Dm644 vendor/systemd/sleep.conf.d/10-omamobile.conf \
+  "$destination/usr/lib/systemd/sleep.conf.d/10-omamobile.conf"
+install -Dm755 vendor/systemd/system-sleep/10-gta7litewifi-wifi \
+  "$destination/usr/lib/systemd/system-sleep/10-gta7litewifi-wifi"
+install -Dm755 vendor/systemd/system-sleep/20-gta7litewifi-usb \
+  "$destination/usr/lib/systemd/system-sleep/20-gta7litewifi-usb"
+install -Dm644 vendor/systemd/system.conf.d/10-omamobile-watchdog.conf \
+  "$destination/usr/lib/systemd/system.conf.d/10-omamobile-watchdog.conf"
+install -Dm644 vendor/systemd/system/omamobile-gta7litewifi-wifi.service \
+  "$destination/usr/lib/systemd/system/omamobile-gta7litewifi-wifi.service"
+install -Dm644 vendor/systemd/system/omamobile-gta7litewifi-cpus.service \
+  "$destination/usr/lib/systemd/system/omamobile-gta7litewifi-cpus.service"
+install -Dm644 vendor/systemd/system/omamobile-gta7litewifi-charge.service \
+  "$destination/usr/lib/systemd/system/omamobile-gta7litewifi-charge.service"
+install -Dm644 vendor/systemd/system/omamobile-sensor-proxy.service.d/10-gta7litewifi.conf \
+  "$destination/usr/lib/systemd/system/omamobile-sensor-proxy.service.d/10-gta7litewifi.conf"
+install -Dm644 vendor/systemd/user/omamobile-autorotate.service.d/10-gta7litewifi.conf \
+  "$destination/usr/lib/systemd/user/omamobile-autorotate.service.d/10-gta7litewifi.conf"
+install -d "$destination/usr/lib/systemd/system/multi-user.target.wants"
+ln -sfn ../omamobile-gta7litewifi-charge.service \
+  "$destination/usr/lib/systemd/system/multi-user.target.wants/omamobile-gta7litewifi-charge.service"
+ln -sfn ../omamobile-gta7litewifi-wifi.service \
+  "$destination/usr/lib/systemd/system/multi-user.target.wants/omamobile-gta7litewifi-wifi.service"
+ln -sfn ../omamobile-gta7litewifi-cpus.service \
+  "$destination/usr/lib/systemd/system/multi-user.target.wants/omamobile-gta7litewifi-cpus.service"
+# console=tty0 is active on gta7litewifi, so systemd-firstboot opens a tty and
+# blocks Before=sysinit.target waiting for interactive input ahead of sshd.
+install -d "$destination/etc/systemd/system"
+ln -sfn /dev/null "$destination/etc/systemd/system/systemd-firstboot.service"
+install -Dm644 vendor/udev/rules.d/80-omamobile-bt-addr.rules \
+  "$destination/usr/lib/udev/rules.d/80-omamobile-bt-addr.rules"
+install -Dm644 vendor/NetworkManager/conf.d/15-omamobile-gta7litewifi-wifi.conf \
+  "$destination/etc/NetworkManager/conf.d/15-omamobile-gta7litewifi-wifi.conf"
+install -Dm644 vendor/systemd/system/omamobile-bt-addr@.service \
+  "$destination/usr/lib/systemd/system/omamobile-bt-addr@.service"
+install -Dm644 uwsm/env.d/20-omamobile-gta7litewifi-graphics \
+  "$destination/usr/share/uwsm/env.d/20-omamobile-gta7litewifi-graphics"
+# the device hook omamobile-shell's hypr/phone.lua loads last
+install -Dm644 hypr/device.lua "$destination/usr/share/omamobile/hypr/device.lua"
+install -Dm644 vendor/tmpfiles.d/60-gta7litewifi-thp.conf \
+  "$destination/usr/lib/tmpfiles.d/60-gta7litewifi-thp.conf"
+install -Dm755 wifi-watchdog/omamobile-gta7litewifi-wifi-watchdog \
+  "$destination/usr/bin/omamobile-gta7litewifi-wifi-watchdog"
+install -Dm644 wifi-watchdog/omamobile-gta7litewifi-wifi-watchdog.service \
+  "$destination/usr/lib/systemd/system/omamobile-gta7litewifi-wifi-watchdog.service"
+install -Dm644 wifi-watchdog/omamobile-gta7litewifi-wifi-watchdog.timer \
+  "$destination/usr/lib/systemd/system/omamobile-gta7litewifi-wifi-watchdog.timer"
+install -d "$destination/usr/lib/systemd/system/timers.target.wants"
+ln -sfn ../omamobile-gta7litewifi-wifi-watchdog.timer \
+  "$destination/usr/lib/systemd/system/timers.target.wants/omamobile-gta7litewifi-wifi-watchdog.timer"
+install -Dm644 vendor/zram-generator.conf.d/92-omamobile-gta7litewifi.conf \
+  "$destination/usr/lib/systemd/zram-generator.conf.d/92-omamobile-gta7litewifi.conf"
+install -Dm644 vendor/sysctl.d/60-omamobile-gta7litewifi.conf \
+  "$destination/usr/lib/sysctl.d/60-omamobile-gta7litewifi.conf"
+install -Dm644 ucm2/conf.d/mt6765-mt6357/samsung-gta7litewifi.conf \
+  "$destination/usr/share/alsa/ucm2/conf.d/mt6765-mt6357/samsung-gta7litewifi.conf"
+install -Dm644 ucm2/Samsung/gta7litewifi/HiFi.conf \
+  "$destination/usr/share/alsa/ucm2/Samsung/gta7litewifi/HiFi.conf"
+install -Dm644 vendor/ssh/05-omamobile-gta7litewifi.conf \
+  "$destination/etc/ssh/sshd_config.d/05-omamobile-gta7litewifi.conf"
+install -Dm644 vendor/geoclue/95-omamobile-gta7litewifi.conf \
+  "$destination/etc/geoclue/conf.d/95-omamobile-gta7litewifi.conf"
+# omamobile-gnss (kept for its GeoClue agent and the Location switch) would
+# start a Pixel GNSS stack that cannot exist here: mask its receiver units.
+for unit in omamobile-gnss.service omamobile-gnss-nmea.socket omamobile-gnss-nmea.service \
+            omamobile-gnss-lto.timer omamobile-gnss-lto.service; do
+  ln -sfn /dev/null "$destination/etc/systemd/system/$unit"
+done
+# Phone-only services that cannot work on this Wi-Fi tablet (2026-12-04, measured on the tablet):
+#  omamobile-mmd       ModemManager bridge to the Pixel's Samsung modem daemon (omamobile-sitd), which is not
+#                      there: it retried every 3 s forever (51 MB).
+#  neard, omamobile-nfc-open   NFC: the tablet has no NFC chip (/sys/class/nfc is empty; 43 MB together).
+#  omamobile-boot-success      marks the Pixel's A/B boot slot good; there are no slots, it failed every boot.
+for unit in omamobile-mmd.service neard.service omamobile-nfc-open.service omamobile-boot-success.service; do
+  ln -sfn /dev/null "$destination/etc/systemd/system/$unit"
+done
+# User services:
+#  voxtype             its binary needs CPU instructions the Cortex-A53 lacks: it died with SIGILL every 5 s
+#                      and left a core dump each time (760 dumps, 180 MB, in one evening).
+#  omamobile-doubletap double tap to wake: the touch controller is powered down with the panel, so a dark
+#                      screen never sees a tap (wake = power key).
+install -d "$destination/etc/systemd/user"
+for unit in voxtype.service omamobile-doubletap.service omatel-agent.service; do
+  ln -sfn /dev/null "$destination/etc/systemd/user/$unit"
+done
+# Hide phone-only apps (no cellular modem on SM-T220); keep omacam visible.
+install -d "$destination/usr/local/share/applications"
+for app in org.omamobile.Phone.desktop org.omamobile.Messages.desktop; do
+  printf '[Desktop Entry]\nType=Application\nName=Hidden\nNoDisplay=true\n' \
+    >"$destination/usr/local/share/applications/$app"
+done
+install -Dm644 vendor/systemd/journald.conf.d/10-omamobile-gta7litewifi.conf \
+  "$destination/usr/lib/systemd/journald.conf.d/10-omamobile-gta7litewifi.conf"
+install -Dm644 device.conf "$destination/usr/share/omamobile/device.conf"
+install -Dm644 etc/omamobile-mirrorlist "$destination/etc/pacman.d/omamobile-mirrorlist"
+install -Dm644 LICENSE "$destination/usr/share/licenses/omamobile-device-gta7litewifi/LICENSE"
+install -Dm644 version "$destination/usr/share/omamobile/device-gta7litewifi/version"

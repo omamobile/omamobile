@@ -640,6 +640,10 @@ class Service:
                 # out. Released through its record before a new one.
                 print('Internet bearer listed without its setup; releasing it first', flush=True)
                 data_call.deactivate(self.client, cid)
+                # The list as the release left it: the network can end the
+                # IMS bearer together with this one (#1170), and the check
+                # below must see that, not the list from before.
+                items = data_call.entries(self.client.request(0x0602, timeout=10))
             else:
                 state_path.unlink(missing_ok=True)
                 response_path.unlink(missing_ok=True)
@@ -993,12 +997,26 @@ class Service:
             if action == 'accept':
                 if call['state'] not in ('ringing-in', 'waiting'):
                     raise RuntimeError('Call is not ringing')
+                # A second accept while the first is under way (the earpiece
+                # set-up takes ~2 s with no feedback, and a tap repeats, or
+                # two clients answer): answered once. Sent again, the modem
+                # refused it (error 2) while the call went active.
+                if call.get('answering'):
+                    return {}
                 if len(self.live()) != 1:
                     raise RuntimeError('Call waiting is not supported yet')
+                call['answering'] = True
                 self.audio_start()
                 try:
                     # Ordinary voice, audio send/receive, no video.
                     self.client.request(0x0d02, struct.pack('<HHH', 1, 1, 0))
+                except ModemError:
+                    # The modem answered "no": nothing is uncertain, the call
+                    # still rings. The release deadline is for an unknown
+                    # outcome; armed here, it switched the radio off 12 s into
+                    # a call that a refused duplicate answer had left active.
+                    call['answering'] = False
+                    raise
                 except BaseException:
                     self.hangup_deadline = time.monotonic() + 12
                     raise

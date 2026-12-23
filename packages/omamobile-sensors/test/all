@@ -55,11 +55,16 @@ on = ('plane[35]: plane-0\n\tcrtc=crtc-0\ncrtc[37]: crtc-0\n\tenable=1\n\tactive
       'connector[39]: DSI-1\n\tcrtc=crtc-0\n')
 off = ('crtc[37]: crtc-0\n\tenable=0\n\tactive=0\n\tmode: "": 0 0 0 0 0 0 0 0 0 0 0x0 0x0\n'
        'connector[39]: DSI-1\n\tcrtc=(null)\n')
+# the panel DPMS-off: the CRTC keeps enable=1 and its mode, only active=0
+dpms = ('crtc[37]: crtc-0\n\tenable=1\n\tactive=0\n'
+        '\tmode: "1344x2992": 120 541764 1344 1424 1448 1490 2992 3004 3008 3030 0x48 0x0\n'
+        'connector[39]: DSI-1\n\tcrtc=crtc-0\n')
 # an external display active on another CRTC, the panel at 60 Hz
 two = ('crtc[36]: crtc-1\n\tactive=1\n\tmode: "1920x1080": 30 1 1 1 1 1 1 1 1 1 0x0 0x0\n'
        'crtc[37]: crtc-0\n\tactive=1\n\tmode: "1344x2992": 60 270882 1344 1 1 1 2992 1 1 1 0x48 0x0\n'
        'connector[38]: DP-1\n\tcrtc=crtc-1\nconnector[39]: DSI-1\n\tcrtc=crtc-0\n')
 assert b.drm_panel_hz(on) == 120 and b.drm_panel_hz(off) is None and b.drm_panel_hz(two) == 60
+assert b.drm_panel_hz(dpms) is None                  # mode kept, but not active
 os.environ.pop('OMAMOBILE_PANEL_HZ', None)
 open(st, 'w').write(on)
 assert b.panel_refresh_hz() == 60                     # unset: 60, as before (the 7 Pro)
@@ -69,6 +74,8 @@ os.environ['OMAMOBILE_PANEL_HZ'] = 'drm'
 assert b.panel_refresh_hz() == 120
 open(st, 'w').write(off)
 assert b.panel_refresh_hz() == 60                     # panel off: 60, logged once
+open(st, 'w').write(dpms)
+assert b.panel_refresh_hz() == 60                     # DPMS-off: 60
 b.DRM_STATE_GLOB = os.path.join(sys.argv[1], 'none', '*')
 assert b.panel_refresh_hz() == 60                     # no debugfs
 PY
@@ -132,6 +139,90 @@ assert not tr.sim.active and 'gyro' not in be.sampling
 assert len(sent(usf.REQ_STOP_SAMPLING)) == 1
 PY
 pass "gyroscope rates, records, AoC clock and USF backend"
+
+PYTHONPATH=lib OMAMOBILE_SENSORS_LOCAL_REGISTRY="$tmp/local-registry" python3 - "$tmp" <<'PY' || fail "registry load order"
+import os, sys
+tmp = sys.argv[1]
+sys.argv = ['x']
+import usf, usf_backend as b
+os.makedirs(os.environ['OMAMOBILE_SENSORS_LOCAL_REGISTRY'])
+seen = []
+class Client:
+    def get_server(self, uuid): return 1
+    def registry_get(self, reg, path): return []          # not loaded yet
+usf.load_registry = lambda client, dirs, cdt, out=None, optional_dirs=(): seen.append((list(dirs), list(optional_dirs)))
+usf.device_cdt = lambda: 0
+b.aoc_settle = lambda: None
+b.factory_calibration = lambda target: open(os.path.join(target, 'cal.reg'), 'w').close()
+stock = os.path.join(tmp, 'stock-registry'); os.makedirs(stock)
+b.REGISTRY_DIRS = (stock,)
+backend = b.UsfBackend.__new__(b.UsfBackend)
+backend.client = Client()
+backend._ensure_registry()
+dirs, optional = seen[0]
+assert dirs[0] == stock and dirs[-1] == os.environ['OMAMOBILE_SENSORS_LOCAL_REGISTRY'], dirs
+assert len(dirs) == 3, dirs                               # stock, factory calibration, local: in that order
+assert optional == [os.environ['OMAMOBILE_SENSORS_LOCAL_REGISTRY']], optional   # only the owner's dir is soft
+PY
+pass "registry: stock scripts, factory calibration, then the owner's scripts"
+
+# A refused owner script is logged and skipped; the load still ends loaded=1.
+# A refusal in a stock directory still raises (those values are needed).
+PYTHONPATH=lib python3 - "$tmp" <<'PY' || fail "owner registry failure is skipped"
+import os, sys
+import usf
+tmp = sys.argv[1]
+stock = os.path.join(tmp, 'rsoft-stock'); owner = os.path.join(tmp, 'rsoft-owner')
+os.makedirs(stock); os.makedirs(owner)
+open(os.path.join(stock, 'a.reg'), 'wb').write(b'stock')
+open(os.path.join(owner, '00-good.reg'), 'wb').write(b'ok')
+open(os.path.join(owner, '10-bad.reg'), 'wb').write(b'boom')     # the AoC refuses this one
+open(os.path.join(owner, 'notes.txt'), 'w').write('not a .reg')  # skipped by extension
+
+class Client:
+    def __init__(self): self.loaded = []; self.set = []
+    def get_server(self, uuid): return 1
+    def registry_load_script(self, reg, text, cdt, mlb=0):
+        if text == b'boom':
+            raise usf.UsfError('registry load failed')
+        self.loaded.append(text)
+    def registry_set(self, reg, path, props): self.set.append((path, props))
+
+import io
+c = Client(); log = io.StringIO()
+usf.load_registry(c, [stock, owner], 0, out=log, optional_dirs=[owner])
+# the good stock and owner scripts loaded, the bad one didn't, and the end marker is set
+assert c.loaded == [b'stock', b'ok'], c.loaded
+assert c.set[-1] == ('/', [('loaded', '1')]), c.set
+assert '10-bad.reg' in log.getvalue() and 'refused' in log.getvalue(), log.getvalue()
+
+# the same refusal in a stock (non-optional) directory is fatal
+open(os.path.join(stock, 'z-bad.reg'), 'wb').write(b'boom')
+c2 = Client()
+try:
+    usf.load_registry(c2, [stock, owner], 0, out=io.StringIO(), optional_dirs=[owner])
+    raise SystemExit('a refused stock script should have raised')
+except usf.UsfError:
+    pass
+assert ('/', [('loaded', '1')]) not in c2.set, c2.set   # loaded=1 is not set when a stock script fails
+PY
+pass "registry: a refused owner script is skipped, a refused stock script stops the load"
+
+# hyprctl: a missing or hung binary gives a failed result, never an exception
+PYTHONPATH=lib python3 - "$tmp" <<'PY' || fail "hyprctl timeout and OSError"
+import os, subprocess, sys
+import autorotate as a
+os.environ['PATH'] = sys.argv[1]            # no hyprctl on PATH: OSError
+r = a.hyprctl('monitors')
+assert r.returncode == 1 and r.stdout == '', r
+def hung(*args, **kw):
+    assert kw.get('timeout') == 5, kw
+    raise subprocess.TimeoutExpired(args[0], kw['timeout'])
+subprocess.run = hung
+r = a.hyprctl('eval', 'x')
+assert r.returncode == 1 and 'timed out' in r.stderr, r
+PY
+pass "hyprctl timeout and OSError"
 
 # D-Bus round trip on a private session bus: test backend -> autorotate (dry run)
 if command -v dbus-run-session >/dev/null; then
