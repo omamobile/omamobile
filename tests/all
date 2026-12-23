@@ -23,7 +23,8 @@
 # tools/fetch-toolchain against local fixtures, tools/release-upload against
 # a scratch server, tools/build-host-sync against stand-ins for the build
 # host, tools/extract-camera-data's adrp decoding,
-# tools/phone-smoke's dmesg error classification, the OWL conformance
+# tools/phone-smoke's dmesg error classification, tools/phone-gesture-test's
+# arithmetic and scenario list (no phone), the OWL conformance
 # report's differences on the host, bin/lineage-ref sync's branch handling
 # against stand-ins for docker and repo, tools/repo-publish --from-main's
 # copy of the prebuilt binaries into a fixture's publish tree,
@@ -115,3 +116,5 @@ echo "# tests/rootfs-first-boot"
 tests/rootfs-first-boot
 echo "# tests/malibu-stock-kms-probe"
 tests/malibu-stock-kms-probe
+echo "# tests/phone-gesture-test"
+tests/phone-gesture-test

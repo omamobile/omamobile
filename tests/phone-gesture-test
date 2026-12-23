@@ -1,0 +1,529 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# tools/phone-gesture-test without a phone: its scenario list and --help,
+# and its arithmetic, imported as a module: the upward shift between two row
+# profiles (a list that scrolled with the finger), the rule that turns that
+# shift into evidence (with the numbers the 9a measured), the touch points
+# taken from the output and the page's window, the preconditions that keep a
+# test to the screen it claims (home, over an app, no on-screen keyboard),
+# how many fictional notifications fit in the history, the owner's
+# notifications read the way the shade reads them (Omarchy 4.5's live.json
+# and history.json, 4.0's files), do-not-disturb through the service's real
+# calls (4.5 isDnd, 4.0 dndState), the lock check that goes on only for
+# "false", whether 03 and 04 have rows to scroll (the page's listAtEnd, else
+# the older rule from the picture) and a digest of the rows that never keeps
+# a network's name, and the cleanup: a hang-up ends a run through it, the sudo
+# password never reaches a child or the helper's stdin, and what a run that
+# couldn't clean up left is put back at the next start. Last, the whole tool
+# against stand-in commands: no answer to the lock check refuses the run, and
+# a setup step that fails ends in one line and a results.json.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+
+list=$(tools/phone-gesture-test --list)
+[[ $(grep -c '' <<<"$list") == 13 ]] || fail "phone-gesture-test lists 13 scenarios"
+for id in 01 07 11 13; do grep -cE "^$id " <<<"$list" >/dev/null || fail "scenario $id is listed"; done
+pass "phone-gesture-test lists its 13 scenarios"
+tools/phone-gesture-test --help | grep -c 'usage:' >/dev/null || fail "phone-gesture-test --help prints its usage"
+pass "phone-gesture-test --help"
+
+GESTURE_TEST_SUDO_PW=not-a-password python3 -I - tools/phone-gesture-test <<'EOF'
+import atexit, importlib.machinery, importlib.util, json, os, random, shutil, signal, subprocess, sys, tempfile
+
+sys.dont_write_bytecode = True  # -I ignores PYTHONDONTWRITEBYTECODE: no tools/__pycache__
+loader = importlib.machinery.SourceFileLoader("pgt", sys.argv[1])
+spec = importlib.util.spec_from_loader("pgt", loader)
+m = importlib.util.module_from_spec(spec)
+loader.exec_module(m)
+
+
+def check(ok, what):
+    if not ok:
+        print("not ok - " + what, file=sys.stderr)
+        sys.exit(1)
+    print("ok - " + what)
+
+
+def scratch():
+    """A temporary directory, removed when the test ends, passed or not."""
+    d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, True)
+    return d
+
+
+# A pid no process can have: one above the kernel's pid_max.
+with open("/proc/sys/kernel/pid_max") as f:
+    NO_PID = int(f.read()) + 1
+real_lock_answer, real_sh = m.lock_answer, m.sh
+
+
+# A list that moved up by 200 rows lines up with itself at a shift of 200
+# (grey values 0..65535, as magick's 16-bit profiles give them).
+rng = random.Random(7)
+a = [rng.uniform(0, 65535) for _ in range(2000)]
+s, rb, r0, alts = m.shift_up(a, a[200:] + [0.0] * 200, 600)
+check(s == 200 and rb == 0 and r0 > m.STABLE and alts == [], "a profile moved up 200 rows is found at a shift of 200")
+s, rb, r0, alts = m.shift_up(a, list(a), 600)
+check(s == 0 and r0 == 0, "an unmoved profile has no shift")
+
+# Look-alike rows (network names of one length) repeat every 170 panel rows
+# (64 logical px at 8/3) and line up as well a whole number of rows apart:
+# the shift nearest the drag is taken, the others are logged, and every one
+# of them must be a real move.
+row = [rng.uniform(0, 65535) for _ in range(170)]
+rows = (row * 20)[:3000]
+found = m.shift_up(rows[:2000], rows[755:2755], 1067, near=701)
+check(found[0] == 755 and sorted(found[3]) == [75, 245, 415, 585, 925],
+      "look-alike rows: of the shifts that line up as well, the one nearest the drag")
+ok, ev = m.scroll_evidence(found, 8 / 3, 263)
+check(ok and ev["moved"] == 283 and ev["also_lines_up_at"] == [28, 92, 156, 219, 347],
+      "and it is evidence when every one of them is a move of 20 px or more")
+ok, ev = m.scroll_evidence(m.shift_up(rows[:2000], rows[710:2710], 1067, near=701), 8 / 3, 263)
+check(not ok and 11 in ev["also_lines_up_at"], "not when one of them is a move of 11 px")
+ok, ev = m.scroll_evidence(m.shift_up(a, a[200:] + [0.0] * 200, 1067, near=701), 8 / 3, 263)
+check(ok and ev["moved"] == 75 and "also_lines_up_at" not in ev, "rows that differ give one shift, whatever the drag")
+
+# The evidence rule, with the 9a's numbers (logical px moved, and the
+# profiles' difference at that shift and unmoved).
+check(m.scrolled_with(279, 270, 3173), "a list that followed the finger is evidence (06 on the 9a)")
+check(m.scrolled_with(78, 286, 3172), "so is a short list that stopped at its end")
+check(m.scrolled_with(111, 189, 2915), "and one whose touch arrived late, in a burst")
+check(not m.scrolled_with(0, 227, 227), "rows a Wi-Fi scan added are not a scroll")
+check(not m.scrolled_with(0, 0, 0), "an unchanged screen is no evidence")
+check(not m.scrolled_with(12, 100, 3000), "nor a shift under 20 px")
+check(m.scrolled_with(200, 30, 2464), "a screenshot shifted by 200 px is")
+
+# The fictional notifications differ in length, and one is long enough to
+# wrap: identical rows make the row profile periodic, and a shift then reads
+# a row short.
+titles, bodies = zip(*m.NOTE_TEXTS)
+check(len(m.NOTE_TEXTS) >= m.NOTIFICATIONS and len(set(titles)) == len(titles)
+      and len({len(b) for b in bodies}) == len(bodies) and max(len(b) for b in bodies) > 80,
+      "the fictional notifications all differ in length, and one wraps")
+
+
+class Geo:  # the Pixel 9a: 1080x2424 at 8/3, 405x909 logical
+    pw, ph, scale, w, h = 1080, 2424, 8 / 3, 405, 909
+    px = m.Geometry.px
+
+
+geo = Geo()
+check(geo.px(202.5, 896) == (540, 2389), "logical points map to panel pixels")
+over_app = {"x": 0, "y": 44, "w": 405, "h": 821}  # the page ends above the home strip
+t = {tid["id"]: tid for tid in m.TESTS}
+check(m.gesture_points(t["01"], geo, over_app, None)[:4] == (202.5, 896, 202.5, 621),
+      "the edge swipe starts 13 px above the screen's bottom")
+check(m.gesture_points(t["09"], geo, over_app, None)[:4] == (202.5, 849, 202.5, 586),
+      "the page-strip swipe starts 16 px above the page's bottom")
+check(m.gesture_points(t["11"], geo, over_app, None)[1] == 869,
+      "the band-top swipe starts 40 px above the edge, inside a 44 px home strip")
+
+# Preconditions, with hyprctl's answers made up.
+home_page = {"level": 2, "ns": "omamobile-wifi", "x": 0, "y": 44, "w": 405, "h": 865}
+strip = {"level": 1, "ns": "omamobile-home-strip", "x": 0, "y": 865, "w": 405, "h": 44}
+app_page = dict(home_page, h=821)
+osk = {"level": 2, "ns": "osk", "x": 0, "y": 623, "w": 405, "h": 242}
+open_wifi = {"wifiPanel": True}
+m.clients_on = lambda ws: []
+m.lock_answer = lambda: "false"
+check(m.precondition(t["01"], open_wifi, [home_page], "9", geo) == [], "home: no window, no strip, the page reaches the bottom")
+check(m.precondition(t["01"], open_wifi, [home_page, strip], "9", geo) != [], "home: a home strip is refused")
+check(m.precondition(t["01"], {"wifiPanel": False}, [home_page], "9", geo) != [], "a page that isn't open is refused")
+check(m.precondition(t["01"], open_wifi, [home_page, osk], "9", geo) != [], "the on-screen keyboard is refused")
+m.clients_on = lambda ws: [{"class": "gesture-test"}]
+check(m.precondition(t["07"], open_wifi, [app_page, strip], "8", geo) == [], "over an app: the page ends where the home strip begins")
+check(m.precondition(t["07"], open_wifi, [home_page, strip], "8", geo) != [], "over an app: a page over the strip is refused")
+check(m.precondition(t["07"], open_wifi, [app_page], "8", geo) != [], "over an app: no home strip is refused")
+# 03 and 04 need a list with rows below the strip. The page's own answer
+# (listAtEnd in wifiPanel) decides; a shell that doesn't give it, or gives
+# no answer, falls back to where the list's last line is (55 px above the
+# page's bottom on the 9a, 4 December, with a list that fitted). Only a
+# digest of the rows is kept, never a network's name.
+panel = {"answer": None}
+
+
+def panel_qs(method, arg=""):
+    if method != "wifiPanel":
+        return ""
+    if isinstance(panel["answer"], Exception):
+        raise panel["answer"]
+    return panel["answer"]
+
+
+def answer(**kw):
+    return json.dumps(dict({"connected": "Example", "available": [{"ssid": "Example 2", "signal": 60}],
+                            "savedOutOfRange": ["Example 3"]}, **kw))
+
+
+saved_qs, saved_last_row = m.qs, m.last_row_y
+m.qs, m.last_row_y = panel_qs, lambda png, page, geo: 909 - 55
+for given, want in ((answer(listAtEnd=True), True), (answer(listAtEnd=False), False), (answer(), None),
+                    (answer(listAtEnd="yes"), None), ("", None), ("[]", None), ('{"available": 3}', None),
+                    (RuntimeError("omarchy-shell shell call gave no answer in 30 s"), None)):
+    panel["answer"] = given
+    got = m.wifi_list()
+    check(got["at_end"] is want and "Example" not in json.dumps(got),
+          "the page's answer %r: at its end %s, no network named" % (given, want))
+panel["answer"] = answer(listAtEnd=False)
+one = m.wifi_list()["rows"]
+panel["answer"] = answer(listAtEnd=True)
+check(m.wifi_list()["rows"] == one, "the rows' digest doesn't change with the scroll position")
+panel["answer"] = answer(listAtEnd=False, available=[{"ssid": "Example 4", "signal": 60}])
+check(m.wifi_list()["rows"] != one, "a network a scan found changes the digest")
+for tid in ("03", "04"):
+    log = {}
+    panel["answer"] = answer(listAtEnd=True)
+    why = m.list_problem(t[tid], home_page, None, geo, log)
+    check(why and why.startswith("nothing to scroll: the list shows its last row") and log["list_at_end"] is True
+          and "list_reach" not in log, "%s: a list that shows its last row is a SKIP, nothing to scroll" % tid)
+    log = {}
+    panel["answer"] = answer(listAtEnd=False)
+    check(m.list_problem(t[tid], home_page, None, geo, log) is None and log["list_at_end"] is False
+          and log["list_reach"] == 55 and log["rows_before"] == one, "%s: a list with rows below runs" % tid)
+    log = {}
+    panel["answer"] = answer()
+    check(m.list_problem(t[tid], home_page, None, geo, log) is None and log["list_at_end"] is None
+          and log["list_reach"] == 55, "%s: a shell that doesn't say keeps the older rule: the last line 55 px up runs" % tid)
+m.last_row_y = lambda png, page, geo: 909 - 439
+check("too short to reach the strip" in m.list_problem(t["03"], home_page, None, geo, {}),
+      "a shell that doesn't say: a list ending 439 px up is a SKIP, as before")
+panel["answer"] = answer(listAtEnd=False)
+check("too short to reach the strip" in m.list_problem(t["03"], home_page, None, geo, {}),
+      "the pixel rule still holds when the page says there are rows below")
+check(m.list_problem(t["01"], home_page, None, geo, {}) is None, "other tests don't ask about the list")
+check(m.rows_changed({"rows_before": "a", "rows_after": "b"}) and not m.rows_changed({"rows_before": "a", "rows_after": "a"})
+      and not m.rows_changed({"rows_before": "a", "rows_after": None}) and not m.rows_changed({}),
+      "rows that changed during a test are noted only when both digests are known")
+m.qs, m.last_row_y = saved_qs, saved_last_row
+
+m.clients_on = lambda ws: []
+sheet = {"opened": True, "media": None}
+check(m.precondition(t["06"], dict(sheet, notifications=3), [], "9", geo) != [], "the list scroll needs 6 notifications")
+check(m.precondition(t["06"], dict(sheet, notifications=8), [], "9", geo) == [], "and runs with 8")
+recents = {"level": 3, "ns": "omamobile-switcher", "x": 0, "y": 0, "w": 405, "h": 909}
+check(m.precondition(t["01"], open_wifi, [home_page, recents], "9", geo) != [], "a test doesn't start with Recents open")
+m.lock_answer = lambda: "true"
+check("the screen is locked" in m.precondition(t["01"], open_wifi, [home_page], "9", geo),
+      "the lock is checked before every gesture, not only at the start")
+# Only exactly "false" lets a gesture through: no answer, or anything else
+# the shell might print, is a SKIP.
+for answer, why in (("", "the shell didn't answer lock status"),
+                    ("Function not found.", "the shell's lock status is 'Function not found.', not \"false\""),
+                    ("False", "the shell's lock status is 'False', not \"false\"")):
+    m.lock_answer = lambda: answer
+    check(why in m.precondition(t["01"], open_wifi, [home_page], "9", geo),
+          "the lock check refuses the answer %r" % answer)
+
+
+def no_answer(*cmd, **kw):
+    raise RuntimeError("%s gave no answer in 30 s" % " ".join(cmd))
+
+
+m.sh = no_answer
+check(real_lock_answer() == "", "a shell that doesn't answer in time reads as no answer")
+m.sh = lambda *cmd, **kw: "false\n"
+check(real_lock_answer() == "false", "and \"false\" with its newline is \"false\"")
+m.sh = real_sh
+m.lock_answer = lambda: "false"
+for ns in m.CALL_NS:
+    call = {"level": 3, "ns": ns, "x": 0, "y": 0, "w": 405, "h": 120}
+    check("a call's screen is up" in m.precondition(t["01"], open_wifi, [home_page, call], "9", geo),
+          "no gesture while a call's screen (%s) is up" % ns)
+
+# A page that closed passes only if Recents stayed shut: Recents means the
+# touch reached the home strip.
+check(m.gesture_result(t["07"], {"wifiPanel": False}, [strip]) == ("PASS", False),
+      "over an app: the page closed and Recents stayed shut")
+check(m.gesture_result(t["07"], {"wifiPanel": False}, [strip, recents]) == ("FAIL", True),
+      "a page that closed while Recents opened fails")
+check(m.gesture_result(t["07"], {"wifiPanel": True}, [app_page, strip, recents]) == ("FAIL", True),
+      "and so does Recents over a page that stayed open (the bug 07 is about)")
+
+# Fictional notifications never push the user's out of the history.
+check(m.notes_to_post(8, 10, 2) == 6, "with 2 of 10 taken, 6 fit and 2 stay free")
+check(m.notes_to_post(8, 10, 0) == 8, "with an empty history, all 8")
+check(m.notes_to_post(8, 10, 9) == 0 and m.notes_to_post(8, 10, 12) == 0, "with a full history, none")
+
+# The history's room and age limit, from the service's own source: Omarchy
+# 4.5's Store.js, else 4.0's Service.qml.
+real_shell = m.OMARCHY_SHELL
+svc = scratch()
+os.makedirs(svc + "/plugins/notifications")
+m.OMARCHY_SHELL = svc
+check(m.history_limit() == 10 and m.retention_hours() is None, "no service source: 10, and no age limit")
+open(svc + "/plugins/notifications/Service.qml", "w").write("  property int historyLimit: 10\n")
+check(m.history_limit() == 10 and m.retention_hours() is None, "Omarchy 4.0: historyLimit from Service.qml")
+open(svc + "/plugins/notifications/Store.js", "w").write("var LIVE_LIMIT = 100\nvar HISTORY_LIMIT = 100\nvar RETENTION_HOURS = 24\n")
+check(m.history_limit() == 100 and m.retention_hours() == 24, "Omarchy 4.5: HISTORY_LIMIT and RETENTION_HOURS from Store.js")
+m.OMARCHY_SHELL = real_shell
+check(m.notes_to_post(8, 100, 26) == 8, "4.5's 100 rows leave room for all 8 next to 26")
+
+# The owner's notifications, read the way the shade reads them: on 4.5 the
+# rows of live.json and history.json by key, with when each closed.
+n45 = scratch()
+open(n45 + "/live.json", "w").write(json.dumps([{"key": "nlive1", "ts": 1000, "summary": "on screen"}]) + "\n")
+open(n45 + "/history.json", "w").write(json.dumps([{"key": "nold2", "ts": 900, "closed_ts": 950},
+                                                     {"key": "nold1", "ts": 800, "closed_ts": 850}]) + "\n")
+os.makedirs(n45 + "/history")  # a 4.0 directory left behind is not what 4.5 reads
+open(n45 + "/history/1-1.json", "w").write("{}\n")
+check(m.stored_notifications(n45) == {"nlive1": None, "nold2": 950, "nold1": 850},
+      "Omarchy 4.5: live.json and history.json, by key, with when each closed")
+n40 = scratch()
+os.makedirs(n40 + "/history")
+open(n40 + "/1700000000001-7.json", "w").write("{}\n")
+open(n40 + "/history/1700000000000-6.json", "w").write("{}\n")
+check(m.stored_notifications(n40) == {"1700000000001-7.json": None, "1700000000000-6.json": None},
+      "Omarchy 4.0: the files on screen and in history/")
+check(m.stored_notifications(n40 + "/none") == {}, "no directory: nothing kept")
+open(n45 + "/history.json", "w").write('[{"key": "nold2", "ts"')
+check(m.stored_notifications(n45) is None, "a file read half-written is no reading")
+
+# Kept or not: every notification from before the run, less those 4.5's age
+# limit took during it; "not checked" when there was nothing to compare.
+now = 100000.0
+before = {"nlive1": None, "nold2": now - 3600, "nold1": now - 25 * 3600}
+check(m.owner_notifications_kept(before, {"nlive1": None, "nold2": now - 3600}, 24, now) is True
+      and m.aged_out(before, 24, now) == {"nold1"},
+      "kept: one that aged out of 4.5's 24 hours in the meantime is no loss")
+check(m.owner_notifications_kept(before, {"nlive1": None}, 24, now) is False, "a notification gone is noticed")
+check(m.owner_notifications_kept({"a.json": None}, {}, None, now) is False, "on 4.0 too, which has no age limit")
+check(m.owner_notifications_kept({}, {"nnew": None}, 24, now) == m.NOT_CHECKED,
+      "nothing before the run: not checked, rather than true")
+check(m.owner_notifications_kept({"nold1": now - 25 * 3600}, {}, 24, now) == m.NOT_CHECKED,
+      "only notifications that aged out: not checked")
+check(m.owner_notifications_kept(None, {}, 24, now) == m.NOT_CHECKED
+      and m.owner_notifications_kept(before, None, 24, now) == m.NOT_CHECKED, "a failed read: not checked")
+
+# How many are posted, from what was read before the run.
+sent = []
+real_limit = m.history_limit
+m.sh, m.history_limit = (lambda *cmd, **kw: sent.append(cmd) or ""), (lambda: 100)
+fx = object.__new__(m.Fixtures)
+fx.rec, fx.posted, fx.history_before = {}, 0, {"n%d" % i: None for i in range(26)}
+fx.save = lambda **changes: fx.rec.update(changes)
+fx.post_notifications(8)
+check(fx.posted == 8 and len(sent) == 8 and fx.rec == {"posted": 8}, "26 of 100 kept: all 8 are posted")
+sent.clear()
+fx.history_before = None
+fx.post_notifications(8)
+check(fx.posted == 0 and sent == [], "a history that couldn't be read counts as full: none are posted")
+m.sh, m.history_limit = real_sh, real_limit
+
+# The commands a run needs are checked at its start, with their packages.
+empty = scratch()
+need = m.needed_tools([t["01"], t["07"], t["05"]], False, False)
+check({"foot", "grim", "magick", "notify-send", "sudo"} <= need and "wf-recorder" not in need,
+      "a run needs foot, grim, magick, notify-send and sudo for these tests")
+check("foot" not in m.needed_tools([t["01"]], True, True) and "wf-recorder" in m.needed_tools([t["01"]], True, True),
+      "foot only for a test over an app, wf-recorder only with --record")
+check("magick (package imagemagick)" in m.missing_tools(need, empty), "a missing command is named with its package")
+
+# The sudo password: read once, out of the environment before any child
+# gets one, and never on the helper's stdin (sudo -S -v, then sudo -n).
+check(m.SUDO_PW == "not-a-password" and "GESTURE_TEST_SUDO_PW" not in m.ENV
+      and "GESTURE_TEST_SUDO_PW" not in os.environ, "the sudo password is taken out of the environment")
+calls = []
+real_run = m.subprocess.run
+m.subprocess.run = lambda cmd, **kw: calls.append((cmd, kw.get("input"))) or subprocess.CompletedProcess(cmd, 0)
+check(m.sudo_prefix("pw") == ["sudo", "-n"] and calls == [(["sudo", "-S", "-p", "", "-v"], "pw\n")],
+      "with a password: a ticket from sudo -S -v, then sudo -n for the helper")
+calls.clear()
+check(m.sudo_prefix(None) == ["sudo", "-n"] and calls == [(["sudo", "-v"], None)],
+      "without one: sudo -v asks once, then sudo -n")
+m.subprocess.run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1)
+try:
+    m.sudo_prefix("wrong")
+    check(False, "a refused password stops the run")
+except RuntimeError:
+    check(True, "a refused password stops the run")
+m.subprocess.run = real_run
+
+
+# Finger.close never raises: the session user can't signal a helper under sudo.
+class Stuck:
+    class stdin:
+        close = staticmethod(lambda: None)
+
+    def wait(self, timeout=None):
+        raise subprocess.TimeoutExpired("sudo", timeout)
+
+    def terminate(self):
+        raise PermissionError(1, "Operation not permitted")
+
+    kill = terminate
+
+
+f = object.__new__(m.Finger)
+f.p, f.left_running = Stuck(), False
+f.close()
+check(f.left_running, "a helper that can't be stopped is noted, and close() doesn't raise")
+
+# SIGHUP (the SSH session or the USB link dropped) and SIGTERM end a run
+# through its cleanup, as Ctrl-C does.
+m.end_on_signals()
+for sig in (signal.SIGHUP, signal.SIGTERM):
+    try:
+        os.kill(os.getpid(), sig)
+        check(False, "%s ends a run through its cleanup" % sig.name)
+    except SystemExit as e:
+        check(e.code == 128 + sig, "%s ends a run through its cleanup" % sig.name)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+# What a run that couldn't clean up left is put back at the next start, from
+# its record; each step checks how things are now.
+d = scratch()
+m.STATE, m.CONF = d + "/state/run.json", d + "/quicksettings.json"
+m.CONF_ASIDE, m.SEEN = m.CONF + ".gesture-test-aside", d + "/notifications-seen"
+dnd = {"state": "on"}
+dismissed = []
+rows = [{"app": m.NOTES_APP, "key": 3}, {"app": "Signal", "key": 4}, {"app": m.NOTES_APP, "key": 5}]
+# The calls of Omarchy 4.5's notification service (shell/plugins/
+# notifications/Service.qml, its ShellIpc), and 4.0's read, dndState, instead
+# of isDnd. qs answers any other name with "Function not found." and exit 0,
+# so a call the service doesn't have reads as an answer: the stand-in does
+# the same, and a renamed call fails here.
+SERVICE_45 = {"ping", "probe", "forget", "isDnd", "toggleDnd", "setDnd", "act", "dismissOne", "dismissAll",
+              "invokeLast", "invokeAction", "keyboard", "showHistory", "dismiss", "count", "expand"}
+SERVICE_40 = SERVICE_45 - {"isDnd"} | {"dndState"}
+service = {"calls": SERVICE_45}
+
+
+def fake_notifications(method, arg=None):
+    if method not in service["calls"]:
+        return "Function not found."
+    if method == "setDnd":
+        dnd["state"] = "on" if str(arg).lower() in ("on", "true", "1", "yes") else "off"
+    if method in ("isDnd", "dndState", "setDnd", "toggleDnd"):
+        return dnd["state"]
+    return "ok"
+
+
+def fake_qs(method, arg=""):
+    if method == "notificationRows":
+        return json.dumps([r for r in rows if r["key"] not in dismissed])
+    if method == "dismissNotification":
+        dismissed.append(int(arg))
+    return ""
+
+
+screen = {"ws": "1", "page": False, "reset": 0}
+m.notifications, m.qs = fake_notifications, fake_qs
+m.state = lambda: {"wifiPanel": screen["page"], "bluetoothPanel": False, "opened": False}
+m.reset_ui = lambda: screen.update(page=False, reset=screen["reset"] + 1)
+m.hypr = lambda what: {"name": screen["ws"]}
+m.focus = lambda ws: screen.update(ws=ws)
+m.clients_on = lambda ws: []
+check(m.read_state() is None, "no record, no earlier run")
+
+# Do-not-disturb as the shell's own tile reads it: isDnd (4.5), else
+# dndState (4.0).
+check(m.dnd_state() == "on", "Omarchy 4.5: do-not-disturb read with isDnd")
+service["calls"] = SERVICE_40
+check(m.dnd_state() == "on", "Omarchy 4.0: read with dndState")
+service["calls"] = SERVICE_45 - {"isDnd"}
+check(m.dnd_state() == "Function not found.", "neither: the service's answer, for the message")
+fx = object.__new__(m.Fixtures)
+fx.want_quiet, fx.dnd_before, fx.dnd_during, fx.rec = True, None, None, {}
+fx.save = lambda **changes: fx.rec.update(changes)
+try:
+    fx.quiet()
+    check(False, "a service without either read stops the run before anything changes")
+except RuntimeError as e:
+    check("isDnd" in str(e) and "--loud" in str(e) and fx.rec == {},
+          "a service without either read stops the run before anything changes")
+service["calls"] = SERVICE_45
+dnd["state"] = "off"
+fx.quiet()
+check(fx.dnd_before == "off" and fx.dnd_during == "on" and dnd["state"] == "on" and fx.rec == {"dnd_before": "off"},
+      "Omarchy 4.5: do-not-disturb on for the run, recorded as off before it")
+dnd["state"] = "on"
+m.write_state({"pid": NO_PID, "started": "then", "seen_before": "100\n", "dnd_before": "off",
+               "tiles_aside": True, "app_pid": NO_PID, "posted": 2})
+open(m.CONF_ASIDE, "w").write("{}")
+open(m.SEEN, "w").write("200\n")
+rec = m.read_state()
+check(rec["dnd_before"] == "off" and not os.path.exists(m.STATE + ".tmp"), "the record is written in one rename")
+done = m.put_back(rec)
+check(dnd["state"] == "off" and os.path.exists(m.CONF) and not os.path.exists(m.CONF_ASIDE),
+      "do-not-disturb and the tile layout are put back")
+check(sorted(dismissed) == [3, 5] and open(m.SEEN).read() == "100\n" and len(done) == 4,
+      "the fictional notifications go, the owner's stay, the unread mark moves back")
+check(m.put_back(rec) == [] and dnd["state"] == "off", "a second time, nothing changes")
+screen.update(ws="8", page=True)
+done = m.put_back(dict(rec, start_ws="1", home_ws="9", app_ws="8"))
+check(screen["ws"] == "1" and not screen["page"] and len(done) == 2,
+      "a page that run left open closes, and its empty workspace goes back to the one it started on")
+screen.update(ws="3")
+m.put_back(dict(rec, start_ws="1", home_ws="9", app_ws="8"))
+check(screen["ws"] == "3", "a workspace that isn't the run's is left in front")
+dnd["state"] = "on"
+check(m.put_back(dict(rec, dnd_before="on")) == [] and dnd["state"] == "on",
+      "do-not-disturb that was on before the run stays on")
+open(m.SEEN, "w").write("50\n")
+m.put_back(rec)
+check(open(m.SEEN).read() == "50\n", "the unread mark is never moved forward")
+open(m.CONF_ASIDE, "w").write("{}")
+m.put_back(rec)
+check(os.path.exists(m.CONF_ASIDE), "a tile file aside is left alone when the owner has a new one")
+check(not m.ours(os.getpid(), "no-such-program") and m.ours(os.getpid(), "python"),
+      "a recorded pid counts only while its command line is the suite's")
+open(m.STATE, "w").write("garbage")
+check(m.read_state() == {}, "an unreadable record still counts as a run that didn't clean up")
+m.write_state({"pid": NO_PID, "started": "then"})
+m.recover(m.read_state())
+check(m.read_state() is None, "recover removes the record")
+EOF
+
+# The whole tool, against stand-ins for every command it runs and a home of
+# its own. "omarchy-shell lock isLocked" answers what LOCK says, and qs is
+# Omarchy 4.5's service with its isDnd renamed away.
+w=$(mktemp -d)
+trap 'rm -rf "$w"' EXIT
+mkdir -p "$w/bin" "$w/home" "$w/run"
+cat >"$w/bin/stand-in" <<'SH'
+#!/bin/bash
+printf '%s\n' "$(basename "$0") $*" >>"$HOME/calls"
+case "$(basename "$0") $*" in
+  "hyprctl -j monitors") echo '[{"name":"DSI-1","focused":true,"transform":0,"width":1080,"height":2424,"scale":2.666667}]' ;;
+  "hyprctl -j activeworkspace") echo '{"name":"1"}' ;;
+  "hyprctl -j clients") echo '[]' ;;
+  "omarchy-shell lock isLocked") printf '%s' "$LOCK" ;;
+  "omarchy-shell shell call omamobile.quicksettings notificationRows"*) echo '[]' ;;
+  "qs ipc "*" call notifications "*) echo "Function not found." ;;
+  "pacman -Q omamobile-shell") echo "omamobile-shell 0.2.200-1" ;;
+esac
+exit 0
+SH
+chmod +x "$w/bin/stand-in"
+for c in hyprctl omarchy-shell qs grim magick foot notify-send wf-recorder sudo pacman; do ln -s stand-in "$w/bin/$c"; done
+run() {
+  env -i HOME="$w/home" XDG_RUNTIME_DIR="$w/run" HYPRLAND_INSTANCE_SIGNATURE=x WAYLAND_DISPLAY=wayland-x \
+    PATH="$w/bin:/usr/bin:/bin" LOCK="$1" python3 -I tools/phone-gesture-test --out "$w/out" 01
+}
+set +e
+out=$(run "" 2>&1); rc=$?
+set -e
+[[ $rc != 0 && $out == *"the shell didn't answer lock status; not starting"* ]] \
+  || fail "no answer to the lock check refuses the run at its start ($rc: $out)"
+[[ ! -e $w/home/.local/state/phone-gesture-test/run.json && ! -e $w/out ]] \
+  || fail "a refused run changes nothing"
+pass "no answer to the lock check refuses the run at its start, and nothing changes"
+set +e
+out=$(run false 2>&1); rc=$?
+set -e
+[[ $rc == 2 && $out != *Traceback* ]] || fail "a setup step that fails ends in one line, not a traceback ($rc: $out)"
+grep -c "stopped after 0 of 1 tests: the notification service doesn't answer isDnd or dndState ('Function not found.'); use --loud" <<<"$out" >/dev/null \
+  || fail "the line says which step and why ($out)"
+python3 -I - "$w/out/results.json" <<'PY' || fail "results.json is written, with the error"
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert "isDnd" in r["error"] and r["tests"] == [] and r["cleanup"]["errors"] == [], r
+assert r["notifications"] == {"posted": 0, "owner_before": 0, "owner_aged_out": 0,
+                              "owner_history_kept": "not checked"}, r
+PY
+[[ ! -e $w/home/.local/state/phone-gesture-test/run.json ]] || fail "the run's record goes once all is back"
+! grep -q "call notifications setDnd" "$w/home/calls" || fail "do-not-disturb is never set when it can't be read"
+pass "a setup step that fails: one line, results.json with the error, everything put back"
