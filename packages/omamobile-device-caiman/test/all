@@ -87,9 +87,9 @@ for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-u
   etc/pacman.d/omamobile-mirrorlist; do
   [[ -e $tmp/root/$f ]] || fail "stages $f"
 done
-[[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-boot-success.service omamobile-caiman-bt.service omamobile-caiman-charge-guard.service omamobile-caiman-usb-rescue.service omamobile-caiman-wifi.service " ]] \
-  || fail "enables only usb-rescue, wifi, bt and the charge guard"
-pass "stages its files and enables only usb-rescue, wifi, bt and the charge guard"
+[[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-caiman-aoc.service omamobile-caiman-bt.service omamobile-caiman-charge-guard.service omamobile-caiman-usb-rescue.service omamobile-caiman-wifi.service " ]] \
+  || fail "enables only usb-rescue, wifi, bt, the AoC and the charge guard"
+pass "stages its files and enables only usb-rescue, wifi, bt, the AoC and the charge guard"
 grep -q 'omamobile-sitd-policy' PKGBUILD || fail "the package provides its sitd policy capability"
 
 bash test/graphics-start
