@@ -22,7 +22,7 @@ Kernels:
   local build of Brett's `husky-test-20261109-t1` tag plus the RTC commits
   merged as linux-omamobile#243. Not published; used for H0 only.
 - H0b to H4: the published `omamobile` branch of
-  derekross/linux-omamobile at `82f31d3a7` (`7.3.0-rc6-omamobile-push1-g82f31d3a7a35`), unchanged, which has
+  omamobile/linux-omamobile at `82f31d3a7` (`7.3.0-rc6-omamobile-push1-g82f31d3a7a35`), unchanged, which has
   the GPU and CPU DVFS series (#157 with #158), the RTC interrupt (#243) and
   `mem_sleep_default=s2idle` (#244). H0b and H1 ran with
   `omamobile-device-husky` 0.1.13. H2 to H4 run with 0.1.14 or later
@@ -36,7 +36,7 @@ Kernels:
 | s2idle, never `deep`: the firmware offers PSCI SYSTEM_SUSPEND, so "mem" means `deep`, which has no zuma sleep sequence in Linux and would not wake | the H0 kernel predates #244 and reads `s2idle [deep]`; the device package's `sleep.conf.d` drop-in (since 0.1.10) makes `systemctl suspend` use s2idle. The published kernel boots with `[s2idle] deep`. Every stage sleeps through `systemctl suspend`; nothing here writes `/sys/power/state` |
 | Wi-Fi: a sleep hook (cheetah, raven) that keeps it connected through brcmfmac's D3 handshake, or unloads Wi-Fi and the PCIe host | **no hook**: `/usr/lib/systemd/system-sleep/` has only Omarchy's `unmount-fuse`. Loaded: `brcmfmac_wcc`, `brcmfmac`, `pcie_gs201`, `phy_zuma_pcie`; the BCM4398 at `0000:01:00.0` in D0. Whether the D3 handshake works on zuma is unknown [U] (Lef's sleeps kept Wi-Fi loaded: "hot resume" and `Flowring creation failed` lines, section 4). So every stage unloads Wi-Fi and the PCIe host first, once H0b shows the unload and reload work on their own |
 | UFS at `spm_lvl` 5 (at 3, the first hibern8 exit on resume failed and needed a host reset) | `13200000.ufs`: `spm_lvl` 5 at boot, `rpm_lvl` 3, `auto_hibern8` not supported, runtime `active` [V]. Checked again before every stage |
-| NFC not polling through s2idle (AGENTS.md, the 9a) | no NFC driver bound and no `/sys/class/nfc` [V] (the node is disabled; #208 and #209 are drafts). Checked again before every stage; with a driver bound, stop |
+| NFC not polling through s2idle (AGENTS.md, the 9a) | no NFC driver bound and no `/sys/class/nfc` [V] (the node is disabled; #208 and #209 are drafts). Checked again before every stage; with a driver bound, stop. omamobile-device-husky 0.1.26 ships the 9a's NFC sleep hook (`omamobile-husky-nfc`, stops the poll loop); untested on husky, and it does not lift this rule or Derek's clkout note on #209 |
 | cpuidle with C2, or s2idle saves nothing | **no cpuidle** (`current_driver` none): the CPUs can't power down, so s2idle here is expected to save little. Lef measured about 0.5 A idle with the screen off (ROADMAP), and the idle-state and power-domain overlays tried so far reboot-looped (ROADMAP, Suspend row). These stages test that the phone sleeps and wakes cleanly, not battery life |
 | The AoC modules: never `rmmod` | not loaded (no sound series on either kernel); nothing to do |
 
@@ -48,7 +48,8 @@ after 13 s and pmic-1's interrupt count went from 0 to 1. No sleep was
 involved. Interrupt counts at idle on H0: pmic-1 and `rtc-alarm0` 0, the
 gauge 10 (no storm). Omarchy's `suspend-off` toggle is set and
 `omamobile-sleepd` runs, so the phone doesn't sleep on its own; but
-UPower's critical-battery action still does (section 4, 2026-11-13).
+UPower's critical-battery action did (section 4, 2026-11-13), until the
+power off drop-in (section 4, 2026-11-21).
 Inhibitors: NetworkManager, UPower and Omarchy's lock, all `delay`.
 
 ## 2. Rules and recovery
@@ -240,9 +241,15 @@ the whole run.
   handshake is tested.
 - **Auto sleep** (`omamobile-sleepd` with the toggle on), and anything
   unattended: a later plan, after H4 and the hook.
-- **UPower's critical action** (section 4, 2026-11-13): whether it should
-  suspend at all on husky before H4 has passed, as cheetah keeps its
-  drop-in off.
+- **UPower's critical action:** the husky device package powers off at 3 %
+  (`PercentageAction=3`, `CriticalPowerAction=PowerOff`), as device-cheetah does
+  since 0.1.55. It needs a kernel with
+  [linux-omamobile#262](https://github.com/omamobile/linux-omamobile/pull/262)
+  (section 4, 2026-11-21), so since 0.1.39 the package puts the drop-in in
+  place before each start of upower only when the running kernel has that
+  fix, read from the RTC regmap's debugfs `access` file, and removes it
+  otherwise (the package README). Auto sleep and unattended runs stay a
+  later plan.
 - **NFC** with its driver bound across s2idle (#209's note), the modem,
   the AoC across sleep, and SYS_SLEEP: separate plans.
 
@@ -354,3 +361,29 @@ commented), and the package's
 `AllowSuspendThenHibernate=no`. There is no `/etc/systemd/sleep.conf.d/`
 directory, so no hand copy hides the package's file (#806). To be read
 again once 0.1.14 is installed.
+
+**This unit, 2026-11-21, upower's critical action, and power off.**
+Kernel `7.3.0-rc6-omamobile-push1-gd832a9890f63` (`omamobile` at the last
+commit of linux-omamobile#262), `omamobile-device-husky` 0.1.16 for
+the runs, then the package built from this change. Eight boots of this
+unit end at upower's critical suspend: 2026-11-11 10:19 (`deep`), then
+`s2idle` on 11-13 04:25, 11-14 09:49, 11-15 08:53, 11-16 06:07, 11-17
+09:00, 11-19 15:44 and 11-21 09:33. In each the journal ends within a
+second of `PM: suspend entry`, with no resume line, and the next boot is
+a fresh one. The journal does not settle whether the battery ran flat or
+the phone hung.
+With linux-omamobile#262 a power off stays off: `systemctl poweroff`
+with the cable out, off for 1 h 4 min. A runtime-only upower config (the
+drop-in's `CriticalPowerAction=PowerOff`, with the percentages raised to
+99, 98 and 97 because the battery read 100 %, so the drop-in's 3 did not
+act itself) made upowerd ask logind for the power off, and the phone
+stayed off until Power, 21 min later. The journal lines, and the finding
+that upower cuts fractional percentages to whole numbers, are in
+[NOTES.md, 2026-11-21](NOTES.md#2026-11-21-power-off-with-the-rtc-fix-and-upower-at-a-critical-battery).
+With the package built from this change installed, upower's critical
+action reads `PowerOff`.
+A real 3 % powers off too (NOTES). Not tested: this file on a kernel without
+linux-omamobile#262; power off with the cable in on this unit;
+upower at 3 % with the cable in (upower acts on the battery's own
+`Discharging` reading, which at full charge with the cable in showed up
+at times); what plugging in the off phone does.

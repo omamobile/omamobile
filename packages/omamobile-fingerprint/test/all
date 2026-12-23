@@ -5,7 +5,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { echo "FAIL: $*" >&2; exit 1; }
-for f in lib/omamobile-fp-chroot install; do bash -n "$f" || fail "syntax: $f"; done
+for f in lib/omamobile-fp-chroot lib/omamobile-fp-chroot-r8q install; do bash -n "$f" || fail "syntax: $f"; done
 # The copy checks: a missing or failing cmp stops the start with its own
 # reason, never a false "differs"; only cmp's 1 means different.
 grep -c 'diffutils' PKGBUILD >/dev/null || fail "depends lacks diffutils (cmp)"
@@ -26,6 +26,10 @@ rm -rf "$c"
 grep -c 'TA=g7.app' lib/omamobile-fp-chroot >/dev/null || fail "cheetah loads g7.app"
 grep -c 'TA=g7a.app' lib/omamobile-fp-chroot >/dev/null || fail "tegu loads g7a.app"
 grep -c 'keymint-service.rust.trusty' lib/omamobile-fp-chroot >/dev/null || fail "tegu runs the Rust KeyMint"
+grep -c 'TA=g7b.app' lib/omamobile-fp-chroot >/dev/null || fail "stallion loads g7b.app"
+grep -c '\*google,zumapro-stallion\*) echo stallion' lib/omamobile-fp-chroot >/dev/null || fail "stallion not detected"
+grep -c 'PANEL_NAME=google-staea MAP_STORES=1' lib/omamobile-fp-chroot >/dev/null || fail "the 10a's panel name, and it maps its stores"
+grep -c 'TOUCH_NAME="FocalTech FT3683U"' lib/omamobile-fp-chroot >/dev/null || fail "the 10a's touchscreen"
 # Each phone's panel name, overridable; Trusty's stores mapped only when their images exist.
 grep -c 'PANEL_NAME=sdc-s6e3hc4' lib/omamobile-fp-chroot >/dev/null || fail "cheetah's panel name"
 grep -c 'PANEL_NAME=google-tg4c' lib/omamobile-fp-chroot >/dev/null || fail "tegu's panel name"
@@ -47,12 +51,13 @@ grep -c 'PANEL=1080x2424 PANEL_HZ=120 PANEL_STATE="On: 1080x2424@120" LHBM_FIRST
 grep -c -- '--lhbm-first "\$LHBM_FIRST"' lib/omamobile-fp-chroot >/dev/null || fail "the runner passes the circle order"
 # Under set -u, each phone's case sets every value the spawn line uses.
 cases=$(sed -n '/^case \$DEVICE in/,/^esac/p' lib/omamobile-fp-chroot)
-for d in cheetah tegu panther; do
+for d in cheetah tegu stallion panther husky; do
   DEVICE=$d TOUCH_NAME=x bash -uc "$cases"'
     [[ -n $PANEL && -n $PANEL_HZ && -n $PANEL_STATE && -n $LHBM_FIRST && -n $TOUCH_NAME ]]' ||
     fail "$d: the case leaves a panel value unset"
 done
 grep -c '^ro.hardware=tegu$' lib/props-tegu.conf >/dev/null || fail "props-tegu.conf"
+grep -c '^ro.hardware=stallion$' lib/props-stallion.conf >/dev/null || fail "props-stallion.conf"
 grep -c '^ro.hardware=cheetah$' lib/props-cheetah.conf >/dev/null || fail "props-cheetah.conf"
 grep -c '^ro.hardware=panther$' lib/props-panther.conf >/dev/null || fail "props-panther.conf"
 # The Pixel 7: found by its board, the 7 Pro's TA, its own panel and touchscreen.
@@ -60,6 +65,15 @@ grep -c '\*google,gs201-panther\*) echo panther' lib/omamobile-fp-chroot >/dev/n
 DEVICE=panther bash -uc "$cases"'
   [[ $TA == g7.app && $PANEL == 1080x2400 && $PANEL_NAME == sdc-s6e3fc3-p10 && $TOUCH_NAME == "FocalTech FT3658" && $MAP_STORES == 0 ]]' ||
   fail "panther's TA, panel and touchscreen"
+# The Pixel 8 Pro: found by its board, g7.app with the Rust KeyMint, its
+# own panel and touchscreen, no mapped stores.
+grep -c '\*google,zuma-husky\*) echo husky' lib/omamobile-fp-chroot >/dev/null || fail "husky not detected"
+grep -c '^ro.hardware=husky$' lib/props-husky.conf >/dev/null || fail "props-husky.conf"
+DEVICE=husky bash -uc "$cases"'
+  [[ $TA == g7.app && $KEYMINT == *keymint-service.rust.trusty && $PANEL == 1344x2992 &&
+     $PANEL_NAME == google-hk3.20800a && $TOUCH_NAME == "SALIXP Touchscreen" && $MAP_STORES == 0 &&
+     $PANEL_HZ == 120 && $PANEL_STATE == "On: 1344x2992@120" && $LHBM_FIRST == 1 ]]' ||
+  fail "husky's TA, KeyMint, panel, rate, state line, circle order and touchscreen"
 grep -c '^ro.hardware=' lib/props.conf >/dev/null && fail "props.conf keeps a phone's ro.hardware"
 for f in lib/omamobile-tipc-probe lib/omamobile-fp-ctl; do
   python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$f" || fail "python: $f"
@@ -167,37 +181,55 @@ for _ in $(seq 1 20); do [[ -s $nsd/ns.pid ]] && break; sleep 0.1; done
 wait "$nsp"; rm -rf "$nsd"
 echo "ok - ns.pid names the runner, so ns and run can enter its namespace"
 
-if [[ ! -f prebuilt/omamobile-fp-shim.so ]]; then
+if [[ ! -f prebuilt/omamobile-fp-shim.so && ! -f prebuilt/omamobile-fp-shim-r8q.so ]]; then
   echo "ok - the rest # SKIP no bionic prebuilts in this checkout (built on the computer)"
   exit 0
 fi
-for f in prebuilt/omamobile-fp-shim.so prebuilt/omamobile-fp-bridge; do
+# r8q checkouts carry only the r8q prebuilts (Pixel ones are optional); the
+# ELF checks apply to whichever shim/bridge is present.
+shim=prebuilt/omamobile-fp-shim.so; [[ -f $shim ]] || shim=prebuilt/omamobile-fp-shim-r8q.so
+bridge=prebuilt/omamobile-fp-bridge; [[ -f $bridge ]] || bridge=prebuilt/omamobile-fp-bridge-r8q
+for f in $shim $bridge; do
   [[ -f $f ]] || fail "$f missing: build it on the computer first (fingerprint/Makefile)"
   [[ $(head -c 20 "$f" | od -An -tx1 | tr -d ' \n') == 7f454c46020101* ]] || fail "$f is not a 64-bit ELF"
   [[ $(od -An -tx1 -j18 -N2 "$f" | tr -d ' \n') == b700 ]] || fail "$f is not aarch64"
 done
-grep -c /system/bin/linker64 prebuilt/omamobile-fp-bridge >/dev/null ||
+grep -c /system/bin/linker64 $bridge >/dev/null ||
   fail "the bridge is not a bionic executable"
 # The prebuilt is built by hand, so it can be older than its source: a
 # bridge from before --panel rejects it and exits, and fingerprint stops on
 # every phone. It must know every option the runner passes it.
 opts=$(sed -n '/spawn bridge /,/^ *fi$/p' lib/omamobile-fp-chroot | grep -o -- '--[a-z][a-z-]*' | sort -u)
 [[ -n $opts ]] || fail "no bridge options found in lib/omamobile-fp-chroot"
-for o in $opts; do
-  grep -a -c -- "$o" prebuilt/omamobile-fp-bridge >/dev/null ||
-    fail "prebuilt/omamobile-fp-bridge doesn't know $o, which the runner passes: rebuild it (fingerprint/Makefile)"
-done
+# The options check applies to the Pixel bridge: it is the one the Pixel
+# runner passes those flags to. The r8q bridge is driven by the r8q runner
+# with its own options.
+if [[ $bridge == prebuilt/omamobile-fp-bridge ]]; then
+  for o in $opts; do
+    grep -a -c -- "$o" "$bridge" >/dev/null ||
+      fail "$bridge doesn't know $o, which the runner passes: rebuild it (fingerprint/Makefile)"
+  done
+fi
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 ./install "$stage"
-for f in usr/lib/omamobile-fp/omamobile-fp-chroot usr/lib/omamobile-fp/omamobile-tipc-probe \
+for f in usr/lib/omamobile-fp/omamobile-fp-chroot usr/lib/omamobile-fp/omamobile-fp-chroot-r8q \
+         usr/lib/omamobile-fp/omamobile-tipc-probe \
          usr/lib/omamobile-fp/omamobile-fp-ctl \
-         usr/lib/omamobile-fp/props.conf usr/lib/omamobile-fp/omamobile-fp-shim.so \
+         usr/lib/omamobile-fp/props.conf \
          usr/lib/omamobile-fp/props-cheetah.conf usr/lib/omamobile-fp/props-tegu.conf \
+         usr/lib/omamobile-fp/props-stallion.conf \
          usr/lib/omamobile-fp/props-panther.conf \
-         usr/lib/omamobile-fp/omamobile-fp-bridge usr/lib/systemd/system/omamobile-fp.service \
+         usr/lib/omamobile-fp/props-husky.conf \
+         usr/lib/systemd/system/omamobile-fp.service \
          usr/lib/systemd/system/fprintd.service.d/omamobile-udfps.conf; do
   [[ -e $stage/$f ]] || fail "not staged: $f"
 done
+# The staged prebuilts depend on which checkout is present: Pixel prebuilts
+# or the r8q pair (either may be staged, never nothing).
+[[ -e $stage/usr/lib/omamobile-fp/omamobile-fp-shim.so || -e $stage/usr/lib/omamobile-fp/omamobile-fp-shim-r8q.so ]] ||
+  fail "not staged: an fp shim"
+[[ -e $stage/usr/lib/omamobile-fp/omamobile-fp-bridge || -e $stage/usr/lib/omamobile-fp/omamobile-fp-bridge-r8q ]] ||
+  fail "not staged: an fp bridge"
 # nothing Google's may be staged
 [[ -z $(find "$stage" -path '*/root/*' -print -quit) ]] || fail "vendor files staged"
 # the modprobe file reached the stage

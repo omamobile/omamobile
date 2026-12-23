@@ -494,7 +494,9 @@ Read this once. It is the only warning; nothing will ask again.
 2. Omamobile replaces Android as the phone's system. There are no
    Google apps and no Play Store, and Android apps don't run on it. This
    release is a <label>: some things a phone normally does
-   are missing or unfinished. The list for this phone:
+   are missing or unfinished. Emergency calls (911, 112) don't work on
+   this phone yet. Keep another phone for emergencies. The list for this
+   phone:
    https://omamobile.org/devices/<codename>
 
 3. You can go back. Android stays on the phone, unused, as a quick way

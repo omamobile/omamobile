@@ -1,0 +1,26 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Restore the system clock from systemd-timesyncd's clock file (the file's
+# mtime is the last saved time). The dodge RTC stays at 1970, and
+# systemd-timesyncd only starts After=systemd-resolved, which is after the
+# network is up (about 50 s). Until then the clock is 1970, so early journal
+# lines get a 1970 timestamp and journald vacuums them (the journal is at
+# the size cap). EFS snapshots taken in that window were also dated 1970.
+# Never writes the RTC. Never moves the clock backwards. Exits 0 if the
+# clock file is missing or its mtime is before 2024.
+set -u
+CLOCK=/var/lib/systemd/timesync/clock
+log() { echo "omamobile-clock-load: $*"; }
+[ -e "$CLOCK" ] || { log "no $CLOCK; leaving the clock alone"; exit 0; }
+saved=$(stat -c %Y "$CLOCK")
+now=$(date +%s)
+if [ "$saved" -lt 1704067200 ]; then
+	log "clock file mtime is before 2024; leaving the clock alone"
+	exit 0
+fi
+if [ "$now" -ge "$saved" ]; then
+	log "clock already ahead of the clock file; leaving it"
+	exit 0
+fi
+date -s "@$saved" >/dev/null || { log "failed to set the clock"; exit 1; }
+log "set the clock from the timesyncd clock file"

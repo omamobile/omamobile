@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Restart the gta7litewifi Wi-Fi function when it stops passing traffic
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-gta7litewifi-wifi-watchdog

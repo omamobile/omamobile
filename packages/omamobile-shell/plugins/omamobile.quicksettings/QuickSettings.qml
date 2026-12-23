@@ -14,6 +14,7 @@ import "TilesModel.js" as TilesModel
 import "NotificationsModel.js" as NotificationsModel
 import "Readable.js" as Readable
 import "MediaModel.js" as MediaModel
+import "WifiModel.js" as WifiModel
 
 // Pull-down quick settings for the phone. The sheet drops from the top edge
 // over the status bar, collapsed as on Android: a clock header, the first
@@ -557,7 +558,7 @@ Item {
   Timer {
     id: screenshotLater
     interval: 450
-    onTriggered: Quickshell.execDetached(["omarchy-capture-screenshot", "fullscreen"])
+    onTriggered: Quickshell.execDetached(["sh", root.scriptPath("screenshot.sh")])
   }
 
   // Screen recording through omamobile-screenrecord (wf-recorder; Omarchy's
@@ -666,11 +667,7 @@ Item {
 
     readonly property bool backendAvailable: Networking.backend === NetworkBackendType.NetworkManager
     readonly property var devices: Networking.devices ? Networking.devices.values : []
-    readonly property var device: {
-      for (var i = 0; i < devices.length; i++)
-        if (devices[i] && devices[i].type === DeviceType.Wifi) return devices[i]
-      return null
-    }
+    readonly property var device: WifiModel.findDevice(devices, DeviceType.Wifi)
     readonly property var network: {
       var networks = device && device.networks ? device.networks.values : []
       for (var i = 0; i < networks.length; i++)
@@ -1145,7 +1142,9 @@ Item {
 
   Process {
     id: locationRead
-    command: ["omamobile-gnss", "status", "--json"]
+    // Look on PATH first: without omamobile-gnss, starting it would log a
+    // missing-binary warning at every opening of the shade.
+    command: ["sh", "-c", "command -v omamobile-gnss >/dev/null 2>&1 || exit 127; exec omamobile-gnss status --json"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -1430,7 +1429,7 @@ Item {
   // 0 = tucked above the screen, 1 = fully down. Driving the window's
   // visibility from this lets the sheet finish sliding up before it unmaps.
   property real reveal: opened ? 1 : 0
-  Behavior on reveal { NumberAnimation { id: revealAnimation; duration: 220; easing.type: Easing.OutCubic } }
+  Behavior on reveal { NumberAnimation { id: revealAnimation; duration: Style.duration(220); easing.type: Easing.OutCubic } }
 
   readonly property color foreground: Commons.Color.popups.text
   readonly property int pad: Style.spacing.panelPadding
@@ -1780,9 +1779,9 @@ Item {
                   model: editModel
                   property int dragIndex: -1
 
-                  move: Transition { NumberAnimation { properties: "x,y"; duration: 140; easing.type: Easing.OutCubic } }
-                  moveDisplaced: Transition { NumberAnimation { properties: "x,y"; duration: 140; easing.type: Easing.OutCubic } }
-                  removeDisplaced: Transition { NumberAnimation { properties: "x,y"; duration: 140 } }
+                  move: Transition { NumberAnimation { properties: "x,y"; duration: Style.duration(140); easing.type: Easing.OutCubic } }
+                  moveDisplaced: Transition { NumberAnimation { properties: "x,y"; duration: Style.duration(140); easing.type: Easing.OutCubic } }
+                  removeDisplaced: Transition { NumberAnimation { properties: "x,y"; duration: Style.duration(140) } }
 
                   delegate: Item {
                     width: editGrid.cellWidth

@@ -1,0 +1,67 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Bring up MediaTek CONSYS gen4m Wi-Fi at boot, hang-safe.
+#
+# Writes and syncs a marker file before touching /dev/wmtWifi, and removes it
+# once the chip comes up. If powering the chip hangs a single-slot tablet, the
+# next boot finds the marker and skips Wi-Fi; run "omamobile-wifi-start --retry"
+# to try again.
+set -euo pipefail
+
+state=${OMAMOBILE_WIFI_STATE:-/var/lib/omamobile}
+marker=$state/wifi-bringup-started
+dev=${OMAMOBILE_WIFI_DEV:-/dev/wmtWifi}
+
+log() { echo "omamobile-wifi: $*"; }
+
+[[ ${1:-} == --retry ]] && rm -f "$marker"
+
+if [[ -e $marker ]]; then
+  log "the last bring-up ($(cat "$marker" 2>/dev/null)) never finished; Wi-Fi stays off this boot."
+  log "after checking the previous boot log, retry with: omamobile-wifi-start --retry"
+  exit 0
+fi
+
+if [[ ! -w $dev ]]; then
+  log "$dev not present; skipping Wi-Fi bring-up"
+  exit 0
+fi
+
+mkdir -p "$state"
+date -Is > "$marker"
+sync -f "$marker" 2>/dev/null || sync
+
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+
+# The connectivity drivers are built in, so the kernel's first WMT bring-up runs
+# before the root filesystem (and its firmware) is mounted and gives up. Ask it
+# to try again now; Bluetooth (hci0) depends on this too, so do it even if the
+# Wi-Fi power-on below fails.
+launch=${OMAMOBILE_WMT_LAUNCH:-/sys/module/wmt_drv/parameters/launch}
+if [[ -w $launch && $(cat "$launch" 2>/dev/null) != 1 ]]; then
+  echo 1 > "$launch" || log "WMT launch failed (see dmesg: klaunch)" >&2
+fi
+
+if ! echo 1 > "$dev"; then
+  finish
+  log "writing $dev failed; cleared hang marker" >&2
+  exit 1
+fi
+finish
+
+# gen4m keeps its own channel plan (a self-managed wiphy: "iw reg set" does not
+# reach it) and starts on the world domain. Give it the system's country, the
+# same WIRELESS_REGDOM setting wireless-regdb uses (/etc/conf.d/wireless-regdom).
+country=${OMAMOBILE_WIFI_COUNTRY:-}
+if [[ -z $country && -r /etc/conf.d/wireless-regdom ]]; then
+  country=$(sed -n 's/^WIRELESS_REGDOM="\?\([A-Z][A-Z]\)"\?$/\1/p' /etc/conf.d/wireless-regdom | tail -n 1)
+fi
+proc=${OMAMOBILE_WIFI_COUNTRY_PROC:-/proc/net/wlan/country}
+if [[ -n $country ]]; then
+  for _ in {1..20}; do [[ -w $proc ]] && break; sleep 0.25; done
+  if [[ -w $proc ]] && echo -n "$country" > "$proc"; then
+    log "regulatory country set to $country"
+  else
+    log "could not set regulatory country $country" >&2
+  fi
+fi

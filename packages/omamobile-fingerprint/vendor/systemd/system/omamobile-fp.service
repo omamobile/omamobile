@@ -16,9 +16,10 @@
 Description=Omamobile fingerprint (vendor HAL and bridge)
 Documentation=file:///usr/share/doc/omamobile/FINGERPRINT-PLAN.md
 # Trusty comes up with the AoC (omamobile-aoc-start loads trusty_*)
-After=omamobile-aoc.service systemd-modules-load.service
+After=omamobile-aoc.service omamobile-r8q-fingerprint.service systemd-modules-load.service
 ConditionPathExists=/usr/lib/omamobile-fp/root
-ConditionPathExists=/dev/trusty-ipc-dev0
+ConditionPathExists=|/dev/trusty-ipc-dev0
+ConditionPathExists=|/dev/qseecom
 
 [Service]
 # The sensor's rail is on pmic-2 (S2MPG13, bound through sec_acpm) and its

@@ -8,13 +8,12 @@
 # at random, a "set -e" assignment ends the script, or an "if ...; then fail"
 # check passes. Use sed -n '1,Np' (sed -n 1p for one line) for lines, and
 # { head -c N; cat >/dev/null; } for bytes: both read all their input.
-# Comment lines don't count. Left out: packages/omamobile-modem/test/nv-overlay
-# until the fix for #457 lands, as in tests/grep-q-pipes; and one line of
-# tests/nv-backup, whose test closes nv-backup's stdout early on purpose
-# (allowed below by its whole text, so an edit to it is looked at again). The
-# single-line scan also intentionally leaves out tools/install-guided's
-# two-line curl | head -c download-size cap (which handles curl exit 23).
-# tools/lib's files are sourced by pipefail scripts, so they count too.
+# Comment lines don't count. Left out: one line of tests/nv-backup, whose test
+# closes nv-backup's stdout early on purpose (allowed below by its whole text,
+# so an edit to it is looked at again). The single-line scan also
+# intentionally leaves out tools/install-guided's two-line curl | head -c
+# download-size cap (which handles curl exit 23). tools/lib's files are
+# sourced by pipefail scripts, so they count too.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
@@ -33,7 +32,7 @@ done
 # Each pathspec has to add a script to the scan (#597): a wildcard pathspec
 # that matched nothing would pass without reading a file.
 scan=(tests 'packages/*/test/*' bin tools rootfs)
-skip=(':(exclude)tests/head-pipes' ':(exclude)packages/omamobile-modem/test/nv-overlay')
+skip=(':(exclude)tests/head-pipes')
 pipefail_scripts() { git grep -l 'set -[a-z]*o pipefail' -- "$@" "${skip[@]}"; }
 for spec in "${scan[@]}"; do
   [[ -n $(pipefail_scripts "$spec") ]] || fail "the pathspec '$spec' matches a pipefail script"

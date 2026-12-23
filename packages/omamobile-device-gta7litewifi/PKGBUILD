@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-device-gta7litewifi
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile support for the Samsung Galaxy Tab A7 Lite Wi-Fi (SM-T220 / gta7litewifi): storage guard, USB networking, Wi-Fi/BT/CPU bring-up, sensors, charging and sleep hooks"
+arch=(aarch64)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+depends=('bluez-utils' bash systemd omamobile-keyring 'omamobile-sensors>=0.2.3' networkmanager iw iputils python-gobject)
+provides=(omamobile-device)
+conflicts=(omamobile-device)
+backup=(etc/pacman.d/omamobile-mirrorlist etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf)
+install=omamobile-device-gta7litewifi.install
+makedepends=('bluez-utils' gcc)
+
+build() {
+  "$startdir/build" "$srcdir/build"
+}
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  "$startdir/install" "$pkgdir" "$srcdir/build"
+}

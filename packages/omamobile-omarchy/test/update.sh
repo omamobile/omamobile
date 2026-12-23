@@ -219,6 +219,13 @@ echo Device >"$t/power/aa-controller-battery/scope"
 echo 100 >"$t/power/aa-controller-battery/capacity"; echo Full >"$t/power/aa-controller-battery/status"
 out=$(python3 -I "$U" check --json --offline)
 ok "battery 20% with a full controller paired: still blocked" 'python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert d[\"battery\"][\"percent\"] == 20 and not d[\"battery\"][\"charging\"] and not d[\"battery_ok\"]" "$out"'
+# A USB-C source on a kernel with TCPM and no charger driver: the port's
+# tcpm-source-psy is online, nothing charges. Still blocked.
+battery 20 Discharging 0
+mkdir -p "$t/power/tcpm-source-psy-2-0025"
+echo USB >"$t/power/tcpm-source-psy-2-0025/type"; echo 1 >"$t/power/tcpm-source-psy-2-0025/online"
+out=$(python3 -I "$U" check --json --offline)
+ok "battery 20%, only TCPM's port supply online: still blocked" 'python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert not d[\"battery\"][\"charging\"] and not d[\"battery_ok\"]" "$out"'
 battery 20 Discharging 1
 out=$(python3 -I "$U" check --json --offline)
 ok "battery 20%, charger in: fine" 'python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert d[\"battery_ok\"] and d[\"battery\"][\"charging\"]" "$out"'
@@ -352,7 +359,7 @@ ok "start: the PIN is taken (exit 0, '$out')" '[[ $rc == 0 && $out == started ]]
 ok "start: the run finished" wait_done
 last=$HOME/.local/state/omamobile/update/last.json
 ok "result: ok, with the patch status" 'python3 -c "import json; d=json.load(open(\"$last\")); assert d[\"result\"] == \"ok\", d; assert d[\"patches\"][\"result\"] == \"ok\""'
-ok "the PIN reached sudo -S on stdin, never argv" 'grep -c "^sudo -S -p  -v$" "$calls" >/dev/null && ! grep -c 1234 "$calls" >/dev/null'
+ok "the PIN reached sudo -S on stdin, never argv" 'grep -c "^sudo -S -p  -v$" "$calls" >/dev/null && c=$(<"$calls") && c=${c//"$PKG"/} && c=${c//"$t"/} && [[ $c != *1234* ]]'
 ok "no password file left behind" '[[ ! -e $XDG_RUNTIME_DIR/omamobile-update/auth ]]'
 ok "the unit runs as omamobile-update" 'grep -c -- "--unit=omamobile-update" "$calls" >/dev/null'
 ok "omarchy-update -y, unlogged (script is ours), OMAMOBILE_UPDATE=1" 'grep -c "^omarchy-update -y OMARCHY_UPDATE_LOGGED=1 OMAMOBILE_UPDATE=1" "$calls" >/dev/null'

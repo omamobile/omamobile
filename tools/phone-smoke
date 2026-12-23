@@ -17,7 +17,8 @@
 # pacman and D-Bus properties only. No register reads, no writes, no sound,
 # no vibration, no torch, no display changes, no radio changes. The report
 # names no phone: no serial, MAC, IMEI, SSID, Bluetooth address, account,
-# kernel command line or bootconfig (only the slot suffix is taken from them).
+# kernel command line or bootconfig (only the slot suffix, and on the Pixel 7
+# and 7 Pro the console's port, are taken from them).
 #
 # Each check is ok, not ok, or skip (the hardware or its software isn't
 # there). The required checks (boot, storage guard, root, kernel health, USB,
@@ -37,6 +38,7 @@ refused_only() {	# FAILS REFUSALS LAST_ERRNO: yes when every failure is a refusa
   [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]] && (($2 > 0 && $1 <= $2)) && [[ $3 == -16 ]]
 }
 here=0 json=0 errors_from="" slot_from="" unit_rows_only=0
+compat_from=/proc/device-tree/compatible
 while (($#)); do
   a=$1; shift
   case $a in
@@ -44,6 +46,9 @@ while (($#)); do
     --json) json=1 ;;
     # tests only: the kernel health rows for a saved error log, then exit
     --errors-from) errors_from=${1:?--errors-from FILE}; shift; here=1 ;;
+    # tests only: the board's compatible list (NUL-separated, as in
+    # /proc/device-tree/compatible) in place of the phone's
+    --compatible-from) compat_from=${1:?--compatible-from FILE}; shift ;;
     # tests only: the boot and storage guard rows for a fake root (its proc,
     # sys/class/block and etc/omamobile), then exit
     --slot-from) slot_from=${1:?--slot-from DIR}; shift; here=1 ;;
@@ -175,6 +180,25 @@ else case $slot in
   "") check skip 1 "boot" "kernel $release, no slot in bootconfig or on the command line" ;;
   *) check "not ok" 1 "boot" "kernel $release on slot ${slot#_}: $want_from" ;;
 esac; fi
+# The kernel console. On the Pixel 7 Pro (cheetah) and Pixel 7 (panther) our
+# device tree's only Samsung UART, ttySAC0, is the BCM4389 Bluetooth chip's.
+# On a 7 Pro with the bootloader's apc debug UART on (fastboot oem uart enable
+# apc), ABL added console=ttySAC0 and an earlycon, so kernel messages went to
+# the Bluetooth chip: its patch download failed, and the boot-time AoC start
+# and the release kernel hung (#1187). The 7 has the same wiring. Other gs201
+# boards (lynx, felix) and gs101 are not covered. Only the console's port is
+# reported, not the command line.
+# The board's compatible strings (NUL-separated in the device tree)
+board_compat=" $(tr '\0' ' ' 2>/dev/null <"$compat_from") "
+if [[ $board_compat == *" google,gs201-cheetah "* || $board_compat == *" google,gs201-panther "* ]]; then
+  if [[ ! -r $sr/proc/cmdline ]]; then
+    check skip 0 "console" "the kernel command line can't be read"
+  elif grep -qE '(^| )console=ttySAC0([ ,]|$)' "$sr/proc/cmdline"; then
+    check "not ok" 0 "console" "on ttySAC0, the Bluetooth UART: the bootloader's apc debug UART is on; fastboot oem uart disable apc"
+  else
+    check ok 0 "console" "not on ttySAC0 (the Bluetooth UART)"
+  fi
+fi
 
 # ---------------------------------------------------------------- storage
 # Keep the existing Pixel policy: allow userdata and the running slot's boot images.
@@ -245,7 +269,9 @@ warns=$(dmesg 2>/dev/null | grep -cE 'WARNING: (CPU:|[^ ]+:[0-9]+ at )' || true)
 # known; "fix:" marks one we mean to remove. Keep it short and specific to a
 # driver; never add a line here to make a regression look normal, nor one that
 # is also a fault's own message (that goes in counted_errors, with a ceiling).
-# The list is the 7 Pro's for now.
+# The list is the 7 Pro's for now; a line that is understood on one SoC but
+# is a fault's message on another goes in that SoC's list below, which is
+# added only when the board's compatible names the SoC.
 known_errors=(
   # brcmfmac built with CONFIG_BRCMDBG logs routine information at error level
   'brcmfmac: brcmf_fw_alloc_request: using '
@@ -277,6 +303,26 @@ known_errors=(
   'Warning: unable to open an initial console'
   "systemd-gpt-auto-generator' failed"
 )
+# zumapro (Pixel 9a, 10a) only. On the 7 Pro the first line would mean a pin
+# controller lost its interrupt and the second a USB-C port that can't source
+# VBUS, so there they stay new.
+zumapro_known_errors=(
+  # six pin controllers whose banks are EINT capable (ALIVE, HSI1, HSI2,
+  # HSI2UFS, PERIC0, PERIC1) have no interrupt in the device tree, so their
+  # GPIO interrupts are not set up; nothing on these boards uses them. zuma
+  # (8 Pro, 8a) doesn't print it: its ALIVE runs no GPIO EINT setup since
+  # linux-omamobile#148 (device/husky/NOTES.md) and the other five have
+  # their interrupt.
+  'samsung-pinctrl [0-9a-f]+\.pinctrl: irq number not available'
+  # the USB-C port is a sink only (no VBUS source for host mode), and the
+  # MAX77779's TCPC driver asks for one all the same
+  'maxtcpc [0-9]+-0025: Failed to get vbus regulator handle'
+  # the ST54L reports an RF field (RF_FIELD_INFO_NTF, 0x107), a notification
+  # the kernel's NCI core logs instead of handling
+  'nci: nci_ntf_packet: unknown ntf opcode 0x107'
+)
+# The board's compatible strings: board_compat, read in the boot section
+[[ $board_compat == *" google,zumapro "* ]] && known_errors+=("${zumapro_known_errors[@]}")
 # Known lines that stay visible: "ceiling|label|regex". Each is counted and
 # named in the kernel health row; with a ceiling, the lines beyond it count as
 # new errors (an empty ceiling means no limit, only the count).

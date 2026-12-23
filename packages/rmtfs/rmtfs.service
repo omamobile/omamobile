@@ -1,0 +1,20 @@
+[Unit]
+Description=Qualcomm remotefs service (read-only shadow for external MHI modems)
+Documentation=https://github.com/linux-msm/rmtfs
+
+[Service]
+# -r keeps every modem write in a RAM shadow: the files under
+# /var/lib/rmtfs are only ever read, and storage_sync() is a no-op.
+# Never run without -r. Never add -s (an MPSS remoteproc, which an
+# external MHI modem has not) or -S (A/B slot suffix; these partitions
+# are not slotted).
+# Refuse to start if any block partition linked under /var/lib/rmtfs is not
+# marked read-only in sysfs, so modem NV stays protected even outside the
+# storage guard.
+ExecStartPre=/bin/sh -c 'for p in /var/lib/rmtfs/*; do [ -e "$p" ] || continue; real=$(readlink -f "$p"); [ -b "$real" ] || continue; b=$(basename "$real"); [ "$(cat "/sys/class/block/$b/ro" 2>/dev/null)" = 1 ] || { echo "rmtfs: $real is not read-only" >&2; exit 1; }; done'
+ExecStart=/usr/bin/rmtfs -r -v -P -o /var/lib/rmtfs
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

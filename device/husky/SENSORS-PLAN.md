@@ -5,7 +5,7 @@ Status (2026-11-18): stage 0 only. This plan names husky's sensors, the pieces e
 first runs. Nothing in it has run on a phone apart from one read-only sysfs read (section 1). It changes no
 device tree and no package. Sensors need the zuma AoC, which is on test trees only (Lef's, see
 [AOC-PLAN](AOC-PLAN.md)), so every stage after 1 waits for that series. Owner: Colin (@gitColinX), agreed with Lef on
-[#1](https://github.com/derekross/omamobile/issues/1); Lef will say there when his AoC branch is up as a PR, and
+[#1](https://github.com/omamobile/omamobile/issues/1); Lef will say there when his AoC branch is up as a PR, and
 Colin's unit then takes the read-only USF stages as a second unit.
 
 [V] = read in source, in the owner's own stock image or on the phone. [I] = inferred, with the step that would
@@ -183,3 +183,26 @@ the cause is read.
 ## Results
 
 - 2026-11-18, Colin's phone (published `82f31d3a7`, device-husky 0.1.16): S0 and S1 as above.
+
+## 5. Result on a Pixel 8 Pro, 2026-11-26
+
+Test kernel: `uname -r` `7.3.0-rc6-omamobile-push1-g12ca2feedf92`, built from commit `12ca2feedf92`, our MCT tree with an overlay giving the AoC `ldo7s`/`ldo5s` (stock's `sensor_power_list` path); the
+zuma AoC as modules. [V] unless marked.
+
+- Rails: the S2MPG15 regulators registered (`vdd_sensor_1v8`, `vdd_sensor_3v3`, the three GNSS rails off and in
+  range); the AoC turned both sensor rails on at probe ("sensor power is enabled"), one user each.
+- S3/S4 by hand: `usf.py --load-registry` with stock's five `husky_*.reg` (touch entries kept; Lef used the phone
+  by touch afterwards, no problem seen, not tested long): manager handle, echo, `loaded=1` (CDT 0x26100), then 47
+  sensors at 0.5 s, among them the ICM45631 accelerometer and gyroscope (I3C), TMD3719 light and proximity, two
+  MMC5633 magnetometers, ICP20100, VD6282, MLX90632. No AoC reset. 73 accelerometer samples in 3 s at rest,
+  z 9.65 m/s².
+- The proxy at boot (this branch: the alias, the USF wait): it waited for the AoC to settle, loaded the registry
+  once and found accel, light, proximity, compass and gyro.
+- By hand (Lef): auto-rotate turned the screen to all four orientations (transforms 0 to 3) and the compass
+  followed. Light read -1 and proximity never went near while the panel ran at 120 Hz and the proxy said 60; with
+  `OMAMOBILE_PANEL_HZ=drm` (omamobile-sensors 0.2.3) light read 4 to 12 lux in the room and up to 3862 lux under a
+  flashlight, and proximity went near three times when covered.
+- Not done: factory calibration from `persist` (none was loaded; the proxy logged nothing for it), the rail
+  power-cycle question (the rails were off at boot each time), long use with the touch entries in the registry.
+- Kernel side for upstream: the zuma AoC series with ordered sensor supplies for zuma and the husky DT rails
+  proposed in [kernel #313](https://github.com/omamobile/linux-omamobile/pull/313), not merged.

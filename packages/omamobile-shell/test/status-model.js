@@ -104,3 +104,12 @@ assert.deepStrictEqual(M.parseCutout('{"left": "56", "right": -4}'), {}, "only p
 assert.deepStrictEqual(M.parseCutout("not json"), {})
 assert.deepStrictEqual(M.parseCutout(""), {}, "no device file")
 console.log("ok - status model: battery styles, icon switches, the bolt, cutout insets")
+
+const WIFI = 1, WIRED = 2
+const awareUnmanaged = { type: WIFI, connected: false, nmManaged: false, name: "aware_nmi0" }
+const p2pManaged = { type: WIFI, connected: false, nmManaged: true, name: "p2p-dev-wlan0" }
+const wlan0 = { type: WIFI, connected: false, nmManaged: true, name: "wlan0" }
+const wiredConn = { type: WIRED, connected: true, name: "eth0" }
+assert.strictEqual(M.findDevice([wiredConn, awareUnmanaged, p2pManaged, wlan0], WIFI), wlan0)
+assert.strictEqual(M.findDevice([awareUnmanaged], WIFI), awareUnmanaged)
+console.log("ok - status model: managed primary Wi-Fi selection")

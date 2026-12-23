@@ -6,7 +6,8 @@
 # page, through the polkit rule 50-omamobile-charge-limit.rules) and, with no argument, from
 # omamobile-charge-limit-apply.service, which udev pulls in when the charger appears (the device package's
 # 75-omamobile-charge-limit.rules).
-#   charge-limit N    N is 80, 85, 90, 95 or 100: written to the charger, then saved to /etc/omamobile/charge-limit;
+#   charge-limit N    N is 50 to 100 in steps of 5 (100: no limit): written to the charger, then saved to
+#                     /etc/omamobile/charge-limit;
 #                     no declaration: exit 1; no writable end threshold, or a write that fails: exit 1, nothing saved
 #   charge-limit      the boot path: applies the saved value; no declaration or no saved file: nothing is touched
 # The start threshold is written first, as 0, which the driver takes as "resume 5 below the end".
@@ -20,7 +21,7 @@ supply=$(sed -n 's/^supply=//p' "$decl" 2>/dev/null | head -n 1) || supply=''
 dir=$root/sys/class/power_supply/$supply
 end=$dir/charge_control_end_threshold start=$dir/charge_control_start_threshold
 log() { echo "omamobile-charge-limit: $*"; }
-valid() { case $1 in 80|85|90|95|100) return 0 ;; *) return 1 ;; esac; }
+valid() { case $1 in 50|55|60|65|70|75|80|85|90|95|100) return 0 ;; *) return 1 ;; esac; }
 save() {
   mkdir -p "${file%/*}" && printf '%s\n' "$1" > "$file.new" && mv -f "$file.new" "$file" || { log "cannot save $file"; exit 1; }
 }
@@ -31,12 +32,12 @@ if [[ ! $supply =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]]; then
   exit 0
 fi
 if (( $# > 0 )); then
-  valid "$1" || { log "refusing $1: only 80, 85, 90, 95 or 100"; exit 2; }
+  valid "$1" || { log "refusing $1: only 50 to 100 in steps of 5"; exit 2; }
   limit=$1
 else
   [[ -s $file ]] || exit 0
   limit=$(tr -d ' \t\n' < "$file")
-  valid "$limit" || { log "$file holds '$limit', not 80, 85, 90, 95 or 100; charger left alone"; exit 1; }
+  valid "$limit" || { log "$file holds '$limit', not 50 to 100 in steps of 5; charger left alone"; exit 1; }
 fi
 if [[ ! -f $end || ! -w $end ]]; then
   log "no charger with a writable end threshold"

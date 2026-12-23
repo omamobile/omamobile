@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Lightweight auto-brightness loop for SM-T220 (tsl2540 ALS -> mt6370-backlight).
+# Safe to run on demand or via systemd; skips updates when screen is blanked.
+set -euo pipefail
+
+find_als() {
+  for d in /sys/bus/iio/devices/iio:device*; do
+    [[ -r "$d/name" && "$(cat "$d/name")" == "tsl2540" ]] && { echo "$d"; return 0; }
+  done
+  return 1
+}
+
+BL="/sys/class/backlight/mt6370-backlight"
+[[ -w "$BL/brightness" ]] || { echo "backlight not writable: $BL" >&2; exit 1; }
+ALS=$(find_als) || { echo "tsl2540 ambient light sensor not found" >&2; exit 1; }
+RAW="$ALS/in_illuminance_raw"
+[[ -r "$RAW" ]] || RAW="$ALS/in_intensity0_raw"
+[[ -r "$RAW" ]] || { echo "no readable ALS channel in $ALS" >&2; exit 1; }
+
+MAX=$(cat "$BL/max_brightness")
+((MAX > 1501)) && MAX=1501
+MIN=80
+last=-1
+
+while true; do
+  cur=$(cat "$BL/brightness" 2>/dev/null || echo 0)
+  if ((cur > 0)); then
+    lux=$(cat "$RAW" 2>/dev/null || echo 0)
+    # Piecewise curve tuned for indoor -> bright sunlight (80..1501)
+    if ((lux <= 10)); then target=$MIN
+    elif ((lux <= 100)); then target=$((MIN + (lux - 10) * 320 / 90))
+    elif ((lux <= 500)); then target=$((400 + (lux - 100) * 500 / 400))
+    elif ((lux <= 2000)); then target=$((900 + (lux - 500) * (MAX - 900) / 1500))
+    else target=$MAX
+    fi
+    ((target > MAX)) && target=$MAX
+    ((target < MIN)) && target=$MIN
+    # Hysteresis: only adjust on >8% change to avoid flicker
+    diff=$((target - cur))
+    ((diff < 0)) && diff=$((-diff))
+    if ((last < 0 || diff > (cur / 12 + 15))); then
+      echo "$target" > "$BL/brightness" 2>/dev/null || true
+      last=$target
+    fi
+  fi
+  sleep 3
+done

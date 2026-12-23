@@ -64,6 +64,11 @@ rm -rf "$st"
 grep -q '^    modem_gnss_sitril$' profiles/modem.conf || fail "profile_setup binds the stub with the GNSS devices"
 pass "gnssd gets the SIT RIL GPS stub instead of the binder library"
 
+setup=$(sed -n '/^profile_setup() {$/,/^}$/p' profiles/modem.conf)
+grep -q '"$STATE/data/vendor/radio/image"' <<<"$setup" ||
+  fail "profile_setup creates cbd's RF configuration unpack directory"
+pass "cbd can unpack a compressed RF configuration (the 10a's S5400)"
+
 # rfsd's job: an exit is a crash (the supervisor stops the profile) unless
 # this invocation's stop intent is in place; then it stays open for systemd.
 python3 test/rfsd-lifecycle.py || fail "rfsd's job through an orderly stop"

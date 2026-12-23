@@ -1,0 +1,209 @@
+# Lock: lay the PIN view out around the fingerprint sensor and the screen's
+# width. Patch 0003 kept the lower third clear for an under-display sensor
+# (the number pad ends 34 % up from the bottom) and 0023 put the glance's
+# hint just under that line. On the Pixel 10a the sensor starts at 68 % of
+# the height, not 66 %, so "Emergency call" and the glance's hint sat on the
+# fingerprint mark; and its screen is 360 px wide, so the 381 px field ran
+# off both sides and the line above the field ran into the small clock,
+# which sat under the camera cutout.
+#
+# A phone that asks for it (OMAMOBILE_LOCK_AROUND_SENSOR=1 in the shell's
+# environment, from its device package) now has the lock read where the
+# sensor is from the phone's fingerprint bridge
+# (/run/omamobile-fp-ui/state.json, its centre and radius in panel pixels),
+# as the glance already reads the phone's weather: the pad ends just above
+# the sensor, "Emergency call" goes under it, and the glance's hint just
+# above it. The field is no wider than the screen less a margin, and the
+# pad shrinks before it pushes the field and its line under the status
+# line and the small clock, which starts below the status line on a
+# touch-only lock. Without the setting, without the bridge's file, with a
+# sensor that starts in the upper half of the panel (no room for the pad
+# above it), or in landscape, the lock is laid out exactly as before, so no
+# other phone changes.
+#
+# The fingerprint stack can start after the lock is up, and before it does
+# there is no file (nor its directory) to watch. While the lock is shown
+# without a sensor it looks for the file again every 2 s, as the phone
+# shell's fingerprint plugin does, and is laid out around the sensor once
+# the file is there.
+#
+# Against Omarchy 4.5.0-3, after 0003, 0011, 0014, 0022, 0023 and 0026.
+
+diff --git i/shell/plugins/lock/LockGlance.qml w/shell/plugins/lock/LockGlance.qml
+index 35d8f7d..e91b7b6 100644
+--- i/shell/plugins/lock/LockGlance.qml
++++ w/shell/plugins/lock/LockGlance.qml
+@@ -71,7 +71,8 @@ Item {
+   readonly property string weatherText: active ? Glance.weatherLine(weatherRaw, now) : ""
+   // Where the under-display sensor's part of the screen starts (LockView's
+   // keypadClearsSensor): the hint sits just below it, the cards above.
+-  readonly property real sensorTop: lock && lock.keypadClearsSensor ? height - lock.keypadBottomMargin : height
++  readonly property real sensorTop: lock && lock.keypadClearsSensor
++    ? (lock.sensorKnown ? lock.sensorTopY : height - lock.keypadBottomMargin) : height
+   property double lastActivity: Date.now()
+   property bool polling: true
+   // A touch on a dark screen only wakes it, as on a phone, and so does one
+@@ -372,7 +373,7 @@ Item {
+     objectName: "lockPinClock"
+     textFormat: Text.PlainText
+     anchors.horizontalCenter: parent.horizontalCenter
+-    y: Math.max(Style.space(24), glance.pinTop - Style.space(22) - height)
++    y: Math.max(glance.lock ? glance.lock.pinClockTop : Style.space(24), glance.pinTop - Style.space(22) - height)
+     visible: glance.progress < 1
+     opacity: 1 - glance.progress
+     text: Qt.formatDateTime(clock.date, Glance.timeFormat(glance.twelveHour))
+@@ -568,9 +569,12 @@ Item {
+         objectName: "lockGlanceHint"
+         anchors.horizontalCenter: parent.horizontalCenter
+         width: parent.width - Style.space(32)
+-        // Where the PIN view has its emergency call: above the sensor's
+-        // fingerprint mark, or near the bottom without fingerprints.
+-        y: glance.lock && glance.lock.keypadClearsSensor ? glance.sensorTop + Style.space(26)
++        // Just above the sensor's fingerprint mark when the lock knows where
++        // it is; otherwise where the PIN view has its emergency call (below
++        // the pad, so above where the sensor was taken to be), or near the
++        // bottom without fingerprints.
++        y: glance.lock && glance.lock.sensorKnown ? glance.sensorTop - Style.space(20) - height
++          : glance.lock && glance.lock.keypadClearsSensor ? glance.sensorTop + Style.space(26)
+           : parent.height - (glance.lock ? glance.lock.keypadBottomMargin : 0) - height
+         textFormat: Text.PlainText
+         text: glance.lock && glance.lock.fingerprintConfigured ? "Touch the fingerprint sensor or swipe up" : "Swipe up to unlock"
+diff --git i/shell/plugins/lock/LockView.qml w/shell/plugins/lock/LockView.qml
+index 25ef012..87af89b 100644
+--- i/shell/plugins/lock/LockView.qml
++++ w/shell/plugins/lock/LockView.qml
+@@ -54,12 +54,53 @@ Item {
+   readonly property bool padShown: keypad && (passwordFirst === switchedInput)
+   readonly property real inputSwitchReserve: keypad ? Math.round(inputSwitch.implicitWidth + 12) : 0
+   readonly property real fieldSideReserve: Math.max(fingerprintReserve, inputSwitchReserve)
+-  readonly property int keypadBottomMargin: Math.round(height * (keypadClearsSensor ? 0.34 : 0.08))
++  // A phone asks for the layout below with OMAMOBILE_LOCK_AROUND_SENSOR=1
++  // in the shell's environment (its device package's shell-env.d). Every
++  // other phone keeps the lock as it was, the file below unread.
++  readonly property bool layoutAroundSensor: Quickshell.env("OMAMOBILE_LOCK_AROUND_SENSOR") === "1"
++  // Where the sensor is, from the phone's fingerprint bridge
++  // (/run/omamobile-fp-ui/state.json: its centre and radius in panel pixels
++  // and the panel's size), as fractions of the screen's height; -1 when the
++  // file is missing or makes no sense. A sensor that starts in the upper
++  // half of the panel makes no sense: the pad above it would have no room.
++  // Without it the sensor is taken to start a third of the way up the
++  // screen, as before. Phones differ: the Pixel 10a's starts at 68 % of the
++  // height, its words and keys went over it.
++  property real sensorTopFraction: -1
++  property real sensorBottomFraction: -1
++  // Read only in portrait, the panel's own orientation.
++  readonly property bool sensorKnown: keypadClearsSensor && sensorTopFraction > 0 && height > width
++  readonly property int sensorTopY: sensorKnown ? Math.round(height * sensorTopFraction) : Math.round(height * 0.66)
++  readonly property int sensorBottomY: sensorKnown ? Math.round(height * sensorBottomFraction) : height
++  readonly property int keypadBottomMargin: sensorKnown ? height - sensorTopY + Style.space(16)
++    : Math.round(height * (keypadClearsSensor ? 0.34 : 0.08))
++  // With the sensor known and room under it, "Emergency call" goes below the
++  // sensor rather than between the pad and the sensor.
++  readonly property bool emergencyBelowSensor: sensorKnown && padShown
++    && sensorBottomY + Style.space(20) + Style.space(44) <= height
++  // The top of the screen is the status line's (the battery, and the
++  // camera cutout of a phone), then the PIN view's small clock: the pad
++  // shrinks before its field and the line above it run into those.
++  readonly property int pinClockTop: layoutAroundSensor && keypad ? Style.space(56) : Style.space(24)
++  readonly property int pinTopReserve: layoutAroundSensor && keypad
++    ? pinClockTop + Math.round(Style.font.display * 1.3) + Style.space(22) : Style.space(48)
++
++  function readSensor(text) {
++    var s = null
++    try { s = JSON.parse(String(text || "")) } catch (e) { s = null }
++    var num = function(v) { return typeof v === "number" && isFinite(v) }
++    var ok = !!s && num(s.y) && num(s.r) && num(s.h) && s.h > 0 && s.r > 0
++      && s.y - s.r >= s.h / 2 && s.y + s.r < s.h
++    sensorTopFraction = ok ? (s.y - s.r) / s.h : -1
++    sensorBottomFraction = ok ? (s.y + s.r) / s.h : -1
++  }
+   // Whichever line sits above the field with the number pad, for its room.
+   readonly property Item keypadLineAbove: keypadHint.visible || !unavailableNotice.visible ? keypadHint : unavailableNotice
+ 
+   readonly property string placeholderText: padShown ? "Enter PIN" : Commons.I18n.t("lock.enterPassword")
+-  readonly property int fieldWidth: 381
++  // No wider than the screen allows: 381 px ran off a 360 px wide phone.
++  readonly property int fieldWidth: layoutAroundSensor && width > 0
++    ? Math.min(381, Math.round(width - Style.space(48))) : 381
+   readonly property int fieldHeight: 67
+   readonly property int outlineThickness: 3
+   readonly property int fieldFontSize: Math.round(Style.font.heading * 1.125)
+@@ -129,6 +170,31 @@ Item {
+     onTriggered: if (root.padShown && root.inputEnabled) root.foldKeyboard()
+   }
+ 
++  FileView {
++    id: sensorFile
++    path: root.layoutAroundSensor && root.keypadClearsSensor ? "/run/omamobile-fp-ui/state.json" : ""
++    watchChanges: true
++    printErrors: false
++    onLoaded: root.readSensor(text())
++    onLoadFailed: root.readSensor("")
++    onFileChanged: reload()
++  }
++
++  // The fingerprint stack can start after the lock is up (at boot, or
++  // started again), and the bridge writes the file only then, into a
++  // directory the stack makes: before that there is nothing to watch. So
++  // while the lock is shown and has no sensor, look for the file again
++  // every 2 s, as the phone shell's fingerprint plugin does; each reload()
++  // sets the watch up again, so the file is followed once it is there.
++  Timer {
++    objectName: "lockSensorRetry"
++    interval: 2000
++    repeat: true
++    triggeredOnStart: true
++    running: sensorFile.path !== "" && root.loadBackground && root.sensorTopFraction < 0
++    onTriggered: sensorFile.reload()
++  }
++
+   FileView {
+     path: Quickshell.env("HOME") + "/.local/state/omarchy/toggles/credential-password"
+     watchChanges: true
+@@ -251,6 +317,7 @@ Item {
+ 
+     Keypad {
+       id: numberPad
++      objectName: "lockKeypad"
+       visible: root.padShown && root.pinVisible
+       opacity: root.pinOpacity
+       enabled: root.inputEnabled && !root.authenticatingPassword
+@@ -259,7 +326,7 @@ Item {
+       anchors.bottomMargin: root.keypadBottomMargin
+       // what is left above it for the field, the line over it and a margin
+       maxHeight: parent.height - root.keypadBottomMargin - root.fieldHeight - Style.space(40)
+-        - (root.keypadLineAbove.visible ? root.keypadLineAbove.height + Style.space(18) : 0) - Style.space(48)
++        - (root.keypadLineAbove.visible ? root.keypadLineAbove.height + Style.space(18) : 0) - root.pinTopReserve
+       onDigit: function(value) {
+         root.wakeRequested()
+         if (root.failureMessage.length > 0) root.clearFailureRequested()
+@@ -278,6 +345,7 @@ Item {
+ 
+     BorderSurface {
+       id: inputField
++      objectName: "lockPinField"
+       visible: root.pinVisible
+       opacity: root.pinOpacity
+       width: root.fieldWidth
+@@ -465,7 +533,8 @@ Item {
+     }
+ 
+     // Touch-only devices (phones): "Emergency call", under the number pad
+-    // or the field. It asks the phone shell's call plugin (omamobile.call)
++    // or the field, or under the fingerprint sensor when the lock knows
++    // where it is. It asks the phone shell's call plugin (omamobile.call)
+     // to show what an emergency call can do on this phone, over the lock;
+     // the lock itself stays as it is. Without that plugin the call does
+     // nothing.
+@@ -475,8 +544,9 @@ Item {
+       visible: root.keypad && root.pinVisible
+       opacity: root.pinOpacity
+       anchors.horizontalCenter: parent.horizontalCenter
+-      anchors.top: root.padShown ? numberPad.bottom : inputField.bottom
+-      anchors.topMargin: Style.space(20)
++      // Placed with y, not an anchor that comes and goes (as the field is).
++      y: root.emergencyBelowSensor ? root.sensorBottomY + Style.space(20)
++        : (root.padShown ? numberPad.y + numberPad.height : inputField.y + inputField.height) + Style.space(20)
+       width: emergencyLabel.implicitWidth + Style.space(40)
+       height: Math.max(Style.space(44), emergencyLabel.implicitHeight + Style.space(16))
+ 
