@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# The oulu camera drivers load 40 s into the boot, after the regulator core's
+# unused-supply clean-up and once the session is up, so a problem with them
+# never holds up the boot.  Install the timer not enabled (enable it only
+# after TG-8 passes; same shape as omamobile-device-cheetah's camera timer).
+[Unit]
+Description=Load the oulu camera drivers after the boot has settled
+
+[Timer]
+OnBootSec=40s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

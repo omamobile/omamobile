@@ -16,6 +16,12 @@
 # slot B stays read-only; with no readable suffix (none, two that disagree,
 # another value) only userdata is writable. bin/omamobile packs the marker
 # /etc/omamobile-ufs-rw-slot ("running"); any other content closes the guard.
+# The main GPT LUN is discovered by PARTNAME (userdata, then boot markers),
+# never assumed sda: oulu LU2 can be any sdX, ambiguous/no main fails closed,
+# and the synthetic oulu/LU0-LU1-LU2, race and multi-main cases run at the end.
+# With an active allowlist the startup wait runs before the first pass so an
+# early pass cannot lock a still-probing main LUN/partitions read-only; the
+# tests also cover delayed sysfs/partition discovery, timeout and late devices.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
@@ -44,6 +50,14 @@ grep -q '^  initramfs_config "\$stage/etc"$' bin/omamobile || fail "initramfs pa
 pass "the Pixels pack no LUN list"
 pass "cheetah, felix and akita pack the six-name list, oriole and bluejay their three boot images and userdata"
 pass "every image packs the running-slot marker /etc/omamobile-ufs-rw-slot"
+# oulu (mtk-lk) packs the approved slot-B boot images + userdata allowlist.
+DEVICE=oulu bin/omamobile initramfs-config "$t/etc-oulu" > "$t/log" 2>&1 || { cat "$t/log"; fail "oulu: initramfs-config"; }
+[[ $(cat "$t/etc-oulu/omamobile-ufs-rw") == "boot_b init_boot_b vendor_boot_b userdata" ]] \
+  || fail "oulu packs the approved UFS_RW allowlist (got $(cat "$t/etc-oulu/omamobile-ufs-rw"))"
+[[ $(cat "$t/etc-oulu/omamobile-root-label") == omamobile-root ]] \
+  || fail "oulu packs the root label"
+[[ $(cat "$t/etc-oulu/omamobile-ufs-rw-slot") == running ]] || fail "oulu packs the running-slot marker"
+pass "oulu packs the approved slot-B boot + userdata allowlist, root label and running-slot marker"
 
 # --- Pack time: refused descriptors, in a repository-shaped tree ---
 R=$t/repo
@@ -93,10 +107,13 @@ cp "$t/good.conf" "$R/device/six/device.conf"
 # The guard as init has it: ufs_ro_log through the ufs_rw_load call and
 # ufs_ro_pass, with its paths pointed into $t/b. blockdev --setro writes 1
 # into the partition's ro file, as the kernel would.
-awk '/^ufs_ro_log\(\) \{/ {on = 1} /^ufs_ro_pass$/ {exit} on' initramfs/init > "$t/guard.sh"
+awk '/^ufs_ro_log\(\) \{/ {on = 1} /^(ufs_guard_wait|ufs_ro_pass)$/ {exit} on' initramfs/init > "$t/guard.sh"
 grep -q '^ufs_rw_load() {$' "$t/guard.sh" || fail "ufs_rw_load found in initramfs/init"
 grep -q '^ufs_rw_load$' "$t/guard.sh" || fail "the init loads the allowlist before its first pass"
 grep -q '^ufs_ro_pass() {$' "$t/guard.sh" || fail "ufs_ro_pass found in initramfs/init"
+grep -q '^ufs_guard_wait() {$' "$t/guard.sh" || fail "ufs_guard_wait found in initramfs/init"
+awk '/^ufs_guard_wait$/ {w = NR} /^ufs_ro_pass$/ {p = NR; exit} END {exit !(w && p && w < p)}' initramfs/init \
+  || fail "the init waits for UFS discovery before its first guard pass"
 B=$t/b
 sed -e "s|> /dev/kmsg|>> /dev/kmsg|" -e "s|/sys/block/|$B/sys/block/|g" -e "s|/dev/|$B/dev/|g" -e "s|/run/|$B/run/|g" \
     -e "s|/etc/omamobile-|$B/etc/omamobile-|g" -e "s|/proc/|$B/proc/|g" -e 's/\[ -b /[ -e /' "$t/guard.sh" > "$t/guard-test.sh"
@@ -111,6 +128,14 @@ for f in $B/sys/block/\$n/ro $B/sys/block/*/\$n/ro; do [ -f "\$f" ] && echo 1 > 
 exit 0
 EOF
 chmod +x "$t/bin/blockdev"
+# The startup wait sleeps 0.1s between polls; tests use a no-op sleep with an
+# optional hook so delayed discovery and timeout are deterministic and fast.
+cat > "$t/bin/sleep" <<EOF
+#!/bin/sh
+[ -x "$t/sleep-hook" ] && "$t/sleep-hook" "\$1"
+exit 0
+EOF
+chmod +x "$t/bin/sleep"
 parts="boot_a boot_b init_boot_b vendor_boot_b vendor_kernel_boot_b dtbo_b userdata persist efs modem_b vbmeta_b devinfo"
 parts+=" init_boot_a vendor_boot_a vendor_kernel_boot_a dtbo_a modem_a vbmeta_a"
 # fake_disks [SLOT]: the boot runs from slot B unless SLOT says otherwise
@@ -148,6 +173,9 @@ GSH=${GUARD_SH:-sh}
 guard() { # run the guard's load and one pass
   PATH="$t/bin:$PATH" $GSH -c ". '$t/guard-test.sh'; ufs_ro_pass"
 }
+guard_startup() { # run the real startup wait and first pass
+  PATH="$t/bin:$PATH" $GSH -c ". '$t/guard-test.sh'; ufs_guard_wait; ufs_ro_pass"
+}
 writable() { # names of the partitions left writable on a disk (sda), in GPT order
   local s out=""
   for s in "$B"/sys/block/${1:-sda}/${1:-sda}*; do
@@ -158,7 +186,11 @@ writable() { # names of the partitions left writable on a disk (sda), in GPT ord
 sorted() { tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//'; }
 disk_checks() { # $1: case name; $2: sde when sde is a listed LUN
   [[ ! -e $B/dev/sda ]] || fail "$1: /dev/sda's whole-disk node is removed"
-  [[ $(cat "$B/sys/block/sda/ro") == 0 ]] || fail "$1: sda itself stays writable (the kernel needs it for its partitions)"
+  if [[ -n $(writable) ]]; then
+    [[ $(cat "$B/sys/block/sda/ro") == 0 ]] || fail "$1: sda itself stays writable while allowlisted partitions are writable"
+  else
+    [[ $(cat "$B/sys/block/sda/ro") == 1 ]] || fail "$1: the main disk is read-only when no partition is writable"
+  fi
   [[ $(cat "$B/sys/block/sdb/ro") == 1 && $(cat "$B/sys/block/sdb/sdb1/ro") == 1 ]] || fail "$1: the boot LUN is read-only"
   grep -q '/dev/sda: whole-disk node removed' "$B/dev/kmsg" || fail "$1: the sda removal is logged"
   if [[ ${2:-} == sde ]]; then
@@ -341,3 +373,297 @@ pass "a malformed LUN list leaves every LUN but sda read-only"
 fake_disks
 printf 'boot_b userdata persist\n' > "$B/etc/omamobile-ufs-rw"; printf 'sde\n' > "$B/etc/omamobile-ufs-rw-luns"
 closed "a closed allowlist with a LUN list" "allowlist names persist"
+
+# --- oulu / multi-LUN discovery: main GPT LUN is found by PARTNAME, never sda ---
+# Synthetic oulu UFS layout: LU0 and LU1 are 4 MiB raw boot LUNs with no GPT
+# partitions; LU2 is the main GPT LUN (userdata, boot_parts, calibration).
+# sdX letters are arbitrary (async SCSI scan), so test the main LUN first,
+# last and appearing late.
+oulu_parts="boot_a boot_b init_boot_b vendor_boot_b dtbo_b userdata super persist modem_a modem_b nvdata nvcfg nvram protect1 protect2 md_sec"
+fake_add_disk() { # disk
+  mkdir -p "$B/sys/block/$1"
+  echo 0 > "$B/sys/block/$1/ro"
+  : > "$B/dev/$1"
+}
+fake_add_part() { # disk partname number
+  mkdir -p "$B/sys/block/$1/$1$3"
+  printf 'MAJOR=8\nPARTN=%s\nPARTNAME=%s\n' "$3" "$2" > "$B/sys/block/$1/$1$3/uevent"
+  echo 0 > "$B/sys/block/$1/$1$3/ro"
+  : > "$B/dev/$1$3"
+}
+fake_add_main() { # disk: add the main GPT partition set to an existing disk
+  local i=0 p
+  for p in $oulu_parts; do
+    i=$((i + 1))
+    fake_add_part "$1" "$p" "$i"
+  done
+}
+fake_empty_env() {
+  rm -rf "$B" && mkdir -p "$B/dev" "$B/etc" "$B/proc" "$B/sys/block"
+  printf 'androidboot.hardware = "test"\n' > "$B/proc/bootconfig"
+  printf 'androidboot.slot_suffix = "_b"\n' >> "$B/proc/bootconfig"
+  printf 'console=ttynull panic=10\n' > "$B/proc/cmdline"
+}
+fake_oulu_disks() { # disk:kind ... where kind is lu0/lu1/main
+  local spec disk kind
+  fake_empty_env
+  for spec in "$@"; do
+    disk=${spec%%:*}; kind=${spec#*:}
+    fake_add_disk "$disk"
+    case $kind in
+      main) fake_add_main "$disk" ;;
+      lu*) ;;
+      *) fail "fake_oulu_disks: bad kind $kind" ;;
+    esac
+  done
+}
+oulu_all_ro() { # case expected-main-disk; UFS_RW is empty so every disk/partition ro=1
+  local d p
+  [[ ! -e $B/dev/$2 ]] || fail "$1: main whole-disk node /dev/$2 was not removed"
+  for d in "$B"/sys/block/sd*; do
+    [[ $(cat "$d/ro") == 1 ]] || fail "$1: ${d##*/} disk is not read-only"
+    for p in "$d"/sd*; do
+      [[ -e "$p/ro" ]] || continue
+      [[ $(cat "$p/ro") == 1 ]] || fail "$1: ${p##*/} partition is not read-only"
+    done
+  done
+  [[ -z $(unguarded) ]] || fail "$1: unguarded reports writable UFS nodes: $(unguarded)"
+  grep -q "main LUN discovered by PARTNAME: $B/dev/$2" "$B/dev/kmsg" || {
+    cat "$B/dev/kmsg"; fail "$1: main LUN discovery of $2 is logged"; }
+  grep -q "/dev/$2: whole-disk node removed" "$B/dev/kmsg" || {
+    cat "$B/dev/kmsg"; fail "$1: removing /dev/$2's node is logged"; }
+  ! grep -q 'left writable (allowlist)' "$B/dev/kmsg" || fail "$1: empty UFS_RW left a partition writable"
+}
+unguarded() { PATH="$t/bin:$PATH" $GSH -c ". '$t/guard-test.sh'; ufs_unguarded"; }
+guard() { PATH="$t/bin:$PATH" $GSH -c ". '$t/guard-test.sh'; ufs_ro_pass"; }
+
+fake_oulu_disks sda:lu0 sdb:lu1 sdc:main
+cp "$t/etc-oulu/omamobile-ufs-rw-slot" "$B/etc/"
+printf '\n' > "$B/etc/omamobile-ufs-rw"
+guard
+oulu_all_ro "oulu LU2 as sdc" sdc
+[[ -e $B/dev/sda && -e $B/dev/sdb ]] || fail "oulu: the raw boot LUN nodes remain (read-only)"
+grep -q 'empty allowlist in ' "$B/dev/kmsg" || fail "oulu: empty allowlist is logged as closed"
+pass "oulu LU2=sdc: main LUN found by PARTNAME, /dev/sdc node removed, all 3 disks and partitions read-only"
+
+fake_oulu_disks sda:main sdb:lu0 sdc:lu1
+cp "$t/etc-oulu/omamobile-ufs-rw-slot" "$B/etc/"
+printf '\n' > "$B/etc/omamobile-ufs-rw"
+guard
+oulu_all_ro "oulu LU2 as sda" sda
+pass "oulu LU2=sda: discovery works when the main disk happens to be sda too"
+
+# Race: LU0/LU1 enumerate first; the main LU2 appears later as sdc.
+fake_oulu_disks sda:lu0 sdb:lu1
+cp "$t/etc-oulu/omamobile-ufs-rw-slot" "$B/etc/"
+printf '\n' > "$B/etc/omamobile-ufs-rw"
+guard
+[[ $(cat "$B/sys/block/sda/ro") == 1 && $(cat "$B/sys/block/sdb/ro") == 1 ]] \
+  || fail "oulu race: boot LUNs are read-only before LU2 appears"
+fake_add_disk sdc; fake_add_main sdc
+guard
+oulu_all_ro "oulu race (LU2 appears late as sdc)" sdc
+pass "oulu enumeration race: raw LUNs guarded read-only, late LU2 discovered and node removed"
+
+# Startup race with an active allowlist: the main GPT disk exists while its
+# partition scan/PARTNAMEs are still arriving (live oulu: guard pass at t=2.1
+# s, main LUN found at t=2.9 s). The bounded startup wait must not set any
+# disk/partition read-only before the main LUN and all allowlisted PARTNAMEs
+# are visible and stable; otherwise the main disk is locked ro=1 and the guard
+# never calls blockdev --setrw.
+oulu_allow="boot_b init_boot_b vendor_boot_b userdata"
+fake_oulu_disks sda:lu0 sdb:lu1
+fake_add_disk sdc   # main disk exists, its GPT partitions not discovered yet
+cp "$t/etc-oulu/omamobile-ufs-rw" "$t/etc-oulu/omamobile-ufs-rw-slot" "$B/etc/"
+rm -f "$t/ticks" "$t/sleep-hook"
+cat > "$t/add-main.sh" <<EOF
+#!/bin/sh
+i=0
+for p in $oulu_parts; do
+  i=\$((i + 1))
+  mkdir -p "$B/sys/block/sdc/sdc\$i"
+  printf 'MAJOR=8\nPARTN=%s\nPARTNAME=%s\n' "\$i" "\$p" > "$B/sys/block/sdc/sdc\$i/uevent"
+  echo 0 > "$B/sys/block/sdc/sdc\$i/ro"
+  : > "$B/dev/sdc\$i"
+done
+EOF
+chmod +x "$t/add-main.sh"
+cat > "$t/sleep-hook" <<EOF
+#!/bin/sh
+n=\$(cat "$t/ticks" 2>/dev/null || echo 0)
+n=\$((n + 1)); echo "\$n" > "$t/ticks"
+[ "\$n" -eq 15 ] && "$t/add-main.sh"
+exit 0
+EOF
+chmod +x "$t/sleep-hook"
+guard_startup
+[[ $(cat "$t/ticks" 2>/dev/null || echo 0) -ge 16 ]] \
+  || fail "delayed discovery: startup wait did not wait for partitions (ticks: $(cat "$t/ticks" 2>/dev/null || echo 0))"
+[[ $(writable sdc | sorted) == "$(sorted <<<"$oulu_allow")" ]] \
+  || fail "delayed discovery: allowlisted sdc partitions are writable (got: $(writable sdc))"
+for p in "$B"/sys/block/sdc/sdc*; do
+  [ -e "$p/uevent" ] || continue
+  n=$(sed -n 's/^PARTNAME=//p' "$p/uevent")
+  if [[ " $oulu_allow " == *" $n "* ]]; then
+    [[ $(cat "$p/ro") == 0 ]] || fail "delayed discovery: allowlisted $n is read-only"
+  else
+    [[ $(cat "$p/ro") == 1 ]] || fail "delayed discovery: non-allowlisted $n is writable"
+  fi
+done
+[[ ! -e $B/dev/sdc && $(cat "$B/sys/block/sdc/ro") == 0 ]] \
+  || fail "delayed discovery: main disk node removed / disk rw for allowlisted partitions"
+[[ $(cat "$B/sys/block/sda/ro") == 1 && $(cat "$B/sys/block/sdb/ro") == 1 ]] \
+  || fail "delayed discovery: raw boot LUNs must be read-only"
+[[ -z $(unguarded) ]] || fail "delayed discovery: unguarded reports writable nodes: $(unguarded)"
+grep -q 'UFS probe settled' "$B/dev/kmsg" || { cat "$B/dev/kmsg"; fail "delayed discovery: settle is logged"; }
+# A later watcher pass still sets late non-allowlisted partitions read-only
+# and leaves the allowlisted ones writable.
+mkdir -p "$B/sys/block/sdc/sdc98"
+printf 'MAJOR=8\nPARTN=98\nPARTNAME=late\n' > "$B/sys/block/sdc/sdc98/uevent"
+echo 0 > "$B/sys/block/sdc/sdc98/ro"; : > "$B/dev/sdc98"
+guard
+[[ $(cat "$B/sys/block/sdc/sdc98/ro") == 1 ]] \
+  || fail "delayed discovery: watcher left a late partition writable"
+[[ $(writable sdc | sorted) == "$(sorted <<<"$oulu_allow")" ]] \
+  || fail "delayed discovery: watcher changed allowlisted partitions (got: $(writable sdc))"
+[[ -z $(unguarded) ]] || fail "delayed discovery: unguarded after watcher pass: $(unguarded)"
+pass "startup wait handles delayed UFS partitions: allowlist opens after discovery, watcher guards late partitions"
+
+# Timeout without any main LUN/partitions keeps the allowlist closed (fail
+# closed): every disk is set read-only, never blockdev --setrw.
+fake_oulu_disks sda:lu0 sdb:lu1
+fake_add_disk sdc
+cp "$t/etc-oulu/omamobile-ufs-rw" "$t/etc-oulu/omamobile-ufs-rw-slot" "$B/etc/"
+rm -f "$t/ticks" "$t/sleep-hook"
+guard_startup
+grep -q 'UFS probe did not settle within 12s: refusing the allowlist' "$B/dev/kmsg" \
+  || { cat "$B/dev/kmsg"; fail "startup timeout: fail-closed timeout is logged"; }
+for d in sda sdb sdc; do
+  [[ $(cat "$B/sys/block/$d/ro") == 1 ]] || fail "startup timeout: $d was not set read-only"
+done
+[[ -z $(unguarded) ]] || fail "startup timeout: unguarded reports writable nodes: $(unguarded)"
+! grep -q 'left writable (allowlist)' "$B/dev/kmsg" || fail "startup timeout: an allowlisted partition was left writable"
+pass "startup wait timeout closes the allowlist fail-closed (all disks read-only, no setrw)"
+
+# Ambiguity during startup returns immediately and closes the allowlist.
+fake_oulu_disks sda:main sdb:main sdc:lu0
+cp "$t/etc-oulu/omamobile-ufs-rw" "$t/etc-oulu/omamobile-ufs-rw-slot" "$B/etc/"
+rm -f "$t/ticks" "$t/sleep-hook"
+guard_startup
+[[ ! -e $t/ticks ]] || fail "startup ambiguity: wait should return without sleeping"
+grep -q 'ambiguous main LUN' "$B/dev/kmsg" || { cat "$B/dev/kmsg"; fail "startup ambiguity: ambiguity is logged"; }
+for d in sda sdb sdc; do
+  [[ $(cat "$B/sys/block/$d/ro") == 1 ]] || fail "startup ambiguity: $d is not read-only"
+done
+[[ -z $(writable sda) && -z $(writable sdb) ]] || fail "startup ambiguity: a partition stayed writable"
+[[ -z $(unguarded) ]] || fail "startup ambiguity: unguarded reports writable nodes: $(unguarded)"
+pass "startup wait fails closed at once on ambiguous main LUN"
+
+# More than one userdata disk is ambiguous: refuse every allowlist entry.
+fake_oulu_disks sda:main sdb:main sdc:lu0
+cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+guard
+grep -q 'ambiguous main LUN' "$B/dev/kmsg" || { cat "$B/dev/kmsg"; fail "ambiguous userdata: logged"; }
+[[ $(cat "$B/sys/block/sda/ro") == 1 && $(cat "$B/sys/block/sdb/ro") == 1 ]] \
+  || fail "ambiguous userdata: every disk is read-only"
+[[ -z $(writable sda) && -z $(writable sdb) ]] || fail "ambiguous userdata: no partition is writable"
+[[ -z $(unguarded) ]] || fail "ambiguous userdata: unguarded reports nothing writable (got: $(unguarded))"
+! grep -q 'left writable (allowlist)' "$B/dev/kmsg" || fail "ambiguous userdata: no allowlist entry opened"
+pass "multiple userdata disks are ambiguous: guard refuses all allowlists and leaves every disk/partition read-only"
+
+# Two boot-marker disks with no userdata are ambiguous too.
+fake_oulu_disks sda:lu0 sdb:lu1
+fake_add_part sdb boot_b 1
+fake_add_disk sdc; fake_add_part sdc dtbo_b 1
+fake_add_disk sdd; fake_add_part sdd boot_b 1
+cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+guard
+grep -q 'ambiguous main LUN (boot markers on:' "$B/dev/kmsg" || { cat "$B/dev/kmsg"; fail "ambiguous boot markers: logged"; }
+for d in sda sdb sdc sdd; do
+  [[ $(cat "$B/sys/block/$d/ro") == 1 ]] || fail "ambiguous boot markers: $d is read-only"
+done
+[[ -z $(writable sdb) && -z $(writable sdc) && -z $(writable sdd) ]] || fail "ambiguous boot markers: no partition writable"
+pass "multiple boot-image marker disks with no userdata are ambiguous and fail closed"
+
+# Dynamic allowlist on a non-sda main LUN: only UFS_RW names on the
+# discovered main disk (sdc) become writable; the raw boot LUNs stay ro.
+fake_oulu_disks sda:lu0 sdb:lu1
+fake_add_disk sdc; fake_add_main sdc
+fake_add_part sdc vendor_kernel_boot_b 99
+cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+guard
+[[ $(writable sdc | sorted) == "$(sorted <<<"$cheetah_rw")" ]] \
+  || fail "main=sdc allowlist: only cheetah's names writable on sdc (got: $(writable sdc))"
+[[ ! -e $B/dev/sdc && $(cat "$B/sys/block/sdc/ro") == 0 ]] || fail "main=sdc: node removed, disk rw for allowed partitions"
+[[ $(cat "$B/sys/block/sda/ro") == 1 && $(cat "$B/sys/block/sdb/ro") == 1 ]] || fail "main=sdc: raw boot LUNs disk-level ro"
+[[ -e $B/dev/sda && -e $B/dev/sdb ]] || fail "main=sdc: raw boot LUN nodes remain"
+[[ -z $(unguarded) ]] || fail "main=sdc: unguarded clean (got: $(unguarded))"
+# Revocation: if a second userdata disk appears, the allowlist closes and
+# the previously writable partition is set read-only (never setrw).
+fake_add_disk sdd; fake_add_part sdd userdata 1
+guard
+grep -q 'ambiguous main LUN' "$B/dev/kmsg" || fail "main=sdc revoke: ambiguity logged"
+[[ -z $(writable sdc) ]] || fail "main=sdc revoke: all allowlisted partitions set read-only (got: $(writable sdc))"
+# sdc's node was already removed while it was main, so its disk-level ro=0
+# cannot be set read-only without recreating the node (never done). The
+# hand-over check must report it so boot_arch refuses instead of handing over.
+[[ $(unguarded) == sdc ]] || fail "main=sdc revoke: old main disk is reported by unguarded (got: $(unguarded))"
+grep -q 'no longer allowlisted: set read-only' "$B/dev/kmsg" || fail "main=sdc revoke: revocation logged"
+pass "non-sda main LUN: allowlist follows PARTNAME discovery, and late ambiguity revokes it fail-closed"
+
+# boot_arch's own userdata search: main on sdc works; two userdata refused.
+# Run the real function with fake sysfs and mount/e2fsck spies stopping
+# before the mount.
+boot_arch_dyn() { # expected-main root: should-mount 1|0
+  local root=$1 want=$2
+  rm -rf "$t/ba" && mkdir -p "$t/ba/block" "$t/ba/etc"
+  if [[ $want == 1 ]]; then
+    mkdir -p "$t/ba/block/sda" "$t/ba/block/sdb" "$t/ba/block/sdc/sdc7"
+    echo 0 > "$t/ba/block/sda/ro"; echo 0 > "$t/ba/block/sdb/ro"
+    echo 0 > "$t/ba/block/sdc/ro"; echo 0 > "$t/ba/block/sdc/sdc7/ro"
+    printf 'PARTNAME=userdata\n' > "$t/ba/block/sdc/sdc7/uevent"
+    printf 'console=null\n' > "$t/ba/cmdline"
+  fi
+  awk '/^boot_arch\(\) \{/ {on = 1} on {print} on && /^}$/ {exit}' initramfs/init \
+    | sed -e "s|/sys/block|$t/ba/block|g" -e "s|/proc/cmdline|$t/ba/cmdline|g" \
+          -e "s|/etc/omamobile-root-label|$t/ba/etc/absent-label|g" \
+          -e "s|/etc/omamobile-root-mode|$t/ba/etc/absent-mode|g" > "$t/ba/fn.sh"
+  cat > "$t/ba/run.sh" <<'EOF2'
+say() { echo "say $*"; }
+e2fsck() { echo fsck; return 4; }
+grow_root() { echo grow; }
+mkdir() { :; }
+mount() { echo mount; return 1; }
+dumpe2fs() { return 1; }
+. "$1"
+boot_arch
+EOF2
+  $GSH "$t/ba/run.sh" "$t/ba/fn.sh"
+}
+rc=0; out=$(boot_arch_dyn sdc 1) || rc=$?
+[[ $rc == 1 && $out == *"grow"* && $out == *"mount"* && $out != *"no userdata"* ]] \
+  || { echo "$out"; fail "boot_arch finds userdata on sdc (oulu LU2), not fixed sda"; }
+# two userdata disks -> refuse before any fsck/mount
+rm -rf "$t/ba" && mkdir -p "$t/ba/block/sda/sda3" "$t/ba/block/sdb/sdb4" "$t/ba/etc"
+for spec in sda/sda3 sdb/sdb4; do
+  printf 'PARTNAME=userdata\n' > "$t/ba/block/$spec/uevent"; echo 0 > "$t/ba/block/$spec/ro"
+done
+printf 'console=null\n' > "$t/ba/cmdline"
+awk '/^boot_arch\(\) \{/ {on = 1} on {print} on && /^}$/ {exit}' initramfs/init \
+  | sed -e "s|/sys/block|$t/ba/block|g" -e "s|/proc/cmdline|$t/ba/cmdline|g" \
+        -e "s|/etc/omamobile-root-label|$t/ba/etc/absent-label|g" \
+        -e "s|/etc/omamobile-root-mode|$t/ba/etc/absent-mode|g" > "$t/ba/fn.sh"
+cat > "$t/ba/run2.sh" <<'EOF2'
+say() { echo "say $*"; }
+e2fsck() { echo UNEXPECTED_FSCK; return 0; }
+grow_root() { echo UNEXPECTED_GROW; }
+mkdir() { echo UNEXPECTED_MKDIR; }
+mount() { echo UNEXPECTED_MOUNT; }
+dumpe2fs() { echo UNEXPECTED_HEADER; return 1; }
+. "$1"
+boot_arch
+EOF2
+rc=0; out=$($GSH "$t/ba/run2.sh" "$t/ba/fn.sh" 2>&1) || rc=$?
+[[ $rc == 1 && $out == *"more than one userdata partition"* && $out != *UNEXPECTED* ]] \
+  || { echo "$out"; fail "boot_arch refuses multiple userdata partitions before mounting"; }
+pass "boot_arch discovers userdata on a non-sda LUN and refuses ambiguous userdata"

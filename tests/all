@@ -115,3 +115,14 @@ echo "# tests/rootfs-first-boot"
 tests/rootfs-first-boot
 echo "# tests/malibu-stock-kms-probe"
 tests/malibu-stock-kms-probe
+
+echo "# tests/mtk-lk-images"
+tests/mtk-lk-images
+echo "# tests/extract-oulu-firmware"
+tests/extract-oulu-firmware
+# One suite per line from here on, so two pull requests that each add one
+# don't meet in the same line
+echo "# tests/oulu-install-plan"
+tests/oulu-install-plan
+echo "# tests/oulu-install-stream"
+tests/oulu-install-stream

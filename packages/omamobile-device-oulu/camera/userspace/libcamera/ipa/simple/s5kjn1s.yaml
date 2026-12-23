@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: CC0-1.0
+# Compatibility alias: older oulu notes and helper names called the Samsung
+# S5KJNS family "s5kjn1s".  The kernel2 driver exposes model "s5kjns" for
+# both JNSS instances, so s5kjns.yaml is canonical; this file keeps the older
+# name covered if a kernel build names the subdev s5kjn1s.  Uncalibrated
+# first path; owner calibration goes in /etc/libcamera/ipa/simple/.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 5000
+          ccm: [ 1, 0, 0,
+                 0, 1, 0,
+                 0, 0, 1 ]
+  - Adjust:
+      contrast: 1.2
+      saturation: 1.1
+  - Detail:
+      sharpen: 0.6
+      denoise: 0.015
+      chromaDenoise: 0.03
+  - Agc:
+  - Af:
+      coarseSteps: 8
+      fineSteps: 32
+...

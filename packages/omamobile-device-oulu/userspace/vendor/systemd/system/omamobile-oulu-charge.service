@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+# Charging safety policy loop for oulu (MT6375 charger + NFG1000 gauge).
+# NOT enabled by the package. Enable only after TEST-MATRIX TG-7 confirms
+# the charger driver and battery temperature are present and safe.
+# ExecStopPost puts the charger into inhibit-charge if the policy ever stops,
+# so a crash/stop cannot leave charging unattended (same fail-safe as gta7).
+[Unit]
+Description=omamobile oulu charging temperature/current policy
+ConditionPathExists=/sys/class/power_supply/mt6375-charger
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/omamobile-oulu-charge
+ExecStopPost=/bin/sh -c 'echo inhibit-charge > /sys/class/power_supply/mt6375-charger/charge_behaviour 2>/dev/null || true'
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,61 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Load the oulu (MT6878) camera drivers once the system is up, hang-safe
+# (same model as omamobile-device-cheetah's omamobile-camera-start and
+# device/oulu/USERSPACE-PLAN.md "Hang markers and watchdogs").
+#
+# Gated on TG-8: install the unit/timer but do not enable them until the
+# camera probe and capture gates pass.  The modules stay blacklisted for
+# autoload (modprobe.d/omamobile-oulu-camera.conf).  Order:
+#   1. sensors and tele OIS (each sensor powers up for its chip ID and off
+#      again; dw9784 only identifies the chip for now);
+#   2. mtk-seninf and mtk-camsv, which register the media device with the
+#      four sensor entities and the raw CAMSV video node that libcamera and
+#      PipeWire's libcamera plugin find.
+# Nothing streams until an application asks.  A marker is written and synced
+# first and removed at the end: if a boot hangs here, the next boot leaves
+# the cameras off; "omamobile-oulu-camera-start --retry" tries again.
+set -uo pipefail
+
+state=${OMAMOBILE_STATE_DIR:-/var/lib/omamobile}
+marker=$state/oulu-camera-start-started
+log() { echo "omamobile-oulu-camera: $*"; }
+
+[[ ${1:-} == --retry ]] && rm -f "$marker"
+if [[ -e $marker ]]; then
+  log "the last start ($(cat "$marker" 2>/dev/null)) never finished; the cameras stay off this boot."
+  log "after checking the previous boot's log, retry with: omamobile-oulu-camera-start --retry"
+  exit 0
+fi
+
+# Nothing to do until the DT camera fragment is enabled and built.
+if [[ ! -e /sys/bus/platform/devices/1a104000.camsv ]]; then
+  log "the CAMSV node 1a104000.camsv is not enabled in this DTB; nothing to do"
+  exit 0
+fi
+
+mkdir -p "$state"
+date -Is > "$marker" && sync -f "$marker" 2>/dev/null || sync
+
+load() {
+  local m rc=0
+  for m; do
+    if command -v modprobe >/dev/null 2>&1; then
+      modprobe "$m" || { log "modprobe $m failed"; rc=1; }
+    else
+      log "modprobe not found; cannot load $m"
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
+load ak7375 dw9784 imx896 s5kjn1s s5k3k1
+command -v udevadm >/dev/null 2>&1 && udevadm settle -t 10
+load mtk-seninf mtk-camsv
+command -v udevadm >/dev/null 2>&1 && udevadm settle -t 10
+
+rm -f "$marker"
+sync -f "$state" 2>/dev/null || sync
+n=$(ls -d /sys/bus/media/devices/media* 2>/dev/null | wc -l)
+log "camera drivers loaded; $n media device(s)"

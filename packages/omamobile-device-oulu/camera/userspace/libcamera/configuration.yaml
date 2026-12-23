@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: CC0-1.0
+# oulu (Moto Edge 2025, MT6878) libcamera configuration, gated on TG-8.
+# Intended install path: /etc/libcamera/configuration.yaml (backup file).
+# The user's ~/.config/libcamera/configuration.yaml wins if it exists, and
+# LIBCAMERA_SOFTISP_MODE=cpu|gpu overrides software_isp.mode for one run.
+# Structure follows the tested MT6878 example in Serlk/titan2-camera
+# (libcamera/configuration.yaml, CC0-1.0) and libcamera 0.7.2's
+# GlobalConfiguration (configuration: top-level key).
+%YAML 1.1
+---
+version: 1
+configuration:
+  software_isp:
+    # gpu: EGL debayer on Panthor/Mesa (DebayerEGL); libcamera 0.7.2 falls
+    # back to the CPU debayer if EGL is unavailable.  Switch to cpu for
+    # bring-up or if the GPU path shows artefacts/stale buffers.
+    mode: gpu
+    # CPU debayer threads when the CPU path is active (default 2).
+    threads: 3
+  pipelines:
+    simple:
+      # Optional per-driver override; entries have the form
+      #   - driver: mtk-camsv
+      #     software_isp: true
+      # The mtk-camsv entry is compiled in by patch 0001, so keep this empty
+      # unless a runtime override is needed.  It cannot add new drivers.
+      supported_devices: []
+...

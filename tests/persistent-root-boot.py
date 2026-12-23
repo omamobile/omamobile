@@ -13,9 +13,9 @@ body = 'boot_arch() {' + source.split('boot_arch() {', 1)[1].split('\n}\n', 1)[0
 for stale, guard_fault in ((False, False), (False, True), (True, False)):
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp)
-        (p / 'block/sda48').mkdir(parents=True)
-        (p / 'block/sda48/uevent').write_text('PARTNAME=userdata\n')
-        (p / 'block/sda48/ro').write_text('0\n')
+        (p / 'block/sda/sda48').mkdir(parents=True)
+        (p / 'block/sda/sda48/uevent').write_text('PARTNAME=userdata\n')
+        (p / 'block/sda/sda48/ro').write_text('0\n')
         (p / 'cmdline').write_text('rdinit=/init\n')
         (p / 'mode').write_text('persistent-development\n')
         (p / 'policy').write_text('omamobile-root\n')
@@ -28,7 +28,7 @@ for stale, guard_fault in ((False, False), (False, True), (True, False)):
         pending.parent.mkdir(parents=True)
         if stale:
             pending.write_text('previous-boot\n')
-        script = body.replace('/etc/omamobile-root-label', str(p / 'policy')).replace('/sys/block/sda', str(p / 'block')).replace('/proc/cmdline', str(p / 'cmdline')).replace('/etc/omamobile-root-mode', str(p / 'mode')).replace('/newroot', str(root))
+        script = body.replace('/etc/omamobile-root-label', str(p / 'policy')).replace('/sys/block', str(p / 'block')).replace('/proc/cmdline', str(p / 'cmdline')).replace('/etc/omamobile-root-mode', str(p / 'mode')).replace('/newroot', str(root))
         # Stop immediately before process quiescing; never execute kill/switch_root.
         stop = '  kill -9 -1 2>/dev/null'
         assert script.count(stop) == 1

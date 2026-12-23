@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# oulu (MT6878): let the simple pipeline take V4L2_EVENT_FRAME_SYNC from
+# the capture video node when no subdevice emits it.  Inert with the
+# current Plinius-derived mtk-camsv (which does not queue the event); needed
+# once CAMSV frame-start events are added so DelayedControls applies sensor
+# exposure/gain at frame start.  Based on Serlk/titan2-camera patch 0002
+# (libcamera LGPL-2.1-or-later).
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index bfadaf9..ac22b33 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -344,7 +344,7 @@ public:
+ 	std::list<Entity> entities_;
+ 	std::unique_ptr<CameraSensor> sensor_;
+ 	V4L2VideoDevice *video_;
+-	V4L2Subdevice *frameStartEmitter_;
++	V4L2Device *frameStartEmitter_;
+ 
+ 	std::vector<Configuration> configs_;
+ 	std::map<PixelFormat, std::vector<const Configuration *>> formats_;
+@@ -692,6 +692,17 @@ int SimpleCameraData::init()
+ 		break;
+ 	}
+ 
++	/*
++	 * Otherwise, the capture video node may signal the frame start
++	 * itself, when the receiver and the DMA engine are one device.
++	 */
++	if (!frameStartEmitter_ && video_->supportsFrameStartEvent()) {
++		LOG(SimplePipeline, Debug)
++			<< "Using frameStart signal from video node "
++			<< video_->deviceNode();
++		frameStartEmitter_ = video_;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -1690,7 +1701,7 @@ int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+ 	V4L2VideoDevice *video = data->video_;
+-	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
++	V4L2Device *frameStartEmitter = data->frameStartEmitter_;
+ 	int ret;
+ 
+ 	data->startControls_.reset();
+@@ -1770,7 +1781,7 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+ 	V4L2VideoDevice *video = data->video_;
+-	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
++	V4L2Device *frameStartEmitter = data->frameStartEmitter_;
+ 
+ 	if (frameStartEmitter) {
+ 		frameStartEmitter->setFrameStartEnabled(false);

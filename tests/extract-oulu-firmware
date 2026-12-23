@@ -1,0 +1,207 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Tests for tools/extract-oulu-firmware with made-up stock fixtures (no
+# Motorola/MediaTek blobs, no stock zip): list/help, refusal to write inside
+# the repository or /, staging from an extracted vendor tree and a small
+# zip + synthetic Motorola sparse-super slice + LP metadata, per-file
+# allowlist/missing list, manifest checksums, fsck.erofs stand-in, --probe
+# (writes nothing), and generation replacement leaving no stale files.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+repo=$PWD
+TOOL=$(realpath -- "${TOOL:-tools/extract-oulu-firmware}")
+failed=0
+fail() { printf 'not ok - %s\n' "$1" >&2; failed=$((failed + 1)); }
+pass() { printf 'ok - %s\n' "$1"; }
+t=$(mktemp -d)
+alt=""
+cleanup() { rm -rf "$t" ${alt:+"$alt"}; }
+trap cleanup EXIT
+
+# --- help/list ---------------------------------------------------------------
+"$TOOL" --help >/dev/null || fail "--help exits 0"
+"$TOOL" --list > "$t/list.txt" || fail "--list exits 0"
+grep -q 'connsys_wifi.img' "$t/list.txt" && pass "--list names connsys_wifi.img" || fail "--list misses connsys_wifi.img"
+grep -q '/firmware' "$t/list.txt" && pass "--list names /firmware" || fail "--list misses /firmware"
+grep -q 'NFG1000A_firmware.bin' "$t/list.txt" && pass "--list prints known missing notes" || fail "--list misses known missing notes"
+
+# --- output location refusals ------------------------------------------------
+mkdir -p "$t/src/vendor" "$t/src/images"
+printf 'fake' > "$t/src/connsys_wifi.img"
+if "$TOOL" --stage --from-dir "$t/src" --out "$repo/out/should-not-exist-oulu" --groups connectivity >"$t/refuse1.out" 2>&1; then
+  fail "refuses output inside the repository"
+else
+  grep -q 'refusing output directory' "$t/refuse1.out" && pass "refuses output inside the repository" || fail "wrong refusal message for repo output"
+  [ ! -e "$repo/out/should-not-exist-oulu" ] || fail "created a directory inside the repository"
+fi
+if "$TOOL" --stage --from-dir "$t/src" --out / --groups connectivity >"$t/refuse2.out" 2>&1; then
+  fail "refuses output /"
+else
+  grep -q 'refusing output directory' "$t/refuse2.out" && pass "refuses output /" || fail "wrong refusal message for /"
+fi
+
+# --- extracted vendor tree: staging + expected missing per-file --------------
+mkdir -p "$t/tree/vendor/firmware" "$t/tree/vendor/etc/wifi" "$t/tree/images"
+printf 'MALI-FAKE-CONTENT' > "$t/tree/vendor/firmware/mali_csffw.bin"
+printf 'wifi-cfg\n' > "$t/tree/vendor/etc/wifi/wpa_supplicant.conf"
+printf 'fake-wifi-image' > "$t/tree/connsys_wifi.img"
+out="$t/out-tree"
+"$TOOL" --stage --from-dir "$t/tree" --out "$out" --groups gpu --tiers required,optional >"$t/tree-stage.out" 2>&1 || fail "tree stage exits 0"
+[ -f "$out/vendor/firmware/mali_csffw.bin" ] && pass "stages vendor/firmware/mali_csffw.bin from extracted tree" || fail "missing staged mali_csffw.bin"
+[ "$(cat "$out/vendor/firmware/mali_csffw.bin")" = MALI-FAKE-CONTENT ] && pass "staged content matches source" || fail "staged content differs"
+want=$(sha256sum "$t/tree/vendor/firmware/mali_csffw.bin" | cut -d' ' -f1)
+grep -q "^vendor/firmware/mali_csffw.bin	$want	" "$out/MANIFEST.tsv" && pass "manifest has sha256 and target" || fail "manifest sha256 mismatch"
+grep -q 'valhall-1691526.wa' "$out/MISSING.txt" && pass "missing list reports allowlisted /firmware file absent" || fail "missing list misses valhall-1691526.wa"
+if grep -q 'valhall-1691526.wa' "$out/MANIFEST.tsv"; then fail "valhall should not have staged"; else pass "missing file not in manifest"; fi
+[ "$(stat -c %a "$out/vendor/firmware/mali_csffw.bin")" = 644 ] && pass "staged files are 0644" || fail "staged mode not 0644"
+# The directory staging replaces our owned paths: a connectivity-only run must
+# not leave the earlier vendor tree behind.
+out2="$t/out-replace"
+"$TOOL" --stage --from-dir "$t/tree" --out "$out2" --groups gpu --tiers required >/dev/null 2>&1 || fail "stage gpu into reused out"
+mv "$t/tree/connsys_wifi.img" "$t/tree/images/connsys_wifi.img"
+"$TOOL" --stage --from-dir "$t/tree" --out "$out2" --groups connectivity --tiers required >/dev/null 2>&1 || fail "stage connectivity into reused out"
+[ ! -e "$out2/vendor/firmware/mali_csffw.bin" ] && pass "reused output keeps no stale file from earlier run" || fail "stale firmware remained in reused output"
+[ -f "$out2/images/connsys_wifi.img" ] && pass "staged connsys_wifi.img from images dir" || fail "missing staged connsys_wifi.img"
+grep -q 'connsys_bt.img' "$out2/MISSING.txt" && pass "missing list reports absent connsys_bt.img" || fail "missing list misses connsys_bt.img"
+# image found in DIR/images/ (DirSource candidate)
+[ -f "$out2/images/connsys_wifi.img" ] && pass "finds a partition image in DIR/images/" || fail "misses DIR/images/ file"
+
+# --- --probe writes nothing --------------------------------------------------
+probeout="$t/probe-out"
+"$TOOL" --list --probe --from-dir "$t/tree" --groups gpu --tiers required,optional --out "$probeout" >"$t/probe.out" 2>&1 || fail "--list --probe exits 0"
+[ ! -e "$probeout" ] && pass "--probe does not create --out" || fail "--probe created --out"
+grep -q 'probe: 1 present' "$t/probe.out" && pass "--probe reports present count" || fail "--probe summary wrong"
+
+# --- synthetic sparse super slice + LP metadata + zip + fsck.erofs stand-in --
+mkdir -p "$t/fakevendor/firmware" "$t/fakevendor/etc/wifi"
+printf 'CARVED-MALI-FAKE' > "$t/fakevendor/firmware/mali_csffw.bin"
+printf 'fake-wifi-conf\n' > "$t/fakevendor/etc/wifi/wpa_supplicant.conf"
+mkdir -p "$t/bin"
+cat > "$t/bin/fsck.erofs" <<'EOF'
+#!/bin/bash
+# stand-in for fsck.erofs --extract=X --path=Y --no-preserve IMG
+set -u
+dest="" path=""
+for a in "$@"; do
+  case $a in
+    --extract=*) dest=${a#--extract=} ;;
+    --path=*) path=${a#--path=} ;;
+  esac
+done
+root=$FAKE_VENDOR
+if [[ -d $root$path ]]; then
+  mkdir -p "$dest" && cp -a "$root$path"/. "$dest"/
+  exit 0
+fi
+if [[ -f $root$path ]]; then
+  mkdir -p "$(dirname "$dest")" && cp "$root$path" "$dest"
+  exit 0
+fi
+echo "<E> erofs: cannot find $path" >&2
+exit 1
+EOF
+chmod +x "$t/bin/fsck.erofs"
+python3 - "$t" <<'PY'
+import struct, sys, zipfile, os
+t = sys.argv[1]
+BLK = 4096
+# super layout: header/metadata in [0,0x4000); vendor_a fake bytes at 0x20000, size 0x2000.
+super_size = 0x24000
+img = bytearray(super_size)
+# LP geometry at super+0x1000 (magic 0x616c4467, logical_block_size at +48)
+struct.pack_into("<I", img, 0x1000, 0x616C4467)
+struct.pack_into("<I", img, 0x1000 + 48, BLK)
+# LP metadata slot at super+0x3000, header 256 bytes, tables start at +256
+mh = 0x3000
+hsz = 256
+struct.pack_into("<IHHI", img, mh, 0x414C5030, 10, 2, hsz)
+# descriptors at +80 (partitions), +92 (extents); groups/blockdevices zero
+part_off, ext_off = 0, 52
+struct.pack_into("<III", img, mh + 80, part_off, 1, 52)
+struct.pack_into("<III", img, mh + 92, ext_off, 1, 24)
+struct.pack_into("<III", img, mh + 104, 0, 0, 0)
+struct.pack_into("<III", img, mh + 116, 0, 0, 0)
+base = mh + hsz
+p = base + part_off
+name = b"vendor_a" + b"\0" * 28
+img[p:p+36] = name
+struct.pack_into("<IIII", img, p+36, 1, 0, 1, 1)
+e = base + ext_off
+# extent: 16 sectors of 512 at target sector 0x20000/512 = 0x100
+struct.pack_into("<QIQI", img, e, 0x2000 // 512, 0, 0x20000 // 512, 0)
+img[0x20000:0x22000] = b"CARVED-MALI-FAKE".ljust(0x2000, b"\0")
+# Android sparse slice: one RAW chunk covering the whole super_size
+hdr = struct.pack("<IHHHHIIII", 0xED26FF3A, 1, 0, 28, 12, BLK, super_size // BLK, 1, 0)
+ch = struct.pack("<HHII", 0xCAC1, 0, super_size // BLK, 12 + super_size)
+sparse = hdr + ch + bytes(img)
+# zip with connsys_wifi.img and the sparse slice
+with zipfile.ZipFile(os.path.join(t, "stock.zip"), "w", zipfile.ZIP_STORED) as z:
+    z.writestr("connsys_wifi.img", b"FAKE-WIFI-IMG")
+    z.writestr("super.img_sparsechunk.0", sparse)
+# also a directory copy of the sparse slice for --from-dir testing
+d = os.path.join(t, "sparsedir")
+os.makedirs(d)
+open(os.path.join(d, "super.img_sparsechunk.0"), "wb").write(sparse)
+PY
+out3="$t/out-zip"
+PATH="$t/bin:$PATH" FAKE_VENDOR="$t/fakevendor" "$TOOL" --stage --from-zip "$t/stock.zip" --out "$out3" --groups gpu --tiers required --work "$t/work" >"$t/zip.out" 2>&1 || { cat "$t/zip.out" >&2; fail "zip sparse super stage exits 0"; }
+if [ -f "$out3/vendor/firmware/mali_csffw.bin" ] && [ "$(cat "$out3/vendor/firmware/mali_csffw.bin")" = CARVED-MALI-FAKE ]; then
+  pass "carves synthetic super sparse slice + LP metadata and extracts via stand-in fsck.erofs"
+else
+  fail "sparse/LP carve did not yield expected firmware"
+fi
+grep -q '^vendor/firmware/mali_csffw.bin	' "$out3/MANIFEST.tsv" && pass "zip manifest has carved firmware" || fail "zip manifest misses carved firmware"
+# --from-dir with sparse slice + zip image
+out4="$t/out-sparsedir"
+PATH="$t/bin:$PATH" FAKE_VENDOR="$t/fakevendor" "$TOOL" --stage --from-dir "$t/sparsedir" --out "$out4" --groups gpu --tiers required --work "$t/work2" >"$t/dir-sparse.out" 2>&1 || { cat "$t/dir-sparse.out" >&2; fail "dir sparse super stage exits 0"; }
+[ "$(cat "$out4/vendor/firmware/mali_csffw.bin" 2>/dev/null)" = CARVED-MALI-FAKE ] && pass "stages from sparse super chunks in --from-dir" || fail "dir sparse super extraction failed"
+# zip small image + vendor/etc/wifi extraction (uses the stand-in fsck.erofs
+# so the test never depends on host erofs-utils)
+out5="$t/out-image"
+PATH="$t/bin:$PATH" FAKE_VENDOR="$t/fakevendor" "$TOOL" --stage --from-zip "$t/stock.zip" \
+  --out "$out5" --groups connectivity --tiers required >"$t/zipimg.out" 2>&1 \
+  || { cat "$t/zipimg.out" >&2; fail "zip image stage exits 0"; }
+if [ "$(cat "$out5/images/connsys_wifi.img" 2>/dev/null)" = FAKE-WIFI-IMG ] && \
+   [ "$(cat "$out5/vendor/etc/wifi/wpa_supplicant.conf" 2>/dev/null)" = fake-wifi-conf ]; then
+  pass "stages connsys_wifi.img and vendor/etc/wifi from zip"
+else
+  fail "stages connsys_wifi.img and vendor/etc/wifi from zip failed"
+fi
+
+# --- cross-device-safe staging (EXDEV regression) ---------------------------
+# A tmpfs TMPDIR (typical /tmp) with --out on another filesystem used to fail
+# at os.replace(). Default work now lives on the output filesystem, and an
+# explicit --work on another filesystem falls back to copy+replace.
+if [ -d /dev/shm ] && [ "$(stat -c %d /dev/shm)" != "$(stat -c %d "$t")" ]; then
+  alt=$(mktemp -d /dev/shm/oulu-fw-test.XXXXXX)
+  out6="$t/out-cross-default"
+  TMPDIR="$alt" PATH="$t/bin:$PATH" FAKE_VENDOR="$t/fakevendor" "$TOOL" \
+    --stage --from-zip "$t/stock.zip" --out "$out6" \
+    --groups connectivity --tiers required >"$t/cross-default.out" 2>&1 \
+    || { cat "$t/cross-default.out" >&2; fail "default staging works with TMPDIR on another filesystem"; }
+  if [ "$(cat "$out6/images/connsys_wifi.img" 2>/dev/null)" = FAKE-WIFI-IMG ] && \
+     [ "$(cat "$out6/vendor/etc/wifi/wpa_supplicant.conf" 2>/dev/null)" = fake-wifi-conf ]; then
+    pass "default staging keeps work on the output filesystem (TMPDIR elsewhere)"
+  else
+    fail "cross-filesystem default staging content mismatch"
+  fi
+  out7="$t/out-cross-work"
+  PATH="$t/bin:$PATH" FAKE_VENDOR="$t/fakevendor" "$TOOL" \
+    --stage --from-zip "$t/stock.zip" --out "$out7" \
+    --groups connectivity --tiers required --work "$alt/work" >"$t/cross-work.out" 2>&1 \
+    || { cat "$t/cross-work.out" >&2; fail "explicit --work on another filesystem falls back on EXDEV"; }
+  if [ "$(cat "$out7/images/connsys_wifi.img" 2>/dev/null)" = FAKE-WIFI-IMG ] && \
+     [ "$(cat "$out7/vendor/etc/wifi/wpa_supplicant.conf" 2>/dev/null)" = fake-wifi-conf ]; then
+    pass "explicit --work on another filesystem stages via EXDEV fallback"
+  else
+    fail "cross-filesystem --work content mismatch"
+  fi
+else
+  pass "cross-filesystem staging checks skipped (no second filesystem available)"
+fi
+
+if ((failed)); then
+  echo "$failed test(s) failed" >&2
+  exit 1
+fi
+echo "ok - all extract-oulu-firmware checks passed"

@@ -1,0 +1,73 @@
+# Lens table for the Moto Edge 2025 XT2519V (oulu, MT6878) on Omarchy Mobile.
+# Install as ~/.config/omacam/lenses.toml. Camera ids are libcamera's fwnode
+# ids (cam -l / omacam --list).  Sizes are the simple-pipeline output sizes;
+# main preview 2048x1152 selects the IMX896 2048x1152 sensor mode (~30 fps
+# live; 16:9 crops the 4:3 still; libcamera adjusts the stream to 2040x1152
+# for the software ISP 8-column margin).  still = 4096x3072 is the native
+# binned 4:3 driver mode.  Front/UW/tele currently expose full-res modes only
+# (7.5-10 fps SoftISP); keep their preview sizes until binned modes exist.
+# rotation is libcamera Rotation (correction counter-clockwise). Physically
+# live-verified on the phone: main and tele use Rotation=270 (turned 90 CW);
+# front uses Rotation=90; ultra-wide uses Rotation=90 (was 270 -> upside
+# down, physical user check 2026-12-21).  The DTB sets the same values via
+# the sensor 'rotation' property; keeping them here makes the table
+# independent of whether the DTB/kernel returns the property.
+# zoom values are approximate FOV ratios vs the main camera (uncalibrated):
+# main 24 mm eq (~84 deg diag), UW ~0.52x, tele 3x optical; f_number /
+# focal lengths are approximate spec estimates, replace after verification.
+device = "oulu"
+max_zoom = 15.0
+
+[[lens]]
+role = "main"
+name = "Main"
+id = "/base/soc/i2c@11e03000/sensor@10" # Sony IMX896 (sensor0)
+zoom = 1.0
+f_number = 1.8
+focal_length_35mm = 24
+base_iso = 50
+preview = [2048, 1152]
+still = [4096, 3072]
+autofocus = true
+rotation = 270
+
+[[lens]]
+role = "ultrawide"
+name = "Ultrawide"
+id = "/base/soc/i2c@11c22000/sensor@10" # Samsung S5KJNS-UW (sensor2)
+zoom = 0.52
+f_number = 2.0
+focal_length_35mm = 12
+base_iso = 50
+preview = [1920, 1440]
+still = [3840, 2880]
+autofocus = true
+# live-verified: 90 is upright (270 was upside down)
+rotation = 90
+
+[[lens]]
+role = "tele"
+name = "Telephoto"
+id = "/base/soc/i2c@11e02000/sensor@10" # Samsung S5K3K1 (sensor4, DW9784 AF)
+zoom = 3.0
+f_number = 2.4
+focal_length_35mm = 72
+base_iso = 50
+preview = [1824, 1368]
+still = [3648, 2736]
+autofocus = true
+rotation = 270
+
+[[lens]]
+role = "front"
+name = "Front"
+id = "/base/soc/i2c@11c23000/sensor@10" # Samsung S5KJNS (sensor1)
+zoom = 1.0
+f_number = 2.0
+focal_length_35mm = 24
+base_iso = 50
+preview = [2040, 1530]
+still = [4080, 3060]
+autofocus = true
+rotation = 90
+mirror = true

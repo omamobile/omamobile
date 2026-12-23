@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Extract this phone's Wi-Fi NVRAM calibration from the read-only nvram partition.
+
+The MediaTek nvram partition stores Android's bin region as a small table at
+0x40 and file data from 0x20000. The Wi-Fi calibration record is
+/mnt/vendor/nvdata/APCFG/APRDEB/WIFI; the mainline mt7921_soc driver requests
+it as firmware file mediatek/mt6878-wifi-nvram.bin. On the Moto Edge 2025
+(oulu) the stock record has zero bytes at the MAC offset (4), so a stable
+locally-administered address is derived from the record's BT_Addr entry (or
+from the WIFI record when BT_Addr is missing), matching the owner-side
+staging tool.
+
+The source partition is opened read-only (O_RDONLY|O_CLOEXEC|O_NOFOLLOW),
+must have sysfs ro=1, and only the header, table and the WIFI/BT_Addr records
+are read with bounded pread calls (max 64 MiB region, max 1 MiB table, max
+32 KiB WIFI record). Nothing is ever written to nvram or any block device.
+The derived file goes to /usr/lib/firmware/updates/mediatek/ and, if the
+mt7921_soc driver already loaded and failed to probe, the device is rebound.
+No MAC address, calibration bytes or identifiers are printed.
+"""
+import argparse
+import hashlib
+import os
+import stat
+import struct
+import sys
+
+BIN_TABLE = 0x40
+BIN_DATA = 0x20000
+ENTRY = 0x8C
+BIN_REGION_MAX = 0x4000000
+TABLE_MAX = BIN_DATA - BIN_TABLE
+NVRAM_TLV_OFFSET = 256
+MAC_OFFSET = 4
+RF_TAGS = (7, 8, 9, 21)
+WIFI_RECORD_MAX = 32768
+BT_RECORD_MAX = 8192
+WIFI_NAMES = (b"/mnt/vendor/nvdata/APCFG/APRDEB/WIFI",
+              b"nvdata/APCFG/APRDEB/WIFI")
+BT_NAMES = (b"/mnt/vendor/nvdata/APCFG/APRDEB/BT_Addr",
+            b"nvdata/APCFG/APRDEB/BT_Addr")
+DEFAULT_DEST = "/usr/lib/firmware/updates/mediatek/mt6878-wifi-nvram.bin"
+DEFAULT_SYSFS = "/sys"
+DEFAULT_DEV = "/dev"
+DEFAULT_COMPAT = "/proc/device-tree/compatible"
+WIFI_COMPATIBLE = b"mediatek,mt6878-wifi"
+WIFI_DRIVER = "bus/platform/drivers/mt7921_soc"
+
+
+def die(msg, code=1):
+    print(f"omamobile-oulu-wifi-nvram: {msg}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def compatible_first(path):
+    try:
+        with open(path, "rb") as f:
+            data = f.read(256)
+    except OSError:
+        return b""
+    return data.split(b"\0", 1)[0]
+
+
+def find_nvram_partition(sysfs, dev_root):
+    block = os.path.join(sysfs, "block")
+    if not os.path.isdir(block):
+        die(f"no sysfs block directory: {block}")
+    found = []
+    for disk in sorted(os.listdir(block)):
+        if not (disk.startswith("sd") and len(disk) == 3 and disk[2].isalpha()):
+            continue
+        disk_dir = os.path.join(block, disk)
+        if not os.path.isdir(disk_dir):
+            continue
+        for part in sorted(os.listdir(disk_dir)):
+            if not part.startswith(disk) or not part[len(disk):].isdigit():
+                continue
+            part_dir = os.path.join(disk_dir, part)
+            uevent = os.path.join(part_dir, "uevent")
+            try:
+                with open(uevent, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            names = [line.split("=", 1)[1] for line in text.splitlines()
+                     if line.startswith("PARTNAME=")]
+            if names != ["nvram"]:
+                continue
+            ro_path = os.path.join(part_dir, "ro")
+            try:
+                with open(ro_path, encoding="ascii") as f:
+                    ro = f.read().strip()
+            except OSError:
+                die(f"{part}: cannot read sysfs ro state; refusing")
+            if ro != "1":
+                die(f"{part}: PARTNAME=nvram is not read-only (ro={ro!r}); refusing")
+            dev = os.path.join(dev_root, part)
+            try:
+                st = os.lstat(dev)
+            except OSError as e:
+                die(f"{part}: cannot stat {dev}: {e}")
+            if stat.S_ISLNK(st.st_mode):
+                die(f"{dev} is a symlink; refusing")
+            if not (stat.S_ISBLK(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                die(f"{dev} is not a block device or regular file; refusing")
+            found.append((part, dev))
+    if len(found) > 1:
+        die("multiple PARTNAME=nvram partitions: " +
+            ", ".join(p for p, _ in found) + "; refusing")
+    if not found:
+        die("no PARTNAME=nvram partition found; Wi-Fi NVRAM not extracted")
+    return found[0]
+
+
+def pread_exact(fd, offset, size):
+    out = bytearray()
+    while len(out) < size:
+        chunk = os.pread(fd, size - len(out), offset + len(out))
+        if not chunk:
+            raise OSError("short read")
+        out += chunk
+    return bytes(out)
+
+
+def read_records(path):
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        die(f"cannot stat nvram source {path}: {e}")
+    if stat.S_ISLNK(st.st_mode):
+        die(f"refusing symlink nvram source: {path}")
+    if not (stat.S_ISBLK(st.st_mode) or stat.S_ISREG(st.st_mode)):
+        die(f"nvram source is not a block device or regular file: {path}")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except OSError as e:
+        die(f"cannot open nvram source read-only: {e}")
+    try:
+        header = pread_exact(fd, 0, 8)
+        table_size, data_size = struct.unpack("<II", header)
+        if table_size < ENTRY or table_size > TABLE_MAX:
+            die(f"bad bin-region table size: {table_size}")
+        if data_size == 0 or data_size > BIN_REGION_MAX:
+            die(f"bad bin-region data size: {data_size}")
+        table = pread_exact(fd, BIN_TABLE, table_size)
+        records = {}
+        for i in range(table_size // ENTRY):
+            off = i * ENTRY
+            _kind, foff, size = struct.unpack_from("<III", table, off)
+            raw_name = table[off + 12:off + ENTRY].split(b"\0", 1)[0]
+            if raw_name not in WIFI_NAMES and raw_name not in BT_NAMES:
+                continue
+            if size == 0 or foff + size > data_size or BIN_DATA + foff + size > BIN_REGION_MAX:
+                die(f"record {raw_name.decode(errors='replace')} is out of bounds")
+            cap = WIFI_RECORD_MAX if raw_name in WIFI_NAMES else BT_RECORD_MAX
+            if size > cap:
+                die(f"record {raw_name.decode(errors='replace')} is too large: {size}")
+            key = "wifi" if raw_name in WIFI_NAMES else "bt"
+            if key in records:
+                die(f"duplicate {key} record in bin region")
+            records[key] = (BIN_DATA + foff, size)
+        if "wifi" not in records:
+            die("nvram bin region has no APCFG/APRDEB/WIFI record")
+        out = {}
+        for key, (off, size) in records.items():
+            out[key] = pread_exact(fd, off, size)
+        return out
+    except OSError as e:
+        die(f"read of nvram failed: {e}")
+    finally:
+        os.close(fd)
+
+
+def validate_wifi(blob):
+    if len(blob) < NVRAM_TLV_OFFSET + 6 or blob[NVRAM_TLV_OFFSET] != 0:
+        die("WIFI record lacks the expected tag-0 TLV header")
+    end = min(len(blob), NVRAM_TLV_OFFSET +
+              struct.unpack_from("<H", blob, NVRAM_TLV_OFFSET + 4)[0])
+    tags = set()
+    ofs = NVRAM_TLV_OFFSET
+    while ofs + 3 <= end:
+        tag = blob[ofs]
+        ln = struct.unpack_from("<H", blob, ofs + 1)[0]
+        if tag == 0 and ln == 0:
+            break
+        if ofs + 3 + ln > len(blob):
+            die("WIFI record has a truncated TLV")
+        tags.add(tag)
+        ofs += 3 + ln
+    missing = [t for t in RF_TAGS if t not in tags]
+    if 0 not in tags:
+        missing.insert(0, 0)
+    if missing:
+        die(f"WIFI record lacks required TLVs {missing}")
+
+
+def make_la_mac(seed):
+    h = hashlib.sha256(b"oulu-conn-la-mac-v1\0" + seed).digest()
+    mac = bytearray(h[:6])
+    mac[0] = (mac[0] & 0xFE) | 0x02
+    return bytes(mac)
+
+
+def prepare_wifi(blob, bt):
+    validate_wifi(blob)
+    wifi = bytearray(blob)
+    mac = bytes(wifi[MAC_OFFSET:MAC_OFFSET + 6])
+    valid = (all(mac) and mac[0] & 1 == 0 and mac != b"\xff" * 6)
+    if not valid:
+        seed = bt[:6] if bt is not None and len(bt) >= 6 and any(bt[:6]) else bytes(blob)
+        wifi[MAC_OFFSET:MAC_OFFSET + 6] = make_la_mac(seed)
+        return bytes(wifi), "la-derived"
+    return bytes(wifi), "present"
+
+
+def write_atomic(dest, data):
+    if dest == "/" or dest.endswith("/"):
+        die(f"unsafe destination: {dest}")
+    parent = os.path.dirname(dest) or "."
+    os.makedirs(parent, mode=0o755, exist_ok=True)
+    tmp = f"{dest}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        if os.geteuid() == 0:
+            os.chown(tmp, 0, 0)
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def rebind_wifi(sysfs):
+    devices = os.path.join(sysfs, "bus/platform/devices")
+    bind = os.path.join(sysfs, WIFI_DRIVER, "bind")
+    if not os.path.isdir(devices) or not os.path.exists(bind):
+        return False
+    for name in sorted(os.listdir(devices)):
+        dev = os.path.join(devices, name)
+        try:
+            with open(os.path.join(dev, "of_node/compatible"), "rb") as f:
+                compat = f.read().split(b"\0")
+        except OSError:
+            continue
+        if WIFI_COMPATIBLE not in compat:
+            continue
+        if os.path.exists(os.path.join(dev, "driver")):
+            return False
+        try:
+            fd = os.open(bind, os.O_WRONLY | os.O_CLOEXEC)
+            try:
+                os.write(fd, name.encode())
+            finally:
+                os.close(fd)
+            return True
+        except OSError as e:
+            print(f"omamobile-oulu-wifi-nvram: warning: could not bind {name}: {e}",
+                  file=sys.stderr)
+            return False
+    return False
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--nvram", metavar="FILE",
+                    help="explicit nvram image (offline tests/verification only)")
+    ap.add_argument("--dest", default=DEFAULT_DEST, metavar="FILE")
+    ap.add_argument("--sysfs", default=os.environ.get("OMAMOBILE_OULU_SYSFS", DEFAULT_SYSFS))
+    ap.add_argument("--dev", default=os.environ.get("OMAMOBILE_OULU_DEV", DEFAULT_DEV))
+    ap.add_argument("--compatible-file",
+                    default=os.environ.get("OMAMOBILE_OULU_COMPATIBLE", DEFAULT_COMPAT))
+    ap.add_argument("--check", action="store_true", help="validate only; write nothing")
+    ap.add_argument("--force", action="store_true", help="replace an existing destination file")
+    ap.add_argument("--no-bind", action="store_true", help="do not rebind mt7921_soc")
+    args = ap.parse_args(argv)
+
+    if compatible_first(args.compatible_file) != b"motorola,oulu":
+        print("omamobile-oulu-wifi-nvram: not an oulu device; skipping")
+        return 0
+    if args.nvram:
+        source = args.nvram
+    else:
+        _part, source = find_nvram_partition(args.sysfs, args.dev)
+    recs = read_records(source)
+    wifi, mac_state = prepare_wifi(recs["wifi"], recs.get("bt"))
+    if args.check:
+        print(f"omamobile-oulu-wifi-nvram: valid WIFI record: {len(wifi)} bytes, "
+              f"mac={mac_state} (would write {args.dest})")
+        return 0
+    if os.path.lexists(args.dest) and not args.force:
+        print(f"omamobile-oulu-wifi-nvram: {args.dest} already exists; leaving it unchanged")
+        return 0
+    try:
+        write_atomic(args.dest, wifi)
+    except OSError as e:
+        die(f"cannot write {args.dest}: {e}")
+    bound = False if args.no_bind else rebind_wifi(args.sysfs)
+    print(f"omamobile-oulu-wifi-nvram: wrote {args.dest} "
+          f"({len(wifi)} bytes, mac={mac_state}{', rebound mt7921_soc' if bound else ''})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

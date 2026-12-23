@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MIT
+# Firmware mapping for omamobile-oulu-firmware-stage.
+#
+# Source paths are relative to the output directory of
+#   tools/extract-oulu-firmware --stage --out <DIR>
+# (vendor/firmware/..., vendor/etc/...). Destination paths are relative to
+# the staging directory (default /usr/lib/firmware/updates, which the kernel's
+# firmware loader searches before /usr/lib/firmware). Files are copied from
+# the owner's own stock firmware on the owner's own machine; no vendor blob
+# is ever committed to this repository or packaged.
+#
+# Columns (TAB separated; '#' starts a comment line):
+#   source<TAB>destination<TAB>tier<TAB>consumer<TAB>note
+# Only 'required' entries with a confirmed mainline firmware filename are
+# copied by default. Filenames requested by the future mainline drivers are
+# [U] until the driver binds; update this map with the driver's request
+# (dmesg/driver source) on the owner's machine, never with a guessed name.
+# Rules: CONTRIBUTING.md section 7, device/oulu/FIRMWARE.md, USERSPACE-PLAN.md
+# section on firmware staging.
+vendor/firmware/aw882xx_acf.bin	aw882xx_acf.bin	required	aw882xx smartPA	Awinic AW882xx ACF calibration from owner's stock (I2C6 0x34/0x35); driver filename [U] verify
+vendor/firmware/NFG1000A_battery_parameter_ATLRM52NVT.bin	NFG1000A_battery_parameter_ATLRM52NVT.bin	required	nfg1000 fuel gauge	Battery model parameter file (pack ID ATLRM52NVT)
+vendor/firmware/NFG1000A_battery_parameter_COSRM52COS.bin	NFG1000A_battery_parameter_COSRM52COS.bin	required	nfg1000 fuel gauge	Battery model parameter file (pack ID COSRM52COS)
+vendor/firmware/sc9624.bin	sc9624.bin	required	sc9624 wireless charger	Southchip SC9624 firmware (I2C9 0x60), wireless charging later gate
+# --- Not enabled until the driver/ABI is confirmed (keep commented) ---
+# GPU: linux-firmware-other provides arm/mali/arch11.8/mali_csffw.bin.
+# Only if Panthor fails with that file AND the stock r44p1 blob is proven
+# compatible with Panthor would this override be staged:
+# vendor/firmware/mali_csffw.bin	arm/mali/arch11.8/mali_csffw.bin	fallback	panthor	stock kbase r44p1 blob; ABI mismatch risk, do not assume loads
+# Touch: mainline goodix_berlin does not upload firmware (IC normally pre-programmed).
+# Keep for reference/tests only:
+# vendor/firmware/goodix_gt9916_firmware.bin	goodix/gt9916_firmware.bin	fallback	goodix_berlin	verify only if touch reports missing firmware
+# vendor/firmware/goodix_gt9916_cfg_group.bin	goodix/gt9916_cfg_group.bin	fallback	goodix_berlin	panel variant cfg (csot/tianma files also exist)
+# Haptics: mainline aw86927 uses input FF; RTP waveforms only if a waveform path is implemented:
+# vendor/firmware/aw8693x_rtp_Moto.bin	aw8693x_rtp_Moto.bin	optional	aw86927	optional RTP waveform; stock HAPTICS vendor daemon not used
+# Connectivity: firmware names the mainline mt76/btmtk_connsys port requests are [U].
+# Extract with --groups connectivity; stage only after the driver gate names
+# each file (connsys_*.img containers may need splitting):
+# vendor/firmware/wifi.cfg	wifi.cfg	fallback	mt76/connsys	verify driver request name
+# vendor/firmware/txpowerctrl.cfg	txpowerctrl.cfg	fallback	mt76/connsys	verify driver request name
+# vendor/firmware/BT_FW.cfg	BT_FW.cfg	fallback	btmtk_connsys	verify driver request name
+# vendor/firmware/soc7_0_ram_mcu_1_1_hdr.bin	soc7_0_ram_mcu_1_1_hdr.bin	fallback	mt76/connsys	SKU MT6637 variant selection [U]
+# vendor/firmware/soc7_0_ram_bt_1_1_hdr.bin	soc7_0_ram_bt_1_1_hdr.bin	fallback	btmtk_connsys	SKU MT6637 variant selection [U]
+# Camera (later): lib3a.ccu and mot_tele_dw9784.prog are in FIRMWARE.md tiers later/optional:
+# vendor/firmware/mot_tele_dw9784.prog	mot_tele_dw9784.prog	later	camera OIS	only after mainline DW9784 driver exists
+# NFC (later): PN560/SN220E firmware is embedded in vendor libpn560_fw.so; extraction
+# format for mainline nxp-nci is [U]; never run nfctool -w.

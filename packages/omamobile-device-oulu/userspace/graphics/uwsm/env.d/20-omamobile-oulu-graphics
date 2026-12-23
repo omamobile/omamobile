@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+# oulu graphics session environment (UWSM sources files in
+# /usr/share/uwsm/env.d before starting Hyprland).
+#
+# Point Aquamarine at the MediaTek KMS card once the mtk DRM driver is
+# enabled (otherwise it uses the first card). No software-rendering override:
+# Mesa's panfrost Gallium driver drives Panthor's render node and kmsro
+# renders through it. PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1 is deliberately NOT
+# set here (it is per-command/test only; see packages/mesa/README.md).
+# Before Panthor is verified, an A/B test can pass
+# LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe QT_QUICK_BACKEND=software
+# on the command line, not in this file.
+#
+# UWSM sources this file with a POSIX shell. The mtk DRM card is the one whose
+# device driver is mediatek-drm (its platform device is the mmsys syscon, so a
+# by-path "*mediatek*card" glob does not match it; the card number is not
+# fixed because Panthor may register a render node or another card first).
+oulu_card=
+for oulu_driver in /sys/class/drm/card[0-9]*/device/driver; do
+  [ -e "$oulu_driver" ] || continue
+  oulu_driver_name=$(basename "$(readlink -f "$oulu_driver" 2>/dev/null || true)")
+  [ "$oulu_driver_name" = "mediatek-drm" ] || continue
+  oulu_card=/dev/dri/$(basename "${oulu_driver%/device/driver}")
+  if [ -c "$oulu_card" ]; then break; fi
+  oulu_card=
+done
+if [ -n "$oulu_card" ]; then
+  export AQ_DRM_DEVICES="$oulu_card"
+fi
+unset oulu_card oulu_driver oulu_driver_name

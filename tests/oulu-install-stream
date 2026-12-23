@@ -1,0 +1,458 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# tests/oulu-install-stream: offline tests for device/oulu/oulu-install-stream
+# and the --install-proposed-descriptor path of oulu-install prepare-rootfs.
+# No phone, USB, adb, fastboot, SSH or network is touched: a fake phone-ssh
+# acts on temp fixtures only (heartbeat/reset simulation, chunked dd writes).
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+for tool in python3 lz4 zstd mkfs.ext4 debugfs dumpe2fs e2fsck sha256sum openssl timeout; do
+  command -v "$tool" >/dev/null || fail "missing host test tool $tool"
+done
+mkdir -p .tmp
+STREAM_TIMEOUT=${STREAM_TIMEOUT:-60}
+t=$(mktemp -d "$PWD/.tmp/oulu-stream-test.XXXXXX")
+trap 'rm -rf "$t"' EXIT
+stream=$PWD/device/oulu/oulu-install-stream
+installer=$PWD/device/oulu/oulu-install
+[[ -x $stream ]] || fail "oulu-install-stream not executable"
+bash -n "$stream" || fail "oulu-install-stream parses"
+bash -n "$installer" || fail "oulu-install parses"
+timeout 10 "$stream" --help > "$t/help.out" || fail "oulu-install-stream --help"
+grep -q 'oulu-install-stream' "$t/help.out" || fail "oulu-install-stream --help"
+pass "oulu-install-stream parses, is executable, --help works"
+
+# Proposed descriptor copy
+python3 - "$t/proposed.conf" <<'PY'
+import re, sys
+from pathlib import Path
+s = Path('device/oulu/device.conf').read_text()
+s, n = re.subn(r'^UFS_RW=.*$', 'UFS_RW="boot_b init_boot_b vendor_boot_b userdata"', s, flags=re.M)
+assert n == 1
+if '\nINITRAMFS_ROOT_LABEL=' not in s:
+    s = s.replace('INITRAMFS_INIT=/initramfs/init\n', 'INITRAMFS_INIT=/initramfs/init\nINITRAMFS_ROOT_LABEL=omamobile-root\n')
+Path(sys.argv[1]).write_text(s)
+PY
+
+# Small ext4 rootfs + prepare-rootfs (also exercises proposed descriptor injection)
+mkdir -p "$t/tree/etc/omamobile" "$t/tree/root" "$t/tree/usr/lib/systemd" "$t/tree/usr/share/omamobile"
+printf '#!/bin/sh\n' > "$t/tree/usr/lib/systemd/systemd"; chmod 755 "$t/tree/usr/lib/systemd/systemd"
+echo 'old descriptor' > "$t/tree/usr/share/omamobile/device.conf"
+mkdir -p "$t/src"
+raw=$t/src/omamobile-rootfs-oulu-test-aarch64.img
+truncate -s 16M "$raw"
+mkfs.ext4 -q -L omamobile-root -d "$t/tree" "$raw"
+printf 'version: test\ndevice: oulu (omamobile-device-oulu)\n' > "$t/src/omamobile-rootfs-oulu-test-aarch64.MANIFEST"
+zstd -q -T0 -3 "$raw" -o "$raw.zst"; rm -f "$raw"
+( cd "$t/src" && sha256sum omamobile-rootfs-oulu-test-aarch64.img.zst > omamobile-rootfs-oulu-test-aarch64.img.zst.sha256 )
+hash=$(openssl passwd -6 -salt ouluinstall test)
+cat > "$t/answers.conf" <<EOF
+USERNAME=oulutest
+PASSWORD_HASH=$hash
+HOSTNAME=oulu-test
+TIMEZONE=UTC
+CREDENTIAL=pin
+SSH_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnlyForOfflineFixture test@example.invalid
+EOF
+timeout 60 "$installer" prepare-rootfs --rootfs "$t/src/omamobile-rootfs-oulu-test-aarch64.img.zst" \
+  --answers "$t/answers.conf" --work "$t/work" \
+  --descriptor "$t/proposed.conf" --install-proposed-descriptor >"$t/prep.out" 2>&1 \
+  || { cat "$t/prep.out"; fail "prepare-rootfs with proposed descriptor failed"; }
+prepared=$t/work/rootfs-install.img
+[[ -f $prepared && -f $prepared.sha256 ]] || fail "prepared image missing"
+cmp -s <(debugfs -R "cat /usr/share/omamobile/device.conf" "$prepared" 2>/dev/null) "$t/proposed.conf" \
+  || fail "prepare-rootfs did not install the proposed descriptor in the rootfs copy"
+[[ $(dumpe2fs -h "$prepared" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p') == omamobile-root ]] || fail "prepared label"
+e2fsck -fn "$prepared" >/dev/null 2>&1 || fail "prepared e2fsck"
+img_size=$(stat -c %s "$prepared"); img_sha=$(sha256sum "$prepared" | awk '{print $1}')
+pass "prepare-rootfs injects answers and the proposed descriptor into the rootfs copy"
+
+# Fake phone-ssh
+cat > "$t/bin-phone-ssh" <<'PY'
+#!/usr/bin/env python3
+import hashlib, os, re, subprocess, sys
+from pathlib import Path
+cmd = sys.argv[1] if len(sys.argv) > 1 else ''
+root = Path(os.environ['FAKE_REMOTE_DIR'])
+calls = os.environ.get('CALLS')
+def log(line):
+    if calls:
+        with open(calls, 'a') as f: f.write('ssh: ' + line + '\n')
+log((cmd.splitlines()[0] if cmd else ''))
+if cmd == '--stop':
+    sys.exit(0)
+def rf(rel):
+    p = root / rel
+    return p.read_text(errors='replace') if p.exists() else ''
+def mode():
+    return (root / 'mode').read_text().strip() if (root / 'mode').exists() else 'install'
+def bump(name):
+    p = root / name
+    n = int(p.read_text().strip()) if p.exists() else 0
+    p.write_text(str(n + 1))
+    return n + 1
+def read_count(name):
+    p = root / name
+    return int(p.read_text().strip()) if p.exists() else 0
+def outage():
+    p = root / 'probe_fail_remaining'
+    n = int(p.read_text().strip()) if p.exists() and p.read_text().strip() else 0
+    if n > 0:
+        p.write_text(str(n - 1))
+        return True
+    return False
+if '@@COMPAT' in cmd:
+    if outage():
+        sys.exit(255)
+    m = mode()
+    print('@@COMPAT'); sys.stdout.flush(); sys.stdout.buffer.write((root / 'proc/device-tree/compatible').read_bytes()); sys.stdout.buffer.write(b'\n'); sys.stdout.buffer.flush()
+    print('@@RW'); print(rf('etc/omamobile-ufs-rw'))
+    print('@@SLOT'); print(rf('etc/omamobile-ufs-rw-slot'))
+    print('@@LUNS'); print(rf('etc/omamobile-ufs-rw-luns'))
+    print('@@BOOTCONFIG'); print(rf('proc/bootconfig'))
+    print('@@CMDLINE'); print(rf('proc/cmdline'))
+    if m == 'arch':
+        print('@@MOUNTS'); print('/dev/sdc96 / ext4 rw,relatime 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n')
+        print('@@SYSTEMD'); print('yes')
+    else:
+        print('@@MOUNTS'); print('rootfs / rootfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n')
+        print('@@SYSTEMD'); print('no')
+    print('@@UPTIME'); print('7.00 11.00')
+    print('@@SYS')
+    base = root / 'sys/block'
+    for d in sorted(base.iterdir(), key=lambda p: p.name):
+        if not re.fullmatch(r'sd[a-z]', d.name) or not d.is_dir(): continue
+        print('disk %s ro=%s' % (d.name, (d / 'ro').read_text().strip()))
+        for p in sorted(d.iterdir(), key=lambda p: p.name):
+            if not p.is_dir() or not p.name.startswith(d.name): continue
+            pn = ''
+            for line in (p / 'uevent').read_text().splitlines():
+                if line.startswith('PARTNAME='): pn = line.split('=', 1)[1]
+            sz = (p / 'size').read_text().strip() if (p / 'size').exists() else ''
+            print('part %s disk=%s ro=%s name=%s size=%s' % (p.name, d.name, (p / 'ro').read_text().strip(), pn, sz))
+    print('@@DEV')
+    devdir = root / 'dev'
+    for f in sorted(devdir.iterdir(), key=lambda p: p.name):
+        if f.name.startswith('sd'): print('/dev/' + f.name)
+    sys.exit(0)
+# zero head
+m = re.match(r'^dd if=/dev/zero of=/dev/(sd[a-z][0-9]+) bs=1M count=1 conv=notrunc,fsync iflag=fullblock 2>/dev/null && sync$', cmd)
+if m:
+    p = root / 'dev' / m.group(1)
+    with open(p, 'r+b') as f: f.seek(0); f.write(b'\0' * (1024*1024)); f.flush(); os.fsync(f.fileno())
+    log('WRITE zero-1M')
+    sys.exit(0)
+# chunk write (BusyBox dd must receive iflag=fullblock or it reads short from a pipe)
+m = re.match(r'^dd of=/dev/(sd[a-z][0-9]+) bs=([0-9]+)([M]?) seek=([0-9]+) count=([0-9]+) conv=notrunc,fsync iflag=fullblock 2>/dev/null && sync$', cmd)
+if m:
+    part, bs, mib, seek, count = m.group(1), int(m.group(2)), m.group(3), int(m.group(4)), int(m.group(5))
+    bs = 1024*1024 if mib else bs
+    off = bs * seek
+    length = count * (1024*1024 if (mib == 'M') else 1)
+    if mib:
+        # script uses bs=1M seek=mib count=mib
+        pass
+    assert mib == 'M' or bs == 4096
+    if bs == 4096:
+        length = bs * count
+    else:
+        length = count * bs
+    data = sys.stdin.buffer.read()
+    log('WRITE part=%s bs=%s seek=%s count=%s off=%s len=%s got=%s' % (part, bs, seek, count, off, length, len(data)))
+    # fault injection
+    if os.environ.get('FAKE_FAIL_FINAL_HEAD') == '1' and bs == 4096 and seek == 0 and read_count('failed_final_head') == 0:
+        bump('failed_final_head')
+        with open(root / 'dev' / part, 'r+b') as f: f.seek(0); f.write(data[:4096]); f.flush(); os.fsync(f.fileno())
+        (root / 'mode').write_text('arch\n')
+        if os.environ.get('FAKE_OUTAGE_PROBES', '0') == '1':
+            (root / 'probe_fail_remaining').write_text('1')
+        sys.exit(255)
+    gt = os.environ.get('FAKE_FAIL_COUNT_GT_MIB')
+    if gt and bs == 1024*1024 and count > int(gt):
+        if os.environ.get('FAKE_OUTAGE_PROBES', '0') == '1':
+            (root / 'probe_fail_remaining').write_text('1')
+        sys.exit(255)
+    fa = os.environ.get('FAKE_FAIL_WRITE_AT')
+    if fa and bump('write_attempts') == int(fa) and bs == 1024*1024:
+        # partial write then simulated reset
+        with open(root / 'dev' / part, 'r+b') as f:
+            f.seek(off); f.write(data[:65536]); f.flush(); os.fsync(f.fileno())
+        if os.environ.get('FAKE_OUTAGE_PROBES', '0') == '1':
+            (root / 'probe_fail_remaining').write_text('1')
+        sys.exit(255)
+    p = root / 'dev' / part
+    with open(p, 'r+b') as f:
+        f.seek(off); f.write(data); f.flush(); os.fsync(f.fileno())
+    sys.exit(0)
+# sample hash
+m = re.match(r"^dd if=/dev/(sd[a-z][0-9]+) bs=1M skip=([0-9]+) count=1 iflag=fullblock 2>/dev/null \| sha256sum \| awk '\{print \$1\}'$", cmd)
+if m:
+    p = root / 'dev' / m.group(1); off = int(m.group(2)) * 1024*1024
+    with open(p, 'rb') as f: f.seek(off); data = f.read(1024*1024)
+    print(hashlib.sha256(data).hexdigest())
+    sys.exit(0)
+# full verify
+if cmd.startswith('echo @@LABEL;'):
+    m = re.search(r'head -c ([0-9]+) /dev/(sd[a-z][0-9]+)', cmd)
+    part = m.group(2) if m else 'sdc96'; n = int(m.group(1)) if m else 0
+    p = root / 'dev' / part
+    label = ''
+    try:
+        out = subprocess.run(['dumpe2fs', '-h', str(p)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout.decode(errors='replace')
+        for line in out.splitlines():
+            if line.startswith('Filesystem volume name:'): label = line.split(':', 1)[1].strip()
+    except Exception:
+        pass
+    with open(p, 'rb') as f: data = f.read(n) if n else f.read()
+    print('@@LABEL'); print(label)
+    print('@@HASH'); print(hashlib.sha256(data).hexdigest())
+    print('@@MOUNT'); print('/dev/%s / ext4 rw 0 0' % part if mode() == 'arch' else 'rootfs / rootfs rw 0 0')
+    sys.exit(0)
+if 'reboot -f' in cmd:
+    (root / 'rebooted').write_text('1')
+    sys.exit(0)
+print('fake-phone-ssh: unexpected command: %r' % cmd, file=sys.stderr)
+sys.exit(1)
+PY
+chmod +x "$t/bin-phone-ssh"
+
+cat > "$t/mkremote.py" <<'PY'
+import os, sys
+from pathlib import Path
+root = Path(sys.argv[1]); mode = sys.argv[2] if len(sys.argv) > 2 else 'install'
+if root.exists():
+    import shutil; shutil.rmtree(root)
+def w(rel, data):
+    p = root / rel; p.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, bytes): p.write_bytes(data)
+    else: p.write_text(data)
+w('mode', mode + '\n')
+w('proc/device-tree/compatible', b'motorola,oulu\0mediatek,MT6878\0')
+w('etc/omamobile-ufs-rw', 'boot_b init_boot_b vendor_boot_b userdata\n')
+w('etc/omamobile-ufs-rw-slot', 'running\n')
+w('proc/bootconfig', 'androidboot.slot_suffix = "_b"\n')
+w('proc/cmdline', 'bootopt=64S3,32N2,64N2 androidboot.slot_suffix=_b\n')
+w('usr/share/omamobile/device.conf', 'CODENAME=oulu\nBOOT_METHOD=mtk-lk\nBOOT_IMAGES="boot init_boot vendor_boot"\nUFS_RW="boot_b init_boot_b vendor_boot_b userdata"\nINITRAMFS_ROOT_LABEL=omamobile-root\n')
+for d in ('sda', 'sdb', 'sdc'):
+    w(f'sys/block/{d}/ro', '0\n' if d == 'sdc' else '1\n')
+# userdata 96 MiB sparse so image (16 MiB) + grow margin (>64 MiB) fits
+p = root / 'dev/sdc96'; p.parent.mkdir(parents=True, exist_ok=True)
+with open(p, 'wb') as f: f.truncate(96 * 1024 * 1024)
+for name in ('sdc81', 'sdc83', 'sdc82'):
+    q = root / 'dev' / name
+    with open(q, 'wb') as f: f.truncate(131072)
+parts = [
+    ('sdc1', 'misc', '1', 1024),
+    ('sdc54', 'boot_a', '1', 131072),
+    ('sdc81', 'boot_b', '0', 131072),
+    ('sdc83', 'init_boot_b', '0', 16384),
+    ('sdc82', 'vendor_boot_b', '0', 131072),
+    ('sdc87', 'dtbo_b', '1', 16384),
+    ('sdc96', 'userdata', '0', 96 * 1024 * 1024 // 512),
+]
+for name, pn, ro, size in parts:
+    w(f'sys/block/sdc/{name}/uevent', f'PARTNAME={pn}\n')
+    w(f'sys/block/sdc/{name}/ro', ro + '\n')
+    w(f'sys/block/sdc/{name}/size', f'{size}\n')
+PY
+
+mkremote() { python3 "$t/mkremote.py" "$t/remote" "${1:-good}"; }
+mutate() { # name -> apply mutation on fixture
+  case $1 in
+    allowlist_empty) printf '\n' > "$t/remote/etc/omamobile-ufs-rw" ;;
+    allowlist_bad) printf 'boot_b init_boot_b vendor_boot_b\n' > "$t/remote/etc/omamobile-ufs-rw" ;;
+    compat_wrong) printf 'google,gs201-cheetah\0' > "$t/remote/proc/device-tree/compatible" ;;
+    slot_a) printf 'androidboot.slot_suffix = "_a"\n' > "$t/remote/proc/bootconfig" ;;
+    dup_userdata) mkdir -p "$t/remote/sys/block/sdc/sdc97"; printf 'PARTNAME=userdata\n' > "$t/remote/sys/block/sdc/sdc97/uevent"; printf '0\n' > "$t/remote/sys/block/sdc/sdc97/ro"; printf '65536\n' > "$t/remote/sys/block/sdc/sdc97/size" ;;
+    dtbo_rw) printf '0\n' > "$t/remote/sys/block/sdc/sdc87/ro" ;;
+    whole_node) : > "$t/remote/dev/sdc" ;;
+    small_userdata) printf '32768\n' > "$t/remote/sys/block/sdc/sdc96/size" ;;
+    tight_margin) printf '%s\n' $(( (16*1024*1024 + 32*1024*1024) / 512 )) > "$t/remote/sys/block/sdc/sdc96/size" ;;
+    luns_set) printf 'sdb\n' > "$t/remote/etc/omamobile-ufs-rw-luns" ;;
+  esac
+}
+
+run_stream() { # calls args...
+  local calls=$1; shift
+  CALLS="$calls" FAKE_REMOTE_DIR="$t/remote" timeout "$STREAM_TIMEOUT" "$stream" --image "$prepared" \
+    --descriptor "$t/proposed.conf" --ssh "$t/bin-phone-ssh" \
+    --poll-secs 0.1 --wait-secs 2 "$@"
+}
+
+# 1. dry run: no ssh call
+mkremote install
+: > "$t/calls-dry"
+run_stream "$t/calls-dry" >"$t/dry.out" 2>&1 || { cat "$t/dry.out"; fail "dry-run failed"; }
+[[ ! -s $t/calls-dry ]] || fail "dry-run called ssh"
+grep -q 'DRY-RUN' "$t/dry.out" || fail "dry-run label"
+grep -q 'written last' "$t/dry.out" || fail "dry-run plan"
+pass "dry-run prints reset-safe plan and runs no SSH command"
+
+# 2. missing approvals / closed descriptor
+mkremote install; : > "$t/calls-no"
+if run_stream "$t/calls-no" --state "$t/s0" --execute >"$t/o" 2>&1; then fail "execute without confirm/approve accepted"; fi
+python3 - "$t/closed.conf" <<'PY'
+import re, sys
+from pathlib import Path
+s = Path('device/oulu/device.conf').read_text()
+s, n = re.subn(r'^UFS_RW=.*$', 'UFS_RW=""', s, flags=re.M)
+assert n == 1
+s = re.sub(r'^INITRAMFS_ROOT_LABEL=.*\n', '', s, flags=re.M)
+assert 'INITRAMFS_ROOT_LABEL=' not in s
+Path(sys.argv[1]).write_text(s)
+PY
+if CALLS="$t/calls-no" FAKE_REMOTE_DIR="$t/remote" timeout "$STREAM_TIMEOUT" "$stream" --image "$prepared" \
+  --descriptor "$t/closed.conf" --ssh "$t/bin-phone-ssh" \
+  --execute --confirm XT2519V --approve-userdata-write >"$t/o" 2>&1; then
+  fail "execute accepted closed descriptor"
+fi
+grep -q 'ASK-HUMAN GATE\|expected proposed' "$t/o" || fail "closed descriptor message: $t/o"
+[[ ! -s $t/calls-no ]] || fail "refused execute called ssh"
+pass "execute refuses missing approvals and the closed descriptor before SSH"
+
+# 3. normal chunked run (16 MiB image, 4 MiB chunks): zero, tail 12/8/4/1, head middle, head 4K last
+mkremote install; : > "$t/calls-ok"
+run_stream "$t/calls-ok" --state "$t/state-ok" --chunk-size-mib 4 \
+  --execute --confirm XT2519V --approve-userdata-write >"$t/ok.out" 2>&1 \
+  || { cat "$t/ok.out"; fail "chunked execute failed"; }
+cmp -s <(head -c "$img_size" "$t/remote/dev/sdc96") "$prepared" || fail "chunked result bytes mismatch"
+grep -qx 'completed=1' "$t/state-ok" || fail "state not completed"
+grep -q 'WRITE part=sdc96 bs=1048576 seek=12 count=4' "$t/calls-ok" || fail "missing tail 12M chunk"
+grep -q 'WRITE part=sdc96 bs=1048576 seek=8 count=4' "$t/calls-ok" || fail "missing tail 8M chunk"
+grep -q 'WRITE part=sdc96 bs=1048576 seek=4 count=4' "$t/calls-ok" || fail "missing tail 4M chunk"
+grep -q 'WRITE part=sdc96 bs=1048576 seek=1 count=3' "$t/calls-ok" || fail "missing tail 1M chunk"
+grep -q 'WRITE zero-1M' "$t/calls-ok" || fail "missing zero head"
+grep -q 'WRITE part=sdc96 bs=4096 seek=1 count=255' "$t/calls-ok" || fail "missing head middle"
+grep -q 'WRITE part=sdc96 bs=4096 seek=0 count=1' "$t/calls-ok" || fail "missing final head"
+last_write=$(grep 'WRITE' "$t/calls-ok" | tail -n 1)
+grep -q 'bs=4096 seek=0 count=1' <<<"$last_write" || fail "final 4KiB head was not last write: $last_write"
+if grep '^ssh: dd ' "$t/calls-ok" | grep -v 'iflag=fullblock' >/dev/null; then
+  fail "a remote dd command in the chunked run is missing iflag=fullblock"
+fi
+if grep 'WRITE' "$t/calls-ok" | grep -v 'part=sdc96\|zero-1M' >/dev/null; then fail "wrote wrong partition"; fi
+pass "chunked stream writes tail descending, head middle, final 4KiB head last; all remote dd commands use iflag=fullblock; verifies full image"
+
+# 4. single-stream mode: one tail write [1MiB,16MiB)
+mkremote install; : > "$t/calls-single"
+run_stream "$t/calls-single" --state "$t/state-single" --single-stream \
+  --execute --confirm XT2519V --approve-userdata-write >"$t/single.out" 2>&1 \
+  || { cat "$t/single.out"; fail "single-stream failed"; }
+grep -q 'WRITE part=sdc96 bs=1048576 seek=1 count=15' "$t/calls-single" || fail "single-stream tail write"
+cmp -s <(head -c "$img_size" "$t/remote/dev/sdc96") "$prepared" || fail "single-stream bytes mismatch"
+pass "single-stream writes the tail in one connection-sized chunk and verifies"
+
+# 5. mid-chunk reset: partial write then exit 255; reconnect and retry same chunk
+mkremote install; : > "$t/calls-reset"
+CALLS="$t/calls-reset" FAKE_REMOTE_DIR="$t/remote" FAKE_FAIL_WRITE_AT=2 FAKE_OUTAGE_PROBES=1 \
+  timeout "$STREAM_TIMEOUT" "$stream" --image "$prepared" --descriptor "$t/proposed.conf" --ssh "$t/bin-phone-ssh" \
+  --poll-secs 0.1 --wait-secs 2 --state "$t/state-reset" --chunk-size-mib 4 \
+  --execute --confirm XT2519V --approve-userdata-write >"$t/reset.out" 2>&1 \
+  || { cat "$t/reset.out"; fail "mid-chunk reset recovery failed"; }
+cmp -s <(head -c "$img_size" "$t/remote/dev/sdc96") "$prepared" || fail "reset-recovered bytes mismatch"
+grep -q 'chunk failed or connection reset' "$t/reset.out" || fail "no reset message"
+grep -q 'reconnected: initramfs' "$t/reset.out" || fail "no reconnect message"
+grep -qx 'completed=1' "$t/state-reset" || fail "state after reset not completed"
+pass "mid-chunk reset (partial write + SSH drop) reconnects, retries, and completes"
+
+# 6. adaptive chunk shrink under repeated resets
+mkremote install; : > "$t/calls-shrink"
+CALLS="$t/calls-shrink" FAKE_REMOTE_DIR="$t/remote" FAKE_FAIL_COUNT_GT_MIB=2 FAKE_OUTAGE_PROBES=1 \
+  timeout "$STREAM_TIMEOUT" "$stream" --image "$prepared" --descriptor "$t/proposed.conf" --ssh "$t/bin-phone-ssh" \
+  --poll-secs 0.1 --wait-secs 2 --state "$t/state-shrink" --chunk-size-mib 4 --min-chunk-mib 1 \
+  --max-retries-per-chunk 12 --execute --confirm XT2519V --approve-userdata-write >"$t/shrink.out" 2>&1 \
+  || { cat "$t/shrink.out"; fail "adaptive shrink failed"; }
+grep -q 'reducing chunk size 4 MiB -> 2 MiB' "$t/shrink.out" || fail "chunk shrink not logged"
+cmp -s <(head -c "$img_size" "$t/remote/dev/sdc96") "$prepared" || fail "shrink bytes mismatch"
+grep -q 'WRITE part=sdc96 bs=1048576 seek=14 count=2' "$t/calls-shrink" || fail "expected 2 MiB chunk write after shrink"
+pass "repeated chunk failures halve the chunk size and complete the write"
+
+# 7. reset during final 4KiB head: next boot presents booted Arch; verify + complete
+mkremote install; : > "$t/calls-head"
+CALLS="$t/calls-head" FAKE_REMOTE_DIR="$t/remote" FAKE_FAIL_FINAL_HEAD=1 FAKE_OUTAGE_PROBES=1 \
+  timeout "$STREAM_TIMEOUT" "$stream" --image "$prepared" --descriptor "$t/proposed.conf" --ssh "$t/bin-phone-ssh" \
+  --poll-secs 0.1 --wait-secs 2 --state "$t/state-head" --chunk-size-mib 4 \
+  --execute --confirm XT2519V --approve-userdata-write >"$t/head.out" 2>&1 \
+  || { cat "$t/head.out"; fail "final-head reset/Arch verification failed"; }
+grep -qx 'completed=1' "$t/state-head" || fail "state not completed after Arch verification"
+grep -q 'booted' "$t/head.out" || fail "did not report booted-Arch completion"
+pass "reset after final head write is recognized as booted Arch and verified complete"
+
+# 8. resume from state: prewrite suffix [12MiB,16MiB) and head zero; only remaining chunks written
+mkremote install
+python3 - "$prepared" "$t/remote/dev/sdc96" "$t/state-resume" "$img_size" "$img_sha" <<'PY'
+import sys
+from pathlib import Path
+img, dev, state, size, sha = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
+data = Path(img).read_bytes()
+with open(dev, 'r+b') as f:
+    f.seek(0); f.write(b'\0' * (1024*1024))
+    f.seek(12*1024*1024); f.write(data[12*1024*1024:])
+padded = ((size + 1024*1024 - 1)//(1024*1024))*(1024*1024)
+Path(state).write_text(f'''version=1
+image_sha256={sha}
+image_size={size}
+padded_size={padded}
+written_from={12*1024*1024}
+head_zeroed=1
+head_middle_done=0
+head_first_done=0
+completed=0
+last_userdata_part=sdc96
+''')
+PY
+: > "$t/calls-resume"
+run_stream "$t/calls-resume" --state "$t/state-resume" --chunk-size-mib 4 \
+  --execute --confirm XT2519V --approve-userdata-write >"$t/resume.out" 2>&1 \
+  || { cat "$t/resume.out"; fail "resume run failed"; }
+if grep -q 'WRITE part=sdc96 bs=1048576 seek=12 count=4' "$t/calls-resume"; then
+  fail "resume rewrote already-complete 12M chunk"
+fi
+grep -q 'WRITE part=sdc96 bs=1048576 seek=8 count=4' "$t/calls-resume" || fail "resume did not continue at 8M"
+cmp -s <(head -c "$img_size" "$t/remote/dev/sdc96") "$prepared" || fail "resume bytes mismatch"
+pass "resume from journal skips completed tail chunks and finishes the image"
+
+# 9. verify-only
+mkremote install
+# fixture dev has complete image (write prepared bytes directly)
+dd if="$prepared" of="$t/remote/dev/sdc96" bs=1M conv=notrunc status=none
+: > "$t/calls-verify"
+CALLS="$t/calls-verify" FAKE_REMOTE_DIR="$t/remote" timeout "$STREAM_TIMEOUT" "$stream" --image "$prepared" \
+  --descriptor "$t/proposed.conf" --ssh "$t/bin-phone-ssh" --state "$t/state-resume" \
+  --verify-only >"$t/verify.out" 2>&1 || { cat "$t/verify.out"; fail "verify-only failed"; }
+grep -q 'remote verify OK' "$t/verify.out" || fail "verify-only output"
+pass "verify-only checks remote sha256 and label read-only"
+
+# 10. refusal matrix: guard/board/partition problems stop before any dd write
+for v in allowlist_empty allowlist_bad compat_wrong slot_a dup_userdata dtbo_rw whole_node small_userdata tight_margin luns_set; do
+  mkremote install; mutate "$v"; : > "$t/calls-bad"
+  if run_stream "$t/calls-bad" --state "$t/state-bad-$v" --wait-secs 1 \
+    --execute --confirm XT2519V --approve-userdata-write >"$t/o" 2>&1; then
+    fail "stream accepted remote variant $v"
+  fi
+  if grep -q 'WRITE\|ssh: dd of' "$t/calls-bad"; then fail "stream wrote during refusal $v: $(cat "$t/calls-bad" | tail -3)"; fi
+  pass "refuses remote $v before any write"
+done
+
+# 11. state belongs to another image
+mkremote install
+cat > "$t/state-wrong" <<EOF
+version=1
+image_sha256=0000000000000000000000000000000000000000000000000000000000000000
+image_size=$img_size
+padded_size=$img_size
+written_from=$img_size
+head_zeroed=0
+head_middle_done=0
+head_first_done=0
+completed=0
+last_userdata_part=sdc96
+EOF
+if run_stream "$t/calls-x" --state "$t/state-wrong" --execute --confirm XT2519V --approve-userdata-write >"$t/o" 2>&1; then
+  fail "state from another image accepted"
+fi
+grep -q 'belongs to another image' "$t/o" || fail "state mismatch message: $t/o"
+pass "journal from another image is refused unless --fresh/new state"
+
+echo "ok - all oulu-install-stream checks passed"

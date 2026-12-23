@@ -1,0 +1,188 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline checks for the mesa package: the PKGBUILD pins and checksums, the
+# numbered patch series, the G615 model row, .SRCINFO and the documented
+# Panthor/v11 environment notes. With MESA_TARBALL=/path/mesa-26.2.4.tar.xz
+# it also extracts the checksummed upstream tarball in a temporary directory
+# and applies every patch with --fuzz=0. It needs no network or compiler.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fails=0
+fail() { echo "not ok - $*" >&2; fails=$((fails + 1)); }
+pass() { echo "ok - $*"; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+bash -n PKGBUILD && pass "PKGBUILD parses" || fail "PKGBUILD syntax"
+
+# Read the PKGBUILD values in a subshell, one "key=value" per line/array item.
+# shellcheck disable=SC1091
+(
+  source ./PKGBUILD
+  printf 'pkgbase=%s\n' "$pkgbase"
+  printf 'pkgver=%s\n' "$pkgver"
+  printf 'pkgrel=%s\n' "$pkgrel"
+  printf 'omamobile=%s\n' "$_omamobile"
+  printf 'epoch=%s\n' "$epoch"
+  printf 'pkgname=%s\n' "${pkgname[*]}"
+  printf 'source=%s\n' "${source[@]}"
+  printf 'sha256=%s\n' "${sha256sums[@]}"
+  printf 'b2=%s\n' "${b2sums[@]}"
+) > "$tmp/vars"
+
+pkgbase= pkgver= pkgrel= omamobile= epoch= names=
+sources=() hashes256=() hashesb2=()
+while IFS='=' read -r k v; do
+  case $k in
+    pkgbase) pkgbase=$v ;;
+    pkgver) pkgver=$v ;;
+    pkgrel) pkgrel=$v ;;
+    omamobile) omamobile=$v ;;
+    epoch) epoch=$v ;;
+    pkgname) names=$v ;;
+    source) sources+=("$v") ;;
+    sha256) hashes256+=("$v") ;;
+    b2) hashesb2+=("$v") ;;
+  esac
+done < "$tmp/vars"
+
+[[ $pkgbase == mesa && $pkgver == 26.2.4 && $epoch == 1 ]] \
+  && pass "pkgbase/pkgver/epoch are mesa 26.2.4, epoch 1" \
+  || fail "PKGBUILD pkgbase/pkgver/epoch changed unexpectedly ($pkgbase $pkgver $epoch)"
+[[ $names == 'mesa vulkan-panfrost vulkan-mesa-implicit-layers' ]] \
+  && pass "split packages are mesa, vulkan-panfrost, vulkan-mesa-implicit-layers" \
+  || fail "unexpected pkgname list: $names"
+[[ $omamobile == "omamobile${pkgrel#*.}" ]] \
+  && pass "pkgrel $pkgrel matches the $omamobile VERSION marker" \
+  || fail "_omamobile ($omamobile) does not match pkgrel ($pkgrel)"
+[[ ${#sources[@]} == "${#hashes256[@]}" && ${#sources[@]} == "${#hashesb2[@]}" ]] \
+  && pass "source, sha256sums and b2sums have the same length" \
+  || fail "source/sha256sums/b2sums lengths differ (${#sources[@]}/${#hashes256[@]}/${#hashesb2[@]})"
+[[ ${sources[0]} == "https://archive.mesa3d.org/mesa-$pkgver.tar.xz" ]] \
+  && pass "the tarball source is pinned to Mesa $pkgver" \
+  || fail "unexpected tarball source: ${sources[0]}"
+[[ "${hashes256[0]}" =~ ^[0-9a-f]{64}$ && "${hashesb2[0]}" =~ ^[0-9a-f]{128}$ ]] \
+  && pass "the tarball checksums are present" \
+  || fail "the tarball checksum slot is malformed"
+[[ ${sources[1]} == "${sources[0]}.sig" && ${hashes256[1]} == SKIP && ${hashesb2[1]} == SKIP ]] \
+  && pass "the tarball signature is skipped in checksums" \
+  || fail "the signature source/checksum entries do not line up"
+
+# The patch series: numbered, listed in order, all present, checksums current.
+listed=()
+for ((i = 2; i < ${#sources[@]}; i++)); do
+  src=${sources[i]}
+  [[ $src == *.patch ]] || { fail "source[$i] is not a patch: $src"; continue; }
+  listed+=("$src")
+  [[ -f $src ]] || { fail "missing patch file $src"; continue; }
+  want256=${hashes256[i]} wantb2=${hashesb2[i]}
+  got256=$(sha256sum "$src" | cut -d' ' -f1)
+  gotb2=$(b2sum "$src" | cut -d' ' -f1)
+  [[ $got256 == "$want256" ]] || fail "sha256sums[$i] is stale for $src"
+  [[ $gotb2 == "$wantb2" ]] || fail "b2sums[$i] is stale for $src"
+done
+shopt -s nullglob
+files=([0-9][0-9][0-9][0-9]-*.patch)
+shopt -u nullglob
+[[ ${#listed[@]} -eq ${#files[@]} && "${listed[*]}" == "${files[*]}" ]] \
+  && pass "all ${#listed[@]} patch files are listed in numeric order with current sums" \
+  || fail "patch files and source[] differ: listed=${listed[*]} files=${files[*]}"
+
+# Every patch is a patch; the G615 backport carries its upstream provenance
+# and the exact row, and no Signed-off-by is added by our backports here.
+bad=0
+for p in "${listed[@]}"; do
+  first=$(head -n 1 "$p")
+  if ! grep -Eq '^(From |From:)' <<<"$first"; then fail "$p has no From header"; bad=1; fi
+  grep -q '^diff --git ' "$p" || { fail "$p has no diff"; bad=1; }
+done
+((bad == 0)) && pass "all patch files look like patches with From headers"
+
+p11=0011-panfrost-add-Mali-G615-to-the-model-table.patch
+if [[ -f $p11 ]]; then
+  grep -Fq 'PAN_PROD_ID(11, 8, 3), 4,  "G615",   "G715", MODEL_ANISO(ALL),  MODEL_TB_SIZES(32768, 16384),' "$p11" \
+    && grep -Fq 'MODEL_RATES_X(4, 8, 32,  64, 128, 16)),' "$p11" \
+    && pass "0011 adds the exact G615 row (variant 4, G715 counters/TB/rates)" \
+    || fail "0011 is missing the expected G615 model row"
+  grep -Fq '73210bf69dfa4cfb5d5c5b3b7c6c91a05209e2b6' "$p11" \
+    && grep -Fq 'b057153fb11d130c5efe665cd0bc04bd1d9be737' "$p11" \
+    && grep -Fq 'merge_requests/41803' "$p11" \
+    && grep -Fq 'merge_requests/44111' "$p11" \
+    && pass "0011 cites the upstream commits and merge requests" \
+    || fail "0011 lacks upstream commit/MR provenance"
+  ! grep -qi '^Signed-off-by:' "$p11" \
+    && pass "0011 adds no Signed-off-by" \
+    || fail "0011 has a Signed-off-by"
+  [[ $(grep -c '^diff --git ' "$p11") == 1 ]] \
+    && grep -Fq 'diff --git a/src/panfrost/model/pan_model.c b/src/panfrost/model/pan_model.c' "$p11" \
+    && pass "0011 touches only src/panfrost/model/pan_model.c" \
+    || fail "0011 should touch only src/panfrost/model/pan_model.c"
+else
+  fail "missing $p11"
+fi
+
+# v11 build and the experimental PanVK gate stay in the earlier patches.
+grep -Fq "panfrost_versions = ['4', '5', '6', '7', '9', '10', '11', '12', '13', '14']" 0009-*.patch \
+  && pass "0009 builds Gallium v11" || fail "0009 lacks the v11 Gallium build entry"
+grep -q '+   case 11:' 0010-*.patch \
+  && grep -Fq 'PAN_I_WANT_A_BROKEN_VULKAN_DRIVER' 0010-*.patch \
+  && pass "0010 adds the v11 PanVK path behind PAN_I_WANT_A_BROKEN_VULKAN_DRIVER" \
+  || fail "0010 lacks the v11 PanVK gate"
+! grep -q 'PAN_I_WANT_A_BROKEN_VULKAN_DRIVER' PKGBUILD \
+  && pass "PKGBUILD does not force the broken-Vulkan override" \
+  || fail "PKGBUILD must not set PAN_I_WANT_A_BROKEN_VULKAN_DRIVER by default"
+
+grep -Fq 'Mali-G615' README.md \
+  && grep -Fq 'PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1' README.md \
+  && grep -Fq 'MESA_LOADER_DRIVER_OVERRIDE=panthor' README.md \
+  && pass "README documents the G615 row and the Panthor/v11 environment notes" \
+  || fail "README lacks the G615 or Panthor/v11 environment notes"
+
+if command -v makepkg >/dev/null 2>&1; then
+  if diff -u .SRCINFO <(makepkg --printsrcinfo) > "$tmp/srcinfo.diff" 2>&1; then
+    pass ".SRCINFO matches makepkg --printsrcinfo"
+  else
+    cat "$tmp/srcinfo.diff"
+    fail ".SRCINFO is stale (run makepkg --printsrcinfo > .SRCINFO)"
+  fi
+else
+  grep -Fq "source = $p11" .SRCINFO && grep -Fq "pkgrel = $pkgrel" .SRCINFO \
+    && pass "# SKIP makepkg not installed; .SRCINFO names $p11 and pkgrel $pkgrel" \
+    || fail ".SRCINFO does not match the PKGBUILD"
+fi
+
+if [[ -n ${MESA_TARBALL:-} ]]; then
+  pkgdir=$PWD
+  if [[ ! -f $MESA_TARBALL ]]; then
+    fail "MESA_TARBALL is not a file: $MESA_TARBALL"
+  elif [[ $(sha256sum "$MESA_TARBALL" | cut -d' ' -f1) != "${hashes256[0]}" ]]; then
+    fail "MESA_TARBALL sha256 does not match PKGBUILD"
+  elif ! mkdir -p "$tmp/src" || ! tar -xJf "$MESA_TARBALL" -C "$tmp/src"; then
+    fail "MESA_TARBALL could not be extracted"
+  else
+    ok=1
+    for p in "${listed[@]}"; do
+      if ! (cd "$tmp/src/mesa-$pkgver" && patch --fuzz=0 -Np1 < "$pkgdir/$p") > "$tmp/patch.log" 2>&1; then
+        cat "$tmp/patch.log"
+        fail "$p does not apply with zero fuzz"
+        ok=0
+        break
+      fi
+    done
+    if ((ok)); then
+      pass "all ${#listed[@]} patches apply with zero fuzz to the Mesa $pkgver tarball"
+      grep -Fq 'VALHALL_MODEL(PAN_PROD_ID(11, 8, 3), 4,  "G615",   "G715", MODEL_ANISO(ALL),  MODEL_TB_SIZES(32768, 16384),' \
+        "$tmp/src/mesa-$pkgver/src/panfrost/model/pan_model.c" \
+        && pass "the patched pan_model.c contains the G615 row" \
+        || fail "the patched pan_model.c lacks the G615 row"
+    fi
+  fi
+else
+  pass "# SKIP full patch application (set MESA_TARBALL=/path/mesa-$pkgver.tar.xz)"
+fi
+
+if ((fails)); then
+  echo "$fails test(s) failed" >&2
+  exit 1
+fi
+echo "mesa: all tests passed"

@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# oulu (MT6878): libcamera sensor helpers and properties for Sony IMX896,
+# Samsung S5KJNS (front and ultra-wide) and Samsung S5K3K1.  Register
+# values come from the Motorola GPL-2.0 kernel sensor drivers; the IMX896
+# gain model matches the nixos-fp6 libcamera patch, and S5KJNS matches the
+# tb323fu-linux libcamera patch.  Helper/property keys match the subdev
+# model names exposed by the oulu kernel drivers ("imx896", "s5kjns",
+# "s5k3k1"), with aliases for the UW variant and older "s5kjn1s" names.
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index aab98a1..118008e 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -896,6 +896,73 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("s5kgn8", CameraSensorHelperS5kgn8)
+ 
++/*
++ * Sony IMX896 (Moto Edge 2025 / oulu main camera, LYT-700C).  The black
++ * pedestal is 0x40 at 10 bits (ob_pedestal in Motorola's GPL-2.0 sensor
++ * driver); the analogue gain register code is 16384 - 16384 / gain, 1x to
++ * 64x (get_gain2reg there, BASEGAIN 1024).  Same gain model as the
++ * nixos-fp6 IMX896 libcamera patch by Jorijn van der Graaf.
++ */
++class CameraSensorHelperImx896 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx896()
++	{
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 16384, -1, 16384 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx896", CameraSensorHelperImx896)
++
++/*
++ * Samsung S5KJNS (front and ultra-wide) and S5K3K1 (telephoto): black
++ * pedestal 0x40 at 10 bits and analogue gain code = gain * 32 / BASEGAIN
++ * (BASEGAIN 1024), so code / 32 is the real gain (get_gain2reg in Motorola's
++ * GPL-2.0 sensor drivers; confirmed by the tb323fu-linux S5KJNS patch).
++ *
++ * The oulu kernel drivers currently name both S5KJNS instances "s5kjns"
++ * (s5kjn1s.c hard-codes the subdev name).  Register "s5kjns" and the
++ * "s5kjns-uw" variant name from the driver's variant table, plus the older
++ * "s5kjn1s"/"s5kjn1s_uw" names so a renamed kernel subdev still gets the
++ * right gain model.  Distinct classes avoid duplicate factory symbols.
++ */
++class CameraSensorHelperS5kjns : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5kjns()
++	{
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5kjns", CameraSensorHelperS5kjns)
++
++class CameraSensorHelperS5kjnsUw : public CameraSensorHelperS5kjns
++{
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5kjns-uw", CameraSensorHelperS5kjnsUw)
++
++class CameraSensorHelperS5kjn1s : public CameraSensorHelperS5kjns
++{
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5kjn1s", CameraSensorHelperS5kjn1s)
++
++class CameraSensorHelperS5kjn1sUw : public CameraSensorHelperS5kjns
++{
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5kjn1s_uw", CameraSensorHelperS5kjn1sUw)
++
++class CameraSensorHelperS5k3k1 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k3k1()
++	{
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k3k1", CameraSensorHelperS5k3k1)
++
+ class CameraSensorHelperVd55g1 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index a2502a2..7aea644 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -559,6 +559,90 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 2
+ 			},
+ 		} },
++		{ "imx896", {
++			.unitCellSize = { 1000, 1000 },
++			/* Driver menu: Disabled, Solid Black. */
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5kjns", {
++			.unitCellSize = {},
++			/* Driver menu: Disabled, Solid Black. */
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5kjns-uw", {
++			.unitCellSize = {},
++			/* Driver menu: Disabled, Solid Black. */
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5kjn1s", {
++			.unitCellSize = {},
++			/* Driver menu: Disabled, Solid Black. */
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5kjn1s_uw", {
++			.unitCellSize = {},
++			/* Driver menu: Disabled, Solid Black. */
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5k3k1", {
++			.unitCellSize = {},
++			/* Driver menu: Disabled, Solid Black. */
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "vd55g1", {
+ 			.unitCellSize = { 2160, 2160 },
+ 			.testPatternModes = {

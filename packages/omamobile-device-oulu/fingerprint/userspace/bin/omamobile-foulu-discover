@@ -1,0 +1,729 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""omamobile-foulu-discover: read-only FF-A / Trustonic Kinibi / sensor
+discovery helper for the Moto Edge 2025 XT2519V (oulu).
+
+Default behaviour is strictly read-only: it reads sysfs/procfs/dt and
+lstat()s device nodes.  It does NOT open /dev/jiiov_fp, /dev/goodix_fp,
+/dev/mobicore or /dev/mobicore-user, does not load modules, does not start
+mcDriverDaemon and never touches persist, mcRegistry or RPMB.
+
+Two explicit, guarded probes exist because they have side effects:
+  --tee-ioctl     open /dev/mobicore once for MC_ADMIN_IO_GET_INFO (driver
+                  version, starts/attaches the TEE if not started yet; this
+                  is gate T2, requires root and no mcDriverDaemon running)
+                  and /dev/mobicore-user for MC_IO_VERSION (read-only MCP
+                  version query, no TA session).
+  --open-sensor   open /dev/jiiov_fp for JIIOV_FP_IOC_GET_STATUS (the open
+                  powers the sensor/enables IRQ, close powers it off) and
+                  the Goodix note only; gate F0 diagnostic.
+
+Gates (--gate):
+  t0       FF-A bus present with at least one partition (no driver needed)
+  t1       kinibi module + FF-A/platform driver bound + /dev/mobicore*
+  t2       t1 plus the --tee-ioctl probes: admin version 10.0 and TEE
+           version 2.0 / NWd 10.0 (requires --tee-ioctl)
+  sensor   exactly one sensor node, matching driver bound, vendor file sane
+  prep     opt-in marker present, vendor file sane, no mcDriverDaemon, one
+           sensor node (does not start anything)
+
+--root DIR prefixes /sys, /proc, /dev, /etc and /proc/device-tree for offline
+fixture tests; it never performs ioctl probes or opens devices.
+No vendor blob, template or device identifier is read or printed.
+"""
+import argparse
+import ctypes
+import glob
+import json
+import os
+import re
+import stat
+import struct
+import sys
+
+EXPECTED_KINIBI_UUID = "c3ccf08b-7152-a342-5866-0d869f476904"
+# The Kinibi FF-A physical SP is 0x8001 (c000/c002 are ATF EL3 logical
+# partitions with dummy UUIDs).  FF-A v1.0 sysfs UUIDs read all-zero, so the
+# driver link ("kinibi") and partition id are the authoritative live signals.
+EXPECTED_KINIBI_PARTITION = 0x8001
+EXPECTED_MODEL_SUBSTR = "XT2519V"
+EXPECTED_COMPATIBLE = ("motorola,oulu", "mediatek,mt6878")
+FFA_BUSES = ("/sys/bus/arm_ffa", "/sys/bus/ffa")
+DEVNODE_MOBICORE = "/dev/mobicore"
+DEVNODE_MOBICORE_USER = "/dev/mobicore-user"
+DEVNODE_JIIOV = "/dev/jiiov_fp"
+DEVNODE_GOODIX = "/dev/goodix_fp"
+
+
+def ioc(dir_, typ, nr, size):
+    return (dir_ << 30) | (size << 16) | (ord(typ) << 8) | nr
+
+
+# UAPI ioctl numbers from the kernel branch headers (drivers/tee/kinibi/
+# public/mc_admin.h, mc_user.h; include/uapi/linux/jiiov-fp.h).
+MC_ADMIN_IO_GET_INFO = ioc(2, "M", 1, 8)          # 0x80084d01
+MC_IO_VERSION = ioc(2, "M", 9, 96)                # 0x80604d09
+JIIOV_FP_IOC_GET_STATUS = ioc(2, "j", 3, 16)       # 0x80106a03
+GF_IOC_INIT = ioc(2, "g", 0, 1)                    # 0x80016700
+
+DRV_VERSION_10_0 = 0x000A0000
+MC_VERSION_2_0 = 0x00020000
+
+
+class Discover:
+    def __init__(self, root):
+        self.root = os.path.abspath(root) if root else None
+
+    def p(self, path):
+        if self.root:
+            return os.path.join(self.root, path.lstrip("/"))
+        return path
+
+    def read(self, path):
+        try:
+            with open(self.p(path), "r", encoding="utf-8",
+                      errors="replace") as f:
+                return f.read().strip()
+        except OSError:
+            return None
+
+    def devnode(self, path):
+        real = self.p(path)
+        info = {"path": path, "present": False, "char": False,
+                "regular": False}
+        try:
+            st = os.lstat(real)
+        except OSError:
+            return info
+        info.update({
+            "present": True,
+            "char": stat.S_ISCHR(st.st_mode),
+            "regular": stat.S_ISREG(st.st_mode),
+            "symlink": stat.S_ISLNK(st.st_mode),
+            "mode": "%04o" % stat.S_IMODE(st.st_mode),
+            "uid": st.st_uid,
+            "gid": st.st_gid,
+        })
+        if stat.S_ISCHR(st.st_mode):
+            info["major"] = os.major(st.st_rdev)
+            info["minor"] = os.minor(st.st_rdev)
+        return info
+
+    def is_char(self, path):
+        try:
+            return stat.S_ISCHR(os.lstat(self.p(path)).st_mode)
+        except OSError:
+            return False
+
+    def _bound_links(self, dirpath):
+        d = self.p(dirpath)
+        if not os.path.isdir(d):
+            return None
+        out = []
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            return out
+        for name in names:
+            if name in ("module", "bind", "unbind", "uevent"):
+                continue
+            if os.path.islink(os.path.join(d, name)):
+                out.append(name)
+        return out
+
+    def collect(self, processes):
+        model = self.read("/proc/device-tree/model")
+        if model is not None:
+            model = model.replace("\x00", "").strip()
+        compat_raw = self.read("/proc/device-tree/compatible")
+        compatible = []
+        if compat_raw is not None:
+            compatible = [c for c in compat_raw.replace("\x00", " ").split() if c]
+        model_ok = model is not None and EXPECTED_MODEL_SUBSTR in model
+        compat_ok = all(c in compatible for c in EXPECTED_COMPATIBLE)
+        identity = {
+            "model": model,
+            "compatible": compatible,
+            "expected_substr": EXPECTED_MODEL_SUBSTR,
+            "expected_compatible": list(EXPECTED_COMPATIBLE),
+            "ok": bool(model_ok or compat_ok),
+            "known": model is not None or bool(compatible),
+            "source": "model" if model_ok else ("compatible" if compat_ok else None),
+        }
+
+        # --- FF-A bus ---------------------------------------------------
+        ffa_bus = None
+        for candidate in FFA_BUSES:
+            if os.path.isdir(self.p(candidate + "/devices")):
+                ffa_bus = candidate
+                break
+        ffa_dev_dir = (ffa_bus or "/sys/bus/arm_ffa") + "/devices"
+        ffa = {
+            "bus_present": ffa_bus is not None,
+            "bus_path": ffa_bus,
+            "devices": [],
+            "drivers": [],
+            "expected_uuid": EXPECTED_KINIBI_UUID,
+            "expected_partition": "0x%04x" % EXPECTED_KINIBI_PARTITION,
+        }
+        if ffa["bus_present"]:
+            try:
+                names = sorted(os.listdir(self.p(ffa_dev_dir)))
+            except OSError:
+                names = []
+            for name in names:
+                base = ffa_dev_dir + "/" + name
+                uuid = self.read(base + "/uuid")
+                pid = self.read(base + "/partition_id")
+                modalias = self.read(base + "/modalias")
+                link = self.p(base + "/driver")
+                driver = None
+                if os.path.islink(link) or os.path.exists(link):
+                    driver = os.path.basename(os.path.realpath(link))
+                matches = False
+                try:
+                    if pid is not None and int(pid, 0) == \
+                            EXPECTED_KINIBI_PARTITION:
+                        matches = True
+                except ValueError:
+                    pass
+                if uuid is not None and uuid.lower() == EXPECTED_KINIBI_UUID:
+                    matches = True
+                if driver == "kinibi":
+                    matches = True
+                ffa["devices"].append({
+                    "name": name, "partition_id": pid, "uuid": uuid,
+                    "modalias": modalias, "driver": driver,
+                    "matches_kinibi": matches,
+                })
+        drv_root = (ffa_bus or "/sys/bus/arm_ffa") + "/drivers"
+        if os.path.isdir(self.p(drv_root)):
+            try:
+                for name in sorted(os.listdir(self.p(drv_root))):
+                    bound = self._bound_links(drv_root + "/" + name)
+                    if bound is None:
+                        bound = []
+                    if name == "kinibi" or bound:
+                        ffa["drivers"].append({"name": name,
+                                               "bound": bound})
+            except OSError:
+                pass
+        # Some kernels expose the kinibi driver only via each FF-A device's
+        # driver symlink (drivers/ listing may contain just optee).  Fold
+        # those device links into the driver summary as well.
+        for d in ffa["devices"]:
+            if d["driver"] != "kinibi":
+                continue
+            entry = next((x for x in ffa["drivers"]
+                          if x["name"] == "kinibi"), None)
+            if entry is None:
+                entry = {"name": "kinibi", "bound": []}
+                ffa["drivers"].append(entry)
+            if d["name"] not in entry["bound"]:
+                entry["bound"].append(d["name"])
+
+        # --- modules / bound drivers -----------------------------------
+        modules = {}
+        for mod in ("kinibi_mobicore", "arm_ffa_transport", "jiiov_fp",
+                    "goodix_fp"):
+            modules[mod] = os.path.isdir(self.p("/sys/module/" + mod))
+        drivers = {
+            "kinibi_ffa_bound": [],
+            "mcd_platform_bound": self._bound_links(
+                "/sys/bus/platform/drivers/mcd") or [],
+            "jiiov_spi_bound": self._bound_links(
+                "/sys/bus/spi/drivers/jiiov-fp") or [],
+            "goodix_platform_bound": self._bound_links(
+                "/sys/bus/platform/drivers/goodix-fp") or [],
+        }
+        for drv in ffa["drivers"]:
+            if drv["name"] == "kinibi":
+                drivers["kinibi_ffa_bound"] = drv["bound"]
+        debugfs = {
+            "trustonic_tee": os.path.isdir(
+                self.p("/sys/kernel/debug/trustonic_tee")),
+        }
+
+        # --- char devices ----------------------------------------------
+        devices = {
+            "mobicore": self.devnode(DEVNODE_MOBICORE),
+            "mobicore_user": self.devnode(DEVNODE_MOBICORE_USER),
+            "jiiov_fp": self.devnode(DEVNODE_JIIOV),
+            "goodix_fp": self.devnode(DEVNODE_GOODIX),
+        }
+
+        # --- regulators -------------------------------------------------
+        regulators = []
+        reg_glob = self.p("/sys/class/regulator/regulator.*")
+        for entry in sorted(glob.glob(reg_glob)):
+            name = None
+            try:
+                with open(os.path.join(entry, "name"), "r",
+                          encoding="utf-8", errors="replace") as f:
+                    name = f.read().strip()
+            except OSError:
+                continue
+            if name and "vfp" in name.lower():
+                item = {"name": name}
+                for attr in ("state", "microvolts"):
+                    try:
+                        with open(os.path.join(entry, attr), "r",
+                                  encoding="utf-8", errors="replace") as f:
+                            item[attr] = f.read().strip()
+                    except OSError:
+                        pass
+                regulators.append(item)
+
+        # --- interrupts -------------------------------------------------
+        irq = {"found": False, "irq": None, "action": None, "count": None}
+        try:
+            with open(self.p("/proc/interrupts"), "r", encoding="utf-8",
+                      errors="replace") as f:
+                for line in f:
+                    low = line.lower()
+                    if not (line.startswith("144:") or "mobicore" in low or
+                            "kinibi" in low or "trustonic" in low):
+                        continue
+                    parts = line.split()
+                    if not parts:
+                        continue
+                    counts = [int(x) for x in parts[1:] if x.isdigit()]
+                    words = [x for x in parts[1:] if not x.isdigit()]
+                    action = words[0] if words else None
+                    irq = {
+                        "found": True,
+                        "irq": parts[0].rstrip(":"),
+                        "action": action,
+                        "count": sum(counts) if counts else None,
+                    }
+                    break
+        except OSError:
+            pass
+
+        # --- config / marker / processes --------------------------------
+        vendor_raw = self.read("/etc/omamobile/fp-oulu-vendor")
+        if vendor_raw is None:
+            vendor = "jiiov"
+            vendor_ok = True
+            vendor_source = "default"
+        else:
+            vendor = vendor_raw
+            vendor_ok = vendor_raw in ("jiiov", "goodix")
+            vendor_source = "file"
+        config = {
+            "vendor": vendor if vendor_ok else "invalid",
+            "vendor_ok": vendor_ok,
+            "vendor_source": vendor_source,
+            "enable_marker": os.path.exists(
+                self.p("/etc/omamobile/fp-oulu-enable")),
+            "mcDriverDaemon_running": "mcDriverDaemon" in processes,
+        }
+
+        report = {
+            "schema": "omamobile-oulu-fp-discover/1",
+            "fixture_root": self.root is not None,
+            "kernel": self.read("/proc/sys/kernel/osrelease"),
+            "identity": identity,
+            "ffa": ffa,
+            "modules": modules,
+            "drivers": drivers,
+            "debugfs": debugfs,
+            "devices": devices,
+            "regulators": regulators,
+            "interrupts": irq,
+            "processes": processes,
+            "config": config,
+        }
+        return report
+
+    # --- guarded ioctl probes ------------------------------------------
+    def _ioctl(self, fd, request, size):
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.ioctl.argtypes = [ctypes.c_int, ctypes.c_ulong,
+                               ctypes.c_void_p]
+        libc.ioctl.restype = ctypes.c_int
+        buf = ctypes.create_string_buffer(size)
+        ctypes.set_errno(0)
+        rc = libc.ioctl(fd, request, ctypes.cast(buf, ctypes.c_void_p))
+        err = ctypes.get_errno()
+        return rc, err, buf.raw
+
+    def probe_tee(self, processes):
+        out = {"admin": {"attempted": False},
+               "tee": {"attempted": False}}
+        if self.root is not None:
+            out["admin"] = {"attempted": False,
+                            "error": "fixture --root cannot run ioctl probes"}
+            out["tee"] = {"attempted": False,
+                          "error": "fixture --root cannot run ioctl probes"}
+            return out
+        if "mcDriverDaemon" in processes:
+            msg = ("mcDriverDaemon is running; refusing to open the admin "
+                   "device (it is exclusive and belongs to the daemon)")
+            out["admin"] = {"attempted": False, "error": msg}
+            out["tee"] = {"attempted": False, "error": msg}
+            return out
+        admin = {"attempted": True}
+        try:
+            fd = os.open(DEVNODE_MOBICORE, os.O_RDWR | os.O_CLOEXEC)
+        except OSError as e:
+            admin["error"] = "open: %s" % e
+        else:
+            try:
+                rc, err, raw = self._ioctl(fd, MC_ADMIN_IO_GET_INFO, 8)
+            finally:
+                os.close(fd)
+            if rc < 0:
+                admin["error"] = os.strerror(err) if err else "ioctl failed"
+            else:
+                drv_version, _initial_cmd_id = struct.unpack("<II", raw)
+                admin.update({
+                    "ok": True,
+                    "drv_version": drv_version,
+                    "drv_version_str": "%d.%d" % (drv_version >> 16,
+                                                  drv_version & 0xffff),
+                    "expected_10_0": drv_version == DRV_VERSION_10_0,
+                })
+        out["admin"] = admin
+        tee = {"attempted": True}
+        try:
+            fd = os.open(DEVNODE_MOBICORE_USER, os.O_RDWR | os.O_CLOEXEC)
+        except OSError as e:
+            tee["error"] = "open: %s" % e
+        else:
+            try:
+                rc, err, raw = self._ioctl(fd, MC_IO_VERSION, 96)
+            finally:
+                os.close(fd)
+            if rc < 0:
+                tee["error"] = os.strerror(err) if err else "ioctl failed"
+            else:
+                product = raw[:64].split(b"\x00", 1)[0]
+                product = "".join(chr(c) for c in product
+                                  if 32 <= c < 127).strip()
+                vals = struct.unpack_from("<8I", raw, 64)
+                keys = ("version_mci", "version_so", "version_mclf",
+                        "version_container", "version_mc_config",
+                        "version_tl_api", "version_dr_api", "version_nwd")
+                tee.update({"ok": True, "product_id": product})
+                for k, v in zip(keys, vals):
+                    tee[k] = v
+                    tee[k + "_hex"] = "0x%08x" % v
+                tee["expected_mci_2_0"] = tee["version_mci"] == MC_VERSION_2_0
+                tee["expected_nwd_10_0"] = tee["version_nwd"] == DRV_VERSION_10_0
+        out["tee"] = tee
+        return out
+
+    def probe_sensor(self, report):
+        if self.root is not None:
+            return {"attempted": False,
+                    "error": "fixture --root cannot open a sensor node"}
+        if not self.is_char(DEVNODE_JIIOV):
+            return {"attempted": False,
+                    "error": "/dev/jiiov_fp is not a character device"}
+        out = {"attempted": True, "node": DEVNODE_JIIOV,
+               "note": "opening powers the sensor and enables its IRQ; "
+                       "closing powers it off"}
+        try:
+            fd = os.open(DEVNODE_JIIOV, os.O_RDWR | os.O_CLOEXEC)
+        except OSError as e:
+            out["error"] = "open: %s" % e
+            return out
+        try:
+            rc, err, raw = self._ioctl(fd, JIIOV_FP_IOC_GET_STATUS, 16)
+        finally:
+            os.close(fd)
+        if rc < 0:
+            out["error"] = os.strerror(err) if err else "ioctl failed"
+        else:
+            powered, users, irq_count, reset_count = struct.unpack("<4I", raw)
+            out.update({"ok": True, "powered": powered, "users": users,
+                        "irq_count": irq_count, "reset_count": reset_count})
+        return out
+
+
+def evaluate_gate(gate, report, args):
+    errors = []
+    warnings = []
+
+    def check_identity():
+        ident = report["identity"]
+        if not ident["known"]:
+            warnings.append("device-tree model not readable; cannot verify "
+                            "XT2519V from this host")
+        elif not ident["ok"]:
+            errors.append("identity: device-tree model %r compatible %r is not "
+                          "XT2519V (nor compatible %s)"
+                          % (ident["model"], ident.get("compatible", []),
+                             "/".join(EXPECTED_COMPATIBLE)))
+
+    ffa = report["ffa"]
+    dev = report["devices"]
+    mods = report["modules"]
+    drv = report["drivers"]
+    cfg = report["config"]
+
+    def node_ready(key):
+        # Real devices must be character devices.  Fixture roots cannot
+        # create device nodes without privileges, so a regular file is
+        # accepted only in --root fixture mode.
+        node = dev[key]
+        return node["char"] or (report["fixture_root"] and node["regular"])
+
+    if gate in ("t0", "t1", "t2", "sensor", "prep"):
+        check_identity()
+
+    if gate == "t0":
+        if not ffa["bus_present"]:
+            errors.append("T0: /sys/bus/arm_ffa absent (CONFIG_ARM_FFA_TRANSPORT "
+                          "not active)")
+        elif not ffa["devices"]:
+            errors.append("T0: arm_ffa bus present but no partitions found")
+        elif not any(d["matches_kinibi"] for d in ffa["devices"]):
+            warnings.append("T0: no partition matched Kinibi 0x8001/UUID or "
+                            "driver kinibi; inspect partition_id/driver above")
+    elif gate in ("t1", "t2"):
+        if not ffa["bus_present"]:
+            errors.append("T1: /sys/bus/arm_ffa absent")
+        if not mods["kinibi_mobicore"]:
+            errors.append("T1: /sys/module/kinibi_mobicore absent "
+                          "(module not loaded/built-in)")
+        if not drv["kinibi_ffa_bound"]:
+            errors.append("T1: no device bound to the kinibi FF-A driver")
+        if not drv["mcd_platform_bound"]:
+            errors.append("T1: mobicore platform device not bound to mcd")
+        if not node_ready("mobicore"):
+            errors.append("T1: /dev/mobicore is not a character device")
+        if not node_ready("mobicore_user"):
+            errors.append("T1: /dev/mobicore-user is not a character device")
+        if not report["debugfs"]["trustonic_tee"]:
+            warnings.append("T1: /sys/kernel/debug/trustonic_tee not present "
+                            "(debugfs not mounted or probe failed)")
+        if gate == "t2":
+            if not args.tee_ioctl:
+                errors.append("T2: --tee-ioctl was not requested")
+            else:
+                admin = report.get("tee_probe", {}).get("admin", {})
+                tee = report.get("tee_probe", {}).get("tee", {})
+                if not admin.get("ok"):
+                    errors.append("T2: admin GET_INFO failed: %s"
+                                  % admin.get("error", "unknown"))
+                elif not admin.get("expected_10_0"):
+                    errors.append("T2: admin drv_version %s is not 10.0"
+                                  % admin.get("drv_version_str"))
+                if not tee.get("ok"):
+                    errors.append("T2: MC_IO_VERSION failed: %s"
+                                  % tee.get("error", "unknown"))
+                else:
+                    if not tee.get("expected_mci_2_0"):
+                        errors.append("T2: TEE version_mci %s is not 2.0"
+                                      % tee.get("version_mci_hex"))
+                    if not tee.get("expected_nwd_10_0"):
+                        errors.append("T2: version_nwd %s is not 10.0"
+                                      % tee.get("version_nwd_hex"))
+                    if not tee.get("product_id"):
+                        warnings.append("T2: TEE product_id is empty")
+    elif gate == "sensor":
+        jiiov = node_ready("jiiov_fp")
+        goodix = node_ready("goodix_fp")
+        if jiiov and goodix:
+            errors.append("sensor: both /dev/jiiov_fp and /dev/goodix_fp "
+                          "exist (only one sensor node may be enabled)")
+        elif not jiiov and not goodix:
+            errors.append("sensor: neither /dev/jiiov_fp nor /dev/goodix_fp "
+                          "is a character device")
+        if cfg["vendor_ok"]:
+            if cfg["vendor"] == "jiiov" and not jiiov:
+                errors.append("sensor: vendor=jiiov but /dev/jiiov_fp absent")
+            if cfg["vendor"] == "goodix" and not goodix:
+                errors.append("sensor: vendor=goodix but /dev/goodix_fp absent")
+        else:
+            errors.append("sensor: invalid vendor config")
+        if jiiov and not drv["jiiov_spi_bound"]:
+            errors.append("sensor: /dev/jiiov_fp exists but no device is "
+                          "bound to the jiiov-fp SPI driver")
+        if goodix and not drv["goodix_platform_bound"]:
+            errors.append("sensor: /dev/goodix_fp exists but no device is "
+                          "bound to the goodix-fp platform driver")
+        if not report["regulators"]:
+            warnings.append("sensor: no VFP regulator found in "
+                            "/sys/class/regulator")
+    elif gate == "prep":
+        if not cfg["enable_marker"]:
+            errors.append("prep: opt-in marker /etc/omamobile/fp-oulu-enable "
+                          "missing")
+        if not cfg["vendor_ok"]:
+            errors.append("prep: invalid vendor config")
+        if cfg["mcDriverDaemon_running"]:
+            errors.append("prep: mcDriverDaemon is already running")
+        jiiov = node_ready("jiiov_fp")
+        goodix = node_ready("goodix_fp")
+        if jiiov == goodix:
+            errors.append("prep: exactly one sensor node must exist")
+        elif cfg["vendor"] == "jiiov" and not jiiov:
+            errors.append("prep: vendor=jiiov but /dev/jiiov_fp absent")
+        elif cfg["vendor"] == "goodix" and not goodix:
+            errors.append("prep: vendor=goodix but /dev/goodix_fp absent")
+    else:
+        errors.append("unknown gate %r" % gate)
+    return (len(errors) == 0, errors, warnings)
+
+
+def collect_processes(root):
+    res = Discover(root)
+    names = set()
+    proc = res.p("/proc")
+    try:
+        entries = os.listdir(proc)
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        comm = res.read("/proc/%s/comm" % entry)
+        if not comm:
+            continue
+        if comm in ("mcDriverDaemon", "fprintd") or \
+                comm.startswith("fingerprint-se") or \
+                comm.startswith("omamobile-fou"):
+            names.add(comm)
+    return sorted(names)
+
+
+def print_text(report, gate_result):
+    ident = report["identity"]
+    print("oulu fingerprint / FF-A discovery")
+    print("  fixture_root: %s" % report["fixture_root"])
+    print("  kernel: %s" % report["kernel"])
+    print("  device model: %r compatible=%r (XT2519V/oulu=%s source=%s)" %
+          (ident["model"], ident.get("compatible", []),
+           "yes" if ident["ok"] else
+           "UNKNOWN" if not ident["known"] else "NO",
+           ident.get("source")))
+    ffa = report["ffa"]
+    print("  FF-A bus: %s at %s; devices: %d" %
+          ("present" if ffa["bus_present"] else "absent",
+           ffa.get("bus_path"), len(ffa["devices"])))
+    for d in ffa["devices"]:
+        print("    %s: partition_id=%s uuid=%s driver=%s kinibi=%s" %
+              (d["name"], d["partition_id"], d["uuid"], d["driver"],
+               "yes" if d["matches_kinibi"] else "no"))
+    drv = report["drivers"]
+    print("  drivers bound: kinibi_ffa=%s mcd=%s jiiov_fp=%s goodix_fp=%s" %
+          (drv["kinibi_ffa_bound"], drv["mcd_platform_bound"],
+           drv["jiiov_spi_bound"], drv["goodix_platform_bound"]))
+    print("  modules: " + " ".join(
+        "%s=%s" % (k, "yes" if v else "no")
+        for k, v in report["modules"].items()))
+    print("  debugfs trustonic_tee: %s" %
+          ("yes" if report["debugfs"]["trustonic_tee"] else "no"))
+    for key, d in report["devices"].items():
+        if not d["present"]:
+            print("  %s: absent" % d["path"])
+        else:
+            kind = "char" if d["char"] else "regular" if d["regular"] \
+                else "other"
+            print("  %s: %s mode=%s uid=%s gid=%s" %
+                  (d["path"], kind, d["mode"], d["uid"], d["gid"]))
+    if report["regulators"]:
+        for r in report["regulators"]:
+            print("  regulator: %s state=%s microvolts=%s" %
+                  (r["name"], r.get("state", "?"),
+                   r.get("microvolts", "?")))
+    else:
+        print("  regulator: no VFP regulator found")
+    irq = report["interrupts"]
+    if irq["found"]:
+        print("  interrupt: irq=%s action=%s count=%s" %
+              (irq["irq"], irq["action"], irq["count"]))
+    else:
+        print("  interrupt: no mobicore/kinibi line in /proc/interrupts")
+    cfg = report["config"]
+    print("  config: vendor=%s source=%s enable_marker=%s daemon=%s" %
+          (cfg["vendor"], cfg["vendor_source"],
+           "yes" if cfg["enable_marker"] else "no",
+           "running" if cfg["mcDriverDaemon_running"] else "not-running"))
+    tp = report.get("tee_probe")
+    if tp:
+        admin = tp.get("admin", {})
+        if admin.get("ok"):
+            print("  TEE admin GET_INFO: drv_version=%s (expected 10.0=%s)" %
+                  (admin["drv_version_str"], admin["expected_10_0"]))
+        elif admin.get("attempted"):
+            print("  TEE admin GET_INFO: FAILED: %s" % admin.get("error"))
+        tee = tp.get("tee", {})
+        if tee.get("ok"):
+            print("  TEE version: product=%r mci=%s nwd=%s" %
+                  (tee["product_id"], tee.get("version_mci_hex"),
+                   tee.get("version_nwd_hex")))
+        elif tee.get("attempted"):
+            print("  TEE version: FAILED: %s" % tee.get("error"))
+    sp = report.get("sensor_probe")
+    if sp:
+        if sp.get("ok"):
+            print("  sensor status: powered=%s users=%s irq_count=%s "
+                  "reset_count=%s" %
+                  (sp["powered"], sp["users"], sp["irq_count"],
+                   sp["reset_count"]))
+        else:
+            print("  sensor status: not probed/failed: %s" % sp.get("error"))
+    if gate_result is not None:
+        passed, errors, warnings = gate_result
+        print("  gate %s: %s" % (report["gate"],
+                                 "PASS" if passed else "FAIL"))
+        for e in errors:
+            print("    error: %s" % e)
+        for w in warnings:
+            print("    warning: %s" % w)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(
+        description="read-only FF-A/Kinibi/sensor discovery for oulu")
+    ap.add_argument("--root", default="",
+                    help="fixture root directory (offline tests only)")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--gate", choices=("t0", "t1", "t2", "sensor", "prep"),
+                    default=None)
+    ap.add_argument("--tee-ioctl", action="store_true",
+                    help="guard: allow T2 GET_INFO/MC_IO_VERSION ioctls "
+                         "(opens /dev/mobicore, starts/attaches TEE)")
+    ap.add_argument("--open-sensor", action="store_true",
+                    help="guard: allow open(/dev/jiiov_fp) + GET_STATUS "
+                         "(powers sensor, then powers it off)")
+    args = ap.parse_args(argv)
+    if args.root and not os.path.isdir(args.root):
+        ap.error("--root directory does not exist")
+    if args.gate == "t2" and not args.tee_ioctl:
+        ap.error("--gate t2 requires --tee-ioctl (opens /dev/mobicore once; "
+                 "gate T2 only, never before T1 passed)")
+
+    processes = collect_processes(args.root or "")
+    disc = Discover(args.root or None)
+    report = disc.collect(processes)
+    if args.gate:
+        report["gate"] = args.gate
+    if args.tee_ioctl or args.gate == "t2":
+        report["tee_probe"] = disc.probe_tee(processes)
+    if args.open_sensor:
+        report["sensor_probe"] = disc.probe_sensor(report)
+
+    gate_result = None
+    if args.gate:
+        gate_result = evaluate_gate(args.gate, report, args)
+        report["gate_result"] = {
+            "gate": args.gate, "pass": gate_result[0],
+            "errors": gate_result[1], "warnings": gate_result[2],
+        }
+    if args.json:
+        json.dump(report, sys.stdout, indent=2, sort_keys=True)
+        sys.stdout.write("\n")
+    else:
+        print_text(report, gate_result)
+    if gate_result is not None:
+        return 0 if gate_result[0] else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

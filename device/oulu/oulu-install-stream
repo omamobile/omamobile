@@ -1,0 +1,754 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# oulu-install-stream: gated, resumable rootfs writer for the Moto Edge 2025
+# XT2519V (oulu). Writes a prepared raw ext4 image to the unique
+# PARTNAME=userdata partition over the initramfs SSH link. Never touches any
+# other partition, the whole-disk node, fastboot, or the bootloader.
+#
+#   oulu-install-stream --image PREPARED_RAW_IMG [--descriptor FILE]
+#       [--state FILE] [--ssh PATH] [--chunk-size-mib N | --single-stream]
+#       [--min-chunk-mib N] [--wait-secs N] [--poll-secs SECS]
+#       [--max-retries-per-chunk N] [--chunk-timeout SECS]
+#       [--execute --confirm XT2519V
+#        --approve-userdata-write] [--reboot] [--verify-only] [--fresh]
+#       [--allow-placeholder-firstboot] [--log FILE]
+#
+# Default is an offline dry-run (host image checks + plan; no SSH call).
+# --execute requires:
+#   * --confirm XT2519V and --approve-userdata-write;
+#   * descriptor (default device/oulu/device.conf, or --descriptor) with the
+#     proposed persistent config:
+#       UFS_RW="boot_b init_boot_b vendor_boot_b userdata"
+#       INITRAMFS_ROOT_LABEL=omamobile-root
+#     (both tracked copies must be approved/changed by a human: device/oulu/
+#     device.conf and packages/omamobile-device-oulu/device.conf; this tool
+#     never edits either);
+#   * prepared raw ext4 image with label omamobile-root, e2fsck -fn clean,
+#     matching .sha256, firstboot answers injected by oulu-install
+#     prepare-rootfs (or explicit --allow-placeholder-firstboot);
+#   * SSH reaches the initramfs (root fstype rootfs, no systemd), board
+#     compatible matches descriptor, packed allowlist is exactly the proposed
+#     list, slot suffix is _b, unique PARTNAME=userdata on one sd disk, all
+#     four allowlisted partitions ro=0, every other disk/partition ro=1,
+#     main whole-disk node absent; partition larger than image + >64 MiB for
+#     grow_root.
+#
+# Reset-safe write order (the guard wait in resetfix2 handles the early UFS
+# probe race; the resetfix DTB's regulator_ignore_unused is live-proven
+# stable, while resumable chunked mode still survives a reset/connection drop):
+#   1. zero the first 1 MiB of userdata (removes any stale superblock/label,
+#      so a reset during install never hands over to a partial filesystem);
+#   2. write [1 MiB, padded_image_size) from the END backwards in chunks over
+#      SSH dd (seek/count, conv=notrunc,fsync) + sync; each completed chunk is
+#      committed to the host journal only after the SSH command returns 0;
+#   3. write [4096, 1 MiB) (ext4 GDT/rest, still no superblock);
+#   4. write [0, 4096) LAST (ext4 superblock + omamobile-root label appear
+#      only when the whole image is present);
+#   5. verify remote sha256 (image size bytes) and dumpe2fs label, then
+#      optionally reboot.
+# On SSH drop/reset: wait for the phone, revalidate the guard/identity
+# (rediscovering /dev/sdXNN by PARTNAME every time), retry the pending chunk,
+# halving the chunk size (down to --min-chunk-mib) if it repeatedly fails.
+# The journal lets a new invocation resume. SSH is multiplexed with
+# tools/phone-ssh (OMAMOBILE_SSH_SHARE=1 by default).
+#
+# Never uses fastboot, set_active, erase or any other partition. Rollback to
+# stock is the separate documented stock slot-B boot-chain restore + factory
+# data reset (never preloader/lk/vbmeta/dtbo/super).
+# Exit codes: 0 ok/dry-run; 1 verification/write failure; 2 usage/confirmation.
+set -euo pipefail
+umask 077
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+repo=$(cd -- "$here/../.." && pwd -P)
+default_descriptor=$here/device.conf
+PROPOSED_UFS_RW="boot_b init_boot_b vendor_boot_b userdata"
+PROPOSED_ROOT_LABEL="omamobile-root"
+GROW_MARGIN=$((64 * 1024 * 1024))
+MiB=$((1024 * 1024))
+
+say() { printf 'oulu-install-stream: %s\n' "$*"; }
+log_line() { if [ -n "${LOG_FILE:-}" ]; then printf '%s\n' "$*" >> "$LOG_FILE" || true; fi; }
+sayl() { say "$*"; log_line "$*"; }
+die() { printf 'oulu-install-stream: ABORT: %s\n' "$*" >&2; log_line "ABORT: $*"; exit 1; }
+confirm_die() { printf 'oulu-install-stream: REFUSED: %s\n' "$*" >&2; exit 2; }
+need_val() { [ "$2" -ge 2 ] || { echo "oulu-install-stream: $1 requires a value" >&2; exit 2; }; }
+usage() { awk 'NR <= 2 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
+
+# ------------------------------------------------------------------ descriptor
+conf_get() { local v; v=$(sed -n "s/^[[:space:]]*$2=//p" "$1" | tail -n 1); case "$v" in \"*\") v=${v#\"}; v=${v%\"} ;; esac; printf '%s' "$v"; }
+check_descriptor() { # FILE proposed-required(0|1); sets COMPATIBLE
+  local f=$1 require=$2
+  [[ -f $f ]] || die "no descriptor $f"
+  local codename boot_method boot_images ufs_rw ufs_luns root_label root_mode install_slot install_slots compatible
+  codename=$(conf_get "$f" CODENAME)
+  boot_method=$(conf_get "$f" BOOT_METHOD)
+  boot_images=$(conf_get "$f" BOOT_IMAGES)
+  ufs_rw=$(conf_get "$f" UFS_RW)
+  ufs_luns=$(conf_get "$f" UFS_RW_LUNS)
+  root_label=$(conf_get "$f" INITRAMFS_ROOT_LABEL)
+  root_mode=$(conf_get "$f" INITRAMFS_ROOT_MODE)
+  install_slot=$(conf_get "$f" INSTALL_SLOT)
+  install_slots=$(conf_get "$f" INSTALL_ACTIVE_SLOTS)
+  compatible=$(conf_get "$f" COMPATIBLE)
+  [[ $codename == oulu ]] || die "$f: CODENAME is '$codename', expected oulu"
+  [[ $boot_method == mtk-lk ]] || die "$f: BOOT_METHOD is '$boot_method', expected mtk-lk"
+  [[ $boot_images == *boot* && $boot_images == *init_boot* && $boot_images == *vendor_boot* ]] || die "$f: BOOT_IMAGES must include boot init_boot vendor_boot"
+  [[ $boot_images != *dtbo* && $boot_images != *vendor_kernel_boot* ]] || die "$f: BOOT_IMAGES must not include dtbo or vendor_kernel_boot"
+  [[ -n $compatible ]] || die "$f: COMPATIBLE is missing"
+  [[ -z $install_slot || $install_slot == b ]] || die "$f: INSTALL_SLOT must be absent or b"
+  [[ -z $install_slots ]] || die "$f: INSTALL_ACTIVE_SLOTS must be absent"
+  if ((require)); then
+    [[ $ufs_rw == "$PROPOSED_UFS_RW" ]] || die "$f: UFS_RW is '$ufs_rw', expected proposed '$PROPOSED_UFS_RW' (ASK-HUMAN GATE; device.conf was NOT changed by this tool)"
+    [[ $root_label == "$PROPOSED_ROOT_LABEL" ]] || die "$f: INITRAMFS_ROOT_LABEL is '${root_label:-<unset>}', expected '$PROPOSED_ROOT_LABEL'"
+    [[ -z $root_mode ]] || die "$f: INITRAMFS_ROOT_MODE must be absent"
+    [[ -z $ufs_luns ]] || die "$f: UFS_RW_LUNS must be absent for oulu"
+  else
+    case $ufs_rw in
+      ''|"$PROPOSED_UFS_RW") ;;
+      *) die "$f: UFS_RW '$ufs_rw' is neither the closed empty list nor the proposed list" ;;
+    esac
+  fi
+  COMPATIBLE=$compatible
+}
+
+# ------------------------------------------------------------------ host image / state
+host_image_check() { # FILE allow_placeholder
+  local image=$1 allow_ph=$2
+  [[ -f $image ]] || die "no prepared rootfs image $image"
+  for tool in dumpe2fs e2fsck sha256sum debugfs python3 stat awk sed; do
+    command -v "$tool" >/dev/null || die "missing host tool $tool"
+  done
+  [ -f "$image.sha256" ] || die "missing $image.sha256 (run: device/oulu/oulu-install prepare-rootfs --rootfs ... --answers ... --work ...)"
+  (cd "$(dirname "$image")" && sha256sum -c --quiet "$(basename "$image").sha256") || die "prepared image checksum mismatch ($image.sha256)"
+  local label size blocks bsize fs_bytes
+  label=$(dumpe2fs -h "$image" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p')
+  [[ $label == omamobile-root ]] || die "rootfs image label is '${label:-none}', expected omamobile-root"
+  e2fsck -fn "$image" >/dev/null 2>&1 || die "rootfs image fails e2fsck -fn"
+  size=$(stat -c %s "$image")
+  (( size >= 2 * MiB )) || die "rootfs image $size bytes is smaller than 2 MiB"
+  blocks=$(dumpe2fs -h "$image" 2>/dev/null | sed -n 's/^Block count: *//p')
+  bsize=$(dumpe2fs -h "$image" 2>/dev/null | sed -n 's/^Block size: *//p')
+  [[ $blocks =~ ^[0-9]+$ && $bsize =~ ^[0-9]+$ ]] || die "cannot read rootfs ext4 size"
+  fs_bytes=$((blocks * bsize))
+  (( fs_bytes <= size )) || die "filesystem block count*block size $fs_bytes exceeds image size $size"
+  local fb
+  fb=$(debugfs -R "cat /etc/omamobile/firstboot.conf" "$image" 2>/dev/null || true)
+  if ! printf '%s\n' "$fb" | grep -qE '^USERNAME=' || ! printf '%s\n' "$fb" | grep -qE '^PASSWORD_HASH='; then
+    ((allow_ph)) || die "rootfs image has no injected firstboot answers (run oulu-install prepare-rootfs --answers FILE, or explicitly accept root-SSH-only with --allow-placeholder-firstboot)"
+    say "WARNING: no firstboot answers in image; root SSH from the owner overlay only, no user/SDDM autologin"
+  fi
+  IMAGE_SIZE=$size
+  IMAGE_SHA=$(sha256sum "$image" | awk '{print $1}')
+  IMAGE_FS_BYTES=$fs_bytes
+  PADDED_SIZE=$(( (size + MiB - 1) / MiB * MiB ))
+  IMAGE_LABEL=$label
+}
+
+state_defaults() {
+  ST_VERSION=1
+  ST_SHA=$IMAGE_SHA
+  ST_SIZE=$IMAGE_SIZE
+  ST_PADDED=$PADDED_SIZE
+  ST_WRITTEN_FROM=$PADDED_SIZE
+  ST_HEAD_ZEROED=0
+  ST_HEAD_MIDDLE=0
+  ST_HEAD_FIRST=0
+  ST_COMPLETED=0
+  ST_LAST_PART=""
+}
+state_read() {
+  local f=$1 line k v
+  ST_LOADED=0
+  state_defaults
+  [[ -f $f ]] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      version=*) ST_VERSION=${line#*=} ;;
+      image_sha256=*) ST_SHA=${line#*=} ;;
+      image_size=*) ST_SIZE=${line#*=} ;;
+      padded_size=*) ST_PADDED=${line#*=} ;;
+      written_from=*) ST_WRITTEN_FROM=${line#*=} ;;
+      head_zeroed=*) ST_HEAD_ZEROED=${line#*=} ;;
+      head_middle_done=*) ST_HEAD_MIDDLE=${line#*=} ;;
+      head_first_done=*) ST_HEAD_FIRST=${line#*=} ;;
+      completed=*) ST_COMPLETED=${line#*=} ;;
+      last_userdata_part=*) ST_LAST_PART=${line#*=} ;;
+    esac
+  done < "$f"
+  ST_LOADED=1
+  [[ $ST_VERSION == 1 ]] || die "unsupported state version '$ST_VERSION' in $f"
+  [[ $ST_SHA == "$IMAGE_SHA" && $ST_SIZE == "$IMAGE_SIZE" && $ST_PADDED == "$PADDED_SIZE" ]] \
+    || die "state $f belongs to another image (sha/size mismatch); pass --fresh (or a new --state file) after confirming storage state"
+  [[ $ST_WRITTEN_FROM =~ ^[0-9]+$ && $ST_WRITTEN_FROM -ge $MiB && $ST_WRITTEN_FROM -le $PADDED_SIZE && $((ST_WRITTEN_FROM % MiB)) -eq 0 ]] \
+    || die "corrupt state written_from=$ST_WRITTEN_FROM in $f"
+  for k in ST_HEAD_ZEROED ST_HEAD_MIDDLE ST_HEAD_FIRST ST_COMPLETED; do
+    v=${!k}
+    [[ $v == 0 || $v == 1 ]] || die "corrupt state $k=$v in $f"
+  done
+}
+state_save() {
+  local f=$1 real tmp
+  real=$(realpath -m -- "$f")
+  mkdir -p -- "$(dirname -- "$real")"
+  tmp="${real}.tmp.$$"
+  ( umask 077; cat > "$tmp" <<EOF
+version=1
+image_sha256=$ST_SHA
+image_size=$ST_SIZE
+padded_size=$ST_PADDED
+written_from=$ST_WRITTEN_FROM
+head_zeroed=$ST_HEAD_ZEROED
+head_middle_done=$ST_HEAD_MIDDLE
+head_first_done=$ST_HEAD_FIRST
+completed=$ST_COMPLETED
+last_userdata_part=$ST_LAST_PART
+EOF
+  ) || die "cannot write state $tmp"
+  mv -f -- "$tmp" "$real"
+  chmod 600 "$real" 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------ remote probe
+REMOTE_PROBE=$(cat <<'EOF'
+echo @@COMPAT
+cat /proc/device-tree/compatible 2>/dev/null; echo
+echo @@RW
+cat /etc/omamobile-ufs-rw 2>/dev/null; echo
+echo @@SLOT
+cat /etc/omamobile-ufs-rw-slot 2>/dev/null; echo
+echo @@LUNS
+if [ -e /etc/omamobile-ufs-rw-luns ]; then cat /etc/omamobile-ufs-rw-luns 2>/dev/null; echo; fi
+echo @@BOOTCONFIG
+cat /proc/bootconfig 2>/dev/null; echo
+echo @@CMDLINE
+cat /proc/cmdline 2>/dev/null; echo
+echo @@MOUNTS
+cat /proc/mounts 2>/dev/null; echo
+echo @@SYSTEMD
+if [ -x /usr/lib/systemd/systemd ]; then echo yes; else echo no; fi
+echo @@UPTIME
+cat /proc/uptime 2>/dev/null; echo
+echo @@SYS
+for d in /sys/block/sd*; do
+  [ -d "$d" ] || continue
+  n=${d##*/}
+  case "$n" in sd[a-z]) ;; *) continue ;; esac
+  echo "disk $n ro=$(cat "$d/ro" 2>/dev/null)"
+  for p in "$d"/sd*; do
+    [ -r "$p/uevent" ] || continue
+    pn=${p##*/}
+    echo "part $pn disk=$n ro=$(cat "$p/ro" 2>/dev/null) name=$(sed -n 's/^PARTNAME=//p' "$p/uevent" 2>/dev/null) size=$(cat "$p/size" 2>/dev/null)"
+  done
+done
+echo @@DEV
+for f in /dev/sd*; do [ -e "$f" ] && echo "$f"; done; true
+exit 0
+EOF
+)
+
+validate_probe() { # MODE EXPECTED_COMPAT EXPECTED_RW IMAGE_SIZE PADDED_SIZE PROBE_FILE
+  python3 -I - "$@" <<'PY'
+import os, re, sys
+mode, expected_compat, expected_rw, image_size_s, padded_s, probe = sys.argv[1:7]
+image_size = int(image_size_s); padded = int(padded_s); MiB = 1024 * 1024
+def die(msg):
+    print(msg, file=sys.stderr); sys.exit(1)
+try:
+    text = open(probe, 'r', errors='replace').read()
+except OSError as e:
+    die('cannot read probe output: %s' % e)
+sec = {}
+cur = None
+for line in text.splitlines():
+    if line.startswith('@@'):
+        cur = line[2:].strip(); sec[cur] = []
+    elif cur is not None:
+        sec[cur].append(line)
+if 'COMPAT' not in sec or 'SYS' not in sec or 'MOUNTS' not in sec:
+    die('incomplete probe output (missing @@ sections)')
+def norm(s): return ' '.join(s.split())
+compat = [x for x in '\n'.join(sec['COMPAT']).split('\0') if x.strip()]
+if not compat: die('empty /proc/device-tree/compatible')
+if compat[0].strip() != expected_compat:
+    die('board compatible is %r, descriptor wants %r' % (compat[0].strip(), expected_compat))
+# sysfs
+disks = {}; parts = []
+for line in sec['SYS']:
+    w = line.split()
+    if not w: continue
+    if w[0] == 'disk' and len(w) >= 3:
+        name = w[1]; kv = dict(x.split('=', 1) for x in w[2:] if '=' in x)
+        if not re.fullmatch(r'sd[a-z]', name): continue
+        if kv.get('ro') not in ('0', '1'): die('bad disk %s ro' % name)
+        disks[name] = kv['ro']
+    elif w[0] == 'part' and len(w) >= 2:
+        name = w[1]; kv = dict(x.split('=', 1) for x in w[2:] if '=' in x)
+        if not re.fullmatch(r'sd[a-z][0-9]+', name): continue
+        if kv.get('disk') not in disks: die('partition %s has no disk' % name)
+        if kv.get('ro') not in ('0', '1'): die('bad partition %s ro' % name)
+        if not kv.get('size', '').isdigit(): die('bad partition %s size' % name)
+        parts.append((name, kv['disk'], kv['ro'], kv.get('name', ''), int(kv['size'])))
+users = [p for p in parts if p[3] == 'userdata']
+if len(users) != 1: die('expected exactly one PARTNAME=userdata partition, found %d' % len(users))
+up = users[0]; main = up[1]
+if disks.get(main) != '0': die('main disk %s ro=%r, expected 0' % (main, disks.get(main)))
+allow = expected_rw.split()
+for name in allow:
+    hits = [p for p in parts if p[3] == name]
+    if len(hits) != 1: die('allowlisted partition %s found %d times, expected 1' % (name, len(hits)))
+    if hits[0][1] != main: die('allowlisted %s is on %s, not main disk %s' % (name, hits[0][1], main))
+    if hits[0][2] != '0': die('allowlisted partition %s is ro=%s, expected 0 (guard did not open it)' % (name, hits[0][2]))
+for pname, disk, ro, name, size in parts:
+    if name not in allow and ro != '1':
+        die('partition %s%s on %s is ro=%s outside allowlist' % (pname, (' (' + name + ')') if name else '', disk, ro))
+for d, ro in disks.items():
+    if d != main and ro != '1': die('non-main disk %s ro=%s, expected 1' % (d, ro))
+devs = set(x.strip() for x in '\n'.join(sec['DEV']).splitlines() if x.strip().startswith('/dev/sd'))
+if f'/dev/{up[0]}' not in devs: die('/dev/%s (userdata) does not exist' % up[0])
+user_size = up[4] * 512
+if user_size < padded or user_size < image_size:
+    die('userdata partition is %d bytes, smaller than image %d/padded %d' % (user_size, image_size, padded))
+if user_size - image_size <= 64 * MiB:
+    die('userdata partition has only %d bytes beyond image; initramfs grow_root needs >64 MiB' % (user_size - image_size))
+# slot suffix _b
+vals = []
+for line in sec.get('BOOTCONFIG', []):
+    m = re.match(r'^\s*androidboot\.slot_suffix\s*=\s*"?([^"\s]*)"?\s*$', line)
+    if m: vals.append(m.group(1))
+for line in sec.get('CMDLINE', []):
+    for w in line.split():
+        if w.startswith('androidboot.slot_suffix='): vals.append(w.split('=', 1)[1].strip('"'))
+if not vals: die('no androidboot.slot_suffix in /proc/bootconfig or /proc/cmdline')
+for v in vals:
+    if v != '_b': die('androidboot.slot_suffix is %r, expected _b only' % v)
+# root mount
+source = fstype = ''
+for line in sec.get('MOUNTS', []):
+    f = line.split()
+    if len(f) >= 3 and f[1] == '/':
+        source, fstype = f[0], f[2]; break
+if not fstype: die('cannot determine root filesystem from /proc/mounts')
+systemd = '\n'.join(sec.get('SYSTEMD', [])).strip()
+uptime = '\n'.join(sec.get('UPTIME', [])).strip().split()[0] if '\n'.join(sec.get('UPTIME', [])).strip() else '?'
+if mode == 'install':
+    if fstype != 'rootfs' or systemd == 'yes':
+        die('root is not the install initramfs (source=%r fstype=%r systemd=%s); refusing to write userdata' % (source, fstype, systemd))
+    rw = norm('\n'.join(sec.get('RW', [])))
+    if rw != norm(expected_rw): die('/etc/omamobile-ufs-rw is %r, expected %r' % (rw, norm(expected_rw)))
+    if norm('\n'.join(sec.get('SLOT', []))) != 'running': die('/etc/omamobile-ufs-rw-slot is not running')
+    if norm('\n'.join(sec.get('LUNS', []))): die('/etc/omamobile-ufs-rw-luns is set (%r)' % norm('\n'.join(sec.get('LUNS', []))))
+    if f'/dev/{main}' in devs: die('whole-disk node /dev/%s exists; initramfs guard should have removed it' % main)
+elif mode == 'complete':
+    if fstype == 'rootfs' or systemd != 'yes':
+        die('not a booted rootfs (source=%r fstype=%r systemd=%s)' % (source, fstype, systemd))
+    if source != f'/dev/{up[0]}' and os.path.basename(source) != up[0]:
+        die('root is mounted from %r, not userdata /dev/%s' % (source, up[0]))
+else:
+    die('internal bad mode')
+print('MODE=' + mode)
+print('MAIN_DISK=' + main)
+print('USERDATA_PART=' + up[0])
+print('USERDATA_SIZE=' + str(user_size))
+print('ROOT_FSTYPE=' + fstype)
+print('UPTIME=' + uptime)
+PY
+}
+
+# ------------------------------------------------------------------ ssh helpers
+run_ssh() { # TIMEOUT CMD [stdin-file]
+  local t=$1 cmd=$2
+  timeout -k 5 "$t" "$sshcmd" "$cmd"
+}
+ssh_output_probe() { # dest-file timeout
+  local dest=$1 t=$2
+  timeout -k 5 "$t" "$sshcmd" "$REMOTE_PROBE" > "$dest" 2>/dev/null
+}
+clear_master() { timeout -k 2 5 "$sshcmd" --stop >/dev/null 2>&1 || true; }
+
+# Stream exact bytes [offset, offset+len) from image, zero-padding beyond EOF.
+stream_chunk() { # IMAGE OFFSET LEN
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import sys
+img, off, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+out = sys.stdout.buffer
+CH = 1024 * 1024
+with open(img, 'rb') as f:
+    f.seek(off)
+    left = n
+    while left > 0:
+        want = min(CH, left)
+        b = f.read(want)
+        if b:
+            out.write(b)
+            left -= len(b)
+        else:
+            z = min(CH, left)
+            out.write(b'\0' * z)
+            left -= z
+        out.flush()
+PY
+}
+
+# Parse connect/probe result; sets PROBE_MODE, MAIN_DISK, USERDATA_PART, USERDATA_SIZE, UPTIME.
+try_probe() { # allow_complete(0|1) expected_compat
+  local allow_complete=$1 compat=$2 info
+  local pf tmp
+  tmp=$(mktemp -d) || die "mktemp failed"
+  pf=$tmp/probe
+  if ssh_output_probe "$pf" "$probe_timeout"; then
+    if info=$(validate_probe install "$compat" "$PROPOSED_UFS_RW" "$IMAGE_SIZE" "$PADDED_SIZE" "$pf" 2>"$tmp/err"); then
+      PROBE_MODE=$(printf '%s\n' "$info" | sed -n 's/^MODE=//p')
+      MAIN_DISK=$(printf '%s\n' "$info" | sed -n 's/^MAIN_DISK=//p')
+      USERDATA_PART=$(printf '%s\n' "$info" | sed -n 's/^USERDATA_PART=//p')
+      USERDATA_SIZE=$(printf '%s\n' "$info" | sed -n 's/^USERDATA_SIZE=//p')
+      UPTIME=$(printf '%s\n' "$info" | sed -n 's/^UPTIME=//p')
+      rm -rf "$tmp"
+      return 0
+    fi
+    if ((allow_complete)); then
+      if info=$(validate_probe complete "$compat" "$PROPOSED_UFS_RW" "$IMAGE_SIZE" "$PADDED_SIZE" "$pf" 2>"$tmp/err2"); then
+        PROBE_MODE=$(printf '%s\n' "$info" | sed -n 's/^MODE=//p')
+        MAIN_DISK=$(printf '%s\n' "$info" | sed -n 's/^MAIN_DISK=//p')
+        USERDATA_PART=$(printf '%s\n' "$info" | sed -n 's/^USERDATA_PART=//p')
+        USERDATA_SIZE=$(printf '%s\n' "$info" | sed -n 's/^USERDATA_SIZE=//p')
+        UPTIME=$(printf '%s\n' "$info" | sed -n 's/^UPTIME=//p')
+        rm -rf "$tmp"
+        return 0
+      fi
+    fi
+    LAST_PROBE_ERR=$(tr '\n' ' ' < "$tmp/err" 2>/dev/null | head -c 300)
+    [ -n "$LAST_PROBE_ERR" ] || LAST_PROBE_ERR=$(tr '\n' ' ' < "$tmp/err2" 2>/dev/null | head -c 300)
+  else
+    LAST_PROBE_ERR="ssh unreachable"
+  fi
+  rm -rf "$tmp"
+  return 1
+}
+
+wait_for_phone() { # allow_complete(0|1) compat
+  local allow_complete=$1 compat=$2 deadline=$((SECONDS + wait_secs)) probe_start=0
+  while (( SECONDS < deadline )); do
+    if try_probe "$allow_complete" "$compat"; then
+      return 0
+    fi
+    # after a reset or ssh trouble, drop a stale multiplex master before the next attempt
+    clear_master
+    sleep "$poll_secs"
+  done
+  LAST_PROBE_ERR=${LAST_PROBE_ERR:-timeout}
+  return 1
+}
+
+verify_remote_full() { # part image_size image_sha
+  local part=$1 size=$2 want=$3 pf tmp rc=0
+  tmp=$(mktemp -d) || die "mktemp failed"
+  pf=$tmp/verify
+  run_ssh "$verify_timeout" "echo @@LABEL; dumpe2fs -h /dev/$part 2>/dev/null | sed -n 's/^Filesystem volume name: *//p'; echo @@HASH; head -c $size /dev/$part | sha256sum | awk '{print \$1}'; echo @@MOUNT; cat /proc/mounts 2>/dev/null" > "$pf" 2>/dev/null || rc=$?
+  if ((rc != 0)); then rm -rf "$tmp"; return 1; fi
+  local label hash
+  label=$(awk '/^@@LABEL/{f=1;next}/^@@/{f=0}f' "$pf" | tr -d '\r' | sed '/^[[:space:]]*$/d' | head -n 1)
+  hash=$(awk '/^@@HASH/{f=1;next}/^@@/{f=0}f' "$pf" | awk '{print $1}' | head -n 1)
+  rm -rf "$tmp"
+  [[ $label == omamobile-root ]] || { LAST_VERIFY_ERR="label='${label:-none}'"; return 1; }
+  [[ $hash == "$want" ]] || { LAST_VERIFY_ERR="remote sha256='${hash:-none}' expected '$want'"; return 1; }
+  return 0
+}
+
+verify_state_sample() { # part written_from padded_size
+  local part=$1 written=$2 padded=$3 len=1
+  (( padded - written >= MiB )) || return 0
+  local off_mib=$((written / MiB)) want got tmp rc=0
+  tmp=$(mktemp -d) || die "mktemp failed"
+  want=$(stream_chunk "$image" "$written" "$MiB" | sha256sum | awk '{print $1}')
+  got=$(run_ssh 30 "dd if=/dev/$part bs=1M skip=$off_mib count=1 iflag=fullblock 2>/dev/null | sha256sum | awk '{print \$1}'" 2>/dev/null | awk '{print $1}' | head -n 1) || rc=$?
+  rm -rf "$tmp"
+  ((rc == 0)) || return 1
+  [[ $got == "$want" ]] || { LAST_VERIFY_ERR="remote sample at MiB $off_mib differs from saved progress (got '${got:-none}', expected $want)"; return 1; }
+  return 0
+}
+
+# ------------------------------------------------------------------ main
+image="" descriptor=$default_descriptor execute=0 confirm="" approve=0 sshcmd="" reboot=0 verify_only=0 fresh=0
+allow_placeholder=0 state="" log="" chunk_mib=64 single=0 min_chunk_mib=1 wait_secs=180 poll_secs=2 max_retries=24
+chunk_timeout=0 probe_timeout=25 verify_timeout=180
+while (($#)); do
+  case $1 in
+    --image) need_val "$1" "$#"; image=$2; shift 2 ;;
+    --image=*) image=${1#*=}; shift ;;
+    --descriptor) need_val "$1" "$#"; descriptor=$2; shift 2 ;;
+    --descriptor=*) descriptor=${1#*=}; shift ;;
+    --execute) execute=1; shift ;;
+    --confirm) need_val "$1" "$#"; confirm=$2; shift 2 ;;
+    --confirm=*) confirm=${1#*=}; shift ;;
+    --approve-userdata-write) approve=1; shift ;;
+    --ssh) need_val "$1" "$#"; sshcmd=$2; shift 2 ;;
+    --ssh=*) sshcmd=${1#*=}; shift ;;
+    --state) need_val "$1" "$#"; state=$2; shift 2 ;;
+    --state=*) state=${1#*=}; shift ;;
+    --chunk-size-mib) need_val "$1" "$#"; chunk_mib=$2; shift 2 ;;
+    --chunk-size-mib=*) chunk_mib=${1#*=}; shift ;;
+    --single-stream) single=1; shift ;;
+    --min-chunk-mib) need_val "$1" "$#"; min_chunk_mib=$2; shift 2 ;;
+    --min-chunk-mib=*) min_chunk_mib=${1#*=}; shift ;;
+    --wait-secs) need_val "$1" "$#"; wait_secs=$2; shift 2 ;;
+    --wait-secs=*) wait_secs=${1#*=}; shift ;;
+    --poll-secs) need_val "$1" "$#"; poll_secs=$2; shift 2 ;;
+    --poll-secs=*) poll_secs=${1#*=}; shift ;;
+    --max-retries-per-chunk) need_val "$1" "$#"; max_retries=$2; shift 2 ;;
+    --max-retries-per-chunk=*) max_retries=${1#*=}; shift ;;
+    --chunk-timeout) need_val "$1" "$#"; chunk_timeout=$2; shift 2 ;;
+    --chunk-timeout=*) chunk_timeout=${1#*=}; shift ;;
+    --reboot) reboot=1; shift ;;
+    --verify-only) verify_only=1; shift ;;
+    --fresh) fresh=1; shift ;;
+    --allow-placeholder-firstboot) allow_placeholder=1; shift ;;
+    --log) need_val "$1" "$#"; log=$2; shift 2 ;;
+    --log=*) log=${1#*=}; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "oulu-install-stream: unknown option $1" >&2; exit 2 ;;
+  esac
+done
+[[ -n $image ]] || confirm_die "--image FILE is required (prepared raw ext4 from oulu-install prepare-rootfs)"
+[[ -n $sshcmd ]] || sshcmd="$repo/tools/phone-ssh"
+[[ -n $state ]] || state="${XDG_CACHE_HOME:-$HOME/.cache}/omamobile-oulu-install/stream.state"
+[[ $chunk_mib =~ ^[0-9]+$ && $chunk_mib -ge 0 ]] || confirm_die "--chunk-size-mib must be a non-negative integer"
+[[ $min_chunk_mib =~ ^[1-9][0-9]*$ ]] || confirm_die "--min-chunk-mib must be a positive integer"
+[[ $wait_secs =~ ^[0-9]+$ && $wait_secs -gt 0 ]] || confirm_die "--wait-secs must be a positive integer"
+[[ $poll_secs =~ ^[0-9]+([.][0-9]+)?$ ]] || confirm_die "--poll-secs must be a non-negative number"
+[[ $max_retries =~ ^[1-9][0-9]*$ ]] || confirm_die "--max-retries-per-chunk must be a positive integer"
+[[ $chunk_timeout =~ ^[0-9]+$ ]] || confirm_die "--chunk-timeout must be a non-negative integer"
+if [[ -n $log ]]; then
+  real=$(realpath -m -- "$log")
+  case $real in /|"$repo"|"$repo"/*) die "refusing log path $log" ;; esac
+  mkdir -p -- "$(dirname -- "$real")"; : > "$real"; chmod 600 "$real"; LOG_FILE=$real
+  log_line "== oulu-install-stream $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+fi
+if ((execute)); then
+  [ "$confirm" = XT2519V ] || confirm_die "--execute requires --confirm XT2519V"
+  ((approve)) || confirm_die "--execute requires --approve-userdata-write (erases stock Android userdata; factory-restore basis)"
+  check_descriptor "$descriptor" 1
+else
+  check_descriptor "$descriptor" 0
+fi
+host_image_check "$image" "$allow_placeholder"
+if ((single)); then chunk_mib=$((PADDED_SIZE / MiB)); fi
+if ((chunk_mib == 0)); then chunk_mib=$((PADDED_SIZE / MiB)); fi
+((chunk_mib >= min_chunk_mib)) || chunk_mib=$min_chunk_mib
+state_read "$state"
+if ((fresh)); then
+  state_defaults
+  ST_LOADED=0
+fi
+export OMAMOBILE_SSH_SHARE="${OMAMOBILE_SSH_SHARE:-1}"
+
+say "host image: $image ($IMAGE_SIZE bytes, sha256 $IMAGE_SHA, label $IMAGE_LABEL, e2fsck clean)"
+say "descriptor: $descriptor (board compatible '$COMPATIBLE', allowlist '$PROPOSED_UFS_RW', root label '$PROPOSED_ROOT_LABEL')"
+say "planned stream: $(if ((single)); then echo 'single-stream tail chunk'; else echo "chunks of ${chunk_mib} MiB (adaptive down to ${min_chunk_mib} MiB on resets)"; fi)"
+say "target: unique PARTNAME=userdata via SSH ($(basename "$sshcmd")); journal $state"
+if ((ST_LOADED)); then
+  say "resume state: written_from=$ST_WRITTEN_FROM/$PADDED_SIZE head_zeroed=$ST_HEAD_ZEROED head_middle=$ST_HEAD_MIDDLE head_first=$ST_HEAD_FIRST completed=$ST_COMPLETED"
+fi
+if ((!execute)) && ((!verify_only)); then
+  say "DRY-RUN: no SSH command was run."
+  cat <<EOF
+  order (reset-safe; head written last):
+    1. zero first 1 MiB of userdata (removes any stale ext4 superblock/label)
+    2. write [1 MiB, $PADDED_SIZE) from end backwards in adaptive SSH dd chunks + sync, journal per completed chunk
+    3. write [4096, 1 MiB) (ext4 metadata minus superblock)
+    4. write [0, 4096) LAST (superblock + omamobile-root label)
+    5. verify remote sha256 of $IMAGE_SIZE bytes + label omamobile-root, then optional reboot
+  remote checks before any write: initramfs rootfs (no systemd), compliant compatible, exact allowlist file,
+    slot _b, unique PARTNAME=userdata, four allowlisted partitions ro=0, all others ro=1, /dev/sdX absent,
+    partition >= image + 64 MiB for grow_root (partition size discovered on the phone at execute)
+  expect first boot after write: initramfs e2fsck/grow_root resizes ext4 to fill userdata (~222.6 GiB),
+    mounts ext4 rw, switch_root systemd, omamobile-firstboot, root SSH at 172.16.42.1 (owner key)
+  execute requires: --execute --confirm XT2519V --approve-userdata-write (and proposed descriptor)
+  reset-loop note: the resetfix DTB (regulator_ignore_unused) is live-proven stable (>123 s);
+    use --single-stream once uptime is stable, or chunked mode if a connection drop/reset occurs
+EOF
+  exit 0
+fi
+
+if ((verify_only)); then
+  [[ -x $sshcmd ]] || die "SSH transport not executable: $sshcmd"
+  say "verify-only: probing remote..."
+  wait_for_phone 1 "$COMPATIBLE" || die "cannot reach a valid remote state: ${LAST_PROBE_ERR:-unknown}"
+  [[ $USERDATA_PART =~ ^sd[a-z][0-9]+$ ]] || die "bad userdata partition '$USERDATA_PART'"
+  verify_remote_full "$USERDATA_PART" "$IMAGE_SIZE" "$IMAGE_SHA" || die "remote verification failed: ${LAST_VERIFY_ERR:-unknown}"
+  say "remote verify OK: /dev/$USERDATA_PART label omamobile-root sha256 $IMAGE_SHA"
+  exit 0
+fi
+
+if ((ST_COMPLETED)); then
+  say "journal says completed; verifying remote image before reporting done"
+  wait_for_phone 1 "$COMPATIBLE" || die "cannot reach phone to verify completed image: ${LAST_PROBE_ERR:-unknown}"
+  verify_remote_full "$USERDATA_PART" "$IMAGE_SIZE" "$IMAGE_SHA" || die "completed image verification failed: ${LAST_VERIFY_ERR:-unknown}"
+  say "DONE: rootfs already complete and verified on /dev/$USERDATA_PART ($IMAGE_SHA)"
+  exit 0
+fi
+
+chunk_bytes=$((chunk_mib * MiB))
+current_part=""
+current_disk=""
+session_resets=0
+fail_count=0
+chunk_attempts_total=0
+max_total_attempts=$((max_retries * 400))
+# initial connect
+sayl "waiting for the install-mode initramfs over SSH (multiplexed phone-ssh; timeout ${wait_secs}s)..."
+if ! wait_for_phone 1 "$COMPATIBLE"; then
+  die "phone not reachable as oulu install initramfs or booted rootfs: ${LAST_PROBE_ERR:-unknown}"
+fi
+if [[ $PROBE_MODE == complete ]]; then
+  say "phone already booted Arch from userdata; verifying image"
+  verify_remote_full "$USERDATA_PART" "$IMAGE_SIZE" "$IMAGE_SHA" || die "booted-rootfs verification failed: ${LAST_VERIFY_ERR:-unknown}"
+  ST_COMPLETED=1; state_save "$state"
+  say "DONE: rootfs complete and verified on /dev/$USERDATA_PART ($IMAGE_SHA)"
+  exit 0
+fi
+current_part=$USERDATA_PART current_disk=$MAIN_DISK
+sayl "connected: initramfs, board=$COMPATIBLE, slot=_b, main disk /dev/$current_disk, userdata=/dev/$current_part ($USERDATA_SIZE bytes, image $IMAGE_SIZE, grow margin $(( (USERDATA_SIZE - IMAGE_SIZE) / MiB )) MiB)"
+if [[ $ST_WRITTEN_FROM -lt $PADDED_SIZE ]]; then
+  say "checking saved-progress sample at MiB $((ST_WRITTEN_FROM / MiB))..."
+  verify_state_sample "$current_part" "$ST_WRITTEN_FROM" "$PADDED_SIZE" || die "saved progress does not match remote userdata: ${LAST_VERIFY_ERR:-sample check failed}; use --fresh or a new state after verifying storage"
+fi
+
+# Step 1: zero first 1 MiB (removes stale superblock/label).
+if ((ST_HEAD_ZEROED == 0)); then
+  sayl "zeroing first 1 MiB of /dev/$current_part (removes any stale ext4 superblock/label; resets stay in initramfs)"
+  rc=0
+  run_ssh "$probe_timeout" "dd if=/dev/zero of=/dev/$current_part bs=1M count=1 conv=notrunc,fsync iflag=fullblock 2>/dev/null && sync" >/dev/null 2>&1 || rc=$?
+  if ((rc == 0)); then
+    ST_HEAD_ZEROED=1; state_save "$state"
+  else
+    say "zero-head failed/connection dropped (rc=$rc); reconnecting..."
+    clear_master; current_part=""
+  fi
+fi
+
+# Main resumable loop.
+while ((ST_COMPLETED == 0)); do
+  ((chunk_attempts_total < max_total_attempts)) || die "too many chunk attempts ($chunk_attempts_total); stopping (state kept for resume)"
+  if [[ -z $current_part ]]; then
+    if ! wait_for_phone 1 "$COMPATIBLE"; then
+      die "phone not reachable after reset: ${LAST_PROBE_ERR:-unknown}"
+    fi
+    if [[ $PROBE_MODE == complete ]]; then
+      say "phone booted Arch from userdata after reset; verifying full image..."
+      verify_remote_full "$USERDATA_PART" "$IMAGE_SIZE" "$IMAGE_SHA" || die "booted-rootfs verification failed: ${LAST_VERIFY_ERR:-unknown}"
+      ST_HEAD_ZEROED=1; ST_HEAD_MIDDLE=1; ST_HEAD_FIRST=1; ST_WRITTEN_FROM=$MiB; ST_COMPLETED=1; state_save "$state"
+      say "DONE: rootfs complete and verified on booted /dev/$USERDATA_PART ($IMAGE_SHA)"
+      break
+    fi
+    current_part=$USERDATA_PART current_disk=$MAIN_DISK
+    sayl "reconnected: initramfs, /dev/$current_disk userdata=/dev/$current_part (uptime $UPTIME s)"
+    if [[ $ST_WRITTEN_FROM -lt $PADDED_SIZE ]]; then
+      verify_state_sample "$current_part" "$ST_WRITTEN_FROM" "$PADDED_SIZE" || die "saved progress does not match remote userdata: ${LAST_VERIFY_ERR:-sample check failed}; use --fresh after confirming storage"
+    fi
+  fi
+
+  if ((ST_HEAD_ZEROED == 0)); then
+    rc=0
+    run_ssh "$probe_timeout" "dd if=/dev/zero of=/dev/$current_part bs=1M count=1 conv=notrunc,fsync iflag=fullblock 2>/dev/null && sync" >/dev/null 2>&1 || rc=$?
+    if ((rc == 0)); then ST_HEAD_ZEROED=1; state_save "$state"; else clear_master; current_part=""; continue; fi
+  fi
+
+  if ((ST_WRITTEN_FROM > MiB)); then
+    # Next tail chunk [start, written_from), descending; chunk_bytes may adapt smaller.
+    len_mib=$((chunk_mib))
+    max_mib=$(( (ST_WRITTEN_FROM - MiB) / MiB ))
+    ((len_mib > max_mib)) && len_mib=$max_mib
+    ((len_mib >= 1)) || die "internal: pending tail <1 MiB (written_from=$ST_WRITTEN_FROM)"
+    start_mib=$(( ST_WRITTEN_FROM / MiB - len_mib ))
+    start_bytes=$(( start_mib * MiB ))
+    len_bytes=$(( len_mib * MiB ))
+    ctimeout=$chunk_timeout
+    if ((ctimeout == 0)); then
+      if ((len_bytes <= 1024 * MiB)); then ctimeout=600; else ctimeout=3600; fi
+    fi
+    chunk_attempts_total=$((chunk_attempts_total + 1))
+    sayl "writing tail chunk [MiB $start_mib, MiB $((start_mib + len_mib))) ($len_mib MiB) to /dev/$current_part (chunk size now ${chunk_mib} MiB)"
+    rc=0
+    stream_chunk "$image" "$start_bytes" "$len_bytes" | run_ssh "$ctimeout" "dd of=/dev/$current_part bs=1M seek=$start_mib count=$len_mib conv=notrunc,fsync iflag=fullblock 2>/dev/null && sync" >/dev/null 2>&1 || rc=$?
+    if ((rc == 0)); then
+      ST_WRITTEN_FROM=$start_bytes
+      state_save "$state"
+      fail_count=0
+    else
+      session_resets=$((session_resets + 1))
+      fail_count=$((fail_count + 1))
+      sayl "chunk failed or connection reset (rc=$rc, failures at this boundary=$fail_count, resets=$session_resets); reconnecting"
+      clear_master
+      current_part=""
+      if ((fail_count >= 3)) && ((chunk_mib > min_chunk_mib)); then
+        new=$((chunk_mib / 2))
+        ((new < min_chunk_mib)) && new=$min_chunk_mib
+        if ((new < chunk_mib)); then
+          say "reducing chunk size ${chunk_mib} MiB -> ${new} MiB"
+          chunk_mib=$new
+        fi
+        fail_count=0
+      elif ((fail_count >= max_retries)); then
+        die "chunk at MiB $start_mib failed $fail_count times at minimum chunk size; stopping with state saved (resume or restore stock)"
+      fi
+      # wait briefly so a reset can finish; wait_for_phone does the real waiting
+      sleep "$poll_secs"
+    fi
+    continue
+  fi
+
+  if ((ST_HEAD_MIDDLE == 0)); then
+    chunk_attempts_total=$((chunk_attempts_total + 1))
+    sayl "writing head middle [4096, 1 MiB) to /dev/$current_part (no superblock yet)"
+    rc=0
+    stream_chunk "$image" 4096 $((MiB - 4096)) | run_ssh "$probe_timeout" "dd of=/dev/$current_part bs=4096 seek=1 count=255 conv=notrunc,fsync iflag=fullblock 2>/dev/null && sync" >/dev/null 2>&1 || rc=$?
+    if ((rc == 0)); then
+      ST_HEAD_MIDDLE=1; state_save "$state"; fail_count=0
+    else
+      session_resets=$((session_resets + 1)); fail_count=$((fail_count + 1))
+      sayl "head-middle failed (rc=$rc, failures=$fail_count); reconnecting"
+      clear_master; current_part=""
+      ((fail_count < max_retries)) || die "head-middle write failed $fail_count times; state saved"
+    fi
+    continue
+  fi
+
+  if ((ST_HEAD_FIRST == 0)); then
+    chunk_attempts_total=$((chunk_attempts_total + 1))
+    sayl "writing FINAL head 4 KiB (superblock + label) to /dev/$current_part"
+    rc=0
+    stream_chunk "$image" 0 4096 | run_ssh "$probe_timeout" "dd of=/dev/$current_part bs=4096 seek=0 count=1 conv=notrunc,fsync iflag=fullblock 2>/dev/null && sync" >/dev/null 2>&1 || rc=$?
+    if ((rc == 0)); then
+      ST_HEAD_FIRST=1; state_save "$state"; fail_count=0
+      sayl "head written; full image is now complete on device; verifying..."
+    else
+      session_resets=$((session_resets + 1)); fail_count=$((fail_count + 1))
+      sayl "final head write failed/connection reset (rc=$rc, failures=$fail_count); reconnecting"
+      clear_master; current_part=""
+      ((fail_count < max_retries)) || die "final head write failed $fail_count times; state saved"
+      continue
+    fi
+  fi
+
+  # Step 5: verify full remote sha256 + label.
+  if verify_remote_full "$current_part" "$IMAGE_SIZE" "$IMAGE_SHA"; then
+    ST_COMPLETED=1; state_save "$state"
+    sayl "remote verification OK: /dev/$current_part label omamobile-root sha256 $IMAGE_SHA"
+    break
+  fi
+  sayl "remote verification not yet OK (${LAST_VERIFY_ERR:-unknown}); reconnecting..."
+  clear_master; current_part=""
+  # If the write completed, a reset may boot Arch; next wait_for_phone handles complete mode.
+  continue
+done
+
+say "DONE: prepared rootfs written and verified on /dev/${current_part:-$ST_LAST_PART} (image sha256 $IMAGE_SHA)"
+say "expected next boot: initramfs sees omamobile-root, e2fsck + grow_root resizes 10.7 GiB -> ~222.6 GiB (may take time), mounts ext4 rw, final guard check, switch_root systemd"
+say "firstboot/SSH: owner overlay gives root SSH at 172.16.42.1; firstboot creates the user from injected answers and deletes /etc/omamobile/firstboot.conf"
+if ((reboot)); then
+  sayl "sending reboot -f to hand over to Arch (explicit --reboot)"
+  run_ssh 15 "sync; reboot -f" >/dev/null 2>&1 || say "reboot command failed or connection dropped; ask the human to restart the phone"
+else
+  say "no reboot sent; restart the phone (Power hold ~10-15s then Power, or flash-boot --reboot) when approved"
+fi

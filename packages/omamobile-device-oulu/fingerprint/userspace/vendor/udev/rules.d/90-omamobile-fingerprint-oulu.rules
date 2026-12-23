@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Omamobile oulu fingerprint: root-only device nodes. The bridge and the
+# vendor chroot stack run as root; no desktop user gets direct access to the
+# TEE admin/client nodes or the sensor control node. The driver's netlink
+# protocol 30 is root-only by kernel/user policy; the daemon must not be
+# replaced by an unprivileged listener (see USERSPACE-PLAN.md security rules).
+KERNEL=="mobicore", MODE="0600", OWNER="root", GROUP="root", TAG-="uaccess"
+KERNEL=="mobicore-user", MODE="0600", OWNER="root", GROUP="root", TAG-="uaccess"
+KERNEL=="jiiov_fp", MODE="0600", OWNER="root", GROUP="root", TAG-="uaccess"
+KERNEL=="goodix_fp", MODE="0600", OWNER="root", GROUP="root", TAG-="uaccess"

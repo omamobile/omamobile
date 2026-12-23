@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: CC0-1.0
+# oulu (Moto Edge 2025) main camera: Sony IMX896 (sensor model "imx896",
+# 4096x3072 binned BGGR10, 3-lane C-PHY, 1.2 GHz link in the kernel2 DTS).
+# Black level 64 at 10 bits comes from CameraSensorHelperImx896 (4096 on
+# the 16-bit scale; oulu GPL sensor driver pedestal 0x40).
+#
+# Colour matrices below are the bright-zone (2800/4000/5750 K) Sony IMX896
+# matrices published in the Fairphone 6 linux-fairphone6 libcamera tuning
+# reference (same sensor model, different module/lens; comparable reference,
+# not an oulu per-unit calibration). Replace with an owner colour-chart
+# calibration in /etc/libcamera/ipa/simple/imx896.yaml; never commit
+# per-unit calibration data.
+#
+# Contrast autofocus runs through the AK7377 VCM (asahi-kasei,ak7377,
+# i2c8 0x0c, 10-bit 0..1023, lens-focus link on sensor0 in DTB v5).
+# LensShading is still absent: generate radial k1/k2 from an owner
+# flat-field raw with device/oulu/camera/tools/gen_tuning_yaml.py into
+# /etc/libcamera/ipa/simple/imx896.yaml.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 2800
+          ccm: [ 1.593410, -0.552769, -0.040641,
+                -0.166429,  1.170414, -0.003985,
+                 0.004114, -0.855526,  1.851411 ]
+        - ct: 4000
+          ccm: [ 1.612519, -0.785270,  0.172751,
+                -0.110672,  1.189965, -0.079293,
+                 0.091939, -0.965137,  1.873197 ]
+        - ct: 5750
+          ccm: [ 1.900000, -0.581250, -0.318750,
+                -0.292500,  1.778126, -0.485626,
+                 0.014573, -0.734843,  1.720270 ]
+  - Adjust:
+      contrast: 1.2
+      saturation: 1.1
+  - Detail:
+      sharpen: 0.6
+      denoise: 0.015
+      chromaDenoise: 0.03
+  - Agc:
+  - Af:
+      coarseSteps: 8
+      fineSteps: 32
+...

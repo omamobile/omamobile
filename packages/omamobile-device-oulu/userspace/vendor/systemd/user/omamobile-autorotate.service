@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+# Rotation for oulu: iio-sensor-proxy exposes net.hadess.SensorProxy (from
+# the mtk_scp_rv55 / AP IIO accelerometer); this user unit rotates Hyprland
+# and the touchscreen. The unit is named omamobile-autorotate.service because
+# omamobile-shell's quick-settings rotation-lock tile enables and checks that
+# exact unit (QuickSettings.qml), and oulu never installs the AoC-specific
+# omamobile-sensors package that owns the same unit elsewhere. NOT enabled by
+# the package: enable after TEST-MATRIX TG-7 passes (announce screen rotation
+# before testing). Rotation lock file ~/.local/state/omamobile/rotation-lock
+# is shared with omamobile-shell.
+[Unit]
+Description=Rotate the oulu screen and touch input with the phone
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/omamobile-oulu-autorotate
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

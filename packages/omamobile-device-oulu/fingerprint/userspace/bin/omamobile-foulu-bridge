@@ -1,0 +1,826 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""omamobile-foulu-bridge: host-side fingerprint daemon for oulu.
+
+Serves the same line protocol on a root-only Unix socket as
+omamobile-fp-bridge (packages/omamobile-fingerprint), so the existing
+libfprint virtual driver (packages/libfprint, omamobile_udfps) can use it
+when fprintd's drop-in points FP_OMAMOBILE_UDFPS at its socket:
+
+    -> ENROLL | AUTH | LIST | DELETE <id> | CANCEL | RESETLOCKOUT | STATUS
+    <- READY <x> <y> <r>              on connect (0 0 0: no on-screen target)
+       FINGER NEEDED | FINGER DOWN | FINGER UP
+       ACQUIRED <code> <vendor>
+       PROGRESS <id> <remaining>
+       ENROLLED <id> | MATCH <id> | NOMATCH
+       LIST [<id>...] | DELETED <id> | LOCKOUT <ms> | ERROR <code> | OK
+
+Backends:
+  --backend mock   TEST ONLY (also requires --test): synthetic results held
+                   in memory, for offline protocol tests. It never touches a
+                   device and must never be used by the installed service.
+  --backend hal    production path: connects to the owner-built chroot HAL
+                   helper over --hal-socket.  The helper drives the vendor
+                   IFingerprint / IMotoFingerPrint service (or anc.hal.so
+                   directly) and the Trustonic Kinibi TA 0302/DrSpi 031c
+                   (Goodix: 0506/0507).  Wire protocol is in
+                   ../HAL-PROTOCOL.md and is validated strictly: the helper
+                   handshakes "READY 1", then accepts the same command lines
+                   and returns the response lines above (without READY).
+  --backend spi    no-TEE fallback [not implemented]: clean-room JIIOV SPI
+                   protocol over /dev/jiiov_fp, only if the TA RE gate
+                   proves it; exits with a clear error for now.
+
+The HAL helper connection is persistent and fail-closed: an unexpected or
+malformed helper line, or a helper disconnect, closes the host socket and
+makes this daemon exit non-zero; it never fabricates a MATCH/ENROLLED.  A
+client disconnect or a new client cancels an in-flight helper operation by
+forwarding CANCEL and discarding the helper's pending lines until its
+terminal reply arrives.
+
+The optional UI state file (--ui-state, world-readable) is the
+omamobile-shell omamobile.fingerprint contract and is written only when
+--ui-geometry X Y R W H is also given; oulu sensor placement is unknown
+(under-display vs side-mounted) until the FP-UX gate. It never contains
+biometric data, IDs of other users' fingers can be listed through the
+root-only socket only.
+
+Root-only socket: the directory is 0700 and the socket 0600. fprintd runs
+as root. No template or secret is ever accepted, logged or written by this
+daemon.
+"""
+import argparse
+import json
+import os
+import re
+import signal
+import socket
+import stat
+import sys
+import threading
+import time
+
+DEFAULT_SOCKET = "/run/omamobile-fp-oulu/sock/bridge.sock"
+DEFAULT_HAL_CONNECT_TIMEOUT = 10.0
+HAL_API_VERSION = "1"
+HAL_ERROR_CANCELED = 5
+HAL_ERROR_UNABLE = 1
+MAX_LINE = 4096
+
+# The HAL helper may only emit lines from this fixed vocabulary.  Anything
+# else is a protocol violation and fails the daemon closed.
+_RESPONSE_RES = (
+    re.compile(r"^(?:FINGER NEEDED|FINGER DOWN|FINGER UP|NOMATCH|OK)$"),
+    re.compile(r"^(?:ACQUIRED|PROGRESS) -?\d+ -?\d+$"),
+    re.compile(r"^(?:ENROLLED|MATCH|DELETED|ERROR|LOCKOUT) -?\d+$"),
+    re.compile(r"^LIST(?: -?\d+)*$"),
+)
+_TERMINAL_RE = re.compile(
+    r"^(?:(?:ENROLLED|MATCH|DELETED|ERROR|LOCKOUT) -?\d+|NOMATCH|OK|LIST(?: -?\d+)*)$")
+_COMMANDS_NOARG = ("ENROLL", "AUTH", "LIST", "CANCEL", "RESETLOCKOUT",
+                   "STATUS")
+
+
+class BackendError(Exception):
+    pass
+
+
+def valid_response_line(line):
+    return any(r.match(line) for r in _RESPONSE_RES)
+
+
+def is_terminal_line(line):
+    return bool(_TERMINAL_RE.match(line))
+
+
+class SocketLines:
+    """Bounded line reader that keeps its own buffer (for timeout loops)."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.buf = b""
+
+    def readline(self, timeout):
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.buf:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return ("timeout", None)
+            self.sock.settimeout(left)
+            try:
+                chunk = self.sock.recv(4096)
+            except (socket.timeout, TimeoutError):
+                return ("timeout", None)
+            except OSError:
+                return ("eof", None)
+            if not chunk:
+                return ("eof", None)
+            self.buf += chunk
+            if len(self.buf) > MAX_LINE * 4:
+                raise BackendError("line too long")
+        raw, self.buf = self.buf.split(b"\n", 1)
+        if len(raw) > MAX_LINE:
+            raise BackendError("line too long")
+        return ("line", raw.decode("ascii", "replace").strip())
+
+
+class MockBackend:
+    """Synthetic backend for offline protocol tests only."""
+
+    name = "mock"
+
+    def __init__(self):
+        self.enrolled = []
+        self.lock = threading.Lock()
+        self.on_failure = None
+        self.failed = None
+
+    def attach(self, client):
+        pass
+
+    def handle(self, command, client):
+        parts = command.split()
+        if not parts:
+            return
+        op = parts[0].upper()
+        send = client.send
+        if op == "STATUS":
+            send("OK")
+        elif op == "RESETLOCKOUT":
+            send("OK")
+        elif op == "LIST":
+            with self.lock:
+                send("LIST" + "".join(" %d" % i for i in self.enrolled))
+        elif op == "ENROLL":
+            with self.lock:
+                i = 0
+                while i in self.enrolled:
+                    i += 1
+                self.enrolled.append(i)
+            send("FINGER NEEDED")
+            send("PROGRESS %d 0" % i)
+            send("ENROLLED %d" % i)
+        elif op == "AUTH":
+            send("FINGER NEEDED")
+            with self.lock:
+                i = self.enrolled[0] if self.enrolled else None
+            send("MATCH %d" % i if i is not None else "NOMATCH")
+        elif op == "DELETE":
+            if len(parts) != 2:
+                send("ERROR %d" % HAL_ERROR_UNABLE)
+                return
+            try:
+                i = int(parts[1])
+            except ValueError:
+                send("ERROR %d" % HAL_ERROR_UNABLE)
+                return
+            with self.lock:
+                if i in self.enrolled:
+                    self.enrolled.remove(i)
+            send("DELETED %d" % i)
+        elif op == "CANCEL":
+            send("ERROR %d" % HAL_ERROR_CANCELED)
+        else:
+            send("ERROR %d" % HAL_ERROR_UNABLE)
+
+    def client_disconnected(self, client):
+        pass
+
+    def close(self):
+        pass
+
+
+class HalBackend:
+    """Persistent client of the chroot HAL helper (HAL-PROTOCOL.md)."""
+
+    name = "hal"
+
+    def __init__(self, path, connect_timeout, on_failure=None):
+        self.path = path
+        self.on_failure = on_failure
+        self.lock = threading.RLock()
+        self.write_lock = threading.Lock()
+        self.client = None
+        self.busy = False
+        self.cancel_sent = False
+        self.syncing = False
+        self.queue = []
+        self.failed = None
+        self.stop = threading.Event()
+        self.sock = self._connect(connect_timeout)
+        self.lines = SocketLines(self.sock)
+        self.reader = threading.Thread(target=self._read_loop,
+                                       name="hal-reader", daemon=True)
+        self.reader.start()
+
+    def _connect(self, timeout):
+        deadline = time.monotonic() + max(0.0, timeout)
+        last = "socket not present"
+        while True:
+            if os.path.lexists(self.path):
+                lst = os.lstat(self.path)
+                if not stat.S_ISSOCK(lst.st_mode):
+                    raise BackendError("HAL helper path %s is not a socket" %
+                                       self.path)
+                if os.geteuid() == 0 and lst.st_uid != 0:
+                    raise BackendError("HAL helper socket %s is not owned by "
+                                       "root" % self.path)
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    s.connect(self.path)
+                except OSError as e:
+                    s.close()
+                    last = str(e)
+                else:
+                    lines = SocketLines(s)
+                    try:
+                        status, line = lines.readline(
+                            max(1.0, min(5.0, deadline - time.monotonic()
+                                         if deadline > time.monotonic() else 1.0)))
+                    except BackendError as e:
+                        s.close()
+                        raise BackendError("HAL helper handshake: %s" % e)
+                    if status != "line":
+                        s.close()
+                        raise BackendError("HAL helper did not send READY "
+                                           "handshake (%s)" % status)
+                    if line != "READY " + HAL_API_VERSION:
+                        s.close()
+                        raise BackendError("unexpected HAL helper handshake "
+                                           "%r (need 'READY %s')" %
+                                           (line[:80], HAL_API_VERSION))
+                    return s
+            if time.monotonic() >= deadline:
+                raise BackendError("cannot connect to HAL helper socket %s: "
+                                   "%s" % (self.path, last))
+            time.sleep(0.1)
+
+    def _write_locked(self, line):
+        data = (line + "\n").encode("ascii")
+        with self.write_lock:
+            try:
+                self.sock.sendall(data)
+            except OSError as e:
+                raise BackendError("HAL helper write failed: %s" % e)
+
+    def _fail_locked(self, message):
+        if self.failed is not None or self.stop.is_set():
+            return None
+        self.failed = message
+        return self.on_failure
+
+    def _call_failure(self, callback, message):
+        if callback is not None:
+            callback(self, message)
+
+    def attach(self, client):
+        cb = None
+        msg = None
+        with self.lock:
+            if self.stop.is_set():
+                return
+            old = self.client
+            self.client = client
+            if old is not client:
+                # Drop any queued work belonging to the previous client.
+                self.queue = []
+                if self.busy and not self.cancel_sent:
+                    try:
+                        self._write_locked("CANCEL")
+                    except BackendError as e:
+                        cb = self._fail_locked(str(e))
+                        msg = self.failed
+                    else:
+                        self.cancel_sent = True
+                        self.syncing = True
+                elif self.busy and self.cancel_sent:
+                    self.syncing = True
+        if cb is not None:
+            self._call_failure(cb, msg)
+
+    def handle(self, command, client):
+        cb = None
+        msg = None
+        with self.lock:
+            if self.stop.is_set() or self.failed is not None:
+                raise BackendError("HAL backend unavailable")
+            if command == "CANCEL":
+                if self.busy and not self.cancel_sent:
+                    try:
+                        self._write_locked("CANCEL")
+                    except BackendError as e:
+                        cb = self._fail_locked(str(e))
+                        msg = self.failed
+                    else:
+                        self.cancel_sent = True
+                elif not self.busy:
+                    try:
+                        self._write_locked("CANCEL")
+                    except BackendError as e:
+                        cb = self._fail_locked(str(e))
+                        msg = self.failed
+                    else:
+                        self.busy = True
+                        self.cancel_sent = True
+                return
+            if self.syncing or self.busy:
+                self.queue.append((command, client))
+                return
+            self.busy = True
+            try:
+                self._write_locked(command)
+            except BackendError as e:
+                self.busy = False
+                cb = self._fail_locked(str(e))
+                msg = self.failed
+        if cb is not None:
+            self._call_failure(cb, msg)
+
+    def _start_next_locked(self):
+        while self.queue:
+            command, client = self.queue.pop(0)
+            if client is None or client.closed or client is not self.client:
+                continue
+            try:
+                self._write_locked(command)
+            except BackendError as e:
+                return self._fail_locked(str(e))
+            self.busy = True
+            self.cancel_sent = False
+            return None
+        self.busy = False
+        self.cancel_sent = False
+        return None
+
+    def _read_loop(self):
+        try:
+            while not self.stop.is_set():
+                try:
+                    status, line = self.lines.readline(0.5)
+                except BackendError as e:
+                    self._fail(str(e))
+                    return
+                if status == "timeout":
+                    continue
+                if status == "eof":
+                    if not self.stop.is_set():
+                        self._fail("HAL helper closed the connection")
+                    return
+                if not valid_response_line(line):
+                    self._fail("HAL helper protocol violation: %r" %
+                               line[:80])
+                    return
+                self._dispatch(line)
+                if self.failed is not None:
+                    return
+        except Exception as e:  # never let the reader die silently
+            self._fail("HAL reader error: %s" % e)
+
+    def _dispatch(self, line):
+        terminal = is_terminal_line(line)
+        target = None
+        unsolicited = False
+        cb = None
+        run_next = False
+        with self.lock:
+            if self.syncing:
+                if terminal:
+                    self.syncing = False
+                    self.busy = False
+                    self.cancel_sent = False
+                    run_next = True
+                # All lines while syncing belong to the cancelled operation.
+            elif not self.busy:
+                unsolicited = True
+                cb = self._fail_locked("HAL helper sent an unsolicited line: "
+                                       "%r" % line[:80])
+            else:
+                if terminal:
+                    self.busy = False
+                    self.cancel_sent = False
+                    run_next = True
+                target = self.client
+        if unsolicited:
+            if cb is not None:
+                self._call_failure(cb, self.failed)
+            return
+        if target is not None and not target.closed:
+            try:
+                target.send(line)
+            except BackendError:
+                pass
+        if run_next:
+            with self.lock:
+                cb2 = self._start_next_locked()
+            if cb2 is not None:
+                self._call_failure(cb2, self.failed)
+
+    def _fail(self, message):
+        with self.lock:
+            cb = self._fail_locked(message)
+            msg = self.failed
+        if cb is not None:
+            self._call_failure(cb, msg)
+
+    def client_disconnected(self, client):
+        cb = None
+        msg = None
+        with self.lock:
+            if self.client is not client:
+                return
+            self.client = None
+            self.queue = []
+            if self.busy and not self.syncing and not self.cancel_sent:
+                try:
+                    self._write_locked("CANCEL")
+                except BackendError as e:
+                    cb = self._fail_locked(str(e))
+                    msg = self.failed
+                else:
+                    self.cancel_sent = True
+                    self.syncing = True
+            elif self.busy and not self.syncing:
+                self.syncing = True
+        if cb is not None:
+            self._call_failure(cb, msg)
+
+    def close(self):
+        self.stop.set()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        if self.reader is not threading.current_thread():
+            self.reader.join(timeout=1.0)
+
+
+class ClientConn:
+    def __init__(self, bridge, sock):
+        self.bridge = bridge
+        self.sock = sock
+        self.lock = threading.Lock()
+        self.closed = False
+
+    def send(self, line):
+        # Update UI state first so a client that has just received the line
+        # (and e.g. tests immediately reading state.json) sees current data.
+        self.bridge.observe_line(line)
+        with self.lock:
+            if self.closed:
+                raise BackendError("client closed")
+            try:
+                self.sock.sendall((line + "\n").encode("ascii"))
+            except OSError:
+                raise BackendError("client closed")
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+
+def parse_geometry(text):
+    try:
+        vals = [int(v) for v in text.split()]
+    except ValueError:
+        raise SystemExit("--ui-geometry needs five integers: X Y R W H")
+    if len(vals) != 5:
+        raise SystemExit("--ui-geometry needs five integers: X Y R W H")
+    x, y, r, w, h = vals
+    if r <= 0 or w <= 0 or h <= 0 or x < 0 or y < 0 or x > w or y > h:
+        raise SystemExit("--ui-geometry values out of range")
+    return x, y, r, w, h
+
+
+class Bridge:
+    def __init__(self, args, backend, geometry):
+        self.args = args
+        self.backend = backend
+        self.geometry = geometry
+        self.stop = threading.Event()
+        self.fail_reason = None
+        self.sock = None
+        self.current = None
+        self.current_lock = threading.Lock()
+        self.ui_seq = 0
+        self.ui_last = "none"
+        self.ui_op = "idle"
+        self.ui_fields = {"finger": False, "acquired": 0, "remaining": -1,
+                          "error": 0, "contact": False}
+
+    # --- UI state: world-readable, no biometric data -------------------
+    def write_ui(self, op="idle", finger=False, acquired=0, remaining=-1,
+                 error=0, contact=False):
+        if not self.args.ui_state or not self.geometry:
+            return
+        x, y, r, w, h = self.geometry
+        self.ui_seq += 1
+        state = {
+            "op": op, "finger": bool(finger),
+            "x": x, "y": y, "r": r, "w": w, "h": h,
+            "seq": self.ui_seq, "acquired": int(acquired),
+            "remaining": int(remaining), "error": int(error),
+            "last": self.ui_last, "contact": bool(contact),
+        }
+        d = os.path.dirname(self.args.ui_state)
+        tmp = "%s.new.%d" % (self.args.ui_state, os.getpid())
+        try:
+            if not os.path.isdir(d):
+                os.makedirs(d, mode=0o755, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(state, f, separators=(",", ":"))
+                f.write("\n")
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, self.args.ui_state)
+        except OSError as e:
+            print("omamobile-foulu-bridge: cannot write UI state: %s" % e,
+                  file=sys.stderr)
+
+    def begin_ui_op(self, op):
+        self.ui_op = op if op in ("enroll", "auth") else "idle"
+        self.ui_fields = {"finger": False, "acquired": 0, "remaining": -1,
+                          "error": 0, "contact": False}
+        self.write_ui(op=self.ui_op, **self.ui_fields)
+
+    def observe_line(self, line):
+        parts = line.split()
+        if not parts:
+            return
+        terminal = is_terminal_line(line)
+        if line == "FINGER NEEDED":
+            self.ui_fields["finger"] = True
+            self.ui_fields["contact"] = False
+            self.ui_fields["error"] = 0
+            self.ui_fields["acquired"] = 0
+            self.ui_fields["remaining"] = -1
+        elif line == "FINGER DOWN":
+            self.ui_fields["finger"] = True
+            self.ui_fields["contact"] = True
+        elif line == "FINGER UP":
+            self.ui_fields["finger"] = False
+            self.ui_fields["contact"] = False
+        elif parts[0] == "ACQUIRED" and len(parts) == 3:
+            try:
+                self.ui_fields["acquired"] = int(parts[1])
+            except ValueError:
+                pass
+        elif parts[0] == "PROGRESS" and len(parts) == 3:
+            try:
+                self.ui_fields["remaining"] = int(parts[2])
+            except ValueError:
+                pass
+        elif parts[0] == "ERROR" and len(parts) == 2:
+            try:
+                self.ui_fields["error"] = int(parts[1])
+            except ValueError:
+                pass
+            self.ui_last = "error"
+        elif parts[0] == "ENROLLED":
+            self.ui_last = "enrolled"
+        elif parts[0] == "MATCH":
+            self.ui_last = "matched"
+        elif parts[0] == "NOMATCH":
+            self.ui_last = "no-match"
+        elif parts[0] == "LOCKOUT":
+            self.ui_last = "lockout"
+        elif parts[0] == "LIST":
+            self.ui_last = "list"
+        elif parts[0] == "DELETED":
+            self.ui_last = "deleted"
+        elif parts[0] == "OK":
+            self.ui_last = "ok"
+        if terminal:
+            self.ui_op = "idle"
+            self.ui_fields["finger"] = False
+            self.ui_fields["contact"] = False
+        self.write_ui(op=self.ui_op, **self.ui_fields)
+
+    # --- socket ---------------------------------------------------------
+    def open_socket(self):
+        path = self.args.socket
+        d = os.path.dirname(path) or "."
+        if os.path.islink(d):
+            raise SystemExit("socket directory %s is a symlink" % d)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        st = os.lstat(d)
+        if not stat.S_ISDIR(st.st_mode):
+            raise SystemExit("socket path %s is not a directory" % d)
+        if os.geteuid() == 0 and st.st_uid != 0:
+            raise SystemExit("socket directory %s is not owned by root" % d)
+        os.chmod(d, 0o700)
+        if os.path.lexists(path):
+            lst = os.lstat(path)
+            if not stat.S_ISSOCK(lst.st_mode):
+                raise SystemExit("refusing to replace non-socket %s" % path)
+            if os.geteuid() == 0 and lst.st_uid != 0:
+                raise SystemExit("refusing foreign socket %s" % path)
+            os.unlink(path)
+        old_umask = os.umask(0o077)
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(path)
+            os.chmod(path, 0o600)
+            s.listen(4)
+            s.settimeout(0.5)
+        finally:
+            os.umask(old_umask)
+        self.sock = s
+
+    def fail(self, _backend, message):
+        if self.fail_reason is None:
+            self.fail_reason = message
+            print("omamobile-foulu-bridge: %s" % message, file=sys.stderr)
+        self.stop.set()
+        # Closing the listening socket wakes accept() promptly.
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+    def serve(self):
+        self.open_socket()
+        print("omamobile-foulu-bridge: backend=%s socket=%s" %
+              (self.backend.name, self.args.socket), file=sys.stderr)
+        while not self.stop.is_set():
+            if getattr(self.backend, "failed", None) is not None:
+                self.fail_reason = self.backend.failed
+                break
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            conn.settimeout(0.5)
+            client = ClientConn(self, conn)
+            with self.current_lock:
+                old = self.current
+                self.current = client
+                self.backend.attach(client)
+            if old is not None:
+                old.close()
+            t = threading.Thread(target=self.handle_client, args=(client,),
+                                 daemon=True)
+            t.start()
+        if getattr(self.backend, "failed", None) is not None and \
+                self.fail_reason is None:
+            self.fail_reason = self.backend.failed
+        return 1 if self.fail_reason else 0
+
+    def handle_client(self, client):
+        x, y, r = self.geometry[:3] if self.geometry else (0, 0, 0)
+        try:
+            client.send("READY %d %d %d" % (x, y, r))
+            buf = b""
+            while not self.stop.is_set():
+                try:
+                    chunk = client.sock.recv(4096)
+                except (socket.timeout, TimeoutError):
+                    continue
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                if len(buf) > MAX_LINE:
+                    break
+                while b"\n" in buf:
+                    raw, buf = buf.split(b"\n", 1)
+                    cmd = raw.decode("ascii", "replace").strip()
+                    if not cmd:
+                        continue
+                    self.handle_command(client, cmd)
+        except BackendError:
+            pass
+        finally:
+            client.close()
+            with self.current_lock:
+                if self.current is client:
+                    self.current = None
+                    self.backend.client_disconnected(client)
+
+    def handle_command(self, client, raw):
+        parts = raw.split()
+        if not parts:
+            return
+        op = parts[0].upper()
+        if op in _COMMANDS_NOARG:
+            if len(parts) != 1:
+                client.send("ERROR %d" % HAL_ERROR_UNABLE)
+                return
+            command = op
+        elif op == "DELETE":
+            if len(parts) != 2:
+                client.send("ERROR %d" % HAL_ERROR_UNABLE)
+                return
+            try:
+                finger_id = int(parts[1])
+            except ValueError:
+                client.send("ERROR %d" % HAL_ERROR_UNABLE)
+                return
+            if finger_id < 0:
+                client.send("ERROR %d" % HAL_ERROR_UNABLE)
+                return
+            command = "DELETE %d" % finger_id
+        else:
+            client.send("ERROR %d" % HAL_ERROR_UNABLE)
+            return
+        if op in ("ENROLL", "AUTH"):
+            self.begin_ui_op(op.lower())
+        elif op != "CANCEL":
+            self.begin_ui_op("idle")
+        try:
+            self.backend.handle(command, client)
+        except BackendError:
+            pass
+
+    def shutdown(self, *_):
+        self.stop.set()
+        if self.backend is not None:
+            self.backend.close()
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        with self.current_lock:
+            c = self.current
+            self.current = None
+        if c is not None:
+            c.close()
+        if self.args.ui_state and self.geometry:
+            try:
+                os.unlink(self.args.ui_state)
+            except OSError:
+                pass
+        path = self.args.socket
+        try:
+            if os.path.lexists(path) and stat.S_ISSOCK(os.lstat(path).st_mode):
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(
+        description="omamobile-foulu-bridge (host daemon)")
+    ap.add_argument("--socket", default=DEFAULT_SOCKET)
+    ap.add_argument("--backend", choices=("mock", "hal", "spi"),
+                    default="hal")
+    ap.add_argument("--hal-socket", default="")
+    ap.add_argument("--hal-connect-timeout", type=float,
+                    default=DEFAULT_HAL_CONNECT_TIMEOUT)
+    ap.add_argument("--ui-state", default="")
+    ap.add_argument("--ui-geometry", default="")
+    ap.add_argument("--test", action="store_true",
+                    help="required for the mock backend; never in the unit")
+    args = ap.parse_args(argv)
+
+    if args.backend == "mock":
+        if not args.test:
+            raise SystemExit("the mock backend is test-only; pass --test in "
+                             "offline tests, never in the installed service")
+        backend = MockBackend()
+    elif args.backend == "hal":
+        if not args.hal_socket:
+            raise SystemExit("--backend hal needs --hal-socket")
+        try:
+            backend = HalBackend(args.hal_socket, args.hal_connect_timeout)
+        except BackendError as e:
+            raise SystemExit("omamobile-foulu-bridge: %s" % e)
+    else:
+        raise SystemExit("omamobile-foulu-bridge: backend 'spi' is a stub: "
+                         "only after the TA RE proves a native SPI protocol "
+                         "(USERSPACE-PLAN.md fallback)")
+
+    geometry = parse_geometry(args.ui_geometry) if args.ui_geometry else None
+    if args.ui_state and not geometry:
+        raise SystemExit("--ui-state needs --ui-geometry (sensor placement "
+                         "is unknown until FP-UX)")
+
+    bridge = Bridge(args, backend, geometry)
+    backend.on_failure = bridge.fail
+    signal.signal(signal.SIGTERM, bridge.shutdown)
+    signal.signal(signal.SIGINT, bridge.shutdown)
+    rc = bridge.serve()
+    bridge.shutdown()
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

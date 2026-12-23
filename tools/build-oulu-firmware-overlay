@@ -1,0 +1,766 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Build the deterministic owner-local oulu firmware overlay.
+
+Inputs are the owner's own extraction produced by tools/extract-oulu-firmware
+(OUT/MANIFEST.tsv + vendor/ + images/) and the owner's stock apusys.img. The
+output is an ignored directory under out/ (never tracked, never git-committed)
+containing:
+
+  rootfs/usr/lib/firmware/updates/...   firmware files requested by oulu
+                                        drivers at their kernel search paths
+  rootfs/usr/share/omamobile/device-oulu/owner-firmware/...
+                                        the complete default owner extraction
+                                        (reference/future userspace use only)
+  MANIFEST.tsv, DRIVER-MAP.tsv, MISSING.txt, SHA256SUMS, README.md
+  install-overlay.sh                    apply script (from tools/)
+  rootfs.tar.zst (+ .sha256)            deterministic tarball of rootfs/
+
+No network, phone, USB, adb or fastboot is used. No vendor blob is written
+outside out/. Inputs are verified against the extractor MANIFEST.tsv; the APU
+inner payload is derived only by exact slicing of the documented part_hdr /
+cert1 wrappers and is validated against the kernel and NPU RE segment rules.
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+REPO = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+OUT_ROOT = os.path.realpath(os.path.join(REPO, "out"))
+INSTALL_TEMPLATE = os.path.join(REPO, "tools", "install-oulu-firmware-overlay")
+
+PART_MAGIC = 0x58881688
+TINY_MAGIC = 0x58901690
+CE_MAGIC = 0xCEC0DE88
+APU_REQUIRED_IDS = {0, 2, 3, 9}
+EXPECTED_APUSYS_STOCK_SHA256 = "a403ca3823e8e03cac0a018489703cd4994a2941a182cfda5d37a555ba0b2762"
+EXPECTED_AW882XX_SHA256 = "5530e3f889fba4f74441542cb2d6fe722763e2103c216dfaf9c2b86f67010e42"
+EXPECTED_MOT_TELE_SHA256 = "61357cb23f28e6b61125a601a1f11d531c1b382f44ba7fd19b58469b4f3fcacb"
+FIXED_MTIME = 0
+
+
+class BuildError(RuntimeError):
+    pass
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_safe_rel(path, what):
+    if not path or path.startswith("/") or "\\" in path or any(c.isspace() for c in path):
+        raise BuildError(f"unsafe {what} path: {path!r}")
+    parts = path.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise BuildError(f"unsafe {what} path: {path!r}")
+    return path
+
+
+def read_extractor_manifest(src_dir):
+    manifest_path = os.path.join(src_dir, "MANIFEST.tsv")
+    if not os.path.isfile(manifest_path):
+        raise BuildError(f"{src_dir}: no MANIFEST.tsv (run tools/extract-oulu-firmware --stage --out {src_dir})")
+    rows = []
+    seen = set()
+    with open(manifest_path, encoding="utf-8") as f:
+        header = f.readline().rstrip("\n").split("\t")
+        need = ("target", "sha256", "bytes", "tier", "group", "consumer", "source_name", "source_path")
+        for col in need:
+            if col not in header:
+                raise BuildError(f"{manifest_path}: missing column {col!r}")
+        idx = {c: header.index(c) for c in need}
+        for lineno, line in enumerate(f, 2):
+            line = line.rstrip("\n")
+            if not line.strip():
+                continue
+            cols = line.split("\t")
+            if len(cols) < len(header):
+                raise BuildError(f"{manifest_path}:{lineno}: short row")
+            target = cols[idx["target"]]
+            check_safe_rel(target, "manifest target")
+            if not (target.startswith("vendor/") or target.startswith("images/")):
+                raise BuildError(f"{manifest_path}:{lineno}: unexpected target prefix: {target}")
+            if target in seen:
+                raise BuildError(f"{manifest_path}:{lineno}: duplicate target {target}")
+            seen.add(target)
+            digest = cols[idx["sha256"]]
+            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise BuildError(f"{manifest_path}:{lineno}: bad sha256 for {target}")
+            try:
+                size = int(cols[idx["bytes"]])
+            except ValueError:
+                raise BuildError(f"{manifest_path}:{lineno}: bad bytes for {target}")
+            rows.append({
+                "target": target,
+                "sha256": digest,
+                "bytes": size,
+                "tier": cols[idx["tier"]],
+                "group": cols[idx["group"]],
+                "consumer": cols[idx["consumer"]],
+                "source_name": cols[idx["source_name"]],
+                "source_path": cols[idx["source_path"]],
+            })
+    if not rows:
+        raise BuildError(f"{manifest_path}: empty manifest")
+    # Verify every manifest file against MANIFEST.tsv before doing anything.
+    for row in rows:
+        path = os.path.join(src_dir, row["target"])
+        if os.path.islink(path):
+            raise BuildError(f"refusing symlink in extraction: {path}")
+        if not os.path.isfile(path):
+            raise BuildError(f"missing extracted file: {path}")
+        actual_size = os.path.getsize(path)
+        if actual_size != row["bytes"]:
+            raise BuildError(f"size mismatch for {row['target']}: manifest {row['bytes']}, file {actual_size}")
+        actual_sha = sha256_file(path)
+        if actual_sha != row["sha256"]:
+            raise BuildError(f"sha256 mismatch for {row['target']}: manifest {row['sha256']}, file {actual_sha}")
+    return manifest_path, rows
+
+
+def validate_apusys_stock(data):
+    """Validate stock apusys.img and return the exact inner 0x58901690 payload.
+
+    This is a deterministic slice matching NPU FIRMWARE-RE §1, not synthesis:
+      file = 512-byte part_hdr (0x58881688) + payload (field4 bytes)
+             + 3792-byte cert1 part_hdr trailer.
+    The kernel mtk-apu-fw.c validator expects the raw 0x58901690 segment chain
+    at offset 0 with exact EOF.
+    """
+    if len(data) < 0x200 + 24:
+        raise BuildError("apusys.img too short")
+    magic, plen = struct.unpack_from("<2I", data, 0)
+    if magic != PART_MAGIC:
+        raise BuildError(f"apusys.img outer magic 0x{magic:08x}, expected 0x{PART_MAGIC:08x}")
+    name = data[8:40].split(b"\0", 1)[0]
+    if name != b"tinysys-apusys-RV33_A":
+        raise BuildError(f"apusys.img unexpected part name {name!r}")
+    if plen <= 0 or 0x200 + plen > len(data):
+        raise BuildError(f"apusys.img invalid payload length 0x{plen:x}")
+    payload = data[0x200:0x200 + plen]
+    trailer = data[0x200 + plen:]
+    if len(trailer) < 0x200:
+        raise BuildError("apusys.img missing cert trailer")
+    tmagic = struct.unpack_from("<I", trailer, 0)[0]
+    tname = trailer[8:40].split(b"\0", 1)[0]
+    if tmagic != PART_MAGIC or tname != b"cert1":
+        raise BuildError(f"apusys.img unexpected trailer magic 0x{tmagic:08x} name {tname!r}")
+    if len(payload) < 24 or struct.unpack_from("<I", payload, 0)[0] != TINY_MAGIC:
+        raise BuildError("apusys.img inner payload does not start with 0x58901690")
+
+    segs = []
+    off = 0
+    while off < len(payload):
+        if len(payload) - off < 24:
+            raise BuildError(f"apusys.img truncated segment header at 0x{off:x}")
+        smagic, hdr_len, seg_len, align, seg_id, extra = struct.unpack_from("<6I", payload, off)
+        if smagic != TINY_MAGIC:
+            raise BuildError(f"apusys.img segment at 0x{off:x} magic 0x{smagic:08x} != 0x{TINY_MAGIC:08x}")
+        if hdr_len < 24 or hdr_len > 0x10000:
+            raise BuildError(f"apusys.img segment id{seg_id} bad hdr_len 0x{hdr_len:x}")
+        if seg_len > len(payload) - off - hdr_len:
+            raise BuildError(f"apusys.img segment id{seg_id} payload out of bounds")
+        nxt = off + hdr_len + seg_len
+        if nxt <= off:
+            raise BuildError(f"apusys.img segment id{seg_id} no forward progress")
+        if len(segs) >= 8:
+            raise BuildError("apusys.img has more than 8 segments (driver max 8)")
+        body = payload[off + hdr_len:off + hdr_len + seg_len]
+        segs.append({
+            "id": seg_id,
+            "offset": off,
+            "hdr_len": hdr_len,
+            "payload_len": seg_len,
+            "align": align,
+            "extra": extra,
+            "body_sha256": sha256_bytes(body),
+        })
+        off = nxt
+    if off != len(payload):
+        raise BuildError("apusys.img segment chain does not end at payload EOF")
+    ids = [s["id"] for s in segs]
+    if len(set(ids)) != len(ids):
+        raise BuildError(f"apusys.img duplicate segment ids: {ids}")
+    missing = sorted(APU_REQUIRED_IDS - set(ids))
+    if missing:
+        raise BuildError(f"apusys.img missing required segment ids: {missing}")
+    # Sanity-check the CE bin segment id9 magic (NPU FIRMWARE-RE §1).
+    seg9 = next(s for s in segs if s["id"] == 9)
+    body9_off = seg9["offset"] + seg9["hdr_len"]
+    if seg9["payload_len"] < 16 or struct.unpack_from("<I", payload, body9_off)[0] != CE_MAGIC:
+        raise BuildError("apusys.img segment id9 is not a CE bin (magic 0xcec0de88 missing)")
+    return {
+        "payload": payload,
+        "payload_sha256": sha256_bytes(payload),
+        "stock_sha256": sha256_bytes(data),
+        "stock_size": len(data),
+        "payload_offset": 0x200,
+        "payload_len": plen,
+        "trailer_size": len(trailer),
+        "segments": segs,
+    }
+
+
+def copy_verified(src, dst, want_sha, want_size=None):
+    if os.path.islink(src) or not os.path.isfile(src):
+        raise BuildError(f"not a regular source file: {src}")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(src, dst)
+    os.chmod(dst, 0o644)
+    if sha256_file(dst) != want_sha:
+        raise BuildError(f"copy source hash mismatch: {src}")
+    if want_size is not None and os.path.getsize(dst) != want_size:
+        raise BuildError(f"copy size mismatch: {src}")
+
+
+def write_text(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.chmod(path, mode)
+
+
+def readme_text():
+    return """# oulu owner-local firmware overlay (2026-12-19)
+
+This directory was generated offline from the owner's own stock extraction.
+It is under gitignored out/ and contains proprietary Motorola/MediaTek files:
+never commit, push, attach or redistribute it; never flash its images.
+
+## Layout
+
+- `rootfs/` — additive payload tree for an oulu Omamobile/Omarchy rootfs:
+  - `usr/lib/firmware/updates/aw882xx_acf.bin` — AW882xx smartPA calibration
+    requested by `aw88261` (DT `firmware-name`, mt6878-oulu-audio.dtsi).
+  - `usr/lib/firmware/updates/mot_tele_dw9784.prog` — DW9784 OIS firmware
+    (DT `firmware-name`; current mainline driver is probe/identify-only).
+  - `usr/lib/firmware/updates/mediatek/apusys.img` — derived owner-local
+    inner `0x58901690` segment container from stock `apusys.img`; validated
+    for the `mtk-apu-fw` diagnostic request only (LK still boots the APU from
+    its partition). See `APUSYS-PROVENANCE.txt` in owner-firmware/.
+  - `usr/share/omamobile/device-oulu/owner-firmware/` — the complete default
+    extractor output (217 files: `vendor/` + `images/`) plus the stock outer
+    `images/apusys.img`, kept only for owner reference/future userspace.
+    None of these are loaded automatically except the three files above.
+- `MANIFEST.tsv` — every rootfs file with sha256, bytes, role, tier,
+  consumer, source, status and notes.
+- `DRIVER-MAP.tsv` — every firmware request / DT `firmware-name` found in
+  the oulu kernel tree, expected `/lib/firmware` path, availability.
+- `MISSING.txt` — missing or intentionally not staged files and next steps.
+- `SHA256SUMS` — sha256sum manifest relative to `rootfs/`.
+- `rootfs.tar.zst` + `.sha256` — deterministic tarball of `rootfs/` for
+  extraction into a rootfs tree/mounted image.
+- `install-overlay.sh` — apply/verify script for a rootfs tree, build-inside
+  `/target`, or a raw ext4 image (debugfs, image must be unmounted).
+
+## Use
+
+Default is a dry run; pass `--apply` to write:
+
+    ./install-overlay.sh --verify
+    ./install-overlay.sh --root /mnt/oulu-root --apply
+    ./install-overlay.sh --image rootfs.img --apply
+
+Or extract directly into a mounted rootfs / build-inside target:
+
+    tar --zstd -C /mnt/oulu-root -xf rootfs.tar.zst
+
+The script refuses `/`, non-usrmerge roots (`/lib` must be a symlink to
+`usr/lib`), and conflicting existing files unless `--force`. It verifies
+SHA256SUMS and reads files back after image writes. Firmware files are mode
+0644 root:root; directories 0755.
+
+## Privacy / policy
+
+Only file names, sizes and SHA-256 hashes are in the text metadata. No serial,
+IMEI/MEID, MAC or Bluetooth address is copied into reports or chat. All files
+come from the owner's own device firmware and stay owner-local.
+"""
+
+
+def driver_map_rows(apu_meta):
+    payload_sha = apu_meta["payload_sha256"]
+    rows = [
+        ("AW88261 smartPA (2x I2C6 0x34/0x35)", "sound/soc/codecs/aw88261.c:1159-1163",
+         "mt6878-oulu-audio.dtsi:201,213 firmware-name", "aw882xx_acf.bin",
+         "/lib/firmware/updates/aw882xx_acf.bin", "staged-verified",
+         "usr/lib/firmware/updates/aw882xx_acf.bin", EXPECTED_AW882XX_SHA256, "2184",
+         "stock vendor/firmware/aw882xx_acf.bin matches SHA-256; AW882xx ACF calibration"),
+        ("MT7921 SoC Wi-Fi NVRAM", "drivers/net/wireless/mediatek/mt76/mt7921/soc.c:28,1652-1654",
+         "wifi@18000000 has no firmware-name -> default", "mediatek/mt6878-wifi-nvram.bin",
+         "/lib/firmware/updates/mediatek/mt6878-wifi-nvram.bin", "first-boot-on-device",
+         "-", "-", "-",
+         "extracted read-only on the phone from nvram partition nvdata/APCFG/APRDEB/WIFI by omamobile-oulu-wifi-nvram.service (device package 0.2.4-4); not in stock vendor partition; vendor wfnv_desc_data_soc70.bin/wifi.cfg are not format-compatible; driver expects first 256 B settings + TLV at 0x100 (tag 0 ctrl)"),
+        ("Panthor GPU (Mali-G615 arch11.8)", "drivers/gpu/drm/panthor/panthor_fw.c:816,1556",
+         "runtime GPU_ID -> arch11.8", "arm/mali/arch11.8/mali_csffw.bin",
+         "/lib/firmware/arm/mali/arch11.8/mali_csffw.bin", "provided-by-rootfs-base",
+         "- (do not override)", "98ef32f43f05d03711580fb78f44a5b24dcd1f8a2f3ab09a25410fb3d39d7e1d", "299008",
+         "linux-firmware-other 20261124-1 already installs it in the rootfs; stock vendor/firmware/mali_csffw.bin 290816 B sha 81bef7649fc3c056fae347c4511dd9d2f80f081dc07ac6c4ad9c8fbb7c302f56 is archived fallback only (GPU doc G5)"),
+        ("APU firmware diagnostic validator", "drivers/soc/mediatek/apu/mtk-apu-fw.c:92-117",
+         "APU_IOC_FW_LOAD diagnostic; not LK boot path", "mediatek/apusys.img",
+         "/lib/firmware/updates/mediatek/apusys.img", "derived-validated",
+         "usr/lib/firmware/updates/mediatek/apusys.img", payload_sha, str(apu_meta["payload_len"]),
+         "stock outer apusys.img magic 0x58881688 FAILS validator; exact inner payload bytes [0x200,0x1209c0) starts 0x58901690, 7 segs exact EOF; LK still loads apusys partition; never upload from Linux"),
+        ("MDLA v3.5 cfg0 (optional boot-method)", "drivers/soc/mediatek/apu/mtk-mdla.c:775-781",
+         "only if DT boot-method=array/bin/elf; stock DT has none", "mediatek/mdla_v3_5_cfg0.bin",
+         "/lib/firmware/updates/mediatek/mdla_v3_5_cfg0.bin", "not-staged-intentionally",
+         "-", "-", "-",
+         "stock secure-preload path must not send cfg; NPU docs say BOOT/MAIN IPIs with zero cfg are harmful; owner-derived cfg0 0x400 B sha 85a752931cb46631d90eaa4c7173f1f686b5443e71dd03c51d095528620f378c available via npu firmware-tools/load_apusys_segments.py for explicit opt-in only"),
+        ("MDLA v3.5 cfg1 (optional boot-method)", "drivers/soc/mediatek/apu/mtk-mdla.c:778-786",
+         "only if DT boot-method=array/bin/elf; stock DT has none", "mediatek/mdla_v3_5_cfg1.bin",
+         "/lib/firmware/updates/mediatek/mdla_v3_5_cfg1.bin", "not-staged-intentionally",
+         "-", "-", "-",
+         "owner-derived cfg1 0xFF00 B sha 2ffdd6162cde081578e64addc333c42bea7d241b3af4413bdcb399fbab7cc74c available via npu firmware-tools/load_apusys_segments.py for explicit opt-in only"),
+        ("IMX896 main camera sensor", "drivers/media/i2c/imx896.c:499-507",
+         "mt6878-oulu-camera.dtsi:343 firmware-name", "omamobile/camera/imx896-main.bin",
+         "/lib/firmware/updates/omamobile/camera/imx896-main.bin", "MISSING",
+         "-", "-", "-",
+         "requires project v2 'OSCS' register-list file (magic 0x5343534f, version 2, chip_id 0x0896) generated from stock mot_imx896Sensor_setting.h equivalent; generator supports only Pixel HALs; driver falls back to built-in GPL tables if absent; do not fake"),
+        ("DW9784 tele OIS", "drivers/media/i2c/dw9784.c:1-14 (no request_firmware yet)",
+         "mt6878-oulu-camera.dtsi:438 firmware-name", "mot_tele_dw9784.prog",
+         "/lib/firmware/updates/mot_tele_dw9784.prog", "staged-available",
+         "usr/lib/firmware/updates/mot_tele_dw9784.prog", EXPECTED_MOT_TELE_SHA256, "20992",
+         "stock 10496 16-bit words; current driver is probe/identify only; staged at DT name for future firmware upload implementation"),
+        ("CCCI modem", "drivers/soc/mediatek/mtk-ccci.c:3851-3854",
+         "optional firmware-name property; oulu DT has none", "(none today)",
+         "-", "no-request", "-", "-", "-",
+         "modem.img is LK-loaded partition image only; never stage/flash/product; stock modem image excluded from default archive"),
+        ("NFC NXP SN220E/PN560", "ports/nfc.md; mainline nxp-nci firmware download",
+         "no oulu DT firmware-name; vendor firmware embedded in libpn560_fw.so", "unknown",
+         "-", "missing-not-staged", "-", "-", "-",
+         "firmware format/name [U]; configs libnfc-nxp*.conf reference only; never run nfctool -w"),
+        ("Goodix Berlin touch", "drivers/input/touchscreen/goodix_berlin*: no request_firmware",
+         "none", "(none)", "-", "no-request", "-", "-", "-",
+         "IC pre-programmed; stock csot/tianma/goodix_* bins and test-limit csv archived only"),
+        ("AW86927 haptics", "mainline aw86927: no request_firmware",
+         "none", "(none)", "-", "no-request", "-", "-", "-",
+         "aw8693x_rtp_*.bin, haptic_ram.bin, tiktap_*/tiltap_wave archived only"),
+        ("NFG1000 battery gauge", "drivers/power/supply/nfg1000_battery.c: no request_firmware",
+         "none", "(none)", "-", "no-request", "-", "-", "-",
+         "NFG1000A_battery_parameter_*.bin archived only; firmware.map marks them required (stale vs current driver); NFG1000A_firmware.bin absent from stock vendor"),
+        ("SC9624 wireless charger", "drivers/power/supply/sc9624_wls.c: no request_firmware; CONFIG_CHARGER_SC9624 not set",
+         "none", "(none)", "-", "no-request", "-", "-", "-",
+         "sc9624.bin archived only; firmware.map marks it required (stale vs current driver)"),
+        ("Connsys / BT / GNSS radios", "mtk-connsys.c, btmtk_connsys.c, mtk-connsys-gnss.c: no request_firmware",
+         "LK loads connsys_{wifi,bt,gnss}.img from partitions into EMI", "(none)",
+         "-", "no-request", "-", "-", "-",
+         "vendor soc7_0_ram_*, wifi.cfg, txpowerctrl.cfg, BT_FW.cfg, conninfra.cfg, connfem.cfg, wfnv_desc_* and connsys_*.img archived only; not loaded by mainline mt7921_soc (only NVRAM above)"),
+        ("S5KJNS/S5K3K1 camera sensors", "drivers/media/i2c/s5kjn1s.c, s5k3k1.c: no request_firmware",
+         "none", "(none)", "-", "no-request", "-", "-", "-",
+         "drivers are probe stubs/built-in tables; streaming -EOPNOTSUPP"),
+        ("SCP/tinysys coprocessors", "mtk_scp_rv55.c, apu/vcp/scp drivers: no request_firmware",
+         "LK-loaded partition images", "(none)", "-", "no-request", "-", "-", "-",
+         "scp/vcp/sspm/mcupm/gpueb/apusys outer images are not in default archive; never flash/write"),
+    ]
+    return rows
+
+
+def missing_text(apu_meta):
+    return f"""oulu firmware overlay — missing / intentionally not staged (2026-12-19)
+=====================================================================
+No vendor blob, identifier, serial, IMEI/MEID, MAC or BD address is written
+here; only expected paths, hashes and status.
+
+1. Wi-Fi NVRAM — handled on device at first boot (not staged in this overlay)
+   expected: /lib/firmware/updates/mediatek/mt6878-wifi-nvram.bin
+   driver:   drivers/net/wireless/mediatek/mt76/mt7921/soc.c:28,1652-1654
+             request_firmware("mediatek/mt6878-wifi-nvram.bin") at probe
+   status:   not in the stock vendor partition or default owner extraction,
+             and no longer needed in this overlay. The oulu device package
+             (0.2.4-4) enables omamobile-oulu-wifi-nvram.service, which reads
+             the phone's own nvram partition read-only on first boot and
+             extracts nvdata/APCFG/APRDEB/WIFI (Plinius mk-modem-nvram
+             format) to the path above. Do NOT substitute
+             vendor/etc/wifi/nvram/wfnv_desc_data_soc70.bin or
+             vendor/firmware/wifi.cfg: formats are not compatible. Driver
+             expects 256-byte settings (MAC at +4; never print) followed by
+             {{u8 tag, le16 len, data}} TLVs at offset 0x100, first tag 0
+             (NVRAM_TAG_CTRL). Layout on oulu nvram still [U] verify.
+             The current mt7921_soc driver does not request WM/patch files
+             (mt792x_get_mac80211_ops passes NULL; soc.c:1617).
+
+2. IMX896 main sensor data — MISSING
+   expected: /usr/lib/firmware/updates/omamobile/camera/imx896-main.bin
+   driver:   drivers/media/i2c/imx896.c:499-507; DT
+             mt6878-oulu-camera.dtsi:343 firmware-name
+   status:   expects project v2 "OSCS" register-list layout (magic
+             0x5343534f, version 2, chip_id 0x0896, mode/register records).
+             Not in stock vendor extraction; tools/extract-camera-data does
+             not support oulu yet (needs stock mot_imx896Sensor_setting.h
+             equivalent). The driver falls back to built-in GPL register
+             tables if absent. Do not fake an OSCS file or copy a tuning DB.
+
+3. MDLA v3.5 cfg0/cfg1 — intentionally NOT staged
+   paths:    /usr/lib/firmware/updates/mediatek/mdla_v3_5_cfg0.bin
+             /usr/lib/firmware/updates/mediatek/mdla_v3_5_cfg1.bin
+   driver:   drivers/soc/mediatek/apu/mtk-mdla.c:775-786 loads them only when
+             DT boot-method is array/bin/elf; stock DT has no boot-method.
+   status:   NPU REMAINING-GAPS.md §4/§9.3: on stock secure-preload path do
+             not send BOOT/MAIN IPIs; zeroed cfg buffers are harmful. The
+             files are owner-derivable (cfg0 0x400 B sha256
+             85a752931cb46631d90eaa4c7173f1f686b5443e71dd03c51d095528620f378c,
+             cfg1 0xFF00 B sha256
+             2ffdd6162cde081578e64addc333c42bea7d241b3af4413bdcb399fbab7cc74c)
+             via device/oulu/npu/firmware-tools/load_apusys_segments.py for
+             explicit opt-in tests only; not installed automatically.
+
+4. APU firmware wrapper mismatch — handled by documented exact slice
+   requested: /lib/firmware/updates/mediatek/apusys.img (staged, derived)
+   stock outer images/apusys.img: {apu_meta['stock_size']} B sha256
+             {apu_meta['stock_sha256']}
+             magic 0x58881688 (part_hdr) + cert1 trailer fails
+             mtk-apu-fw.c which requires 0x58901690 segments at offset 0.
+   derived inner: bytes [0x200, 0x200+0x{apu_meta['payload_len']:x}) =
+             {apu_meta['payload_len']} B sha256 {apu_meta['payload_sha256']};
+             7 segments, exact EOF, verified by mtk-apu-fw rules + NPU docs.
+             No bytes invented; stock outer file archived for provenance.
+             This file is diagnostic only (APU_IOC_FW_LOAD); LK still loads
+             the apusys partition for real boot.
+
+5. Panthor firmware / stock fallback
+   primary:  /lib/firmware/arm/mali/arch11.8/mali_csffw.bin is already in
+             the rootfs from linux-firmware-other 20261124-1, 299008 B sha256
+             98ef32f43f05d03711580fb78f44a5b24dcd1f8a2f3ab09a25410fb3d39d7e1d.
+             Overlay does not override it.
+   fallback: stock vendor/firmware/mali_csffw.bin 290816 B sha256
+             81bef7649fc3c056fae347c4511dd9d2f80f081dc07ac6c4ad9c8fbb7c302f56
+             is in owner-firmware archive only; verify G5 before any manual
+             override to updates/arm/mali/arch11.8/mali_csffw.bin.
+
+6. Other available-but-not-driver-requested files (archived only)
+   aw882xx smartpa_param AW_DSP.bin/AW_SINWAVE_DSP.bin, audio_param/*.xml,
+   audio_device.xml, wfnv_desc_*, wifi.cfg, txpowerctrl.cfg, BT_FW.cfg,
+   soc7_0_ram_*, haptics RTP bins, touch goodix*/csot*/tianma* bins,
+   NFG1000A battery model bins, sc9624.bin, connsys_*.img, etc. are under
+   usr/share/omamobile/device-oulu/owner-firmware/ for reference only.
+   NFG1000A_firmware.bin is absent from stock vendor manifest.
+   NFC SN220E firmware is inside vendor libpn560_fw.so (not in default
+   extraction); format/name [U]; never run nfctool -w.
+   Panel init/timings live inside vendor_boot RD0 panel .ko modules, not
+   standalone files; not staged.
+"""
+
+
+def build(args):
+    src_dir = os.path.realpath(args.from_dir)
+    if not os.path.isdir(src_dir):
+        raise BuildError(f"--from-dir is not a directory: {src_dir}")
+    manifest_path, rows = read_extractor_manifest(src_dir)
+
+    apusys_path = os.path.realpath(args.apusys_stock)
+    if os.path.islink(apusys_path) or not os.path.isfile(apusys_path):
+        raise BuildError(f"--apusys-stock is not a regular file: {apusys_path}")
+    with open(apusys_path, "rb") as f:
+        apusys_stock = f.read()
+    apu_meta = validate_apusys_stock(apusys_stock)
+    if apu_meta["stock_sha256"] != EXPECTED_APUSYS_STOCK_SHA256:
+        print(f"warning: apusys stock sha256 {apu_meta['stock_sha256']} differs from documented "
+              f"A171VDH.45-24 {EXPECTED_APUSYS_STOCK_SHA256}", file=sys.stderr)
+    if apu_meta["payload_sha256"] != "70da4887efc0adc5aa40c2f6c4dcbb2fcdcaaa2bfcff34ba17ec49b38dd37bb4":
+        print("notice: inner apusys payload hash differs from FIRMWARE-RE sample; structure validated", file=sys.stderr)
+
+    out_dir = os.path.realpath(args.out if os.path.isabs(args.out) else os.path.join(REPO, args.out))
+    if os.path.commonpath([out_dir, OUT_ROOT]) != OUT_ROOT or out_dir == OUT_ROOT:
+        raise BuildError(f"--out must be a subdirectory of the repository's ignored out/ ({OUT_ROOT})")
+    if os.path.lexists(out_dir) and not args.force:
+        raise BuildError(f"{out_dir} already exists (pass --force to replace it)")
+    if not os.path.isfile(INSTALL_TEMPLATE):
+        raise BuildError(f"missing install template: {INSTALL_TEMPLATE}")
+    os.makedirs(OUT_ROOT, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=".oulu-fw-overlay.", dir=OUT_ROOT)
+    try:
+        rootfs = os.path.join(tmp, "rootfs")
+        upd = os.path.join(rootfs, "usr/lib/firmware/updates")
+        archive = os.path.join(rootfs, "usr/share/omamobile/device-oulu/owner-firmware")
+        os.makedirs(os.path.join(upd, "mediatek"))
+        os.makedirs(archive)
+
+        manifest_rows = []
+
+        def add_manifest(dest, src_rel, role, tier, consumer, req_path, source, status, notes):
+            path = os.path.join(rootfs, dest)
+            if not os.path.isfile(path):
+                raise BuildError(f"internal: missing overlay file {dest}")
+            manifest_rows.append({
+                "dest": dest,
+                "sha256": sha256_file(path),
+                "bytes": os.path.getsize(path),
+                "role": role,
+                "tier": tier,
+                "consumer": consumer,
+                "requested_path": req_path,
+                "source": source,
+                "status": status,
+                "notes": notes,
+            })
+
+        rows_by_target = {r["target"]: r for r in rows}
+
+        # Active firmware: AW882xx ACF (required by confirmed DT/driver request).
+        aw_row = rows_by_target.get("vendor/firmware/aw882xx_acf.bin")
+        if not aw_row:
+            raise BuildError("extractor output lacks vendor/firmware/aw882xx_acf.bin")
+        if aw_row["sha256"] != EXPECTED_AW882XX_SHA256:
+            raise BuildError(f"aw882xx_acf.bin sha256 {aw_row['sha256']} differs from verified stock hash")
+        aw_dest = "usr/lib/firmware/updates/aw882xx_acf.bin"
+        copy_verified(os.path.join(src_dir, aw_row["target"]), os.path.join(rootfs, aw_dest),
+                      aw_row["sha256"], aw_row["bytes"])
+        add_manifest(aw_dest, aw_row["target"], "active-firmware", "required",
+                     "aw88261 smartPA (2x I2C6 0x34/0x35)", "aw882xx_acf.bin",
+                     aw_row["target"], "staged-verified",
+                     "DT firmware-name mt6878-oulu-audio.dtsi:201,213; stock extraction SHA-256 matches")
+
+        # Active firmware: DW9784 OIS program (DT firmware-name; current driver probe-only).
+        dw_row = rows_by_target.get("vendor/firmware/mot_tele_dw9784.prog")
+        if not dw_row:
+            raise BuildError("extractor output lacks vendor/firmware/mot_tele_dw9784.prog")
+        if dw_row["sha256"] != EXPECTED_MOT_TELE_SHA256 or dw_row["bytes"] != 20992:
+            raise BuildError(f"mot_tele_dw9784.prog unexpected sha/size: {dw_row['sha256']} {dw_row['bytes']}")
+        dw_dest = "usr/lib/firmware/updates/mot_tele_dw9784.prog"
+        copy_verified(os.path.join(src_dir, dw_row["target"]), os.path.join(rootfs, dw_dest),
+                      dw_row["sha256"], dw_row["bytes"])
+        add_manifest(dw_dest, dw_row["target"], "active-firmware", "optional",
+                     "dw9784 tele OIS (DT firmware-name; future request)", "mot_tele_dw9784.prog",
+                     dw_row["target"], "staged-available",
+                     "DT firmware-name mt6878-oulu-camera.dtsi:438; stock 10496 16-bit words; current driver is probe/identify only")
+
+        # Active firmware: derived APU inner segment container.
+        apu_dest = "usr/lib/firmware/updates/mediatek/apusys.img"
+        apu_path = os.path.join(rootfs, apu_dest)
+        with open(apu_path, "wb") as f:
+            f.write(apu_meta["payload"])
+        os.chmod(apu_path, 0o644)
+        if sha256_file(apu_path) != apu_meta["payload_sha256"]:
+            raise BuildError("derived apusys.img write verification failed")
+        add_manifest(apu_dest, "derived:images/apusys.img@0x200..0x1209c0",
+                     "active-firmware", "derived",
+                     "mtk-apu-fw diagnostic validator (APU_IOC_FW_LOAD)", "mediatek/apusys.img",
+                     "derived from stock apusys.img bytes [0x200,0x200+0x1207c0)",
+                     "derived-validated",
+                     "stock outer magic 0x58881688 fails driver; exact 0x58901690 7-segment payload, exact EOF; no bytes synthesized; LK still loads apusys partition; not upload")
+
+        # Complete default owner extraction archived under /usr/share (not auto-loaded).
+        for row in sorted(rows, key=lambda r: r["target"]):
+            src = os.path.join(src_dir, row["target"])
+            dest = f"usr/share/omamobile/device-oulu/owner-firmware/{row['target']}"
+            copy_verified(src, os.path.join(rootfs, dest), row["sha256"], row["bytes"])
+            add_manifest(dest, row["target"], "owner-archive", row["tier"], row["consumer"],
+                         "-", row["target"], "archive-only",
+                         f"stock extraction ({row['group']}); reference only; not loaded automatically by kernel")
+        copy_verified(manifest_path,
+                      os.path.join(archive, "SOURCE-MANIFEST.tsv"),
+                      sha256_file(manifest_path))
+        add_manifest("usr/share/omamobile/device-oulu/owner-firmware/SOURCE-MANIFEST.tsv",
+                     "MANIFEST.tsv", "metadata", "-", "owner reference", "-",
+                     "extractor MANIFEST.tsv", "archive-metadata",
+                     "source extractor manifest with per-file SHA-256")
+        src_missing = os.path.join(src_dir, "MISSING.txt")
+        if not os.path.isfile(src_missing):
+            raise BuildError(f"{src_dir}: no MISSING.txt")
+        copy_verified(src_missing,
+                      os.path.join(archive, "SOURCE-MISSING.txt"),
+                      sha256_file(src_missing))
+        add_manifest("usr/share/omamobile/device-oulu/owner-firmware/SOURCE-MISSING.txt",
+                     "MISSING.txt", "metadata", "-", "owner reference", "-",
+                     "extractor MISSING.txt", "archive-metadata",
+                     "source extractor missing list")
+
+        # Stock outer apusys.img archived for provenance (not active).
+        apusys_archive_rel = "images/apusys.img"
+        apusys_archive_dest = f"usr/share/omamobile/device-oulu/owner-firmware/{apusys_archive_rel}"
+        existing = rows_by_target.get(apusys_archive_rel)
+        if existing:
+            if existing["sha256"] != apu_meta["stock_sha256"]:
+                raise BuildError("manifest images/apusys.img differs from --apusys-stock")
+        else:
+            copy_verified(apusys_path, os.path.join(rootfs, apusys_archive_dest),
+                          apu_meta["stock_sha256"], apu_meta["stock_size"])
+            add_manifest(apusys_archive_dest, "images/apusys.img", "owner-archive", "later",
+                         "APU firmware provenance (stock outer wrapper)", "-",
+                         "owner stock apusys.img", "archive-only",
+                         "stock 0x58881688 part_hdr + 0x58901690 payload + cert1 trailer; source for derived updates/mediatek/apusys.img; never flash/write")
+
+        provenance = (
+            "Owner-local APU firmware provenance (no bytes copied into git/docs)\n"
+            "====================================================================\n"
+            f"stock source: images/apusys.img ({apu_meta['stock_size']} B, sha256 {apu_meta['stock_sha256']})\n"
+            "  layout: 512-byte MTK part_hdr (magic 0x58881688, name tinysys-apusys-RV33_A, payload size\n"
+            f"  0x{apu_meta['payload_len']:x}) + exact tinysys container at 0x200..0x{0x200 + apu_meta['payload_len']:x}\n"
+            f"  ({apu_meta['payload_len']} B) + cert1 trailer ({apu_meta['trailer_size']} B).\n"
+            f"derived active file: usr/lib/firmware/updates/mediatek/apusys.img\n"
+            f"  sha256 {apu_meta['payload_sha256']}, {apu_meta['payload_len']} B.\n"
+            "  method: byte-exact slice of the inner 0x58901690 container (no synthesized bytes/headers).\n"
+            "validation: 7 segments, IDs "
+            + ",".join(str(s["id"]) for s in apu_meta["segments"])
+            + ", header magic 0x58901690, exact payload EOF; matches mtk-apu-fw.c validator\n"
+            "  (max 8 segments, exact EOF) and NPU FIRMWARE-RE.md §1; id9 CE bin magic 0xcec0de88.\n"
+            "consumers: mtk-apu-fw.c request_firmware(\"mediatek/apusys.img\") diagnostic validation only\n"
+            "  (APU_IOC_FW_LOAD). APU boot uses LK-loaded apusys partition; Linux does not upload it.\n"
+            "  Stock outer apusys.img does NOT satisfy the driver's 0x58901690 magic requirement.\n"
+        )
+        write_text(os.path.join(archive, "APUSYS-PROVENANCE.txt"), provenance)
+        add_manifest("usr/share/omamobile/device-oulu/owner-firmware/APUSYS-PROVENANCE.txt",
+                     "-", "metadata", "-", "owner reference", "-",
+                     "generated from validated apusys structure", "derived-metadata",
+                     "APU wrapper/slice provenance and validation summary")
+        write_text(os.path.join(archive, "README.txt"),
+                   "Owner-extracted oulu stock firmware archive (2026-12-19).\n"
+                   "Proprietary Motorola/MediaTek files for the owner's own phone only.\n"
+                   "Not loaded automatically; active driver firmware is in\n"
+                   "/usr/lib/firmware/updates/. Never commit, share or flash.\n"
+                   "See top-level MANIFEST.tsv, DRIVER-MAP.tsv and MISSING.txt.\n")
+        add_manifest("usr/share/omamobile/device-oulu/owner-firmware/README.txt",
+                     "-", "metadata", "-", "owner reference", "-",
+                     "generated", "metadata", "archive scope and policy")
+
+        # Normalize modes and deterministic mtimes on all payload files/dirs.
+        for base, dirs, files in os.walk(rootfs):
+            os.chmod(base, 0o755)
+            os.utime(base, (FIXED_MTIME, FIXED_MTIME))
+            for d in dirs:
+                p = os.path.join(base, d)
+                os.chmod(p, 0o755)
+            for fn in files:
+                p = os.path.join(base, fn)
+                if os.path.islink(p):
+                    raise BuildError(f"internal symlink in rootfs: {p}")
+                os.chmod(p, 0o644)
+                os.utime(p, (FIXED_MTIME, FIXED_MTIME))
+
+        # Desired manifest order: active first, then archive sorted, then metadata.
+        manifest_rows.sort(key=lambda r: (
+            {"active-firmware": 0, "owner-archive": 1, "metadata": 2}.get(r["role"], 3),
+            r["dest"]))
+        manifest_text = ("dest\tsha256\tbytes\trole\ttier\tconsumer\trequested_path\tsource\tstatus\tnotes\n")
+        for r in manifest_rows:
+            manifest_text += "\t".join(str(r[k]) for k in (
+                "dest", "sha256", "bytes", "role", "tier", "consumer",
+                "requested_path", "source", "status", "notes")) + "\n"
+        write_text(os.path.join(tmp, "MANIFEST.tsv"), manifest_text)
+
+        map_text = ("consumer\tdriver_source\tdt_or_request\tfirmware_name\trootfs_path\tstatus\toverlay_target\tsha256\tbytes\tnotes\n")
+        for row in driver_map_rows(apu_meta):
+            map_text += "\t".join(row) + "\n"
+        write_text(os.path.join(tmp, "DRIVER-MAP.tsv"), map_text)
+        write_text(os.path.join(tmp, "MISSING.txt"), missing_text(apu_meta))
+        write_text(os.path.join(tmp, "README.md"), readme_text())
+
+        # SHA256SUMS relative to rootfs/ for sha256sum -c inside rootfs.
+        all_files = []
+        for base, _dirs, files in os.walk(rootfs):
+            for fn in files:
+                p = os.path.join(base, fn)
+                rel = os.path.relpath(p, rootfs).replace(os.sep, "/")
+                all_files.append(rel)
+        all_files.sort()
+        sums_text = "".join(f"{sha256_file(os.path.join(rootfs, rel))}  {rel}\n" for rel in all_files)
+        write_text(os.path.join(tmp, "SHA256SUMS"), sums_text)
+
+        # Copy install script (executable).
+        install_dst = os.path.join(tmp, "install-overlay.sh")
+        shutil.copyfile(INSTALL_TEMPLATE, install_dst)
+        os.chmod(install_dst, 0o755)
+
+        # Deterministic rootfs tarball + hash.
+        tar_path = os.path.join(tmp, "rootfs.tar.tmp")
+        entries = []
+        for base, dirs, files in os.walk(rootfs):
+            dirs.sort()
+            files.sort()
+            for d in dirs:
+                p = os.path.join(base, d)
+                entries.append((os.path.relpath(p, rootfs).replace(os.sep, "/"), p, True))
+            for fn in files:
+                p = os.path.join(base, fn)
+                entries.append((os.path.relpath(p, rootfs).replace(os.sep, "/"), p, False))
+        entries.sort(key=lambda e: e[0])
+        with tarfile.open(tar_path, "w", format=tarfile.GNU_FORMAT) as tf:
+            for rel, path, is_dir in entries:
+                ti = tarfile.TarInfo(rel + ("/" if is_dir else ""))
+                ti.mtime = 0
+                ti.uid = ti.gid = 0
+                ti.uname = ti.gname = ""
+                if is_dir:
+                    ti.type = tarfile.DIRTYPE
+                    ti.mode = 0o755
+                    tf.addfile(ti)
+                else:
+                    ti.type = tarfile.REGTYPE
+                    ti.mode = 0o644
+                    ti.size = os.path.getsize(path)
+                    with open(path, "rb") as f:
+                        tf.addfile(ti, f)
+        tar_zst = os.path.join(tmp, "rootfs.tar.zst")
+        subprocess.run(["zstd", "-q", "-T1", "-19", "-f", tar_path, "-o", tar_zst], check=True)
+        os.unlink(tar_path)
+        tar_sha = sha256_file(tar_zst)
+        write_text(os.path.join(tmp, "rootfs.tar.zst.sha256"), f"{tar_sha}  rootfs.tar.zst\n")
+
+        # Deterministic mtimes for top-level metadata too.
+        for base, dirs, files in os.walk(tmp):
+            os.chmod(base, 0o755)
+            os.utime(base, (FIXED_MTIME, FIXED_MTIME))
+            for fn in files:
+                p = os.path.join(base, fn)
+                if fn in ("install-overlay.sh",) and base == tmp:
+                    os.chmod(p, 0o755)
+                elif os.path.basename(p).startswith("rootfs.tar.tmp") or p.endswith(".tmp"):
+                    pass
+                os.utime(p, (FIXED_MTIME, FIXED_MTIME))
+
+        if os.path.lexists(out_dir):
+            if not args.force:
+                raise BuildError(f"{out_dir} exists (use --force)")
+            shutil.rmtree(out_dir)
+        os.rename(tmp, out_dir)
+        tmp = None
+        active = [r for r in manifest_rows if r["role"] == "active-firmware"]
+        print(f"overlay: {out_dir}")
+        print(f"rootfs files: {len(manifest_rows)} (active {len(active)}, archive "
+              f"{sum(1 for r in manifest_rows if r['role'] == 'owner-archive')}, metadata "
+              f"{sum(1 for r in manifest_rows if r['role'] == 'metadata')})")
+        for r in active:
+            print(f"active: {r['dest']} sha256={r['sha256']} bytes={r['bytes']} ({r['status']})")
+        print(f"tarball: {os.path.join(out_dir, 'rootfs.tar.zst')} sha256={tar_sha} bytes={os.path.getsize(os.path.join(out_dir, 'rootfs.tar.zst'))}")
+        print(f"missing list: {os.path.join(out_dir, 'MISSING.txt')} ({len(missing_text(apu_meta).splitlines())} lines)")
+        print(f"driver map: {os.path.join(out_dir, 'DRIVER-MAP.tsv')}")
+    finally:
+        if tmp is not None and os.path.isdir(tmp):
+            shutil.rmtree(tmp)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--from-dir", required=True, metavar="DIR",
+                    help="owner extraction output of tools/extract-oulu-firmware --stage")
+    ap.add_argument("--apusys-stock", required=True, metavar="FILE",
+                    help="owner stock apusys.img (outer 0x58881688 part_hdr)")
+    ap.add_argument("--out", default="out/oulu-firmware-overlay", metavar="DIR",
+                    help="output directory under repo/out (default out/oulu-firmware-overlay)")
+    ap.add_argument("--force", action="store_true", help="replace existing --out")
+    args = ap.parse_args(argv)
+    try:
+        build(args)
+    except BuildError as e:
+        print(f"build-oulu-firmware-overlay: error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

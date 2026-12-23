@@ -1,0 +1,346 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Tests for omamobile-device-oulu 0.2.4-4 (offline; no phone or hardware).
+# Verifies the staged userspace, camera, fingerprint, modem and NPU artifacts
+# are installed with the expected mapping/modes and only the read-only Wi-Fi
+# NVRAM extraction oneshot is enabled.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/omamobile-device-oulu.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+
+# --- scripts parse ---------------------------------------------------------
+for s in build install omamobile-device-oulu.install; do
+  bash -n "$s" || fail "$s parses"
+done
+while IFS= read -r -d '' f; do
+  first=$(head -n 1 "$f")
+  if [[ $first == *bash* ]]; then
+    bash -n "$f" || fail "bash syntax: $f"
+  elif [[ $first == *python3* ]]; then
+    python3 -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f" \
+      || fail "python syntax: $f"
+  fi
+done < <(find userspace camera fingerprint modem npu -type f -print0)
+pass "scripts parse"
+
+grep -q '\.\./\.\.' build install && fail "build or install reaches outside the package directory"
+pass "build and install stay inside the package directory"
+! grep -q 'OMAMOBILE_BOOT_FILES' install PKGBUILD || fail "package must not ship boot files"
+pass "package has no boot-files hook"
+
+# --- build -----------------------------------------------------------------
+./build "$tmp/build" || fail "build runs"
+for t in apu-mdw-client mdw-proto-tool; do
+  [[ -x $tmp/build/$t ]] || fail "build produced $t"
+done
+"$tmp/build/apu-mdw-client" selftest >"$tmp/selftest.json"
+python3 - "$tmp/selftest.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True and d.get("failed") == 0, d
+PY
+"$tmp/build/mdw-proto-tool" ipi-basic --out "$tmp/ipi.bin" >/dev/null 2>&1
+[[ $(stat -c %s "$tmp/ipi.bin") == 72 ]] || fail "mdw-proto-tool ipi-basic size"
+pass "NPU clean-room tools build and self-test"
+
+# --- install staging -------------------------------------------------------
+./install "$tmp/root" "$tmp/build" || fail "install stages"
+for f in usr/share/omamobile/device.conf \
+         usr/share/omamobile/device-oulu/version \
+         usr/share/licenses/omamobile-device-oulu/LICENSE \
+         etc/pacman.d/omamobile-mirrorlist; do
+  [[ -f $tmp/root/$f ]] || fail "install stages $f"
+done
+pass "install stages descriptor, version, licence and mirrorlist"
+
+conf=$tmp/root/usr/share/omamobile/device.conf
+grep -qx 'PACKAGE=omamobile-device-oulu' "$conf" || fail "installed descriptor is oulu"
+grep -qx 'ROOTFS_PACKAGES=""' "$conf" || fail "descriptor keeps ROOTFS_PACKAGES empty"
+grep -qx 'BOOT_METHOD=mtk-lk' "$conf" || fail "descriptor uses mtk-lk (images-only)"
+grep -qx 'BOOT_IMAGES="boot init_boot vendor_boot"' "$conf" \
+  || fail "descriptor builds only boot, init_boot and vendor_boot"
+# Approved descriptor (device/oulu/device.conf sha256 7cfcf3b4…): the
+# storage guard opens exactly the slot-B boot images and userdata; keep
+# asserting the exact allowlist and that no other partition can appear.
+grep -qx 'UFS_RW="boot_b init_boot_b vendor_boot_b userdata"' "$conf" \
+  || fail "descriptor does not have the approved UFS_RW allowlist"
+rw=$(sed -n 's/^UFS_RW="\(.*\)"$/\1/p' "$conf")
+[[ -n $rw ]] || fail "descriptor has no UFS_RW value"
+for part in $rw; do
+  case $part in
+    boot_b|init_boot_b|vendor_boot_b|userdata) ;;
+    *) fail "descriptor UFS_RW has unapproved partition: $part" ;;
+  esac
+done
+for bad in preloader lk_a lk_b vbmeta vbmeta_system vbmeta_vendor dtbo modem_a modem_b persist nvdata nvcfg nvram md_sec frp seccfg; do
+  case " $rw " in *" $bad "*) fail "descriptor UFS_RW exposes protected partition: $bad" ;; esac
+done
+! grep -qE '^UFS_RW_LUNS=' "$conf" || fail "descriptor sets UFS_RW_LUNS"
+grep -qx 'INITRAMFS_ROOT_LABEL=omamobile-root' "$conf" \
+  || fail "descriptor labels the root filesystem omamobile-root"
+grep -qx 'INITRAMFS_USB_RECOVERY=no' "$conf" \
+  || fail "descriptor keeps local bring-up initramfs usb-recovery=no"
+grep -qx '0.2.4' "$tmp/root/usr/share/omamobile/device-oulu/version" \
+  || fail "version is 0.2.4"
+if [[ -f ../../device/oulu/device.conf ]]; then
+  cmp -s device.conf ../../device/oulu/device.conf \
+    || fail "device.conf drifted from device/oulu/device.conf"
+  pass "device.conf matches the descriptor"
+fi
+
+# --- every source tree copy matches device/oulu when present ---------------
+sync_tree() { # PKG_SUBDIR SRC_DIR
+  local pkg=$1 src=$2 f rel
+  [[ -d $src ]] || return 0
+  while IFS= read -r -d '' f; do
+    rel=${f#"$pkg"/}
+    [[ -f $src/$rel ]] || fail "$pkg/${rel} has no source in $src"
+    cmp -s "$f" "$src/$rel" || fail "$pkg/${rel} drifted from $src/$rel"
+  done < <(find "$pkg" -type f -print0)
+}
+if [[ -d ../../device/oulu/userspace && -d ../../device/oulu/camera/userspace && -d ../../device/oulu/fingerprint/userspace && -d ../../device/oulu/modem/user-tools && -d ../../device/oulu/npu ]]; then
+  sync_tree userspace ../../device/oulu/userspace
+  sync_tree camera/userspace ../../device/oulu/camera/userspace
+  sync_tree camera/tools ../../device/oulu/camera/tools
+  sync_tree fingerprint/userspace ../../device/oulu/fingerprint/userspace
+  sync_tree fingerprint/tools ../../device/oulu/fingerprint/tools
+  for f in USERSPACE-PLAN.md VALIDATION-RUNBOOK.md \
+           CHROOT-HAL-CLOSURE.md on-device-validate.sh; do
+    cmp -s "fingerprint/$f" "../../device/oulu/fingerprint/$f" \
+      || fail "fingerprint/$f drifted"
+  done
+  sync_tree modem/src ../../device/oulu/modem/user-tools/pkg/omamobile-modem-oulu/src
+  for f in README.md version oulu-modem.conf omamobile-oulu-modem.conf \
+           omamobile-oulu-modemd.service 77-omamobile-oulu-mm-ignore.rules; do
+    cmp -s "modem/$f" "../../device/oulu/modem/user-tools/pkg/omamobile-modem-oulu/$f" \
+      || fail "modem/$f drifted from the source package"
+  done
+  cmp -s modem/TOOLS-README.md ../../device/oulu/modem/user-tools/README.md || fail "modem tools README drifted"
+  cmp -s modem/RUNBOOK.md ../../device/oulu/modem/user-tools/RUNBOOK.md || fail "modem RUNBOOK drifted"
+  for f in modem/specs/*; do
+    cmp -s "$f" "../../device/oulu/modem/user-tools/specs/${f##*/}" \
+      || fail "$f drifted from the source specs"
+  done
+  sync_tree npu ../../device/oulu/npu
+  pass "packaged source copies match device/oulu trees"
+fi
+
+# --- preview parity for the userspace/camera/fingerprint mappings -----------
+if [[ -x ../../device/oulu/userspace/install-preview.sh ]]; then
+  ../../device/oulu/userspace/install-preview.sh "$tmp/preview-userspace" >/dev/null
+  while IFS= read -r -d '' f; do
+    rel=${f#"$tmp/preview-userspace"/}
+    [[ -f $tmp/root/$rel ]] || fail "userspace preview file missing: $rel"
+    cmp -s "$f" "$tmp/root/$rel" || fail "userspace preview content differs: $rel"
+    [[ $(stat -c %a "$f") == "$(stat -c %a "$tmp/root/$rel")" ]] || fail "userspace mode differs: $rel"
+  done < <(find "$tmp/preview-userspace" -type f -print0)
+  pass "userspace install mapping matches device/oulu/userspace/install-preview.sh"
+fi
+if [[ -x ../../device/oulu/camera/userspace/install-preview.sh ]]; then
+  ../../device/oulu/camera/userspace/install-preview.sh "$tmp/preview-camera" >/dev/null
+  while IFS= read -r -d '' f; do
+    rel=${f#"$tmp/preview-camera"/}
+    [[ -f $tmp/root/$rel ]] || fail "camera preview file missing: $rel"
+    cmp -s "$f" "$tmp/root/$rel" || fail "camera preview content differs: $rel"
+    [[ $(stat -c %a "$f") == "$(stat -c %a "$tmp/root/$rel")" ]] || fail "camera mode differs: $rel"
+  done < <(find "$tmp/preview-camera" -type f -print0)
+  pass "camera install mapping matches device/oulu/camera/userspace/install-preview.sh"
+fi
+if [[ -x ../../device/oulu/fingerprint/userspace/install-preview.sh ]]; then
+  ../../device/oulu/fingerprint/userspace/install-preview.sh "$tmp/preview-fp" >/dev/null
+  while IFS= read -r -d '' f; do
+    rel=${f#"$tmp/preview-fp"/}
+    [[ -f $tmp/root/$rel ]] || fail "fingerprint preview file missing: $rel"
+    cmp -s "$f" "$tmp/root/$rel" || fail "fingerprint preview content differs: $rel"
+    [[ $(stat -c %a "$f") == "$(stat -c %a "$tmp/root/$rel")" ]] || fail "fingerprint mode differs: $rel"
+  done < <(find "$tmp/preview-fp" -type f -print0)
+  pass "fingerprint install mapping matches device/oulu/fingerprint/userspace/install-preview.sh"
+fi
+
+# --- explicit staged paths (all subsystems) --------------------------------
+for p in \
+  usr/bin/omamobile-oulu-autorotate usr/bin/omamobile-oulu-sar \
+  usr/bin/omamobile-oulu-charge usr/bin/omamobile-oulu-bt-addr \
+  usr/bin/omamobile-oulu-guarded-load usr/bin/omamobile-oulu-firmware-stage \
+  usr/bin/omamobile-oulu-wifi-nvram \
+  usr/lib/udev/rules.d/10-omamobile-storage.rules \
+  usr/lib/udev/rules.d/20-omamobile-backlight-torch.rules \
+  usr/lib/udev/rules.d/70-omamobile-feedbackd.rules \
+  usr/lib/udev/rules.d/75-omamobile-charge-limit.rules \
+  usr/lib/udev/rules.d/77-omamobile-mm-ignore.rules \
+  usr/lib/udev/rules.d/79-omamobile-iio-sensor-proxy.rules \
+  usr/lib/udev/rules.d/80-omamobile-gpu.rules \
+  usr/lib/udev/rules.d/80-omamobile-oulu-bt-addr.rules \
+  usr/lib/udev/rules.d/99-omamobile-udisks-ignore.rules \
+  usr/lib/systemd/system/omamobile-oulu-charge.service \
+  usr/lib/systemd/system/omamobile-oulu-bt-addr@.service \
+  usr/lib/systemd/system/omamobile-oulu-wifi-nvram.service \
+  usr/lib/systemd/system/omamobile-charge-limit-apply.service \
+  usr/lib/systemd/user/omamobile-autorotate.service \
+  usr/lib/systemd/user/omamobile-oulu-sar.service \
+  usr/lib/systemd/network/20-usb-gadget.network \
+  usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf \
+  usr/lib/systemd/sleep.conf.d/10-omamobile.conf \
+  usr/lib/systemd/system.conf.d/10-omamobile-oulu-watchdog.conf \
+  usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf \
+  usr/lib/NetworkManager/conf.d/15-omamobile-oulu-wifi.conf \
+  usr/lib/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf \
+  etc/ssh/sshd_config.d/05-omamobile-oulu.conf \
+  etc/geoclue/conf.d/95-omamobile-oulu.conf \
+  usr/lib/UPower/UPower.conf.d/50-omamobile-critical.conf \
+  etc/sysconfig/gpsd \
+  usr/share/omamobile/device-oulu/bringup-modprobe.conf \
+  usr/share/omamobile/device-oulu/firmware.map \
+  usr/share/alsa/ucm2/conf.d/mt6878-mt6369/mt6878-mt6369.conf \
+  usr/share/alsa/ucm2/conf.d/mt6878-mt6369/motorola-oulu.conf \
+  usr/share/alsa/ucm2/conf.d/mt6878_mt6369/mt6878_mt6369.conf \
+  usr/share/alsa/ucm2/conf.d/mt6878mt6369/mt6878mt6369.conf \
+  usr/share/alsa/ucm2/Motorola/oulu/HiFi.conf \
+  usr/share/alsa/ucm2/Motorola/oulu/VoiceCall.conf \
+  usr/share/wireplumber/wireplumber.conf.d/50-omamobile-oulu-audio.conf \
+  usr/share/wireplumber/wireplumber.conf.d/51-omamobile-oulu-defaults.conf \
+  usr/share/wireplumber/wireplumber.conf.d/50-omamobile-oulu-cameras.conf \
+  usr/share/pipewire/pipewire.conf.d/60-omamobile-oulu-loudness.conf \
+  usr/share/uwsm/env.d/20-omamobile-oulu-graphics \
+  usr/share/omamobile/hypr/device.lua \
+  usr/bin/omamobile-oulu-camera-start usr/bin/omamobile-oulu-camera-probe \
+  usr/bin/omamobile-oulu-camera-validate usr/bin/omamobile-oulu-camera-i2c-probe \
+  usr/lib/udev/rules.d/70-omamobile-oulu-dma-heap.rules \
+  usr/lib/modprobe.d/omamobile-oulu-camera.conf \
+  usr/lib/systemd/system/omamobile-oulu-camera.service \
+  usr/lib/systemd/system/omamobile-oulu-camera.timer \
+  etc/libcamera/configuration.yaml \
+  usr/share/libcamera/ipa/simple/imx896.yaml \
+  usr/share/libcamera/ipa/simple/s5kjns.yaml \
+  usr/share/libcamera/ipa/simple/s5kjns-uw.yaml \
+  usr/share/libcamera/ipa/simple/s5kjn1s.yaml \
+  usr/share/libcamera/ipa/simple/s5kjn1s_uw.yaml \
+  usr/share/libcamera/ipa/simple/s5k3k1.yaml \
+  etc/skel/.config/omacam/lenses.toml \
+  usr/share/omamobile/device-oulu/camera-tools/gen_tuning_yaml.py \
+  usr/share/omamobile/device-oulu/camera-tools/test_tools.py \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-chroot \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-bridge \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-ctl \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-pam \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-discover \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-enable \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-validate \
+  usr/share/omamobile/device-oulu/fingerprint-tools/chroot_closure_check.py \
+  usr/share/omamobile/device-oulu/fingerprint-tools/tee_args_gen.py \
+  usr/share/omamobile/device-oulu/fingerprint-tools/mclf_inspect.py \
+  usr/share/doc/omamobile-device-oulu/fingerprint-CHROOT-HAL-CLOSURE.md \
+  usr/lib/udev/rules.d/90-omamobile-fingerprint-oulu.rules \
+  usr/lib/systemd/system/omamobile-fp-oulu.service \
+  usr/lib/systemd/system/fprintd.service.d/omamobile-oulu-fprintd.conf \
+  usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume \
+  etc/pam.d/omarchy-lock-fingerprint \
+  usr/bin/oulu-modemd usr/bin/oulu-probe usr/bin/oulu-rild \
+  usr/lib/oulu-modem/oulu_mipc.py usr/lib/oulu-modem/oulu_ccci.py \
+  usr/lib/oulu-modem/oulu_telephony.py usr/lib/oulu-modem/oulu_rild.py \
+  usr/share/omamobile-modem/mipc-ids.tsv \
+  usr/lib/systemd/system/omamobile-oulu-modemd.service \
+  etc/omamobile/oulu-modem.conf \
+  usr/lib/tmpfiles.d/omamobile-oulu-modem.conf \
+  usr/lib/udev/rules.d/77-omamobile-oulu-mm-ignore.rules \
+  usr/bin/omamobile-npu-chroot usr/bin/omamobile-npu-exec \
+  usr/bin/omamobile-npu-stack usr/bin/apu-mdw-client \
+  usr/bin/mdw-proto-tool \
+  usr/lib/omamobile-npu/runtime/oulu-npu-files.list \
+  usr/lib/omamobile-npu/runtime/extract-npu-runtime.py \
+  usr/lib/omamobile-npu/runtime/build.sh \
+  usr/lib/omamobile-npu/runtime/bionic/Makefile \
+  usr/lib/omamobile-npu/runtime/bionic/npu-probe.c \
+  usr/lib/omamobile-npu/runtime/native/npu-file.c \
+  usr/lib/omamobile-npu/runtime/tests/on-device-validate.sh \
+  usr/lib/omamobile-npu/runtime/tests/npu-model-tiny.sh \
+  usr/lib/omamobile-npu/runtime/tests/npu-stream-validate.sh \
+  usr/lib/omamobile-npu/runtime/tests/test-stream-validate.sh \
+  usr/lib/omamobile-npu/runtime/tests/test-all.sh \
+  usr/lib/omamobile-npu/firmware-tools/load_apusys_segments.py \
+  usr/lib/omamobile-npu/user-tools/apu-mdw-abi.h \
+  usr/lib/omamobile-npu/user-tools/elf-inventory.py \
+  usr/share/doc/omamobile-device-oulu/npu-runtime-README.md \
+  usr/share/doc/omamobile-device-oulu/npu-HARDWARE-BRINGUP.md; do
+  [[ -e $tmp/root/$p ]] || fail "install missing $p"
+done
+pass "install stages the userspace, camera, fingerprint, modem and NPU artifacts"
+[[ $(sha256sum "$tmp/root/usr/share/omamobile/hypr/device.lua" | cut -d' ' -f1) == a6e66025f12c1954b185fba636359c50621fae12139087720494f7845b4e1f2d ]] \
+  || fail "oulu Hyprland device.lua scale fix hash"
+pass "oulu Hyprland device.lua has the scale fix (debug.disable_scale_checks)"
+[[ $(sha256sum "$tmp/root/usr/bin/omamobile-oulu-camera-start" | cut -d' ' -f1) == f0c189fe88a5b3872d9a413cef3a019071a6cca0f2d77f12a4b6c1edf23836b2 ]] \
+  || fail "camera start hash"
+[[ $(sha256sum "$tmp/root/usr/lib/modprobe.d/omamobile-oulu-camera.conf" | cut -d' ' -f1) == 14aaaab91ec87a16c3aaa191334fc436f6f3fe39bb2ce9c043166e79f4dc835a ]] \
+  || fail "camera modprobe conf hash"
+[[ $(sha256sum "$tmp/root/usr/share/libcamera/ipa/simple/imx896.yaml" | cut -d' ' -f1) == 6ae7ffd5074620f51a024a9e0a65f757109ecefea46e980889de00ffc9bcb241 ]] \
+  || fail "camera tuning imx896 hash"
+[[ $(sha256sum "$tmp/root/etc/skel/.config/omacam/lenses.toml" | cut -d' ' -f1) == f45ba4b7c0238ecc430a69b5c8deb056b1df74c9c4646b26313a2b70a81fe8c3 ]] \
+  || fail "omacam lenses.toml hash"
+pass "oulu camera tuning/start/conf and omacam skel lens table match live hashes"
+
+[[ -e $tmp/root/etc/udev/rules.d/77-omamobile-oulu-mm-ignore.rules ]] \
+  && fail "modem udev rule installed under /etc/udev"
+[[ ! -e $tmp/root/etc/modprobe.d/omamobile-oulu-bringup.conf ]] \
+  || fail "bring-up modprobe template installed as an active blacklist"
+[[ ! -e $tmp/root/etc/systemd ]] || fail "install created /etc/systemd enable links or masks"
+want_link=usr/lib/systemd/system/multi-user.target.wants/omamobile-oulu-wifi-nvram.service
+[[ $(find "$tmp/root" -type l -printf '%P -> %l\n') == "$want_link -> ../omamobile-oulu-wifi-nvram.service" ]] \
+  || fail "install symlinks are not exactly the Wi-Fi NVRAM extraction oneshot"
+pass "only the read-only Wi-Fi NVRAM extraction oneshot is enabled; no active bring-up blacklist"
+
+# --- modes, backups, no blobs ----------------------------------------------
+for f in usr/bin/omamobile-oulu-bt-addr usr/bin/omamobile-oulu-camera-start \
+         usr/bin/omamobile-oulu-wifi-nvram \
+         usr/bin/oulu-modemd usr/bin/omamobile-npu-stack usr/bin/apu-mdw-client \
+         usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-chroot \
+         usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-enable \
+         usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-validate \
+         usr/share/omamobile/device-oulu/fingerprint-tools/chroot_closure_check.py \
+         usr/lib/omamobile-npu/runtime/build.sh \
+         usr/lib/omamobile-npu/runtime/tests/npu-model-tiny.sh \
+         usr/lib/omamobile-npu/runtime/tests/npu-stream-validate.sh \
+         usr/lib/omamobile-npu/runtime/tests/test-stream-validate.sh \
+         usr/lib/omamobile-npu/user-tools/elf-inventory.py \
+         usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume; do
+  [[ $(stat -c %a "$tmp/root/$f") == 755 ]] || fail "mode 755 expected: $f"
+done
+pass "executables are staged 0755"
+
+for b in etc/pacman.d/omamobile-mirrorlist \
+         etc/ssh/sshd_config.d/05-omamobile-oulu.conf \
+         etc/geoclue/conf.d/95-omamobile-oulu.conf etc/sysconfig/gpsd \
+         etc/libcamera/configuration.yaml etc/pam.d/omarchy-lock-fingerprint \
+         etc/omamobile/oulu-modem.conf; do
+  [[ -f $tmp/root/$b ]] || fail "backup file missing: $b"
+  grep -qF "$b" PKGBUILD || fail "backup= missing: $b"
+done
+pass "backup= files are staged and declared"
+
+blobs=$(find "$tmp/root" -type f \( -name '*.bin' -o -name '*.img' -o -name '*.fw' \
+     -o -name '*.ko' -o -name '*.so' -o -name '*.zip' -o -name '*.apk' \) -print -quit)
+[[ -z $blobs ]] || fail "vendor blob/binary extension installed: $blobs"
+pass "no vendor blobs or binaries installed"
+
+# --- units not enabled and parseable ---------------------------------------
+for u in $(find "$tmp/root/usr/lib/systemd/system" "$tmp/root/usr/lib/systemd/user" -name '*.service' 2>/dev/null); do
+  grep -q '^\[Unit\]' "$u" || fail "unit lacks [Unit]: $u"
+  grep -q '^\[Service\]' "$u" || fail "unit lacks [Service]: $u"
+done
+[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-oulu-charge.service.wants ]] \
+  || fail "charge unit enabled"
+pass "systemd units parse and only the Wi-Fi NVRAM extraction oneshot is enabled"
+
+# --- read-only Wi-Fi NVRAM extraction from synthetic nvram fixtures ---------
+echo "# wifi-nvram"
+python3 test/wifi-nvram || fail "wifi-nvram fixture tests"
+
+# --- package metadata ------------------------------------------------------
+for f in README.md LICENSE PKGBUILD device.conf version; do
+  [[ -f $f ]] || fail "package file $f is missing"
+done
+grep -q '^license=(MIT)$' PKGBUILD || fail "PKGBUILD declares MIT"
+grep -q '^provides=(omamobile-device)$' PKGBUILD || fail "provides omamobile-device"
+grep -q '^conflicts=(omamobile-device)$' PKGBUILD || fail "conflicts omamobile-device"
+pass "package metadata is complete"

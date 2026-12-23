@@ -1,0 +1,176 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# oulu (Moto Edge 2025, MT6878) camera probe / guarded smoke test, run ON
+# the phone (no phone/USB access by itself).  Read-only by default.
+#
+#   omamobile-oulu-camera-probe --list          # media/video/LED/cam -l
+#   omamobile-oulu-camera-probe --capture --allow-camera
+#   omamobile-oulu-camera-probe --capture --raw --allow-camera --sensor i2c@11e03000
+#   omamobile-oulu-camera-probe --torch 2 --allow-torch
+#
+# Safety (device/oulu/TEST-MATRIX.md, TEST-MATRIX TG-8):
+#   - announce camera activation and torch changes to the human first;
+#   - --capture writes only to a private temp file and deletes it;
+#   - --torch writes only /sys/class/leds/white:torch/brightness and always
+#     restores 0 (trap on exit/signal);
+#   - never writes EEPROM/calibration, never runs a second camera stream
+#     at once (the single CAMSV allows one sensor at a time).
+set -uo pipefail
+
+allow_camera=0 allow_torch=0 do_list=0 do_capture=0 do_raw=0 torch_secs=0 sensor=""
+led=/sys/class/leds/white:torch/brightness
+tmp=
+
+usage() {
+  sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while (($#)); do
+  case $1 in
+    --list) do_list=1 ;;
+    --capture) do_capture=1 ;;
+    --raw) do_raw=1 ;;
+    --sensor) [[ $# -ge 2 ]] || usage 2; sensor=$2; shift ;;
+    --torch) [[ $# -ge 2 && $2 =~ ^[0-9]+$ && $2 -ge 1 && $2 -le 10 ]] || usage 2; torch_secs=$2; shift ;;
+    --allow-camera) allow_camera=1 ;;
+    --allow-torch) allow_torch=1 ;;
+    -h|--help) usage 0 ;;
+    *) echo "unknown option: $1" >&2; usage 2 ;;
+  esac
+  shift
+done
+(( do_list || do_capture || do_raw || torch_secs > 0 )) || do_list=1
+
+say() { printf '%s\n' "$*"; }
+ok() { printf 'ok   %s\n' "$*"; }
+bad() { printf 'FAIL %s\n' "$*" >&2; rc=1; }
+skip() { printf 'skip %s\n' "$*"; }
+rc=0
+
+cleanup() {
+  if [[ -n $tmp ]]; then rm -f -- "$tmp"; tmp=; fi
+  if [[ -w $led ]] && [[ $(cat "$led" 2>/dev/null) != 0 ]]; then printf '0\n' > "$led" 2>/dev/null || true; fi
+}
+trap cleanup EXIT INT TERM HUP
+
+read_media() {
+  local media
+  media=$(compgen -G '/dev/media*' 2>/dev/null || true)
+  if [[ -z $media ]]; then
+    say "BLOCKED dan.media no /dev/media* (mtk-seninf/mtk-camsv or sensors not loaded)"
+    return 1
+  fi
+  ok "cam.media nodes: $(printf '%s\n' $media | xargs -n1 basename | tr '\n' ' ')"
+  local devs
+  devs=$(compgen -G '/dev/video*' 2>/dev/null || true)
+  [[ -n $devs ]] && ok "cam.video_nodes nodes: $(printf '%s\n' $devs | xargs -n1 basename | tr '\n' ' ')" || bad "no /dev/video* with media present"
+  if command -v media-ctl >/dev/null 2>&1; then
+    for m in $media; do
+      say "--- media-ctl -p -d $m"
+      timeout 10 media-ctl -p -d "$m" 2>&1 | sed -n '1,160p'
+    done
+  else
+    skip "media-ctl (v4l-utils not installed)"
+  fi
+  if command -v v4l2-ctl >/dev/null 2>&1; then
+    say "--- v4l2-ctl --list-devices"
+    timeout 10 v4l2-ctl --list-devices 2>&1 | sed -n '1,120p'
+  else
+    skip "v4l2-ctl (v4l-utils not installed)"
+  fi
+  return 0
+}
+
+list_cams() {
+  if ! command -v cam >/dev/null 2>&1; then
+    skip "cam (libcamera-tools not installed)"
+    return 1
+  fi
+  local out
+  out=$(timeout 20 cam -l 2>&1) || { bad "cam -l failed: $(printf '%s' "$out" | tail -n 2)"; return 1; }
+  printf '%s\n' "$out" | sed -n '1,80p'
+  local n
+  n=$(grep -cE '^[0-9]+: ' <<<"$out" || true)
+  if [[ ${n:-0} -gt 0 ]]; then
+    ok "cam.libcamera $n camera(s) listed"
+  else
+    bad "cam.libcamera listed no camera"
+    return 1
+  fi
+  return 0
+}
+
+cam_ids() {
+  command -v cam >/dev/null 2>&1 || return 0
+  timeout 20 cam -l 2>/dev/null | awk -v s="$sensor" '/^[0-9]+: / { line=$0; if (s == "" || index(line, s) > 0) { id=$1; sub(/:$/, "", id); print id } }'
+}
+
+capture_one() {
+  local id=$1 mode=$2 file=$3
+  local args=(-c "$id" --capture=1 --file="$file")
+  [[ $mode == raw ]] && args=(--stream role=raw "${args[@]}")
+  timeout 25 cam "${args[@]}" >/dev/null 2>&1
+}
+
+do_captures() {
+  (( allow_camera == 1 )) || { skip "capture guarded: pass --allow-camera after announcing camera activation"; return 0; }
+  local ids id mode bytes n=0
+  ids=$(cam_ids)
+  if [[ -z $ids ]]; then
+    if [[ -n $sensor ]]; then bad "no libcamera camera matches --sensor '$sensor'"; else bad "no libcamera camera to capture from"; fi
+    return 1
+  fi
+  for id in $ids; do
+    for mode in processed raw; do
+      [[ $mode == raw && $do_raw == 0 ]] && continue
+      [[ $mode == processed && $do_capture == 0 ]] && continue
+      tmp=$(mktemp /tmp/oulu-cam.XXXXXX) || { bad "mktemp failed"; return 1; }
+      if capture_one "$id" "$mode" "$tmp"; then
+        bytes=$(wc -c < "$tmp" | tr -d ' ')
+        if [[ ${bytes:-0} -gt 0 ]]; then
+          ok "cam.capture camera $id ($mode): $bytes bytes (temp file removed)"
+          n=$((n + 1))
+        else
+          bad "cam.capture camera $id ($mode): empty output"
+        fi
+      else
+        bad "cam.capture camera $id ($mode): failed/timed out"
+      fi
+      rm -f -- "$tmp"; tmp=
+    done
+  done
+  (( n > 0 )) && ok "cam.capture_guarded $n capture(s) passed"
+  return 0
+}
+
+do_torch() {
+  (( torch_secs > 0 )) || return 0
+  (( allow_torch == 1 )) || { skip "torch guarded: pass --allow-torch after announcing the light change"; return 0; }
+  if [[ ! -e $led ]]; then bad "torch: $led missing (leds-sgm37864 not loaded or DT node disabled)"; return 1; fi
+  [[ -w $led ]] || { bad "torch: $led not writable by $(id -un) (udev rule / video group)"; return 1; }
+  if ! printf '1\n' > "$led" 2>/dev/null; then bad "torch: write failed"; return 1; fi
+  ok "cam.flash torch on for ${torch_secs}s (brightness 1)"
+  sleep "$torch_secs"
+  printf '0\n' > "$led" 2>/dev/null || true
+  ok "cam.flash torch off"
+}
+
+if (( do_list )); then
+  read_list_rc=0
+  read_media || read_list_rc=1
+  if [[ -e $led ]]; then ok "cam.flash white:torch LED present"; else skip "cam.flash white:torch LED missing (leds-sgm37864)"; fi
+  if command -v cam >/dev/null 2>&1; then list_cams || read_list_rc=1; else skip "cam -l (libcamera-tools not installed)"; fi
+  [[ $read_list_rc == 0 ]] || rc=1
+fi
+
+if (( do_capture || do_raw )); then
+  list_cams >/dev/null 2>&1 || true
+  do_captures || rc=1
+fi
+
+if (( torch_secs > 0 )); then
+  do_torch || rc=1
+fi
+
+exit "$rc"

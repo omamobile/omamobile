@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Stage build outputs. Compiles the clean-room oulu NPU clients for the
+# target architecture from the sources packaged here (no vendor code or
+# blobs; built by the package, never committed).
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+out=${1:-build}
+mkdir -p "$out"
+cc=${CC:-gcc}
+inc=$PWD/npu/runtime/native
+cflags=(-O2 -std=c11 -Wall -Wextra -Werror -I"$inc" -I"$PWD/npu/user-tools")
+"$cc" "${cflags[@]}" -o "$out/apu-mdw-client" \
+  "$inc/apu-mdw-client.c" "$inc/mdw_proto.c"
+"$cc" "${cflags[@]}" -o "$out/mdw-proto-tool" \
+  "$inc/mdw-proto-tool.c" "$inc/mdw_proto.c"

@@ -1,0 +1,404 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# oulu (Moto Edge 2025, XT2519V, MT6878) camera bring-up validation.
+# Runs ON the phone; read-only except when --i2c is passed and the separate
+# read-only I2C helper reads chip IDs/EEPROM CRCs (requires --confirm-oulu).
+#
+# Usage:
+#   omamobile-oulu-camera-validate [--verbose] [--i2c --confirm-oulu]
+#
+# What it checks:
+#   - device-tree identity (motorola,oulu / XT2519V) and camera node state
+#   - DT endpoints: IMX896 3-lane C-PHY link 1.2 GHz; Samsung 4-lane D-PHY
+#     700/995 MHz; sensor reg 0x10; DW9784 0x2a; orientation/rotation props
+#   - loaded camera modules, platform CAMSV node, dmesg chip-ID lines
+#   - media device driver mtk-camsv, sensor entities, video/subdev nodes
+#   - mandatory libcamera sensor controls (analogue_gain, camera_orientation,
+#     exposure, hblank, pixel_rate, vblank), model name and tuning YAML
+#   - libcamera configuration, DMA-BUF heaps, render node, torch LED, cam -l
+#   - optional I2C helper: 0x10 sensors, 0x0c VCMs, 0x2a DW9784, 0x50/0x52
+#     EEPROM LSC CRC (read-only, no serial/calibration contents printed)
+#
+# Exit: 0 = all required checks pass; 1 = at least one FAIL; 2 = blocked only
+# (DT nodes disabled/modules absent/missing tools, no FAIL).
+set -uo pipefail
+
+verbose=0 do_i2c=0 confirm=0
+pass=0 failc=0 warn=0 blocked=0 unk=0
+dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+helper=""
+for cand in "$dir/omamobile-oulu-camera-i2c-probe" \
+            "$(command -v omamobile-oulu-camera-i2c-probe 2>/dev/null || true)"; do
+  if [[ -n $cand && -x $cand ]]; then helper=$cand; break; fi
+done
+
+usage() {
+  sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+while (($#)); do
+  case $1 in
+    --verbose|-v) verbose=1 ;;
+    --i2c) do_i2c=1 ;;
+    --confirm-oulu) confirm=1 ;;
+    -h|--help) usage 0 ;;
+    *) echo "unknown option: $1" >&2; usage 2 ;;
+  esac
+  shift
+done
+
+ok()      { pass=$((pass + 1)); printf 'PASS    %s\n' "$*"; }
+fail()    { failc=$((failc + 1)); printf 'FAIL    %s\n' "$*"; }
+warn()    { warn=$((warn + 1)); printf 'WARN    %s\n' "$*"; }
+blocked() { blocked=$((blocked + 1)); printf 'BLOCKED %s\n' "$*"; }
+note()    { unk=$((unk + 1)); printf 'UNKNOWN %s\n' "$*"; }
+info()    { printf 'INFO    %s\n' "$*"; }
+vprint()  { ((verbose)) && printf '%s\n' "$*" || true; }
+
+# ---------------------------------------------------------------------------
+# 1. Device-tree identity and camera endpoints
+# ---------------------------------------------------------------------------
+dt=""
+for cand in /sys/firmware/devicetree/base /proc/device-tree; do
+  [[ -d $cand ]] && { dt=$cand; break; }
+done
+if [[ -z $dt ]]; then
+  fail "identity: no device tree in sysfs (not an oulu kernel?)"
+  echo "SUMMARY pass=$pass fail=$failc warn=$warn blocked=$blocked unknown=$unk"
+  exit 2
+fi
+model=$(tr -d '\0' < "$dt/model" 2>/dev/null || true)
+compat=$(tr '\0' ' ' < "$dt/compatible" 2>/dev/null || true)
+if [[ $compat == *motorola,oulu* || $model == *XT2519V* || $model == *oulu* ]]; then
+  ok "identity: model='$model' compatible='$compat'"
+else
+  fail "identity: not oulu/XT2519V (model='$model' compatible='$compat'); refusing"
+  echo "SUMMARY pass=$pass fail=$failc warn=$warn blocked=$blocked unknown=$unk"
+  exit 2
+fi
+info "kernel $(uname -r), machine $(uname -m)"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  warn "python3 not installed: skipping structured DT endpoint checks"
+else
+  dt_out=$(python3 - "$dt" <<'PY'
+import pathlib, struct, sys
+root = pathlib.Path(sys.argv[1])
+roles = [
+    ("main", "soc/i2c@11e03000/sensor@10", "sony,imx896", 1, 3, 1200000000, 0x10),
+    ("front", "soc/i2c@11c23000/sensor@10", "samsung,s5kjn1s", 4, 4, 700000000, 0x10),
+    ("uw", "soc/i2c@11c22000/sensor@10", "samsung,s5kjns-uw", 4, 4, 700000000, 0x10),
+    ("tele", "soc/i2c@11e02000/sensor@10", "samsung,s5k3k1", 4, 4, 995000000, 0x10),
+]
+def s(p):
+    try:
+        return p.read_bytes().rstrip(b"\0").decode("utf-8", "replace")
+    except OSError:
+        return None
+def u32(p):
+    try:
+        return struct.unpack(">I", p.read_bytes()[:4])[0]
+    except (OSError, struct.error):
+        return None
+def arr32(p):
+    try:
+        b = p.read_bytes()
+        return list(struct.unpack(">%dI" % (len(b) // 4), b[:len(b) // 4 * 4]))
+    except (OSError, struct.error):
+        return None
+bit = {"PASS": 0, "FAIL": 0, "BLOCKED": 0, "WARN": 0, "UNKNOWN": 0}
+def emit(kind, msg):
+    bit[kind] += 1
+    print(f"{kind}\t{msg}")
+for role, node, comp, btype, lanes, lfreq, reg in roles:
+    p = root / node
+    if not p.is_dir():
+        emit("BLOCKED", f"dt {role}: node /{node} missing (camera DT not enabled?)")
+        continue
+    status = s(p / "status") or "okay"
+    if status == "disabled":
+        emit("BLOCKED", f"dt {role}: node /{node} status=disabled (enable one overlay per gate)")
+        continue
+    compat = [x for x in (s(p / "compatible") or "").split("\0") if x]
+    if comp not in compat:
+        emit("FAIL", f"dt {role}: compatible {compat} lacks {comp}")
+    else:
+        emit("PASS", f"dt {role}: compatible {comp}, reg {reg:#x}")
+    if u32(p / "reg") != reg:
+        emit("FAIL", f"dt {role}: reg={u32(p / 'reg')} expected {reg:#x}")
+    ep = p / "port" / "endpoint"
+    epc = s(ep / "compatible")
+    if epc and "csi" in epc.lower():
+        # video-interfaces endpoint may carry compatible = "csi2"
+        pass
+    bt = u32(ep / "bus-type")
+    if bt == btype:
+        emit("PASS", f"dt {role}: bus-type={bt} ({'C-PHY' if bt == 1 else 'D-PHY'})")
+    else:
+        emit("FAIL", f"dt {role}: bus-type={bt} expected {btype} "
+             f"({'C-PHY' if btype == 1 else 'D-PHY'})")
+    dl = arr32(ep / "data-lanes")
+    if dl is not None and len(dl) == lanes:
+        emit("PASS", f"dt {role}: data-lanes={dl}")
+    else:
+        emit("FAIL", f"dt {role}: data-lanes={dl} expected {lanes} lanes")
+    lf = None
+    try:
+        b = (ep / "link-frequencies").read_bytes()
+        lf = list(struct.unpack(">%dQ" % (len(b) // 8), b[:len(b) // 8 * 8]))
+    except (OSError, struct.error):
+        pass
+    if lf and lfreq in lf:
+        emit("PASS", f"dt {role}: link-frequencies={lf} (expect {lfreq})")
+    else:
+        emit("FAIL", f"dt {role}: link-frequencies={lf} expected {lfreq}")
+    ori = s(p / "orientation")
+    rot = s(p / "rotation")
+    if ori is None or rot is None:
+        emit("UNKNOWN", f"dt {role}: orientation={ori!r} rotation={rot!r} "
+             "(missing DT props: libcamera Location defaults External, Rotation 0; "
+             "S5KJNS/S5K3K1 drivers also lack v4l2_fwnode_device_parse/CAMERA_ORIENTATION)")
+    else:
+        emit("PASS", f"dt {role}: orientation={ori} rotation={rot}")
+# DW9784 tele OIS/AF node
+p = root / "soc/i2c@11e02000/camera-ois-tele@2a"
+if not p.is_dir():
+    emit("BLOCKED", "dt tele-ois: node /soc/i2c@11e02000/camera-ois-tele@2a missing")
+else:
+    status = s(p / "status") or "okay"
+    compat = [x for x in (s(p / "compatible") or "").split("\0") if x]
+    if status == "disabled":
+        emit("BLOCKED", "dt tele-ois: camera-ois-tele@2a status=disabled")
+    elif "mediatek,mot-tele-dw9784" in compat and u32(p / "reg") == 0x2a:
+        emit("PASS", "dt tele-ois: DW9784 @0x2a compatible mediatek,mot-tele-dw9784")
+    else:
+        emit("FAIL", f"dt tele-ois: compatible={compat} reg={u32(p / 'reg')}")
+print("COUNTS\t%d %d %d %d %d" % (bit["PASS"], bit["FAIL"], bit["BLOCKED"],
+                                  bit["WARN"], bit["UNKNOWN"]))
+PY
+)
+  while IFS=$'\t' read -r kind msg; do
+    case $kind in
+      PASS) ok "$msg" ;;
+      FAIL) fail "$msg" ;;
+      BLOCKED) blocked "$msg" ;;
+      WARN) warn "$msg" ;;
+      UNKNOWN) note "$msg" ;;
+      COUNTS) : ;;
+      *) [[ -n $kind ]] && vprint "$kind $msg" ;;
+    esac
+  done <<<"$dt_out"
+fi
+
+# ---------------------------------------------------------------------------
+# 2. Modules, platform node, dmesg chip-ID lines
+# ---------------------------------------------------------------------------
+check_mod() {
+  local mod=$1 alt=${1//-/_}
+  if [[ -d /sys/module/$mod || -d /sys/module/$alt ]] || \
+     grep -qE "^(${mod}|${alt})[[:space:]]" /proc/modules 2>/dev/null; then
+    ok "module $mod loaded/built-in"
+  else
+    blocked "module $mod not loaded (load with omamobile-oulu-camera-start or modprobe)"
+  fi
+}
+for m in imx896 s5kjn1s s5k3k1 dw9784 mtk-seninf mtk-camsv; do check_mod "$m"; done
+if [[ -d /sys/bus/platform/devices/1a104000.camsv ]]; then
+  ok "platform CAMSV node 1a104000.camsv present"
+  if [[ -L /sys/bus/platform/devices/1a104000.camsv/driver ]]; then
+    ok "CAMSV bound to $(basename "$(readlink -f /sys/bus/platform/devices/1a104000.camsv/driver)")"
+  else
+    blocked "CAMSV node 1a104000.camsv not bound to a driver (mtk-camsv not loaded or probe failed)"
+  fi
+else
+  blocked "platform CAMSV node 1a104000.camsv missing (DT disabled/not enabled)"
+fi
+if [[ -d /sys/class/leds/white:torch ]]; then
+  ok "torch LED white:torch present"
+else
+  warn "torch LED white:torch missing (leds-sgm37864/DT)"
+fi
+if command -v dmesg >/dev/null 2>&1 && dmesg >/dev/null 2>&1; then
+  dmesg_out=$(dmesg 2>/dev/null | grep -iE 'imx896|s5kjns|s5kjn1s|s5k3k1|dw9784|mtk.?camsv|mtk.?seninf|1a104000' | tail -n 80 || true)
+  if [[ -n $dmesg_out ]]; then
+    info "recent camera dmesg lines:"
+    printf '%s\n' "$dmesg_out" | sed 's/^/        /' | tail -n 40
+    grep -qiE 'imx896.*(0x0896|model)' <<<"$dmesg_out" && ok "dmesg IMX896 chip ID/model line" \
+      || warn "dmesg: no IMX896 probe ID line (not enabled/not probed?)"
+    grep -qiE 's5kjns.*chip ID.*(38ee|ee38)' <<<"$dmesg_out" && ok "dmesg S5KJNS chip ID 0x38ee" \
+      || warn "dmesg: no S5KJNS chip ID line"
+    grep -qiE 's5k3k1.*chip ID.*(30b1|b130)' <<<"$dmesg_out" && ok "dmesg S5K3K1 chip ID 0x30b1" \
+      || warn "dmesg: no S5K3K1 chip ID line"
+  else
+    warn "no camera dmesg lines found (modules not loaded/DT disabled)"
+  fi
+  if grep -qiE 'mtk_iommu.*(fault|translation)|i2c.*timeout|probe.*-517|EPROBE_DEFER' <<<"$dmesg_out"; then
+    fail "dmesg has camera probe/IOMMU/I2C errors (inspect above)"
+  fi
+else
+  warn "dmesg not readable as current user; run as root for probe logs"
+fi
+
+# ---------------------------------------------------------------------------
+# 3. Media device, subdev controls, model/tuning lookup
+# ---------------------------------------------------------------------------
+media_nodes=(/dev/media[0-9]*)
+if [[ ! -c ${media_nodes[0]} ]]; then
+  blocked "no /dev/media[0-9]* char device (mtk-seninf/mtk-camsv drivers or DT not enabled)"
+else
+  info "media nodes: ${media_nodes[*]}"
+  if command -v media-ctl >/dev/null 2>&1; then
+    for m in "${media_nodes[@]}"; do
+      [[ -c $m ]] || continue
+      out=$(timeout 10 media-ctl -p -d "$m" 2>&1 || true)
+      driver=$(printf '%s\n' "$out" | awk 'tolower($1) == "driver" {print $2; exit}')
+      if [[ $driver == mtk-camsv ]]; then
+        ok "media $m driver mtk-camsv"
+      else
+        fail "media $m driver='${driver:-unknown}' expected mtk-camsv"
+      fi
+      n=$(printf '%s\n' "$out" | grep -ciE 'entity.*(imx896|s5kjns|s5kjn1s|s5k3k1)' || true)
+      info "media $m sensor entities matched: ${n:-0}"
+      if ((verbose)); then printf '%s\n' "$out" | sed 's/^/        /' | head -n 80; fi
+      if ! printf '%s\n' "$out" | grep -qiE 'entity.*(imx896|s5kjns|s5kjn1s|s5k3k1)'; then
+        warn "media $m: no sensor entity found in media-ctl output"
+      fi
+      v4l_nodes=$(printf '%s\n' "$out" | grep -oE '/dev/video[0-9]+' | sort -u | tr '\n' ' ' || true)
+      [[ -n $v4l_nodes ]] && info "media $m video node(s): $v4l_nodes"
+    done
+  else
+    warn "media-ctl not installed (v4l-utils dev package); skip media graph"
+  fi
+fi
+
+if [[ -d /sys/class/video4linux ]]; then
+  found_subdev=0
+  for s in /sys/class/video4linux/v4l-subdev*; do
+    [[ -e $s ]] || continue
+    name=$(cat "$s/name" 2>/dev/null || true)
+    case $name in
+      imx896*|s5kjns*|s5kjn1s*|s5k3k1*) ;;
+      *) continue ;;
+    esac
+    found_subdev=1
+    dev=/dev/$(basename "$s")
+    model_name=${name%% *}
+    info "sensor subdev $dev name='$name' model='$model_name'"
+    if [[ -e /etc/libcamera/ipa/simple/$model_name.yaml ]]; then
+      ok "tuning $model_name.yaml present in /etc/libcamera/ipa/simple"
+    elif [[ -e /usr/share/libcamera/ipa/simple/$model_name.yaml ]]; then
+      ok "tuning $model_name.yaml present in /usr/share/libcamera/ipa/simple"
+    else
+      fail "no tuning YAML for model '$model_name' in /usr/share or /etc/libcamera/ipa/simple (will fall back to uncalibrated.yaml)"
+    fi
+    if command -v v4l2-ctl >/dev/null 2>&1; then
+      ctrls=$(timeout 10 v4l2-ctl -d "$dev" --list-ctrls 2>&1 || true)
+      norm=$(printf '%s\n' "$ctrls" | tr '[:upper:]' '[:lower:]' | tr ' -' '__')
+      for c in analogue_gain camera_orientation exposure horizontal_blanking pixel_rate vertical_blanking; do
+        hit=0; alt=
+        case $c in
+          horizontal_blanking) alt=hblank ;;
+          vertical_blanking) alt=vblank ;;
+        esac
+        grep -q "$c" <<<"$norm" && hit=1
+        [[ -n $alt ]] && grep -q "\b$alt\b" <<<"$norm" && hit=1
+        if ((hit)); then
+          ok "control $c present on $dev"
+        elif [[ $c == camera_orientation ]]; then
+          fail "control $c missing on $dev (libcamera CameraSensorRaw::init rejects: kernel must call v4l2_fwnode_device_parse and add DT orientation/rotation)"
+        else
+          fail "control $c missing on $dev (mandatory for libcamera CameraSensorRaw)"
+        fi
+      done
+      if [[ $model_name == imx896 ]]; then
+        menus=$(timeout 10 v4l2-ctl -d "$dev" --list-ctrls-menus 2>&1 || true)
+        if grep -q '1200000000' <<<"$menus"; then
+          ok "IMX896 V4L2 link_frequency menu shows 1200000000 Hz (1.2 GHz)"
+        else
+          warn "IMX896 link_frequency menu did not show 1200000000 Hz; verify DT link-frequencies/control"
+          vprint "$menus"
+        fi
+      fi
+    else
+      warn "v4l2-ctl not installed; skip mandatory control check on $dev"
+    fi
+  done
+  if ((found_subdev == 0)); then
+    warn "no sensor V4L2 subdev nodes found (drivers not loaded/DT disabled)"
+  fi
+else
+  warn "/sys/class/video4linux missing"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. Userspace config, libcamera, DMA-BUF heaps, GPU, torch
+# ---------------------------------------------------------------------------
+if [[ -e /etc/libcamera/configuration.yaml ]]; then
+  ok "/etc/libcamera/configuration.yaml present"
+  grep -qE '^[[:space:]]*mode:[[:space:]]*(gpu|cpu)' /etc/libcamera/configuration.yaml \
+    && info "$(grep -E '^[[:space:]]*mode:' /etc/libcamera/configuration.yaml | head -n1)" \
+    || warn "software_isp.mode not set in /etc/libcamera/configuration.yaml"
+else
+  warn "/etc/libcamera/configuration.yaml missing (libcamera defaults apply)"
+fi
+for f in /usr/share/libcamera/ipa/simple/imx896.yaml \
+         /usr/share/libcamera/ipa/simple/s5kjns.yaml \
+         /usr/share/libcamera/ipa/simple/s5k3k1.yaml; do
+  if [[ -e $f ]]; then ok "tuning staged $f"; else warn "tuning file missing: $f"; fi
+done
+if command -v cam >/dev/null 2>&1; then
+  out=$(timeout 25 cam -l 2>&1 || true)
+  n=$(grep -cE '^[0-9]+: ' <<<"$out" || true)
+  if ((n > 0)); then
+    ok "cam -l lists $n libcamera camera(s)"
+    printf '%s\n' "$out" | sed 's/^/        /' | head -n 40
+  else
+    blocked "cam -l lists no camera (check media graph/controls/logs above)"
+    vprint "$out"
+  fi
+else
+  warn "cam (libcamera-tools, dev-only) not installed; skip libcamera enumeration"
+fi
+for h in /dev/dma_heap/system /dev/dma_heap/reserved /dev/dma_heap/default_cma_region; do
+  if [[ -e $h ]]; then
+    if [[ -r $h && -w $h ]]; then ok "DMA-BUF heap $h accessible"
+    else warn "DMA-BUF heap $h present but not rw for $(id -un) (udev rule 70-omamobile-oulu-dma-heap.rules / video group)"
+    fi
+  fi
+done
+if [[ ! -e /dev/dma_heap/system && ! -e /dev/dma_heap/reserved && ! -e /dev/dma_heap/default_cma_region ]]; then
+  blocked "no /dev/dma_heap/* (software ISP cannot allocate output buffers)"
+fi
+if [[ -e /dev/dri/renderD128 ]]; then
+  if [[ -r /dev/dri/renderD128 && -w /dev/dri/renderD128 ]]; then
+    ok "/dev/dri/renderD128 accessible (GPU debayer path)"
+  else
+    warn "/dev/dri/renderD128 not rw for $(id -un) (GPU falls back to CPU)"
+  fi
+else
+  warn "/dev/dri/renderD128 missing (GPU EGL debayer unavailable; CPU fallback)"
+fi
+[[ -x /usr/bin/omamobile-oulu-camera-probe ]] && info "smoke test helper: /usr/bin/omamobile-oulu-camera-probe --list" || true
+
+# ---------------------------------------------------------------------------
+# 5. Optional read-only I2C probe
+# ---------------------------------------------------------------------------
+if ((do_i2c)); then
+  if [[ -z $helper ]]; then
+    blocked "I2C helper omamobile-oulu-camera-i2c-probe not found"
+  elif ((!confirm)); then
+    blocked "I2C probe needs --confirm-oulu (safety: confirm the phone is XT2519V)"
+  else
+    info "running read-only I2C helper: $helper --all --confirm-oulu"
+    if timeout 90 "$helper" --all --confirm-oulu; then
+      ok "I2C helper reported all requested chip/EEPROM probes PASS"
+    else
+      fail "I2C helper reported failure/NAK (rails may be off; see output above)"
+    fi
+  fi
+fi
+
+echo "SUMMARY pass=$pass fail=$failc warn=$warn blocked=$blocked unknown=$unk"
+if ((failc > 0)); then exit 1; fi
+if ((blocked > 0)); then exit 2; fi
+exit 0

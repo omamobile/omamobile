@@ -1,0 +1,10 @@
+#%PAM-1.0
+# SPDX-License-Identifier: MIT
+# Omamobile oulu: the lock screen's fingerprint conversation (Omarchy's own
+# setup_lock_fingerprint_pam; its omarchy-setup-security-fingerprint looks
+# for a USB reader, so the phone ships this file instead). The lock probes
+# fprintd-list first (Omarchy 4.5 / patch 0022) and falls back to the PIN if
+# nothing is enrolled or fprintd/the bridge is unavailable.
+# USERSPACE-PLAN.md FP5, FP8.
+auth       required                    pam_fprintd.so
+account    include                     system-local-login
