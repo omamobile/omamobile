@@ -115,3 +115,5 @@ echo "# tests/rootfs-first-boot"
 tests/rootfs-first-boot
 echo "# tests/malibu-stock-kms-probe"
 tests/malibu-stock-kms-probe
+echo "# tests/guacamole-prepare-userdata"
+tests/guacamole-prepare-userdata

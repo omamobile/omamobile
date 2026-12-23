@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+# OnePlus 7 Pro: firmware files for the modem over QRTR. The modem fetches
+# the Wi-Fi firmware (wlanmdsp.mbn) and its configuration this way, from
+# the directory of the modem's own remoteproc firmware under /usr/lib/firmware.
+# Files the modem writes land in the state directory, never on a partition:
+# tqftpserv 1.3 and later refuse a path that would leave it (1.2 took
+# "/readwrite//x" as the absolute "/x"), and the sandbox below leaves only
+# the state directory writable. Any local process can send to tqftpserv over
+# QRTR, not only the modem.
+# tqftpserv is the shared package; its own tqftpserv.service must not run
+# beside this unit (two servers would publish the one QRTR service).
+[Unit]
+Description=QRTR TFTP server for the modem
+Conflicts=tqftpserv.service
+
+[Service]
+ExecStart=/usr/bin/tqftpserv
+Restart=always
+RestartSec=2
+StateDirectory=tqftpserv
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tqftpserv
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

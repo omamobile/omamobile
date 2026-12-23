@@ -100,6 +100,30 @@ if "$t/repo/tools/install-phone" --device flame > "$t/log" 2>&1; then fail "flam
 grep -q 'unsupported BOOT_METHOD=ram-only;' "$t/log" || fail "flame fails for the wrong reason"
 echo 'ok - the shipped flame descriptor has no persistent installer path'
 
+# The shipped guacamole descriptor stays gated at ram-only until qcom-abl-v2
+# (#1102) lands on main: images, flash, push and both installer modes refuse
+# it before accessing a phone.
+cp "$t/bin/adb" "$t/bin/fastboot"
+mkdir -p "$t/repo/device/guacamole"
+cp device/guacamole/device.conf "$t/repo/device/guacamole/"
+cp device/guacamole/device.conf "$t/bundle/device.conf"
+for cmd in images flash push; do
+  if DEVICE=guacamole "$t/repo/bin/omamobile" "$cmd" > "$t/log" 2>&1; then
+    fail "guacamole $cmd succeeded"
+  fi
+  grep -q "$cmd refuses BOOT_METHOD=ram-only" "$t/log" || fail "guacamole $cmd failed for the wrong reason"
+done
+for installer in "$t/repo/tools/install-phone" "$t/bundle/install"; do
+  for dry in '' --dry-run; do
+    if "$installer" --device guacamole $dry --work "$t/work" > "$t/log" 2>&1; then
+      fail "guacamole installer accepted the descriptor"
+    fi
+    grep -q 'unsupported BOOT_METHOD=ram-only;' "$t/log" || fail "guacamole installer failed for the wrong reason"
+  done
+done
+[[ ! -e $t/calls && ! -e $t/work ]] || fail "guacamole tried to access the phone or prepare an image"
+echo 'ok - guacamole image, write and install paths are gated'
+
 # The shipped enchilada descriptor: android-v0 images get past the
 # descriptor checks (no kernel build here, so they stop at "build the
 # kernel first"); fastboot, flash and push refuse it as RAM-only, and the
