@@ -191,3 +191,49 @@ for line in "omamobile-voice start" "omamobile-voice done"; do
   grep -cxF "$line" "$log" >/dev/null || fail "tile-action.sh runs: $line"
 done
 pass "dictation follows voxtype's service and state, opens and finishes the voice bar by direction"
+
+# ModemManager fallback: without omamobile-sit, the tile reads
+# omamobile-mobile-network status (the ModemManager/NetworkManager backend),
+# and falls through to the no-modem branch when there is no modem.
+mm_fake=$tmp/mm-bin; mkdir -p "$mm_fake"
+printf '#!/bin/sh\ncase "$1" in\n  status) cat "%s" ;;\n  *) echo "mm $*" >> "%s" ;;\nesac\n' \
+  "$tmp/state/mm.json" "$log" >"$mm_fake/omamobile-mobile-network"
+chmod +x "$mm_fake/omamobile-mobile-network"
+mm_run() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_MODEM_REFUSED="$tmp/state/refused" \
+  OMAMOBILE_MODEM_SWITCH="$tmp/state/no-switch" PATH="$mm_fake:$basic" sh "$@"; }
+mm_state() { printf '%s\n' "$1" >"$tmp/state/mm.json"; mm_run "$dir/tile-state.sh"; }
+
+printf '{"installed": true, "running": true, "registration": "home", "carrier": "Example", "tech": "LTE", "signal": 72, "sim": {"state": "ready", "pin_lock": "off"}, "data": {"enabled": true, "up": true, "available": true}}\n' >"$tmp/state/mm.json"
+out=$(mm_run "$dir/tile-state.sh")
+grep -cx "data=on" <<<"$out" >/dev/null || fail "mm fallback: data on (got: $(tr '\n' ' ' <<<"$out"))"
+grep -cx "data_status=Example LTE" <<<"$out" >/dev/null || fail "mm fallback: the carrier leads the status (got: $(tr '\n' ' ' <<<"$out"))"
+grep -cx "data_signal=72" <<<"$out" >/dev/null || fail "mm fallback: the signal (got: $(tr '\n' ' ' <<<"$out"))"
+
+printf '{"installed": true, "running": true, "registration": "roaming", "carrier": "Example", "tech": "LTE", "signal": 40, "sim": {"state": "ready", "pin_lock": "off"}, "data": {"enabled": true, "up": true, "available": true}}\n' >"$tmp/state/mm.json"
+out=$(mm_run "$dir/tile-state.sh")
+grep -cx "data_status=Example LTE" <<<"$out" >/dev/null || fail "mm fallback: roaming shows the carrier and tech (got: $(tr '\n' ' ' <<<"$out"))"
+
+printf '{"installed": true, "running": true, "registration": "searching", "carrier": "", "tech": "", "signal": -1, "sim": {"state": "locked", "pin_lock": "on"}, "data": {"enabled": false, "up": false, "available": false}}\n' >"$tmp/state/mm.json"
+out=$(mm_run "$dir/tile-state.sh")
+grep -cx "data=off" <<<"$out" >/dev/null || fail "mm fallback: data off (got: $(tr '\n' ' ' <<<"$out"))"
+grep -cx "data_status=SIM locked" <<<"$out" >/dev/null || fail "mm fallback: SIM locked (got: $(tr '\n' ' ' <<<"$out"))"
+grep -cx "data_signal=-1" <<<"$out" >/dev/null || fail "mm fallback: no signal (got: $(tr '\n' ' ' <<<"$out"))"
+
+printf '{"installed": true, "running": true, "registration": "searching", "carrier": "", "tech": "", "signal": -1, "sim": {"state": "absent", "pin_lock": "unknown"}, "data": {"enabled": false, "up": false, "available": false}}\n' >"$tmp/state/mm.json"
+out=$(mm_run "$dir/tile-state.sh")
+grep -cx "data_status=No SIM" <<<"$out" >/dev/null || fail "mm fallback: no SIM (got: $(tr '\n' ' ' <<<"$out"))"
+
+printf '{"installed": true, "running": true, "registration": "searching", "carrier": "", "tech": "", "signal": -1, "sim": {"state": "unknown", "pin_lock": "unknown"}, "data": {"enabled": false, "up": false, "available": false}}\n' >"$tmp/state/mm.json"
+out=$(mm_run "$dir/tile-state.sh")
+grep -cx "data_status=No signal" <<<"$out" >/dev/null || fail "mm fallback: no signal (got: $(tr '\n' ' ' <<<"$out"))"
+
+# No modem in ModemManager: the same no-modem branch as without sitd.
+printf '{"installed": false, "running": false, "stage": "", "carrier": "", "registration": "", "tech": "", "signal": -1, "sim": {"state": "", "pin_lock": "unknown"}, "data": {"enabled": false, "up": false, "available": true}, "roaming": {"now": false, "allowed": true}, "apn": {"in_use": "", "source": "", "configured": "auto", "attach_in_use": "", "attach_source": "", "attach_configured": "auto"}, "voice": false, "sms": false, "modem": null}\n' >"$tmp/state/mm.json"
+out=$(mm_run "$dir/tile-state.sh")
+grep -cx "data=none" <<<"$out" >/dev/null || fail "mm fallback: installed false is no modem (got: $(tr '\n' ' ' <<<"$out"))"
+
+# tile-action.sh: without omamobile-sit it goes to omamobile-mobile-network.
+: >"$log"
+mm_run "$dir/tile-action.sh" mobile-data on
+grep -cxF "mm data on" "$log" >/dev/null || fail "mobile-data without sit goes to omamobile-mobile-network (got: $(cat "$log"))"
+pass "the ModemManager fallback reads the tile and drives mobile data without omamobile-sit"

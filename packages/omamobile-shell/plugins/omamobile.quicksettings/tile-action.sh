@@ -86,7 +86,11 @@ case $tile in
     fi
     ;;
   mobile-data)
-    exec omamobile-sit data "$want"
+    if command -v omamobile-sit >/dev/null 2>&1; then
+      exec omamobile-sit data "$want"
+    else
+      exec omamobile-mobile-network data "$want"
+    fi
     ;;
   dictation)
     # The voice bar (omamobile.voice), the same bar as the bottom bar's mic:

@@ -4,6 +4,12 @@
 // runs it under Node through the module.exports below.
 
 var STATUS_ARGV = ["omamobile-mobile-network", "status"]
+var UNLOCK_PIN_ARGV = ["omamobile-mobile-network", "unlock-pin"]
+var UNLOCK_PUK_ARGV = ["omamobile-mobile-network", "unlock-puk"]
+
+// SIM PIN: 4-8 ASCII digits. SIM PUK: exactly 8.
+function pinValid(text) { return /^[0-9]{4,8}$/.test(String(text || "").trim()) }
+function pukValid(text) { return /^[0-9]{8}$/.test(String(text || "").trim()) }
 var REBOOT_ARGV = ["omamobile-reboot"]
 var APN = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/
 
@@ -117,6 +123,10 @@ function view(s) {
     attachText: attachText(apn),
     attachConfigured: apn.attach_configured && apn.attach_configured !== "auto" ? apn.attach_configured : "",
     pinText: pinText(sim),
+    simState: sim.state || "",
+    simUnlockable: sim.unlockable === true,
+    pinRetries: typeof sim.pin_retries === "number" ? sim.pin_retries : -1,
+    pukRetries: typeof sim.puk_retries === "number" ? sim.puk_retries : -1,
     modem: modem
   }
 }
@@ -140,6 +150,10 @@ function signalText(signal, registered) {
 }
 
 function pinText(sim) {
+  if (sim.unlockable === true && sim.state === "pin")
+    return "Locked" + (typeof sim.pin_retries === "number" ? " (" + sim.pin_retries + " tries left)" : "")
+  if (sim.unlockable === true && sim.state === "puk")
+    return "PUK required" + (typeof sim.puk_retries === "number" ? " (" + sim.puk_retries + " tries left)" : "")
   if (sim.state === "pin" || sim.pin_lock === "on")
     return "On. This phone can't enter a SIM PIN yet: turn the lock off in another phone."
   if (sim.pin_lock === "off") return "Off"
@@ -156,7 +170,9 @@ function apnSavedText(value, attach) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { STATUS_ARGV: STATUS_ARGV, REBOOT_ARGV: REBOOT_ARGV, parseJson: parseJson,
+  module.exports = { STATUS_ARGV: STATUS_ARGV, REBOOT_ARGV: REBOOT_ARGV,
+                     UNLOCK_PIN_ARGV: UNLOCK_PIN_ARGV, UNLOCK_PUK_ARGV: UNLOCK_PUK_ARGV,
+                     pinValid: pinValid, pukValid: pukValid, parseJson: parseJson,
                      dataArgv: dataArgv, roamingArgv: roamingArgv, apnArgv: apnArgv, attachArgv: attachArgv, apnValue: apnValue,
                      modemArgv: modemArgv, modemSwitch: modemSwitch,
                      attachText: attachText,

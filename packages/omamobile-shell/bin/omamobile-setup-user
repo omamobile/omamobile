@@ -531,10 +531,18 @@ fi
 if omarchy-done ensure omamobile-mobilenetwork-plugin; then
   add_plugin omamobile.mobilenetwork
 fi
+# Existing installs: upgrade the menu entry's sit-only "when" to the one that
+# also shows on ModemManager phones (idempotent).
+if omarchy-done ensure omamobile-mobilenetwork-mm-when; then
+  extension=~/.config/omarchy/extensions/omarchy-menu.jsonc
+  if [[ -f $extension ]]; then
+    sed -i 's#"when":"test -x /usr/lib/omamobile-sit/omamobile-sit-config"#"when":"test -x /usr/lib/omamobile-sit/omamobile-sit-config || command -v mmcli >/dev/null"#g' "$extension"
+  fi
+fi
 if omarchy-done ensure omamobile-menu-mobilenetwork; then
   extension=~/.config/omarchy/extensions/omarchy-menu.jsonc
   if [[ -f $extension ]] && ! grep -q '"setup.mobile-network"' "$extension"; then
-    sed -i '0,/^{/s//{\n  "setup.mobile-network": {"icon":"\xf3\xb0\x9e\x83","label":"Mobile network","description":"Carrier, mobile data, roaming and the APN","when":"test -x \/usr\/lib\/omamobile-sit\/omamobile-sit-config","action":"omarchy-shell shell summon omamobile.mobilenetwork '"'"'{}'"'"'"},/' "$extension"
+    sed -i '0,/^{/s//{\n  "setup.mobile-network": {"icon":"\xf3\xb0\x9e\x83","label":"Mobile network","description":"Carrier, mobile data, roaming and the APN","when":"test -x \/usr\/lib\/omamobile-sit\/omamobile-sit-config || command -v mmcli >\/dev\/null","action":"omarchy-shell shell summon omamobile.mobilenetwork '"'"'{}'"'"'"},/' "$extension"
   fi
 fi
 # Setup > Keyboard in Omarchy's menu: which on-screen keyboard, the standard

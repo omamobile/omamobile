@@ -43,6 +43,9 @@ Item {
   property bool apnSaved: false
   property bool busy: false
   property bool advancedOpen: false
+  property string simMessage: ""
+  property bool simError: false
+  property bool simBusy: false
   // Switches flip at once and settle on the next status read.
   property var optimistic: ({})
 
@@ -60,6 +63,9 @@ Item {
     apnError = false
     apnSaved = false
     advancedOpen = false
+    simMessage = ""
+    simError = false
+    simBusy = false
     optimistic = ({})
     refresh()
   }
@@ -150,6 +156,44 @@ Item {
     actionProc.running = true
   }
 
+  // ---------------------------------------------------------------- SIM unlock
+
+  function submitSimUnlock() {
+    if (root.simBusy) return
+    var state = root.page.simState
+    if (state === "pin") {
+      const pin = pinField.text.trim()
+      if (!Model.pinValid(pin)) {
+        root.simError = true
+        root.simMessage = "Enter a PIN: 4-8 digits."
+        return
+      }
+      pinField.text = ""
+      startSimUnlock(Model.UNLOCK_PIN_ARGV, pin + "\n")
+    } else if (state === "puk") {
+      const puk = pukField.text.trim()
+      const newPin = newPinField.text.trim()
+      if (!Model.pukValid(puk) || !Model.pinValid(newPin)) {
+        root.simError = true
+        root.simMessage = "PUK is 8 digits; the new PIN is 4-8."
+        return
+      }
+      pukField.text = ""
+      newPinField.text = ""
+      startSimUnlock(Model.UNLOCK_PUK_ARGV, puk + "\n" + newPin + "\n")
+    }
+  }
+
+  function startSimUnlock(argv, payload) {
+    if (unlockProc.running) return
+    root.simMessage = ""
+    root.simError = false
+    root.simBusy = true
+    unlockProc.payload = payload
+    unlockProc.command = argv
+    unlockProc.running = true
+  }
+
   // ---------------------------------------------------------------- processes
 
   Process {
@@ -174,6 +218,32 @@ Item {
         root.apnMessage = exitCode === 0 ? Model.apnSavedText(actionProc.apn, actionProc.attach) : "Not saved (permission refused or the value was rejected)."
         if (exitCode === 0) { apnField.text = ""; attachField.text = "" }
         actionProc.apn = ""
+      }
+      root.refresh()
+    }
+  }
+
+  Process {
+    id: unlockProc
+    property string payload: ""
+    stdinEnabled: true
+    onStarted: {
+      write(payload)
+      payload = ""
+    }
+    stderr: StdioCollector {
+      id: unlockErrors
+      waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      root.simBusy = false
+      if (exitCode !== 0) {
+        root.simError = true
+        const text = unlockErrors.text.trim()
+        root.simMessage = text !== "" ? text : "Unlock failed."
+      } else {
+        root.simMessage = "SIM unlocked."
+        root.simError = false
       }
       root.refresh()
     }
@@ -529,6 +599,76 @@ Item {
               visible: root.page.state === "ready"
               glyph: "󰌾"
               text: "SIM PIN lock: " + (root.page.pinText || "")
+            }
+
+            // Inline SIM unlock (non-Pixel ModemManager phones): the PIN or
+            // PUK goes to the helper on stdin, never argv or the log.
+            Column {
+              width: parent.width
+              spacing: Style.spacing.md
+              visible: root.page.state === "ready" && root.page.simUnlockable
+                       && (root.page.simState === "pin" || root.page.simState === "puk")
+
+              TextField {
+                id: pinField
+                width: parent.width
+                height: root.touchSize
+                visible: root.page.simState === "pin"
+                verticalAlignment: TextInput.AlignVCenter
+                font.pixelSize: Style.font.body
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                foreground: root.foreground
+                placeholderText: "SIM PIN (4-8 digits)"
+                onAccepted: root.submitSimUnlock()
+              }
+
+              TextField {
+                id: pukField
+                width: parent.width
+                height: root.touchSize
+                visible: root.page.simState === "puk"
+                verticalAlignment: TextInput.AlignVCenter
+                font.pixelSize: Style.font.body
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                foreground: root.foreground
+                placeholderText: "SIM PUK (8 digits)"
+                onAccepted: newPinField.focus = true
+              }
+
+              TextField {
+                id: newPinField
+                width: parent.width
+                height: root.touchSize
+                visible: root.page.simState === "puk"
+                verticalAlignment: TextInput.AlignVCenter
+                font.pixelSize: Style.font.body
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                foreground: root.foreground
+                placeholderText: "New PIN (4-8 digits)"
+                onAccepted: root.submitSimUnlock()
+              }
+
+              SheetAction {
+                width: parent.width
+                label: root.simBusy ? "Unlocking..." : "Unlock SIM"
+                primary: true
+                enabled: !root.simBusy
+                onTapped: root.submitSimUnlock()
+              }
+
+              Text {
+                width: parent.width
+                visible: root.simMessage !== ""
+                textFormat: Text.PlainText
+                text: root.simMessage
+                color: root.simError ? Commons.Color.urgent : root.foreground
+                font.family: Style.font.family
+                font.pixelSize: Readable.px(Style.font.caption)
+                wrapMode: Text.Wrap
+              }
             }
           }
         }

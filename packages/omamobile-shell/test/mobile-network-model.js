@@ -124,6 +124,47 @@ test("modem switched on: the page says it is starting until the phone service re
   assert.strictEqual(v.title, "Mobile network is off")
 })
 
+test("SIM unlock: argv, validators, view fields and pinText", () => {
+  assert.deepStrictEqual(M.UNLOCK_PIN_ARGV, ["omamobile-mobile-network", "unlock-pin"])
+  assert.deepStrictEqual(M.UNLOCK_PUK_ARGV, ["omamobile-mobile-network", "unlock-puk"])
+  assert.strictEqual(M.pinValid("1234"), true)
+  assert.strictEqual(M.pinValid("12345678"), true)
+  assert.strictEqual(M.pinValid(" 1234 "), true)
+  assert.strictEqual(M.pinValid("123"), false)
+  assert.strictEqual(M.pinValid("123456789"), false)
+  assert.strictEqual(M.pinValid("12a4"), false)
+  assert.strictEqual(M.pinValid(""), false)
+  assert.strictEqual(M.pukValid("12345678"), true)
+  assert.strictEqual(M.pukValid("1234"), false)
+  assert.strictEqual(M.pukValid("123456789"), false)
+  assert.strictEqual(M.pukValid("abcdefgh"), false)
+})
+
+test("view exposes simState/simUnlockable/retries and pinText for unlockable SIMs", () => {
+  const pinSim = { state: "pin", pin_lock: "on", unlockable: true, pin_retries: 3, puk_retries: 5 }
+  const v = M.view(ready({ registration: "searching", sim: pinSim }))
+  assert.strictEqual(v.simState, "pin")
+  assert.strictEqual(v.simUnlockable, true)
+  assert.strictEqual(v.pinRetries, 3)
+  assert.strictEqual(v.pukRetries, 5)
+  assert.strictEqual(v.pinText, "Locked (3 tries left)")
+  const pukSim = { state: "puk", pin_lock: "on", unlockable: true, pin_retries: 3, puk_retries: 2 }
+  const v2 = M.view(ready({ registration: "searching", sim: pukSim }))
+  assert.strictEqual(v2.simState, "puk")
+  assert.strictEqual(v2.simUnlockable, true)
+  assert.strictEqual(v2.pinText, "PUK required (2 tries left)")
+  // Not unlockable: the old texts stay (omamobile-sit/Pixel path intact).
+  const v3 = M.view(ready({ sim: { state: "ready", pin_lock: "off" } }))
+  assert.strictEqual(v3.simUnlockable, false)
+  assert.strictEqual(v3.pinText, "Off")
+  const v4 = M.view(ready({ sim: { state: "ready", pin_lock: "on" } }))
+  assert.ok(v4.pinText.indexOf("another phone") >= 0)
+  // Missing retries: -1 and no retry text.
+  const v5 = M.view(ready({ sim: { state: "pin", unlockable: true } }))
+  assert.strictEqual(v5.pinRetries, -1)
+  assert.strictEqual(v5.pinText, "Locked")
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   try { fn(); console.log("ok - " + name) } catch (e) { failed++; console.log("not ok - " + name + "\n  " + e.message) }

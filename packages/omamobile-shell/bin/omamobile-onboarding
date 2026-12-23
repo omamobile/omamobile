@@ -145,7 +145,10 @@ carrier = s.get("carrier") or ""
 if sim == "absent":
     print("No SIM card. Put one in and restart the phone for calls, texts and mobile data.")
 elif sim in ("pin", "puk", "network-locked"):
-    print("Your SIM is locked, and this phone cannot unlock it yet: turn the SIM PIN off in another phone, then restart.")
+    if sim in ("pin", "puk") and (s.get("sim") or {}).get("unlockable"):
+        print("Your SIM is locked. Unlock it in Setup > Mobile network.")
+    else:
+        print("Your SIM is locked, and this phone cannot unlock it yet: turn the SIM PIN off in another phone, then restart.")
 elif sim == "ready":
     head = "Mobile network: " + carrier + "." if carrier else "Your SIM is ready."
     if apn == "none":

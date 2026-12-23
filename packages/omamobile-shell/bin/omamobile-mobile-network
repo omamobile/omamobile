@@ -8,6 +8,8 @@ SIM line (omamobile-onboarding).
   omamobile-mobile-network roaming on|off  data while roaming
   omamobile-mobile-network apn auto|APN    the internet APN (applies after a restart)
   omamobile-mobile-network attach-apn auto|APN  the APN the modem registers with (after a restart)
+  omamobile-mobile-network unlock-pin      SIM PIN (stdin, never argv): unlock the SIM
+  omamobile-mobile-network unlock-puk      PUK + new PIN (two stdin lines): unlock the SIM
   omamobile-mobile-network modem on|off    the modem stack at boot (omamobile-modem-switch):
                                            off from the next boot; on starts it now if this
                                            boot's modem never started, else after a restart
@@ -37,6 +39,7 @@ switch isn't installed.
 """
 import configparser
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -145,6 +148,19 @@ def data_active():
         return False
 
 
+# MMModemAccessTechnology bits, best first (matches omamobile-cell-watch).
+TECH = [(1 << 15, "5G"), ((1 << 14) | (1 << 16) | (1 << 17), "LTE"), (1 << 9, "H+"),
+        ((1 << 6) | (1 << 7) | (1 << 8), "H"), (1 << 5, "3G"), (1 << 4, "E"), (1 << 3, "G"),
+        ((1 << 1) | (1 << 2), "2G")]
+
+
+def tech_label(bits):
+    for mask, label in TECH:
+        if int(bits) & mask:
+            return label
+    return ""
+
+
 def modemmanager():
     """The first modem's Modem properties over D-Bus, or None (no python-dbus,
     no ModemManager, no modem). OMAMOBILE_MM=none skips it (tests)."""
@@ -162,11 +178,322 @@ def modemmanager():
             ifaces = objects[path]
             if name + '.Modem' in ifaces:
                 props = dict(ifaces[name + '.Modem'])
-                props['OperatorName'] = str(dict(ifaces.get(name + '.Modem.Modem3gpp', {})).get('OperatorName', ''))
+                gpp = dict(ifaces.get(name + '.Modem.Modem3gpp', {}))
+                props['OperatorName'] = str(gpp.get('OperatorName', '') or '')
+                props['RegistrationState'] = int(gpp.get('RegistrationState', 0))
+                props['OperatorCode'] = str(gpp.get('OperatorCode', '') or '')
+                props['AccessTechnologies'] = int(props.get('AccessTechnologies', 0))
+                props['UnlockRequired'] = int(props.get('UnlockRequired', 0))
+                props['StateFailedReason'] = int(props.get('StateFailedReason', 0))
+                props['PrimaryPort'] = str(props.get('PrimaryPort', '') or '')
+                props['ModemPath'] = str(path)
+                props['SimOperatorName'] = ''
+                retries = props.get('UnlockRetries', {}) or {}
+                props['UnlockRetries'] = {int(k): int(v) for k, v in retries.items()}
+                props['HasVoice'] = (name + '.Modem.Voice') in ifaces
+                props['HasMessaging'] = (name + '.Modem.Messaging') in ifaces
+                sim_path = str(props.get('Sim', '/') or '/')
+                props['SimPath'] = sim_path
+                if sim_path != '/':
+                    try:
+                        sim_obj = bus.get_object(name, sim_path, introspect=False)
+                        sim_props = dict(sim_obj.GetAll(
+                            name + '.Sim',
+                            dbus_interface='org.freedesktop.DBus.Properties',
+                            timeout=5))
+                        # OperatorName only: never IMSI, ICCID or anything else.
+                        props['SimOperatorName'] = str(sim_props.get('OperatorName', '') or '')
+                    except Exception:  # noqa: BLE001  no SIM details: not fatal
+                        pass
+                if 'SignalQuality' not in props:
+                    props['SignalQuality'] = (0, False)
                 return props
     except Exception:  # noqa: BLE001  any D-Bus trouble: no signal shown
         return None
     return None
+
+
+
+PIN_RE = re.compile(r'^[0-9]{4,8}$')
+PUK_RE = re.compile(r'^[0-9]{8}$')
+
+
+def pin_valid(text):
+    """A SIM PIN: 4-8 ASCII digits."""
+    return bool(PIN_RE.match(str(text or '').strip()))
+
+
+def puk_valid(text):
+    """A SIM PUK: exactly 8 ASCII digits."""
+    return bool(PUK_RE.match(str(text or '').strip()))
+
+
+def _sim_unlock_error(exc):
+    """A concise plain-English message for a Sim.SendPin/SendPuk failure."""
+    text = str(exc)
+    get_name = getattr(exc, 'get_dbus_name', None)
+    name = get_name() if callable(get_name) else ''
+    blob = (str(name) + ' ' + text).lower()
+    if 'puk' in blob:
+        msg = 'SIM PUK required'
+    elif 'incorrectpassword' in blob or 'wrongpassword' in blob or 'incorrect' in blob:
+        msg = 'Wrong SIM PIN'
+    elif 'notsupported' in blob:
+        msg = 'Unlocking this SIM is not supported'
+    else:
+        msg = 'SIM unlock failed'
+    return msg
+
+
+def _sim_retries(modem_path, retries_key):
+    """Remaining unlock retries for the given key (2=pin, 4=puk), or None."""
+    if not modem_path:
+        return None
+    try:
+        import dbus
+        bus = dbus.SystemBus()
+        obj = bus.get_object('org.freedesktop.ModemManager1', modem_path, introspect=False)
+        retries = obj.Get('org.freedesktop.ModemManager1.Modem', 'UnlockRetries',
+                          dbus_interface='org.freedesktop.DBus.Properties', timeout=5) or {}
+        for k, v in retries.items():
+            if int(k) == retries_key:
+                return int(v)
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _enable_modem(modem_path):
+    """Best-effort Modem.Enable(True); never fails the unlock."""
+    if not modem_path:
+        return
+    try:
+        import dbus
+        bus = dbus.SystemBus()
+        obj = bus.get_object('org.freedesktop.ModemManager1', modem_path, introspect=False)
+        obj.Enable(True, dbus_interface='org.freedesktop.ModemManager1.Modem')
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _sim_call(sim_path, method, *args):
+    import dbus
+    bus = dbus.SystemBus()
+    obj = bus.get_object('org.freedesktop.ModemManager1', sim_path, introspect=False)
+    getattr(obj, method)(*args, dbus_interface='org.freedesktop.ModemManager1.Sim')
+
+
+def unlock_pin(pin, mm=None):
+    """Send the PIN to the modem's SIM, then enable the modem (best effort).
+    Returns (ok, message). Never raises; the PIN never appears in messages."""
+    pin = str(pin or '').strip()
+    if not pin_valid(pin):
+        return False, 'A SIM PIN is 4-8 digits.'
+    mm = mm or modemmanager()
+    if not mm:
+        return False, 'No modem found.'
+    sim_path = mm.get('SimPath') or '/'
+    if sim_path == '/':
+        return False, 'This modem has no SIM.'
+    modem_path = mm.get('ModemPath')
+    try:
+        _sim_call(sim_path, 'SendPin', pin)
+    except Exception as exc:  # noqa: BLE001
+        msg = _sim_unlock_error(exc)
+        left = _sim_retries(modem_path, 2)
+        if left is not None:
+            msg += ' (%d tries left)' % left
+        return False, msg
+    _enable_modem(modem_path)
+    return True, 'SIM unlocked.'
+
+
+def unlock_puk(puk, new_pin, mm=None):
+    """Send the PUK + new PIN to the modem's SIM, then enable the modem."""
+    puk = str(puk or '').strip()
+    new_pin = str(new_pin or '').strip()
+    if not puk_valid(puk):
+        return False, 'A SIM PUK is 8 digits.'
+    if not pin_valid(new_pin):
+        return False, 'A SIM PIN is 4-8 digits.'
+    mm = mm or modemmanager()
+    if not mm:
+        return False, 'No modem found.'
+    sim_path = mm.get('SimPath') or '/'
+    if sim_path == '/':
+        return False, 'This modem has no SIM.'
+    modem_path = mm.get('ModemPath')
+    try:
+        _sim_call(sim_path, 'SendPuk', puk, new_pin)
+    except Exception as exc:  # noqa: BLE001
+        msg = _sim_unlock_error(exc)
+        left = _sim_retries(modem_path, 4)
+        if left is not None:
+            msg += ' (%d tries left)' % left
+        return False, msg
+    _enable_modem(modem_path)
+    return True, 'SIM unlocked.'
+
+
+def nm_gsm_info():
+    """The gsm device's NetworkManager view: device, connection, active,
+    apn, home_only (or {} when OMAMOBILE_NM=none or nmcli is missing)."""
+    if os.environ.get('OMAMOBILE_NM') == 'none':
+        return {}
+    if shutil.which('nmcli') is None:
+        return {}
+    out = {}
+    try:
+        dev_out = subprocess.run(['nmcli', '-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'device'],
+                                 capture_output=True, text=True, timeout=10).stdout
+        for line in dev_out.splitlines():
+            parts = line.split(':')
+            if len(parts) >= 4 and parts[1] == 'gsm':
+                out['device'] = parts[0]
+                out['state'] = parts[2]
+                out['connection'] = parts[3]
+                break
+        out['active'] = out.get('state') == 'connected'
+        con = out.get('connection')
+        if con == '--':
+            con = ''
+            out['connection'] = ''
+        if not con:
+            con_out = subprocess.run(['nmcli', '-t', '-f', 'NAME,TYPE', 'connection', 'show'],
+                                     capture_output=True, text=True, timeout=10).stdout
+            for line in con_out.splitlines():
+                parts = line.split(':')
+                if len(parts) >= 2 and parts[1] == 'gsm':
+                    out['connection'] = parts[0]
+                    con = parts[0]
+                    break
+        if con:
+            props = subprocess.run(['nmcli', '-t', '-f', 'gsm.apn,gsm.home-only', 'connection', 'show', con],
+                                   capture_output=True, text=True, timeout=10).stdout
+            for line in props.splitlines():
+                k, sep, v = line.partition(':')
+                if not sep:
+                    continue
+                if k == 'gsm.apn':
+                    out['apn'] = v.strip()
+                elif k == 'gsm.home-only':
+                    out['home_only'] = v.strip().lower() in ('yes', 'true', '1')
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return out
+
+
+def describe_mm(mm, nm, switch=None):
+    """The page's view from ModemManager's modem and NetworkManager's gsm view."""
+    mm_state = int(mm.get('State', 0))
+    failed = int(mm.get('StateFailedReason', 0))
+    unlock = int(mm.get('UnlockRequired', 0))
+    registration = {1: 'home', 5: 'roaming', 7: 'roaming', 10: 'roaming',
+                    2: 'searching', 3: 'denied'}.get(int(mm.get('RegistrationState', 0)), 'unknown')
+    registered = registration in ('home', 'roaming')
+    stage = 'running'
+    if mm_state == 2:
+        stage = 'locked'
+    elif mm_state in (3, 4):
+        stage = 'off'
+    carrier = str(mm.get('OperatorName') or '').strip()
+    if not registered or not carrier or carrier.replace(' ', '').isdigit():
+        carrier = ''
+    if not carrier and registered:
+        sim_name = str(mm.get('SimOperatorName') or '').strip()
+        if sim_name and not sim_name.replace(' ', '').isdigit():
+            carrier = sim_name
+    tech = tech_label(mm.get('AccessTechnologies', 0)) if registered else ''
+    signal = -1
+    quality = mm.get('SignalQuality') or (0, False)
+    try:
+        if bool(quality[1]):
+            signal = max(0, min(100, int(quality[0])))
+    except (TypeError, ValueError, IndexError):
+        pass
+    # MMModemLock: 1=none, 2=sim-pin, 3=sim-pin2 (FDN only), 4=sim-puk
+    if failed in (2, 3):
+        sim_state = 'absent'
+    elif unlock == 4:
+        sim_state = 'puk'
+    elif unlock == 2 or mm_state == 2:
+        sim_state = 'pin'
+    elif mm_state >= 6 or unlock in (1, 3):
+        sim_state = 'ready'
+    else:
+        sim_state = 'unknown'
+    pin_lock = 'on' if unlock in (2, 4) else ('off' if unlock == 1 else 'unknown')
+    retries = mm.get('UnlockRetries') or {}
+    sim = dict(state=sim_state, pin_lock=pin_lock,
+               unlockable=sim_state in ('pin', 'puk'),
+               pin_retries=retries.get(2), puk_retries=retries.get(4))
+    return dict(
+        installed=True,
+        running=True,
+        stage=stage,
+        carrier=carrier,
+        registration=registration,
+        tech=tech,
+        signal=signal,
+        sim=sim,
+        data=dict(enabled=bool(nm.get('active')) or mm_state == 11,
+                  up=mm_state == 11,
+                  available=mm_state >= 6),
+        roaming=dict(now=registration == 'roaming', allowed=not nm.get('home_only', False)),
+        apn=dict(in_use=nm.get('apn', ''),
+                 source='configured' if nm.get('apn') else 'auto',
+                 configured=nm.get('apn') or 'auto',
+                 attach_in_use='', attach_source='', attach_configured='auto'),
+        voice=bool(mm.get('HasVoice', False)), sms=bool(mm.get('HasMessaging', False)),
+        modem=switch_view(switch),
+    )
+
+
+def nm_data(on):
+    """Mobile data through NetworkManager's gsm device, not omamobile-sit."""
+    if shutil.which('nmcli') is None:
+        return 2
+    if on:
+        subprocess.run(['nmcli', 'radio', 'wwan', 'on'], check=False)
+        info = nm_gsm_info()
+        con = info.get('connection')
+        if con:
+            return subprocess.run(['nmcli', 'connection', 'up', con]).returncode
+        dev = info.get('device')
+        if not dev:
+            return 2
+        rc = subprocess.run(['nmcli', 'device', 'connect', dev]).returncode
+        if rc == 0:
+            return 0
+        subprocess.run(['nmcli', 'connection', 'add', 'type', 'gsm', 'ifname', dev,
+                        'con-name', 'Mobile Data', 'gsm.apn', '', 'autoconnect', 'no'], check=False)
+        return subprocess.run(['nmcli', 'connection', 'up', 'Mobile Data']).returncode
+    info = nm_gsm_info()
+    con = info.get('connection')
+    dev = info.get('device')
+    if con and info.get('active'):
+        return subprocess.run(['nmcli', 'connection', 'down', con]).returncode
+    if dev:
+        return subprocess.run(['nmcli', 'device', 'disconnect', dev]).returncode
+    if con:
+        return subprocess.run(['nmcli', 'connection', 'down', con]).returncode
+    return 2
+
+
+def nm_modify(key, value):
+    """Modify (or create) the gsm connection's property."""
+    if shutil.which('nmcli') is None:
+        return 2
+    info = nm_gsm_info()
+    con = info.get('connection')
+    if not con:
+        dev = info.get('device')
+        if not dev:
+            return 2
+        con = 'Mobile Data'
+        subprocess.run(['nmcli', 'connection', 'add', 'type', 'gsm', 'ifname', dev,
+                        'con-name', con, 'gsm.apn', '', 'autoconnect', 'no'], check=False)
+    return subprocess.run(['nmcli', 'connection', 'modify', con, key, value]).returncode
 
 
 def configure(key, value):
@@ -177,20 +504,52 @@ def configure(key, value):
 
 def main(argv):
     if argv == ['status']:
-        state = public_state()
-        print(json.dumps(describe(installed(), state, settings(), data_active(),
-                                  modemmanager() if state is not None else None, switch_status())))
+        if installed():
+            state = public_state()
+            print(json.dumps(describe(installed(), state, settings(), data_active(),
+                                      modemmanager() if state is not None else None, switch_status())))
+            return 0
+        mm = modemmanager()
+        if mm is not None:
+            print(json.dumps(describe_mm(mm, nm_gsm_info(), switch_status())))
+            return 0
+        print(json.dumps(describe(False, None, settings(), False, None, switch_status())))
         return 0
     if len(argv) == 2 and argv[0] == 'modem' and argv[1] in ('on', 'off'):
         return switch(argv[1] == 'on')
     if len(argv) == 2 and argv[0] == 'data' and argv[1] in ('on', 'off'):
-        return subprocess.run(['omamobile-sit', 'data', argv[1]]).returncode
+        if installed():
+            return subprocess.run(['omamobile-sit', 'data', argv[1]]).returncode
+        return nm_data(argv[1] == 'on')
     if len(argv) == 2 and argv[0] == 'roaming' and argv[1] in ('on', 'off'):
-        return configure('roaming', argv[1])
+        if installed():
+            return configure('roaming', argv[1])
+        return nm_modify('gsm.home-only', 'yes' if argv[1] == 'off' else 'no')
     if len(argv) == 2 and argv[0] == 'apn':
-        return configure('apn', argv[1].strip())
+        if installed():
+            return configure('apn', argv[1].strip())
+        value = argv[1].strip()
+        return nm_modify('gsm.apn', '' if value.lower() == 'auto' else value)
+    if argv == ['unlock-pin']:
+        line = sys.stdin.readline()
+        ok, msg = unlock_pin(line.strip())
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 1
+        return 0
+    if argv == ['unlock-puk']:
+        puk = sys.stdin.readline().strip()
+        new_pin = sys.stdin.readline().strip()
+        ok, msg = unlock_puk(puk, new_pin)
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 1
+        return 0
     if len(argv) == 2 and argv[0] == 'attach-apn':
-        return configure('attach_apn', argv[1].strip())
+        if installed():
+            return configure('attach_apn', argv[1].strip())
+        print(__doc__, file=sys.stderr)
+        return 2
     print(__doc__, file=sys.stderr)
     return 2
 

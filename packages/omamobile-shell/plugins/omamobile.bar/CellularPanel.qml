@@ -63,6 +63,7 @@ Panel {
     if (!present) return "No modem"
     var sim = modem.sim || {}
     if (sim.state === "absent") return "No SIM"
+    if (sim.state === "puk") return "SIM PUK required"
     if (sim.state === "locked" || sim.state === "pin") return "SIM locked"
     if (radioOff) return "Airplane mode"
     if (!registered) return "Searching"
@@ -75,13 +76,12 @@ Panel {
 
   function refresh() {
     if (!stateFile.running) stateFile.running = true
-    if (!dataProc.running) dataProc.running = true
   }
 
   function setData(on) {
     if (dataBusy) return
     dataBusy = true
-    dataSet.command = ["omamobile-sit", "data", on ? "on" : "off"]
+    dataSet.command = ["omamobile-mobile-network", "data", on ? "on" : "off"]
     dataSet.running = true
   }
 
@@ -92,7 +92,44 @@ Panel {
     command: ["cat", Quickshell.env("OMAMOBILE_SIT_STATE") || "/run/omamobile-sit/state.json"]
     stdout: StdioCollector {
       onStreamFinished: {
-        try { root.modem = JSON.parse(text).modem || {} } catch (e) { root.modem = {} }
+        var modem = null
+        try { modem = JSON.parse(text).modem || null } catch (e) { modem = null }
+        if (modem) {
+          root.modem = modem
+          if (!dataProc.running) dataProc.running = true
+        } else {
+          // No sitd state: fall back to ModemManager's modem.
+          if (!statusProc.running) statusProc.running = true
+        }
+      }
+    }
+  }
+
+  Process {
+    id: statusProc
+    command: ["omamobile-mobile-network", "status"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try {
+          var s = JSON.parse(text)
+          if (s && s.installed) {
+            root.modem = {
+              present: true,
+              operator_name: s.carrier,
+              registration: s.registration,
+              tech: s.tech,
+              signal: s.signal,
+              sim: s.sim,
+              data: s.data && s.data.up === true,
+              voice: s.voice,
+              sms: s.sms
+            }
+            root.dataOn = !!(s.data && s.data.enabled)
+          } else {
+            root.modem = {}
+            root.dataOn = false
+          }
+        } catch (e) { root.modem = {} }
       }
     }
   }
@@ -200,6 +237,35 @@ Panel {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             onToggled: root.setData(!root.dataOn)
+          }
+        }
+
+        // ---------- Unlock SIM ----------
+        Rectangle {
+          id: unlockBtn
+          visible: root.present && !!root.modem.sim && root.modem.sim.unlockable === true && (root.modem.sim.state === "pin" || root.modem.sim.state === "puk")
+          width: parent.width
+          height: Style.space(40)
+          radius: Style.space(10)
+          color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.14)
+
+          Text {
+            anchors.centerIn: parent
+            text: "Unlock SIM"
+            textFormat: Text.PlainText
+            color: root.bar.foreground
+            font.family: root.bar.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              root.close()
+              Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.mobilenetwork", "{}"])
+            }
           }
         }
 

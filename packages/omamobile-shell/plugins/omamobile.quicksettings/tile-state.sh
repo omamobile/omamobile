@@ -116,6 +116,35 @@ fi
 # to the numeric network code, which reads as noise, so a bare code is left
 # out and the technology stands alone.
 state=${OMAMOBILE_SIT_STATE:-/run/omamobile-sit/state.json}
+
+# No modem: the one line omamobile-modem-start leaves in
+# /run/omamobile/modem-refused, so the tile can say why, plus the
+# modem-switch chevron when the owner switched the modem off.
+no_modem() {
+  echo "data=none"
+  refused=${OMAMOBILE_MODEM_REFUSED:-/run/omamobile/modem-refused}
+  why=
+  if [ -r "$refused" ]; then
+    why=$(head -n1 "$refused" 2>/dev/null | head -c 48)
+  fi
+  # A modem the owner switched off is not "no modem": its page has the
+  # switch that turns it back on, so the tile keeps its chevron.
+  switch=${OMAMOBILE_MODEM_SWITCH:-/usr/lib/omamobile-vendor/omamobile-modem-switch}
+  if [ -x "$switch" ] && have python3 &&
+     "$switch" status 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if isinstance(s, dict) and s.get("available") and not s.get("running") else 1)
+'; then
+    echo "data_switch=off"
+    [ -n "$why" ] || why="Modem off"
+  fi
+  if [ -n "$why" ]; then echo "data_status=$why"; fi
+}
+
 if have omamobile-sit && [ -r "$state" ] && have python3; then
   if systemctl is-active --quiet omamobile-sit-data.service 2>/dev/null; then echo "data=on"; else echo "data=off"; fi
   python3 -I -c '
@@ -141,27 +170,44 @@ if name.replace(" ", "").isdigit():
 words = [w for w in (name, str(m.get("tech") or "").strip()) if w]
 print("data_status=" + " ".join(words))
 ' "$state"
-else
-  echo "data=none"
-  refused=${OMAMOBILE_MODEM_REFUSED:-/run/omamobile/modem-refused}
-  why=
-  if [ -r "$refused" ]; then
-    why=$(head -n1 "$refused" 2>/dev/null | head -c 48)
-  fi
-  # A modem the owner switched off is not "no modem": its page has the
-  # switch that turns it back on, so the tile keeps its chevron.
-  switch=${OMAMOBILE_MODEM_SWITCH:-/usr/lib/omamobile-vendor/omamobile-modem-switch}
-  if [ -x "$switch" ] && have python3 &&
-     "$switch" status 2>/dev/null | python3 -I -c '
+elif have omamobile-mobile-network && have python3 && [ "${OMAMOBILE_MM:-}" != "none" ]; then
+  mm_out=$(t omamobile-mobile-network status 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     s = json.load(sys.stdin)
 except ValueError:
-    sys.exit(1)
-sys.exit(0 if isinstance(s, dict) and s.get("available") and not s.get("running") else 1)
-'; then
-    echo "data_switch=off"
-    [ -n "$why" ] || why="Modem off"
+    sys.exit(0)
+if not (isinstance(s, dict) and s.get("installed") and s.get("running")):
+    sys.exit(0)
+print("data=%s" % ("on" if (s.get("data") or {}).get("enabled") else "off"))
+reg = s.get("registration")
+if reg in ("home", "roaming"):
+    try:
+        signal = max(0, min(100, int(s.get("signal"))))
+    except (TypeError, ValueError):
+        signal = -1
+    print("data_signal=%d" % signal)
+    name = str(s.get("carrier") or "").strip()
+    if name.replace(" ", "").isdigit():
+        name = ""
+    tech = str(s.get("tech") or "").strip()
+    words = [w for w in (name, tech) if w]
+    print("data_status=" + (" ".join(words) if words else "No signal"))
+else:
+    print("data_signal=-1")
+    sim = s.get("sim") or {}
+    if sim.get("state") == "locked":
+        print("data_status=SIM locked")
+    elif sim.get("state") == "absent":
+        print("data_status=No SIM")
+    else:
+        print("data_status=No signal")
+' 2>/dev/null)
+  if [ -n "$mm_out" ]; then
+    printf '%s\n' "$mm_out"
+  else
+    no_modem
   fi
-  if [ -n "$why" ]; then echo "data_status=$why"; fi
+else
+  no_modem
 fi

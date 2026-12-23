@@ -141,5 +141,158 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.run_tool('modem', 'restart').returncode, 2)
 
 
+class DescribeMm(unittest.TestCase):
+    def mm(self, **over):
+        base = dict(State=10, StateFailedReason=0, AccessTechnologies=(1 << 14), UnlockRequired=1,
+                    Sim='/', SimOperatorName='', RegistrationState=1, OperatorName='Example',
+                    OperatorCode='00101', PrimaryPort='wwan0qmi0', SignalQuality=(70, True),
+                    ModemPath='/org/freedesktop/ModemManager1/Modem/0', SimPath='/org/freedesktop/ModemManager1/Sim/0',
+                    UnlockRetries={2: 3, 4: 5}, HasVoice=True, HasMessaging=True)
+        base.update(over)
+        return base
+
+    def test_registered_lte(self):
+        v = mn.describe_mm(self.mm(), {'device': 'wwan0qmi0', 'active': True, 'apn': ''})
+        self.assertEqual((v['installed'], v['running'], v['stage']), (True, True, 'running'))
+        self.assertEqual((v['carrier'], v['registration'], v['tech'], v['signal']), ('Example', 'home', 'LTE', 70))
+        self.assertEqual(v['sim'], dict(state='ready', pin_lock='off', unlockable=False,
+                                        pin_retries=3, puk_retries=5))
+        self.assertEqual(v['data'], dict(enabled=True, up=False, available=True))
+        self.assertEqual(v['roaming'], dict(now=False, allowed=True))
+        self.assertEqual(v['apn']['source'], 'auto')
+        self.assertEqual(v['apn']['configured'], 'auto')
+        self.assertTrue(v['voice'])
+        self.assertTrue(v['sms'])
+
+    def test_roaming(self):
+        v = mn.describe_mm(self.mm(RegistrationState=5), {'active': False, 'home_only': True})
+        self.assertEqual((v['registration'], v['roaming']['now']), ('roaming', True))
+        self.assertEqual(v['roaming']['allowed'], False)
+
+    def test_sim_locked(self):
+        v = mn.describe_mm(self.mm(State=2, UnlockRequired=2, RegistrationState=0), {})
+        self.assertEqual(v['stage'], 'locked')
+        self.assertEqual(v['sim'], dict(state='pin', pin_lock='on', unlockable=True,
+                                        pin_retries=3, puk_retries=5))
+        self.assertEqual(v['carrier'], '')
+
+    def test_no_sim(self):
+        v = mn.describe_mm(self.mm(StateFailedReason=2, State=-1, RegistrationState=0), {})
+        self.assertEqual(v['sim'], dict(state='absent', pin_lock='off', unlockable=False,
+                                        pin_retries=3, puk_retries=5))
+        self.assertEqual(v['stage'], 'running')
+
+    def test_connected_data(self):
+        v = mn.describe_mm(self.mm(State=11), {'active': True})
+        self.assertEqual(v['data'], dict(enabled=True, up=True, available=True))
+
+    def test_apn_configured(self):
+        v = mn.describe_mm(self.mm(), {'device': 'wwan0qmi0', 'active': True, 'apn': 'internet.example'})
+        self.assertEqual(v['apn']['in_use'], 'internet.example')
+        self.assertEqual(v['apn']['source'], 'configured')
+        self.assertEqual(v['apn']['configured'], 'internet.example')
+
+    def test_numeric_carrier_code_stays_out(self):
+        v = mn.describe_mm(self.mm(OperatorName='00101'), {})
+        self.assertEqual(v['carrier'], '')
+
+    def test_signal_not_recent_is_minus_one(self):
+        v = mn.describe_mm(self.mm(SignalQuality=(70, False)), {})
+        self.assertEqual(v['signal'], -1)
+
+    def test_sim_pin_state_with_retries(self):
+        v = mn.describe_mm(self.mm(State=2, UnlockRequired=2), {})
+        self.assertEqual(v['sim']['state'], 'pin')
+        self.assertEqual(v['sim']['unlockable'], True)
+        self.assertEqual(v['sim']['pin_retries'], 3)
+        self.assertEqual(v['sim']['puk_retries'], 5)
+
+    def test_sim_puk_state(self):
+        v = mn.describe_mm(self.mm(State=-1, UnlockRequired=4), {})
+        self.assertEqual(v['sim']['state'], 'puk')
+        self.assertEqual(v['sim']['unlockable'], True)
+        self.assertEqual(v['sim']['pin_retries'], 3)
+        self.assertEqual(v['sim']['puk_retries'], 5)
+
+    def test_sim_unknown_state(self):
+        v = mn.describe_mm(self.mm(State=1, UnlockRequired=0), {})
+        self.assertEqual(v['sim']['state'], 'unknown')
+        self.assertEqual(v['sim']['unlockable'], False)
+
+    def test_voice_sms_from_modem(self):
+        v = mn.describe_mm(self.mm(HasVoice=False, HasMessaging=False), {})
+        self.assertFalse(v['voice'])
+        self.assertFalse(v['sms'])
+
+    def test_voice_sms_absent_defaults(self):
+        mm = self.mm()
+        del mm['HasVoice'], mm['HasMessaging']
+        v = mn.describe_mm(mm, {})
+        self.assertFalse(v['voice'])
+        self.assertFalse(v['sms'])
+
+class UnlockHelpers(unittest.TestCase):
+    def test_pin_valid(self):
+        for ok in ('1234', '12345678', ' 9876 '):
+            self.assertTrue(mn.pin_valid(ok))
+        for bad in ('', '123', '123456789', '12a4', '  4'):
+            self.assertFalse(mn.pin_valid(bad))
+
+    def test_puk_valid(self):
+        self.assertTrue(mn.puk_valid('12345678'))
+        for bad in ('1234', '123456789', 'abcdefgh', ''):
+            self.assertFalse(mn.puk_valid(bad))
+
+    def test_unlock_pin_validates_before_any_modem_use(self):
+        ok, msg = mn.unlock_pin('12a4', mm=None)
+        self.assertFalse(ok)
+        self.assertIn('4-8', msg)
+
+    def test_unlock_puk_validates_both(self):
+        ok, msg = mn.unlock_puk('1234', '1234', mm=None)
+        self.assertFalse(ok)
+        self.assertIn('8', msg)
+        ok, msg = mn.unlock_puk('12345678', '123', mm=None)
+        self.assertFalse(ok)
+        self.assertIn('4-8', msg)
+
+    def test_unlock_pin_refuses_without_modem(self):
+        ok, msg = mn.unlock_pin('1234', mm=None)
+        # mm=None means "no modem" only when the real modemmanager reports
+        # nothing; with no D-Bus the helper returns a message, never raises.
+        self.assertFalse(ok)
+        self.assertTrue(isinstance(msg, str) and msg)
+
+    def test_unlock_pin_success_and_wrong_pin(self):
+        mm = {'ModemPath': '/org/freedesktop/ModemManager1/Modem/0',
+              'SimPath': '/org/freedesktop/ModemManager1/SIM/1'}
+        calls = []
+        enabled = []
+        orig_call, orig_en, orig_ret = mn._sim_call, mn._enable_modem, mn._sim_retries
+        try:
+            mn._sim_call = lambda path, method, *args: calls.append((path, method, args))
+            mn._enable_modem = lambda path: enabled.append(path)
+            ok, msg = mn.unlock_pin(' 1234 ', mm=mm)
+            self.assertTrue(ok)
+            self.assertEqual(calls, [('/org/freedesktop/ModemManager1/SIM/1', 'SendPin', ('1234',))])
+            self.assertEqual(enabled, ['/org/freedesktop/ModemManager1/Modem/0'])
+
+            class FakeDBusErr(Exception):
+                def get_dbus_name(self):
+                    return 'org.freedesktop.ModemManager1.Error.MobileEquipment.IncorrectPassword'
+
+            def fail_call(*_args):
+                raise FakeDBusErr('failed')
+
+            mn._sim_call = fail_call
+            mn._sim_retries = lambda mpath, key: 2 if (mpath == mm['ModemPath'] and key == 2) else None
+            ok, msg = mn.unlock_pin('9999', mm=mm)
+            self.assertFalse(ok)
+            self.assertEqual(msg, 'Wrong SIM PIN (2 tries left)')
+            self.assertNotIn('9999', msg)
+        finally:
+            mn._sim_call, mn._enable_modem, mn._sim_retries = orig_call, orig_en, orig_ret
+
+
 if __name__ == '__main__':
     unittest.main()
