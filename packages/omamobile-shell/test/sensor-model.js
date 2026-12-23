@@ -14,11 +14,14 @@ const line = '{"op":"auth","finger":false,"x":717,"y":2360,"r":121,"w":1440,"h":
 test("parses the bridge's state line", () => {
   const s = M.parse(line)
   assert.deepStrictEqual(s, { op: "auth", finger: false, x: 717, y: 2360, r: 121, w: 1440, h: 3120,
-                             seq: 0, acquired: 0, remaining: -1, error: 0, last: "none", contact: null })
+                             seq: 0, acquired: 0, remaining: -1, error: 0, last: "none", contact: null,
+                             light: "" })
   assert.ok(M.active(s))
   assert.ok(M.active(M.parse(line.replace("auth", "enroll"))))
   assert.ok(!M.active(M.parse(line.replace("auth", "idle"))))
   assert.strictEqual(M.parse(line.replace("false", "true")).finger, true)
+  assert.strictEqual(M.parse(line.replace("}", ',"light":"#ffffff"}')).light, "#ffffff")
+  assert.strictEqual(M.parse(line.replace("}", ',"light":"bogus"}')).light, "")
 })
 
 test("rejects anything else", () => {

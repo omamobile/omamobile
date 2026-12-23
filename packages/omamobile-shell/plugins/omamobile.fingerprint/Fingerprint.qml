@@ -272,6 +272,9 @@ Item {
   readonly property var spot: SensorModel.place(sensor || stockSensor, outputTransform, screenWidth, screenHeight)
   // The bridge starts a capture for a touch within 1.5 radii.
   readonly property real hitRadius: spot ? Math.ceil(spot.r * 1.5) : 0
+  // Optional software illumination circle color (#RRGGBB) for panels with
+  // full-panel HBM (no DDIC hardware LHBM circle).
+  readonly property string spotLight: (sensor && sensor.light) || Quickshell.env("OMAMOBILE_FP_SPOT_LIGHT") || ""
 
   readonly property color ink: Commons.Color.menu.text
   readonly property color accent: Commons.Color.accent
@@ -340,6 +343,17 @@ Item {
           font.family: Style.font.family
           font.pixelSize: Math.round(parent.width * 0.62)
         }
+      }
+
+      // Software optical illumination spot (panels without hardware LHBM circle):
+      // snaps instantly to solid light color on fingerDown.
+      Rectangle {
+        anchors.centerIn: parent
+        width: root.spot ? root.spot.r * 2 : 0
+        height: width
+        radius: width / 2
+        color: root.spotLight || "#ffffff"
+        visible: root.active && root.fingerDown && root.spotLight.length > 0
       }
     }
   }
@@ -780,6 +794,17 @@ Item {
             NumberAnimation { from: 1; to: 1.12; duration: 700; easing.type: Easing.InOutSine }
             NumberAnimation { from: 1.12; to: 1; duration: 700; easing.type: Easing.InOutSine }
           }
+        }
+
+        // Software optical illumination spot during enrollment (panels without
+        // hardware LHBM circle): snaps instantly to full brightness under finger.
+        Rectangle {
+          anchors.centerIn: parent
+          width: screenBody.sr * 2
+          height: width
+          radius: width / 2
+          color: root.spotLight || "#ffffff"
+          visible: root.active && root.fingerDown && root.spotLight.length > 0
         }
       }
 
