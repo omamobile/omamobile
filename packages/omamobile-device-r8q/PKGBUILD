@@ -9,7 +9,8 @@ url="https://github.com/derekross/omamobile"
 license=(MIT)
 depends=(bash pd-mapper systemd zram-generator)
 makedepends=(gcc cargo)
-optdepends=('hexagonrpc: SLPI FastRPC reverse-tunnel daemon for sensors'
+optdepends=('libqmi: qmicli for the r8q SDX55M WDA (QMAPv5) helper'
+            'hexagonrpc: SLPI FastRPC reverse-tunnel daemon for sensors'
             'iio-sensor-proxy: D-Bus sensor proxy via libssc'
             'omamobile-ai: on-device AI with lazy llama-server management')
 backup=(etc/pacman.d/omamobile-mirrorlist etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf)

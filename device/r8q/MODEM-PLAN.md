@@ -47,7 +47,7 @@ All SDX55M loader/EFS units stay opt-in (unenabled in `multi-user.target.wants`)
 | QRTR TFTP & RMTFS | `tqftpserv` (`10-r8q-tqftpserv.conf`), `rmtfs -r -P -v`, `pd-mapper` | `TQFTP_QRTR_VERSION=3` (raw wire instance `0x0003`) serves `modem_pr` to MPSS (`Node 3`); `rmtfs -r` stays read-only. |
 | Udev rules | `77-mm-r8q-ignore.rules` | Sets `ID_MM_PORT_IGNORE=1` on `wwan*sahara*` and triggers `omamobile-r8q-modem-wda.service` when `wwan*qmi*` (`17cb:0306` / `mhi-pci-generic`) appears. |
 | PCIe EP4 WDA helper | `r8q-modem-wda` + `omamobile-r8q-modem-wda.service` | Idempotently configures `ep-type=pcie,ep-iface-number=4` to `raw-ip` + `qmapv5` (`dl-max-datagrams=32`, `dl-datagram-max-size=16384`, matching `mhi_net` MRU). Persists across QMI close / DTR clear. |
-| ModemManager drop-in | `ModemManager.service.d/10-r8q.conf` | Runs `ExecStartPre=-/usr/lib/omamobile/r8q/r8q-modem-wda` and `ModemManager --test-multiplex-requested`, ensuring `NetworkManager` bearers use `rmnet` (`qmapmux1.0@mhi_hwip0`) with `QMI_WDS_BIND_MUX_DATA_PORT(pcie, 4)`. |
+| ModemManager drop-in | `ModemManager.service.d/10-r8q.conf` | Runs `ExecStartPre=-/usr/bin/timeout 20 /usr/lib/omamobile/r8q/r8q-modem-wda` and `ModemManager --test-multiplex-requested` (checked with ModemManager 1.24.2), ensuring `NetworkManager` bearers use `rmnet` (`qmapmux1.0@mhi_hwip0`) with `QMI_WDS_BIND_MUX_DATA_PORT(pcie, 4)`. |
 | GNSS backend | `omamobile-gnss` (`0.2.12+`) | Calls `--loc-inject-time` + `--loc-set-engine-lock=none` on `/dev/wwan0qmi0` so `ModemManager` streams hardware NMEA (`$GPGSV`/`$GPGGA`/`$GPRMC`) to GeoClue. |
 
 ---
@@ -65,11 +65,13 @@ All SDX55M loader/EFS units stay opt-in (unenabled in `multi-user.target.wants`)
 | Hardware GNSS | ✅ Verified (2026-12-02) | Live NMEA via `ModemManager` after `--loc-set-engine-lock=none` (13 satellites indoors, 26–28 dB-Hz). |
 | In-call Voice Audio | ⏳ Pending | Call signaling/UI works; PCM audio requires mainline `qcom,voice-mhi-audio` / `q6voice` + `VoiceCall` UCM2 + `callaudiod`. |
 
+**Cold-reboot check (not yet run — cold-boot simulation only):** power the phone fully off, power it back on without touching the modem, then confirm `systemctl status ModemManager` is active (not killed by the bounded `ExecStartPre`), `journalctl -u omamobile-r8q-modem-wda` shows `qmapv5`/`16384` configured, and `nmcli con up "Mobile Data"` brings up `qmapmux1.0@mhi_hwip0` with live traffic.
+
 ---
 
 ## 5. Bring-Up History & Resolved Issues
 
-Full chronological logs from bring-up remain in git history and branch `docs/r8q-modem-plan-20261213`.
+Full chronological logs from bring-up remain in git history; the last full uncompacted version is on `main` at `git show e698a3641:device/r8q/MODEM-PLAN.md`.
 
 | Date | Milestone / Investigation | Root Cause & Resolution |
 |---|---|---|

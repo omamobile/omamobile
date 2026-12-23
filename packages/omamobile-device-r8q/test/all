@@ -226,7 +226,10 @@ test -x r8q-modem-wda
 sh -n r8q-modem-wda
 grep -q 'wwan\*qmi\*.*0x17cb.*0x0306.*omamobile-r8q-modem-wda\.service' 77-mm-r8q-ignore.rules
 grep -qx 'ConditionPathExists=/dev/wwan0qmi0' omamobile-r8q-modem-wda.service
-grep -qx 'ExecStartPre=-/usr/lib/omamobile/r8q/r8q-modem-wda' 10-r8q-modemmanager.conf
+grep -qx 'ExecStartPre=-/usr/bin/timeout 20 /usr/lib/omamobile/r8q/r8q-modem-wda' 10-r8q-modemmanager.conf
+# Bounded ExecStartPre: the helper's retry loop must not outrun systemd's
+# start timeout on a silent modem (a leading '-' ignores failure, not timeout).
+grep -q 'libqmi' PKGBUILD
 grep -qx 'ExecStart=/usr/bin/ModemManager --test-multiplex-requested' 10-r8q-modemmanager.conf
 wda_tmp=$(mktemp -d)
 # Case 1: missing QMI device -> silent no-op (exit 0).
