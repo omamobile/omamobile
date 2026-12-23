@@ -152,6 +152,23 @@ with tempfile.TemporaryDirectory() as tmp:
     (d / "post" / "om-1.md").write_text("Thank you, Ann.\n")
     run("drafts")
     ok("an edited draft is kept", (d / "post" / "om-1.md").read_text() == "Thank you, Ann.\n")
+    post3, sq3 = d / "post" / "om-3.md", d / "sq" / "om-3.txt"
+    review("om-3", draft="Better.", squash="area: better\nBody:\nSo.\n")
+    ok("a review that changed after drafts stops the post",
+       "changed since it was taken" in run("post", "om-3", "--go", rc=1) and not load()["writes"])
+    run("drafts")
+    ok("drafts again takes the new text", post3.read_text() == "Better.\n" and sq3.read_text() == "area: better\nBody:\nSo.\n")
+    post3.write_text("My own words.\n")
+    review("om-3", draft="Best.")
+    out = run("drafts", rc=1)
+    ok("your edit and a changed review: neither is dropped silently",
+       "both post/om-3.md and the review changed" in out and post3.read_text() == "My own words.\n", out)
+    ok("and that text isn't posted", "changed since it was taken" in run("post", "om-3", "--go", rc=1) and not load()["writes"])
+    ok("the squash text is still updated", sq3.read_text().startswith("area: do it"))
+    run("drafts", "om-3", "--force")
+    ok("--force on one name takes the review's and leaves other edits",
+       post3.read_text() == "Best.\n" and (d / "post" / "om-1.md").read_text() == "Thank you, Ann.\n")
+    ok("a name without a review is an error", "no review file for om-4" in run("drafts", "om-4", rc=1))
     review("om-3", kind="maybe")
     ok("a review without a usable Review: line is reported", "no usable Review" in run("drafts", rc=1))
     run("post", "om-3", "--go", rc=1)
@@ -224,6 +241,9 @@ with tempfile.TemporaryDirectory() as tmp:
     refused("a conflict", "conflicts", {f"{repo}/pulls/1": pull(1, mergeable=False)[f"{repo}/pulls/1"]})
     refused("GitHub hasn't decided", "try again", {f"{repo}/pulls/1": pull(1, mergeable=None)[f"{repo}/pulls/1"]})
 
+    review("om-1", squash="area: another\nBody:\nWhy.\n")
+    refused("the squash text changed after drafts", "changed since it was taken", {})
+    review("om-1")
     ok("merge without --go only says", "would squash as: area: do it (#1)" in run("merge", "om-1") and not load()["writes"])
     run("merge", "om-1", "--go")
     ok("a squash has the subject, the number and the body", load()["writes"] == [["PUT", f"{repo}/pulls/1/merge", {
