@@ -262,6 +262,20 @@ grep -q 'pacman-key --populate archlinuxarm omamobile omarchy' "$inst"
 pop=$(grep -n 'pacman-key --populate' "$inst" | grep -v '^[0-9]*:#' | sed -n '1p' | cut -d: -f1)
 syn=$(grep -n 'pacman -Sy' "$inst" | grep -v '^[0-9]*:#' | sed -n '1p' | cut -d: -f1)
 [[ -n $pop && -n $syn && $pop -lt $syn ]] || exit 1
+# The paths must actually resolve, not just be grepped: $here is tools/, so
+# $root is its parent and both the keyring dir and alarm.sh live under it.
+test -f ../../packages/omamobile-keyring/omamobile.gpg
+test -f ../../packages/omamobile-keyring/omamobile-trusted
+test -f ../../packages/omamobile-keyring/omamobile-revoked
+test -f ../../tools/lib/alarm.sh
+grep -Fq 'root=$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")/.."' "$inst"
+grep -q '\$root/packages/omamobile-keyring' "$inst"
+grep -q 'source "\$root/tools/lib/alarm.sh"' "$inst"
+! grep -q '\$here/packages\|\$here/tools' "$inst" || exit 1
+# Staged files must be removed after --populate and before installing the
+# keyring packages, or pacman stops with "exists in filesystem".
+rmline=$(grep -n 'rm -f /usr/share/pacman/keyrings/omamobile.gpg' "$inst" | cut -d: -f1)
+[[ -n $rmline && $pop -lt $rmline && $rmline -lt $syn ]] || exit 1
 # Boot tool hygiene.
 ! grep -q 'flash-recovery\|restore-recovery' ../../tools/r8q-boot || exit 1
 ! grep -q 'root::' ../../tools/r8q-boot || exit 1
