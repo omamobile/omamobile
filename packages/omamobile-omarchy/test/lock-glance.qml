@@ -842,6 +842,21 @@ Item {
       compare(one("lockBattery").visible, false)
     }
 
+    function test_dark_preview_does_not_poll_battery() {
+      var darkView = lockComponent.createObject(harness, { displayDark: true })
+      verify(darkView !== null)
+      var before = Quickshell.started.length
+      settle()
+      var battery = findChild(darkView, "lockBattery")
+      verify(battery !== null)
+      compare(battery.lit, false, "hidden preview LockView keeps LockBattery dark")
+      var started = Quickshell.started.slice(before).filter(function(argv) {
+        return argv.join(" ").indexOf("/sys/class/power_supply") >= 0
+      })
+      compare(started.length, 0, "no power_supply poll spawned while dark on creation")
+      darkView.destroy()
+    }
+
     // ------------------------------------------------ patch 0027: media
 
     function player(props) { return playerComponent.createObject(harness, props || {}) }
@@ -1034,7 +1049,7 @@ Item {
 
     // Patch 0039: a phone that asks for it (OMAMOBILE_LOCK_AROUND_SENSOR=1)
     // has the PIN view laid out around the bridge's sensor, here on the
-    // Pixel 7 Pro's 480 x 1040 and the Pixel 10a's 360 x 808.
+    // Pixel 7 Pro, Pixel 7a and Pixel 10a.
     // Only the 4.5 series has 0039; the legacy 4.0.6 lock has no sensor layout.
     function needs0039() {
       if (harness.view.sensorKnown === undefined) skip("this family has no patch 0039")
@@ -1044,6 +1059,7 @@ Item {
     }
     function test_pin_view_around_the_sensor_data() {
       return [
+        { tag: "7a", w: 432, h: 960, sensor: { x: 540, y: 1717, r: 102, w: 1080, h: 2400 } },
         { tag: "7 Pro", w: 480, h: 1040, sensor: { x: 717, y: 2360, r: 121, w: 1440, h: 3120 } },
         { tag: "10a", w: 360, h: 808, sensor: { x: 540, y: 1756, r: 101, w: 1080, h: 2424 } },
       ]

@@ -1,14 +1,14 @@
 <!-- SPDX-License-Identifier: MIT -->
 # USB-C and charging plan: spmi_cpm, MAX77779 SPMI, and DWC3/TUSB2E11 (kodiak / malibu)
 
-Status (2026-12-05): **Read-only Stock D1 `spmi@ebf1000` (`7` MAX77779 child entries unbound in rescue, `/sys/class/power_supply` and `/sys/class/typec` empty) and Stock DLKM-vs-DT compatible mismatch facts hardware-verified; mainline `spmi_cpm`, `pinctrl-google-malibu-lsioe`, `phy-ti-tusb2e11`, `dwc3-google-malibu`, `tcpci_maxim_spmi`, and MAX77779 core+SPMI drivers compiled and schema-verified offline (`status = "disabled"`).** Unlike `cheetah` (`MAX77759` on I2C) and `tegu` (`MAX77779` on I2C), `kodiak` places the `MAX77779` PMIC, charger, fuel gauge, and TCPC behind `spmi_cpm` (`google,malibu-smartdv-spmi` at `0x0ebf1000`), paired with `usb@a200028` (`google,malibu-dwc3`), `usb2_phy` (`google,malibu-usb2-phy`), and `ti,tusb2e11` on `lsioe_i2c3`. The MAX77779 SPMI split, `tusb2e11` DT compat, `max77779sp-reboot-mode`, pinctrl, and CPM thermal drivers are published as draft PRs on `derekross/linux-omamobile` (`#357`, `#358`, `#364`, `#365`, `#372`, pending human DCO `Signed-off-by:`), while remaining USB2/SPMI/TCPC staging branches compile `ARCH=arm64 LLVM=1 W=1` clean locally.
+Status (2026-12-05): **Read-only Stock D1 `spmi@ebf1000` (`7` MAX77779 child entries unbound in rescue, `/sys/class/power_supply` and `/sys/class/typec` empty) and Stock DLKM-vs-DT compatible mismatch facts hardware-verified; mainline `spmi_cpm`, `pinctrl-google-malibu-lsioe`, `phy-ti-tusb2e11`, `dwc3-google-malibu`, `tcpci_maxim_spmi`, and MAX77779 core+SPMI drivers compiled and schema-verified offline (`status = "disabled"`).** Unlike `cheetah` (`MAX77759` on I2C) and `tegu` (`MAX77779` on I2C), `kodiak` places the `MAX77779` PMIC, charger, fuel gauge, and TCPC behind `spmi_cpm` (`google,malibu-smartdv-spmi` at `0x0ebf1000`), paired with `usb@a200028` (`google,malibu-dwc3`), `usb2_phy` (`google,malibu-usb2-phy`), and `ti,tusb2e11` on `lsioe_i2c3`. The MAX77779 SPMI split, `tusb2e11` DT compat, `max77779sp-reboot-mode`, pinctrl, and CPM thermal drivers are published as draft PRs on `omamobile/linux-omamobile` (`#357`, `#358`, `#364`, `#365`, `#372`, pending human DCO `Signed-off-by:`), while remaining USB2/SPMI/TCPC staging branches compile `ARCH=arm64 LLVM=1 W=1` clean locally.
 
 Goal, in order of value:
 
-1. **Preserve live USB NCM SSH (`172.16.42.1`) across all bring-up steps**: never enable `tcpci_maxim_spmi` (`max77759tcpc-spmi@4`) or role-switch changes without a `tools/usbc-deadman` rollback and watchdog guard, because TCPC port reset drops USB2 until attach negotiation succeeds.
+1. **Preserve live USB NCM SSH (`172.16.42.1`) across all bring-up steps**: never enable `tcpci_maxim_spmi` (`max77759tcpc-spmi@4`) or role-switch changes without a dead-man rollback (`systemd-run --unit=x-deadman --on-active=90 <undo>`) and watchdog guard, because TCPC port reset drops USB2 until attach negotiation succeeds.
 2. **Read-only battery & PMIC telemetry (`spmi_cpm` + `max77779-pmic-spmi` + `max77779-fg-spmi`)**: expose `/sys/class/power_supply/*` (`current_now`, `voltage_now`, `charge_now`) safely without touching USB data switches or charging limits.
 3. **Safe charging with thermal backstop (`max77779-charger-spmi`)**: bring up charging at conservative `default_ilim_ua` (500 mA USB2 limit) and JEITA/CPM thermal protection (`malibu_cpm_thermal`).
-4. **Type-C role switching, replug recovery, and DP Alt-Mode (`tcpci_maxim_spmi` + `dwc3-google-malibu`)**: validate clean unplug/replug recovery under `tools/usbc-deadman` before enabling PD, host/OTG mode, or DisplayPort Alt-Mode (`dwc_dptx`).
+4. **Type-C role switching, replug recovery, and DP Alt-Mode (`tcpci_maxim_spmi` + `dwc3-google-malibu`)**: validate clean unplug/replug recovery under the `x-deadman` timer before enabling PD, host/OTG mode, or DisplayPort Alt-Mode (`dwc_dptx`).
 
 Path abbreviations:
 
@@ -27,7 +27,7 @@ Path abbreviations:
 | Live SPMI bus & child count | `/spmi@ebf1000` (`compatible = "google,smartdv-spmi"`) exposes `7` MAX77779 child devices (`8` unbound entries including `spmi-0` with no `driver` symlink); `/sys/class/power_supply` and `/sys/class/typec` are empty in rescue | `D1/live sysfs` (`/sys/bus/spmi/devices/*`, `/sys/class/{power_supply,typec}`) [V] |
 | Live SPMI slave nodes | `@1` `max77779sp` (`maxim,max77779sp-spmi`), `@2` `max77779i2cm` (`maxim,max77779i2cm-spmi`), `@3` `max77779chrg` (`maxim,max77779chrg-spmi`), `@4` `max77759tcpc-spmi` (`max77759tcpc-spmi`), `@5` `max77779vimon` (`maxim,max77779vimon-spmi`), `@6` `max77779fg` (`maxim,max77779fg-spmi`), `@f` `max77779pmic` (`maxim,max77779pmic-spmi`, IRQ on `aoss_alert_gpio 0x60 LEVEL_LOW`) | `D1/live DT`, `L/malibu-kodiak.dts` [V] |
 | Stock DLKM-vs-DT mismatch | Stock-D1 DLKMs shipped I2C modules (`max77779-charger-i2c.ko`, `max77779-fg-i2c.ko`, `max77779_pmic_i2c.ko`), mismatched against Stock DT SPMI compatibles (`maxim,max77779fg-spmi`, `maxim,max77779chrg-spmi`) | `D1/vendor modules`, `D1/live DT` [V] |
-| Mainline MAX77779 SPMI staging | `max77779`, `max77779_charger`, and `max77779_battery` split into core + I2C + SPMI (`devm_regmap_init_spmi_ext()`, `spmi_driver` matching both `maxim,max77779-*-spmi` and stock `maxim,max77779*-spmi` aliases) in [`derekross/linux-omamobile#357`](https://github.com/derekross/linux-omamobile/pull/357) (draft); `tcpci_maxim_spmi.c` (`maxim,max77779-tcpc-spmi`) staged locally with `pd-disable`, `sink`/`device` only (`status = "disabled"`) | [`derekross/linux-omamobile#357`](https://github.com/derekross/linux-omamobile/pull/357), `L/malibu/upstream-tier2-usb2` [V] |
+| Mainline MAX77779 SPMI staging | `max77779`, `max77779_charger`, and `max77779_battery` split into core + I2C + SPMI (`devm_regmap_init_spmi_ext()`, `spmi_driver` matching both `maxim,max77779-*-spmi` and stock `maxim,max77779*-spmi` aliases) in [`omamobile/linux-omamobile#357`](https://github.com/omamobile/linux-omamobile/pull/357) (draft); `tcpci_maxim_spmi.c` (`maxim,max77779-tcpc-spmi`) staged locally with `pd-disable`, `sink`/`device` only (`status = "disabled"`) | [`omamobile/linux-omamobile#357`](https://github.com/omamobile/linux-omamobile/pull/357), `L/malibu/upstream-tier2-usb2` [V] |
 
 ### 1.2 USB2 DWC3, eUSB2 PHY, `ti,tusb2e11` repeater, and battery baseline (`D1/`, `L/`)
 
@@ -49,12 +49,12 @@ Path abbreviations:
 
 1. **Keep `tcpc` (`max77759tcpc-spmi@4`) `disabled` until `spmi_cpm` + fuel gauge + charger are verified:**
    - Like `cheetah`'s `USB-C-PLAN.md` §2 (`B3` before `B4`), bringing up `spmi_cpm`, `max77779-pmic-spmi`, `max77779-fg-spmi`, and `max77779-charger-spmi` first reads battery telemetry and enforces safe input current limits without touching the USB2 data switch or risking an SSH drop (`[I]`).
-2. **Use `maxim,max77779-*-spmi` drivers consolidated with `tegu`'s I2C code (`derekross/linux-omamobile#357`):**
+2. **Use `maxim,max77779-*-spmi` drivers consolidated with `tegu`'s I2C code (`omamobile/linux-omamobile#357`):**
    - Splitting `max77779`, `max77779_charger`, and `max77779_battery` into shared core + I2C + SPMI (`devm_regmap_init_spmi_ext()`) avoids duplicating register logic between `tegu` (`MAX77779` on I2C) and `kodiak`/`grizzly` (`MAX77779` on SPMI), keeping `tegu`'s I2C path untouched (`cheetah` uses `MAX77759`, not `MAX77779`) (`CONTRIBUTING.md` §6.2) (`[V]`).
-3. **Keep `tcpc` sink-only (`pd-disable`, `sink`, `device`) behind `tools/usbc-deadman` for first TCPC probe:**
-   - Do not enable USB PD, host (`otg`) VBUS sourcing, or `dp-encoder` until basic `tcpci_maxim_spmi` attach/detach and USB NCM replug recovery pass under `tools/usbc-deadman` + hardware watchdog (`[V]`/`[I]`).
+3. **Keep `tcpc` sink-only (`pd-disable`, `sink`, `device`) behind the `x-deadman` timer for first TCPC probe:**
+   - Do not enable USB PD, host (`otg`) VBUS sourcing, or `dp-encoder` until basic `tcpci_maxim_spmi` attach/detach and USB NCM replug recovery pass under the `x-deadman` timer + hardware watchdog (`[V]`/`[I]`).
 4. **Reuse upstream `phy-ti-tusb2e11` for eUSB2 repeater (`repeater@3e`):**
-   - `dwc3-google-malibu.c` (`L/malibu/upstream-tier2-usb2`) uses `devm_phy_get("repeater")` with `drivers/phy/phy-ti-tusb2e11.c` (Malibu DT match published in [`derekross/linux-omamobile#358`](https://github.com/derekross/linux-omamobile/pull/358), draft) rather than carrying a duplicate misc driver (`[V]`).
+   - `dwc3-google-malibu.c` (`L/malibu/upstream-tier2-usb2`) uses `devm_phy_get("repeater")` with `drivers/phy/phy-ti-tusb2e11.c` (Malibu DT match published in [`omamobile/linux-omamobile#358`](https://github.com/omamobile/linux-omamobile/pull/358), draft) rather than carrying a duplicate misc driver (`[V]`).
 
 ---
 
@@ -64,21 +64,21 @@ Path abbreviations:
 
 | Branch / PR | Subject | Scope |
 | --- | --- | --- |
-| [`derekross/linux-omamobile#357`](https://github.com/derekross/linux-omamobile/pull/357) (`kodiak-max77779-spmi-transport`, draft) | `mfd/power: max77779: split core from I2C and add SPMI transport drivers` | `max77779{,-i2c,-spmi}.c`, `max77779_charger{,_i2c,_spmi}.c`, `max77779_battery{,_i2c,_spmi}.c`, `maxim,max77779{pmic,chrg,fg}-spmi` aliases |
-| [`derekross/linux-omamobile#358`](https://github.com/derekross/linux-omamobile/pull/358) (`kodiak-shared-driver-compat-and-ufs-export`, draft) | `drivers: add Tensor G6 (Malibu) DT compatible matches and modular UFS helper export` | Includes `phy-ti-tusb2e11` Malibu DT match (`W=1` clean) |
-| [`derekross/linux-omamobile#364`](https://github.com/derekross/linux-omamobile/pull/364) (`kodiak-s2dos07x02-and-max77779-reboot-mode`, draft) | `power/reset & regulator: add max77779sp-reboot-mode and s2dos07x02 drivers` | Covers `max77779sp@1` reboot-mode child on `spmi@ebf1000` |
-| [`derekross/linux-omamobile#365`](https://github.com/derekross/linux-omamobile/pull/365) (`kodiak-malibu-pinctrl`, draft) | `pinctrl: google: add Tensor G6 (Malibu) generic pad, GPIO, and IRQ driver` | Covers LSIOE/HSIO pad & IRQ controller used by `lsioe_i2c3` / SPMI |
-| [`derekross/linux-omamobile#372`](https://github.com/derekross/linux-omamobile/pull/372) (`kodiak-malibu-cpm-thermal`, draft) | `thermal: google: add Tensor G6 (Malibu) CPM thermal sensor driver` | Thermal guard for Gate U3 charging tests |
+| [`omamobile/linux-omamobile#357`](https://github.com/omamobile/linux-omamobile/pull/357) (`kodiak-max77779-spmi-transport`, draft) | `mfd/power: max77779: split core from I2C and add SPMI transport drivers` | `max77779{,-i2c,-spmi}.c`, `max77779_charger{,_i2c,_spmi}.c`, `max77779_battery{,_i2c,_spmi}.c`, `maxim,max77779{pmic,chrg,fg}-spmi` aliases |
+| [`omamobile/linux-omamobile#358`](https://github.com/omamobile/linux-omamobile/pull/358) (`kodiak-shared-driver-compat-and-ufs-export`, draft) | `drivers: add Tensor G6 (Malibu) DT compatible matches and modular UFS helper export` | Includes `phy-ti-tusb2e11` Malibu DT match (`W=1` clean) |
+| [`omamobile/linux-omamobile#364`](https://github.com/omamobile/linux-omamobile/pull/364) (`kodiak-s2dos07x02-and-max77779-reboot-mode`, draft) | `power/reset & regulator: add max77779sp-reboot-mode and s2dos07x02 drivers` | Covers `max77779sp@1` reboot-mode child on `spmi@ebf1000` |
+| [`omamobile/linux-omamobile#365`](https://github.com/omamobile/linux-omamobile/pull/365) (`kodiak-malibu-pinctrl`, draft) | `pinctrl: google: add Tensor G6 (Malibu) generic pad, GPIO, and IRQ driver` | Covers LSIOE/HSIO pad & IRQ controller used by `lsioe_i2c3` / SPMI |
+| [`omamobile/linux-omamobile#372`](https://github.com/omamobile/linux-omamobile/pull/372) (`kodiak-malibu-cpm-thermal`, draft) | `thermal: google: add Tensor G6 (Malibu) CPM thermal sensor driver` | Thermal guard for Gate U3 charging tests |
 | `malibu/upstream-tier2-usb2` (local staging branch, not yet published on GitHub) | Malibu USB2, SPMI, LSIOE pinctrl, TUSB2E11, and MAX77779 TCPC | `spmi-google-malibu.c`, `pinctrl-google-malibu-lsioe.c`, `phy-google-usb.c`, `dwc3-google-malibu.c`, `tcpci_maxim_spmi.c`, `malibu-usb2.dtsi` (`status = "disabled"`) |
 | `malibu-tier8-defconfig-hardening` (local staging branch, not yet published on GitHub) | Full `defconfig` + `=m`/`=y` + `CONFIG_PM=n` hardening | All USB2/SPMI/MAX77779 targets compile `W=1 KCFLAGS="-Werror"` clean (`0` errors/warnings) |
 
-Not built yet on `linux-omamobile` / `omamobile`: `kodiak`-specific battery step-charging / `batt-id-kohm` DT nodes, `kodiak` USB-C `usbc-deadman` bring-up overlays, and DP Alt-Mode / external OTG boost support.
+Not built yet on `linux-omamobile` / `omamobile`: `kodiak`-specific battery step-charging / `batt-id-kohm` DT nodes, `kodiak` USB-C bring-up overlays, and DP Alt-Mode / external OTG boost support.
 
 ---
 
 ## 4. Risks
 
-- **Loss of USB NCM SSH (`172.16.42.1`) on TCPC probe or replug:** `max77759tcpc-spmi@4` can open the USB2 data switch or drop VBUS valid during port reset, stranding a headless phone without SSH. Always blacklist `tcpci_maxim_spmi` during bring-up and wrap every TCPC test in `tools/usbc-deadman` + hardware watchdog (`CONTRIBUTING.md` §3.4, `device/cheetah/USB-C-PLAN.md`).
+- **Loss of USB NCM SSH (`172.16.42.1`) on TCPC probe or replug:** `max77759tcpc-spmi@4` can open the USB2 data switch or drop VBUS valid during port reset, stranding a headless phone without SSH. Always blacklist `tcpci_maxim_spmi` during bring-up and wrap every TCPC test in the generic dead-man form (`systemd-run --unit=x-deadman --on-active=90 <undo>`) + hardware watchdog (`CONTRIBUTING.md` §3.4). `tools/usbc-deadman` is the Pixel 7 Pro's (MAX77759 on I2C) and refuses on kodiak, so `device/cheetah/USB-C-PLAN.md` is a reference for the idea only.
 - **Over-current brownout on laptop USB ports:** Without conservative `default_ilim_ua` (500 mA USB 2.0 limit), charging from a default-power host port can trip host VBUS over-current and disconnect USB (`device/cheetah/USB-C-PLAN.md` §2).
 - **Unmonitored battery charging / thermal runaway:** Never raise charging current above 500 mA or override float voltage (`fv-max-uv`) before `max77779-fg-spmi`, `malibu_cpm_thermal`, and the userspace charging temperature guard are live (`[I]`).
 - **Non-PD OTG VBUS sourcing:** Never enable `power-role = "dual"` or `vbus-supply` before external boost/OVP GPIO wiring (`extbst-ctl` / `in-switch-gpio` equivalent) is verified from Stock DTs (`[I]`).
@@ -123,11 +123,11 @@ Ask the human before any flash, reboot, charger write, or TCPC test (`AGENTS.md`
 
 ### Gate U4 — Dead-man-guarded `tcpci_maxim_spmi` (`max77759tcpc-spmi@4`) & replug test (TCPC half of `POWER-PLAN` Gate P3)
 
-- **Commands:** Complete [`POWER-PLAN.md` Gate P3](POWER-PLAN.md#gate-p3--tcpci_maxim_spmi--max77779-charger-under-usb-dead-man-switch) under `tools/usbc-deadman` (`--confirm 90`, hardware watchdog armed, `tcpc` sink/device `pd-disable`): enable `max77759tcpc-spmi@4` + `dwc3-google-malibu` role switch, observe brief USB re-enumeration, verify fresh SSH login reconnects, then run one physical unplug/replug test (`--confirm 120`) and confirm `tools/usbc-deadman` sees link drop and restore.
+- **Commands:** Complete [`POWER-PLAN.md` Gate P3](POWER-PLAN.md#gate-p3--tcpci_maxim_spmi--max77779-charger-under-usb-dead-man-switch) under the generic dead-man form (`systemd-run --unit=x-deadman --on-active=90 sh -c 'echo "blacklist tcpci_maxim_spmi" > /etc/modprobe.d/x-deadman.conf; systemctl reboot'`, which blacklists the TCPC driver and reboots into Slot B without the overlay; hardware watchdog armed, `tcpc` sink/device `pd-disable`): enable `max77759tcpc-spmi@4` + `dwc3-google-malibu` role switch, observe brief USB re-enumeration, verify a fresh SSH login (`tools/phone-ssh --fresh`) reconnects, stop the timer (`systemctl stop x-deadman.timer`), then run one physical unplug/replug test under a new 120 s timer (`--on-active=120`) and confirm over a fresh login that the link dropped and came back before stopping it.
 - **Expect/Pass:** `/sys/class/typec/port0` appears (`sink` / `device`), USB NCM SSH recovers automatically across probe and unplug/replug.
-- **Stop if:** Dead-man reverts or watchdog resets the phone (USB2 switch stuck open).
-- **Rollback:** Automatic `tools/usbc-deadman` revert + 15 s hardware watchdog reset into Slot B (`tcpc` disabled).
-- **Risk:** Medium-high (can sever USB SSH; never run without dead-man + watchdog).
+- **Stop if:** The dead-man timer fires or the watchdog resets the phone (USB2 switch stuck open).
+- **Rollback:** The `x-deadman` timer's reboot into Slot B without the overlay (`tcpc` disabled), then the hardware watchdog reset if even that fails. Not run on kodiak yet `[U]`.
+- **Risk:** Medium-high (can sever USB SSH; never run without the dead-man timer + watchdog).
 
 ---
 
@@ -146,3 +146,12 @@ Ask the human before any flash, reboot, charger write, or TCPC test (`AGENTS.md`
 1. Does `max77779_battery_spmi` require `kodiak`-specific `batt-id-kohm` / `fg-aafv` DT properties to avoid resetting the bootloader's fuel-gauge capacity estimate (`RepCap`)?
 2. Does `max77759tcpc-spmi@4` on `malibu` need an explicit `USBSW_CTRL` (`0x93`) connect write in `tcpci_maxim_spmi.c` on attach (as `cheetah`'s `MAX77759` did) to survive USB unplug/replug?
 3. Which pins/rails control USB-C DP Alt-Mode SBU orientation and external OTG VBUS boost on `kodiak` once `pd-disable` is lifted?
+
+## Mainline 7.3 hardware findings (2026-12-10)
+
+Evidence labels: `[V]` = measured on the phone, `[C]` = compiled or tested offline only, `[U]` = unknown or not yet measured. `M/` = mainline `7.3.0-rc6-omamobile-kodiak-slotb` (a `linux-omamobile` build) booted on Slot B only, RAM-backed rootfs, all UFS LUNs kept `ro=1`; Slot A, `userdata` and the calibration partitions were never written. Kernel patches behind these findings are in unmerged draft PRs on `omamobile/linux-omamobile` (author sign-off pending).
+
+- `[V]` **USB2 gadget across `s2idle` (M/):** `dwc3-google-malibu` (`a200028.usb`) with `phy-ti-tusb2e11` preserves the USB2 NCM gadget (`172.16.42.1`) across `79+` `s2idle` cycles, cleanly exiting the repeater PHY on suspend and re-enumerating after wake without UDC hangs.
+- `[V]` **SPMI PMIC/battery and reboot-mode:** `spmi-google-malibu` + `max77779` expose `max77779-battery`, `max77779-charger`, and `tcpm-source-psy` (see [`POWER-PLAN.md`](POWER-PLAN.md)), and `max77779sp-reboot-mode` (`0-01`) exposes `rsbm_raw` for bootloader recovery.
+- `[C]` **Draft PRs:** `omamobile/linux-omamobile#395` (`dwc3-google-malibu` + system sleep PM), `#357` (`max77779` SPMI), `#358` (`tusb2e11` DT match), `#364` (`max77779sp-reboot-mode`), and `#396` (`lsioe_pinctrl` PM); unmerged, human DCO pending.
+- `[U]` `tcpci_maxim_spmi` (`max77759tcpc-spmi@4`) role switching, USB-C unplug/replug under TCPM, USB PD, and DP Alt-Mode remain `[U]` on `M/`.

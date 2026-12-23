@@ -3,7 +3,7 @@
 
 Status (2026-11-26): the stage overlays are in `overlays/` (compile and apply checked); nothing of this plan has run on the phone, and I have no record that the chip has ever been powered. `pmic-2` itself has probed on a test kernel (linux-omamobile#313, the AoC sensor rails); the GNSS bus and rails have not been switched.
 This is the runbook @derekross asked for on
-[linux-omamobile#239](https://github.com/derekross/linux-omamobile/pull/239) before the bring-up overlay:
+[linux-omamobile#239](https://github.com/omamobile/linux-omamobile/pull/239) before the bring-up overlay:
 what the first boots do, in which order, and what stops them. It changes no device tree and runs nothing.
 Changed on 2026-11-15 after his review on #739: `sec_acpm` is built in, so the late-load stage and its blacklist are
 gone, and stages 2 to 4 run with the SoC watchdog armed, except stage 3's first read, which is before the 30 s cleanup

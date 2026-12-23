@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel 11 Pro XL (kodiak) bringup notes
 
-Tracking: https://github.com/derekross/omamobile/pull/231
+Tracking: https://github.com/omamobile/omamobile/pull/231
 
 ## Current state
 - **2026-11-01 (`CD1A.260905.001.B1` unit):**
@@ -52,3 +52,11 @@ Tracking: https://github.com/derekross/omamobile/pull/231
 - **Haptics & Audio amps:** Cirrus Logic `cs40l27b@43` on `i2c@3a1cd000` (`ID: 0x40A270`, rev `0xB2`, 14 RAM waveforms via `cs40l26-i2c`), plus dual TI `tas25xx` (`revid 0x30`) on `da21000.i3c-master` (`15-0048`/`15-0049`).
 - **Camera LWIS & Torch (`flash@0` / `i2c@3a1ca000`, separate read and write runs):** `lwis.ko` exposes `lwis-flash-lm3644` (`492:30`, `i2c-addr=0x63`) via `LWIS_CMD_PACKET` (`0xc0104c64`). On its own, `DEVICE_ENABLE` (`0x10100`) + read-only `REG_IO` (`0x30000`, `LWIS_IO_ENTRY_READ=0`) read `0x0c` (`dev_id=0x02`), `0x01` (`enable=0x80`), and `0x0a`/`0x0b` (`flags=0x00/0x00`) before `DEVICE_DISABLE` (`0x10200`). A separate torch test (`LWIS_IO_ENTRY_WRITE=2`, ran on its own) enabled the device, wrote `0x05=0x08`, `0x06=0x08`, and `0x01=0x0b` (torch on), then wrote `0x01=0x00` (off) and disabled it. `lwis-pwrseq-{base,rmain,fmain,ruw,rtele}` and `lwis-sensor-{bastet,taotie-front,taotie-uw,barghest}` enabled cleanly, while sensor read-only `REG_IO` at `0x0` returned `-125` (`-ECANCELED`, `lwis-i3c-proxy-dev: Cannot find I3C instance`; `snps,dw-i3c-master-1.00a` controller binding still needed).
 - **Subsystem exclusions during tethered RAM bringup:** `aoc_alsa_dev`, `google-bms`, `tcpci_*`, `max77779-*`, `p9221`, `google-dpa`, `gxp`, `h2omg`, `mtk_pcie`, `vpu`, and `trusty-*` remain unloaded to preserve USB NCM stability and avoid Trusty/AoC/Type-C state changes.
+
+## Mainline 7.3 hardware findings (2026-12-10)
+
+Evidence labels: `[V]` = measured on the phone, `[C]` = compiled or tested offline only, `[U]` = unknown or not yet measured. `M/` = mainline `7.3.0-rc6-omamobile-kodiak-slotb` (a `linux-omamobile` build) booted on Slot B only, RAM-backed rootfs, all UFS LUNs kept `ro=1`; Slot A, `userdata` and the calibration partitions were never written. Kernel patches behind these findings are in unmerged draft PRs on `omamobile/linux-omamobile` (`#357`–`#398`, author sign-off pending) or on fork-only display/DTS branches (`kodiak-malibu-display-first-light`, `kodiak-malibu-dts-c97`).
+
+- `[V]` **From RAM overlay to mainline:** the stock-D1 findings above were measured with the vendor kernel. The same blocks were then brought up on mainline `7.3.0-rc6`: `da24000` UART as `hci_uart_bcm` (`#385`, `#386`), `49de08c` PCIe as `google-malibu-pcie` (`#367`) with `brcmfmac` (`#390`), `da2c000.spi` as `dw_spi_mmio` (`#391`) with `synaptics-tcm` (`#358`), `cs40l26` haptics (`#384`), `da9188-rtc` (`#363`), `max77779` fuel gauge/charger (`#357`), `google-malibu-wdt` (`#392`), `dwc3-google-malibu` (`#395`), `pinctrl-google-malibu-lsioe` (`#396`), `clk-google-malibu-cpm` (`#397`), `ufs-malibu` (`#398`), and `google,mba-ctrl` / `google,malibu-aoc` (`#393`, `#394`).
+- `[V]` **Order that worked:** `wlan-reg-on` (a `regulator-fixed` on `hsios_ufs_gpio` line 10) is shared by Wi-Fi and Bluetooth, so it is described once and referenced by both `bluetooth` (`vbat-supply`) and `pcie1` (`vpcie3v3-supply`). Risky blocks (PCIe, genpd, pinctrl) were loaded as runtime `.ko` modules only after USB SSH was up.
+- `[V]` **Recovery used for every test:** the watchdog (`google-malibu-wdt`), `panic=5 oops=panic`, and the `max77779sp-reboot-mode` (`#364`) bootloader scratchpad register (`rsbm_raw`) were armed before each experiment; `/sys/fs/pstore/console-ramoops-0` was read after every reset.

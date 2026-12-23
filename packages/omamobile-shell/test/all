@@ -266,12 +266,13 @@ PY3
 grep -c 'readonly property int dockInset:' plugins/omamobile.home/Home.qml >/dev/null || fail "the home screen keeps the dock's height free"
 grep -c 'swipe.drawer.gesturePrepare()' plugins/omamobile.home/DrawerSwipe.qml >/dev/null || fail "a press on the home screen wakes the drawer"
 grep -c 'if (!same) apps = entries' "$l" >/dev/null || fail "an unchanged app list keeps the grid's model"
-python3 - "$l" <<'PY2' || fail "the drawer's window stays mapped"
+python3 - "$l" <<'PY2' || fail "the drawer's window unmaps while closed and idle only under software rendering"
 import sys
 src = open(sys.argv[1]).read()
+assert 'readonly property bool softwareRender: Quickshell.env("QT_QUICK_BACKEND") === "software"' in src
 i = src.index('WlrLayershell.namespace: "omamobile-launcher"')
 w = src[src.rindex("PanelWindow {", 0, i):i]
-assert "\n    visible: true\n" in w, w
+assert "\n    visible: !root.softwareRender || needed\n" in w, w
 PY2
 grep -cE '^\s*scale:' plugins/omamobile.home/Home.qml >/dev/null && fail "the home screen doesn't scale under the drawer"
 grep -c 'objectName: "collapse"' "$l" >/dev/null && fail "the drawer's chevron is gone"
@@ -417,6 +418,33 @@ if [[ -n $qmlformat ]]; then
 else
   pass "plugin QML parses # SKIP no qmlformat"
 fi
+
+# Panel, tile, switcher, notification and drawer transitions route through
+# Style.duration(...) so Style.reduceMotion collapses them under software rendering.
+for qml in \
+  plugins/omamobile.access/Access.qml \
+  plugins/omamobile.mobilenetwork/MobileNetwork.qml \
+  plugins/omamobile.quicksettings/BluetoothPanel.qml \
+  plugins/omamobile.quicksettings/QuickSettings.qml \
+  plugins/omamobile.quicksettings/RecordPanel.qml \
+  plugins/omamobile.quicksettings/WifiPanel.qml \
+  plugins/omamobile.update/Update.qml \
+  plugins/omamobile.voice/Voice.qml; do
+  grep -c 'Behavior on reveal.*Style\.duration(' "$qml" >/dev/null || fail "$qml reveal routes through Style.duration"
+done
+grep -c 'Style\.duration(LauncherModel\.settleMs(' plugins/omamobile.launcher/Launcher.qml >/dev/null \
+  || fail "Launcher.qml settleTo routes through Style.duration"
+grep -c 'Behavior on scale.*Style\.duration(' plugins/omamobile.quicksettings/EditTile.qml >/dev/null \
+  || fail "EditTile.qml scale routes through Style.duration"
+grep -c 'Behavior on color.*Style\.duration(' plugins/omamobile.quicksettings/Tile.qml >/dev/null \
+  || fail "Tile.qml color routes through Style.duration"
+grep -c 'duration: Style\.duration(160)' plugins/omamobile.quicksettings/NotificationRow.qml >/dev/null \
+  || fail "NotificationRow.qml fold routes through Style.duration"
+[[ $(grep -c 'Style\.duration(140)' plugins/omamobile.quicksettings/QuickSettings.qml) == 3 ]] \
+  || fail "QuickSettings.qml editGrid transitions route through Style.duration"
+[[ $(grep -c 'Style\.duration(160)' plugins/omamobile.switcher/Switcher.qml) == 2 ]] \
+  || fail "Switcher.qml springBack and closeOut route through Style.duration"
+pass "panel and tile transitions route through Style.duration"
 
 # Pure-JS models, under Node when it's there.
 if command -v node >/dev/null; then
@@ -672,7 +700,11 @@ keeper=0
 # (the fake passwd now also waits for the test, so the scan can't outlast it)
 for p in $(pgrep -u "$(id -u)" -x cat); do
   d=/proc/$p
-  if [[ $(readlink "$d/cwd" 2>/dev/null) == "$fake/run" && $(readlink "$d/fd/0" 2>/dev/null) == */ptmx && $(tr '\0' ' ' <"$d/cmdline" 2>/dev/null) == "cat " ]]; then keeper=1; fi
+  # under qemu-user (arm64 builds on x86) the cmdline is
+  # "/usr/bin/qemu-aarch64-static /usr/sbin/cat cat ": allow that prefix, still only cat
+  cl=$(tr '\0' ' ' 2>/dev/null <"$d/cmdline") || continue
+  if [[ $(readlink "$d/cwd" 2>/dev/null) == "$fake/run" && $(readlink "$d/fd/0" 2>/dev/null) == */ptmx ]] &&
+     [[ $cl == "cat " || $cl =~ ^/[^\ ]*/qemu-aarch64(-static)?\ /[^\ ]*/cat\ cat\ $ ]]; then keeper=1; fi
 done
 (( keeper )) || fail "the keeper is a plain cat on the pty, not the python that held the PINs"
 touch "$fake/release"
@@ -789,7 +821,10 @@ grep -c 'if ("shown" in item) item.shown = Qt.binding(function() { return cell.s
 grep -c 'readonly property bool homeShown: HomeModel.homeShown(owlPanelOff, appOnScreen, coveringLayers)' "$home" >/dev/null || fail "the home screen knows when it is covered"
 grep -c 'root.coveringLayers = HomeModel.layersAfter(root.coveringLayers, event.name, event.data)' "$home" >/dev/null || fail "the drawer and recent apps cover the home screen"
 grep -c 'readonly property bool pagesMoving: !!pager && pager.swiping' "$home" >/dev/null || fail "neighbour pages show while swiping"
-grep -c 'Owl.OwlScheduler { id: owlSchedulerObject; paused: root.owlPaused }' "$home" >/dev/null || fail "the OWL clock pauses with the home screen"
+grep -c 'readonly property bool softwareRender: Quickshell.env("QT_QUICK_BACKEND") === "software"' "$home" >/dev/null || fail "Home.qml detects QT_QUICK_BACKEND=software"
+grep -c 'Owl.OwlScheduler { id: owlSchedulerObject; paused: root.owlPaused; stopped: root.softwareRender && root.owlPanelOff }' "$home" >/dev/null || fail "the OWL clock pauses with the home screen (stopped gated on software backend)"
+grep -c 'color: root.softwareRender ? Qt.rgba(Commons.Color.background.r, Commons.Color.background.g, Commons.Color.background.b, 1) : "transparent"' "$home" >/dev/null || fail "Home.qml opaque surface gated on software backend"
+grep -c 'visible: root.softwareRender' "$home" >/dev/null || fail "Home.qml wallpaper draw gated on software backend"
 if grep -nE 'Math\.abs\(found\.page - currentPage\) <= 1' "$home"; then fail "a neighbour page's widgets stop while it isn't swiped to"; fi
 grep -c 'active: owlCell.running && owlCell.shown' plugins/omamobile.home/OwlCell.qml >/dev/null || fail "an OWL widget runs only while shown"
 grep -c 'owlCell.home.owlScheduler.touched()' plugins/omamobile.home/OwlCell.qml >/dev/null || fail "a touch raises the frame rate"
@@ -1015,6 +1050,22 @@ eq(H.urlLaunchArgv("https://x"), ["omamobile-launch", "url", "https://x"])
 ' || fail "launch argv"
 fi
 pass "one app per screen"
+if command -v node >/dev/null; then
+  node -e '
+const L = require("./plugins/omamobile.launcher/LauncherModel.js")
+const eq = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify(a) + " != " + JSON.stringify(b)) }
+// Rounded glass (OMAMOBILE_SCREEN_CORNER_RADIUS): the Pixel 10a at scale 3;
+// nothing said, nothing changes.
+eq(Math.round(L.cornerRadius("145", "1080", 360)), 48)
+eq(L.cornerClearance(L.cornerRadius("145", "1080", 360), 12, 12, 6), 23)
+eq(L.cornerRadius(undefined, "1080", 360), 0)
+eq(L.cornerRadius("145", "", 360), 0)
+eq(L.cornerRadius("900", "1080", 360), 0)
+eq(L.cornerClearance(0, 12, 12, 6), 12)
+eq(L.cornerClearance(48, 60, 12, 6), 12)
+' || fail "the dock clears rounded corners"
+  pass "the dock clears a phone's rounded corners, and is as before on a phone that says nothing"
+fi
 
 # The update sheet (omamobile.update): enabled for new and existing users,
 # Omarchy's Update > Omarchy opens it, its model works, its QML lints, and
@@ -1263,6 +1314,16 @@ if [[ -n $lua ]]; then
   done
   rm -rf "$dk"
   pass "phone.lua on Omarchy 4.5: Alt + Space and the migration's F9 are for hardware keyboards; the owner's own F9 is left alone"
+  op=$(mktemp -d)
+  mkdir -p "$op/plain/.config/hypr" "$op/own/.config/hypr" "$op/commented/.config/hypr"
+  printf 'o.bind("SUPER + X", "x", "y")\n' > "$op/plain/.config/hypr/bindings.lua"
+  printf 'o.rebind("SUPER + SHIFT + SLASH", "My passwords", "keepassxc")\n' > "$op/own/.config/hypr/bindings.lua"
+  printf '%s\n' '-- o.rebind("SUPER + SHIFT + SLASH", "My passwords", "keepassxc")' > "$op/commented/.config/hypr/bindings.lua"
+  for sc in installed:plain own:own commented:commented absent:plain; do
+    out=$(SCENARIO=${sc%%:*} HOME=$op/${sc##*:} "$lua" test/phone-1password.lua) || { grep -v '^ok' <<<"$out"; rm -rf "$op"; fail "phone.lua 1Password hotkey (${sc%%:*})"; }
+  done
+  rm -rf "$op"
+  pass "phone.lua: 1Password hotkey routes through omamobile-launch unless the owner bound it"
 else
   pass "phone.lua window rules # SKIP no lua"
 fi
@@ -1375,6 +1436,9 @@ bash test/sleepd.sh || fail "omamobile-sleepd"
 python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-doubletap || fail "omamobile-doubletap parses"
 python3 -B test/doubletap.py >/dev/null || { python3 -B test/doubletap.py | grep -v '^ok'; fail "omamobile-doubletap"; }
 pass "omamobile-doubletap: double taps and the touchscreen by its capabilities"
+python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-longpress-menu || fail "omamobile-longpress-menu parses"
+python3 -B test/longpress-menu.py >/dev/null || { python3 -B test/longpress-menu.py | grep -v '^ok'; fail "omamobile-longpress-menu"; }
+pass "omamobile-longpress-menu: long presses, the screen transform and where a press lands"
 python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-weather || fail "omamobile-weather parses"
 python3 -B test/weather.py 2>/dev/null || fail "omamobile-weather"
 tmp=$(mktemp -d); trap 'rm -rf -- "$tmp" "$fixture"' EXIT
@@ -1440,6 +1504,13 @@ grep -cx 'ExecStart=/usr/bin/omamobile-sleepd' systemd/user/omamobile-sleepd.ser
    $(readlink "$u/graphical-session.target.wants/omamobile-doubletap.service") == ../omamobile-doubletap.service ]] \
   || fail "the double-tap watcher is staged and runs for every user's session"
 grep -cx 'ExecStart=/usr/bin/omamobile-doubletap' systemd/user/omamobile-doubletap.service >/dev/null || fail "the unit runs the double-tap watcher"
+# Long press for the context menu: staged for every session, but off until
+# the owner's toggle file exists (Settings > Accessibility).
+[[ -x $tmp/root/usr/bin/omamobile-longpress-menu && -f $u/omamobile-longpress-menu.service &&
+   $(readlink "$u/graphical-session.target.wants/omamobile-longpress-menu.service") == ../omamobile-longpress-menu.service ]] \
+  || fail "the long-press menu is staged for every user's session"
+grep -cx 'ConditionPathExists=%h/.local/state/omarchy/toggles/omamobile-longpress-menu' systemd/user/omamobile-longpress-menu.service >/dev/null \
+  || fail "the long-press menu runs only once its owner turns it on"
 # The lock screen's weather: a timer for every session, a one-shot service.
 [[ -x $tmp/root/usr/bin/omamobile-weather && -f $u/omamobile-weather.service && -f $u/omamobile-weather.timer &&
    $(readlink "$u/graphical-session.target.wants/omamobile-weather.timer") == ../omamobile-weather.timer ]] \

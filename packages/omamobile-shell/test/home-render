@@ -47,7 +47,7 @@ cp "$here/../plugins/omamobile.launcher/"{DrawerLink.js,DrawerLinkClient.qml} "$
 # from fixtures (the plugin's own property since 0.2.30; a before tree's
 # is made writable the same way).
 sed -i -E \
-  -e '/^    (screen: Quickshell\.screens|anchors \{ top: true|exclusionMode:|WlrLayershell\.|color: "transparent"|mask: Region)/d' \
+  -e '/^    (screen: Quickshell\.screens|anchors \{ top: true|exclusionMode:|WlrLayershell\.|color: |mask: Region)/d' \
   -e 's/^  PanelWindow \{$/  Item { anchors.fill: parent/' \
   -e 's/^  readonly property var owlHost: owlHostObject$/  property var owlHost: owlHostObject/' \
   "$h/home/Home.qml"
@@ -190,6 +190,7 @@ for name, g in geo.items():
     if "pageDots" in named: check(name + ": the page dots are on screen", inside(named["pageDots"], screen))
     if g.get("sheet"): check(name + ": the sheet is on screen", "sheetPanel" in named and inside(named["sheetPanel"], screen, 1), json.dumps(named.get("sheetPanel")))
     if g.get("hold"): check(name + ": a long press says to turn the phone", "notice" in named and inside(named["notice"], screen), json.dumps(named.get("notice")))
+    check(name + ": softwareRender enabled under software backend", g.get("softwareRender") is True, repr(g.get("softwareRender")))
 # One OWL dp whichever way the phone is held: the fetch header's row is the
 # same height upright and on its side.
 def header(name):
@@ -201,4 +202,13 @@ check("fetch's text is one size in both orientations", p is not None and l is no
 sys.exit(0 if ok else 1)
 PY
 done
+# Verify default/GPU mode (QT_QUICK_BACKEND unset) keeps softwareRender false.
+env -u QT_QUICK_BACKEND HOME=/tmp/home-home-tokyo-night QT_SCALE_FACTOR=3 HOME_JOB="$h/job-tokyo-night.json" timeout 300 quickshell -p "$h/home-render.qml" > "$h/log-gpu" 2>&1 || true
+python3 - "$h/log-gpu" <<'PY' || status=1
+import json, re, sys
+text = open(sys.argv[1]).read()
+geo = dict((n, json.loads(g)) for n, g in re.findall(r"geometry (\S+) (\{.*\})", text))
+assert geo and all(g.get("softwareRender") is False and g.get("owlStopped") is False for g in geo.values()), geo
+print("ok - default/GPU backend disables softwareRender and owlStopped")
+PY
 exit $status
