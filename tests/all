@@ -87,6 +87,8 @@ echo "# tests/power-ab/samples.py"
 python3 tests/power-ab/samples.py
 echo "# tests/review-lessons"
 tests/review-lessons
+echo "# tests/review-round"   # against a stand-in for gh
+tests/review-round
 echo "# tests/head-pipes"   # no pipefail script pipes into head
 tests/head-pipes
 echo "# tests/factory-index"   # the build index of Google's factory images, against a made-up zip
