@@ -1,0 +1,34 @@
+# About: Omarchy's layout, beside omamobile's phone fastfetch config.
+# omamobile-omarchy ships /etc/xdg/fastfetch/config.jsonc, a narrow layout
+# for fastfetch in a portrait terminal, and fastfetch reads that directory
+# ahead of Omarchy's /etc/fastfetch. On 4.0.6 About runs plain fastfetch and
+# only takes ~/.config/fastfetch/config.jsonc for the user's own, so it would
+# draw and measure omamobile's layout. Without a user config About now runs
+# fastfetch with Omarchy's /etc/fastfetch/config.jsonc, so it renders as
+# before (patch 0030 still picks its layout by terminal size), and a user's
+# own config still wins. The 4.5 patch skips the directory instead, as 4.5
+# walks --list-config-paths.
+#
+# Against Omarchy 4.0.6 (4.0.6-1), after 0030.
+diff --git i/bin/omarchy-launch-about w/bin/omarchy-launch-about
+--- i/bin/omarchy-launch-about
++++ w/bin/omarchy-launch-about
+@@ -17,6 +17,18 @@
+   [[ -f $HOME/.config/fastfetch/config.jsonc ]]
+ }
+ 
++# Omarchy's config, not omamobile's /etc/xdg/fastfetch one that fastfetch would
++# read first, unless the user has their own (in $XDG_CONFIG_HOME too) or
++# Omarchy's is missing.
++fastfetch() {
++  if custom_fastfetch_config || [[ -f ${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/config.jsonc ]] ||
++    [[ ! -f /etc/fastfetch/config.jsonc ]]; then
++    command fastfetch "$@"
++  else
++    command fastfetch --config /etc/fastfetch/config.jsonc "$@"
++  fi
++}
++
+ # wc -L counts display columns only in a UTF-8 locale. A session that never set
+ # one counts every box-drawing and Nerd Font glyph in the About layout as
+ # nothing, which measures the content narrower than it renders.

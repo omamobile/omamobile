@@ -1,0 +1,51 @@
+# About: Omarchy's layout, beside omamobile's phone fastfetch config.
+# omamobile-omarchy ships /etc/xdg/fastfetch/config.jsonc, a narrow layout
+# for fastfetch in a portrait terminal, and fastfetch reads that directory
+# ahead of Omarchy's /etc/fastfetch. About takes any config it finds ahead
+# of Omarchy's for the user's own, and then gives up its logo, sizing and
+# sheen. It now passes over omamobile's directory, so About renders as
+# before (patch 0030 still picks its layout by terminal size), and a config
+# in ~/.config/fastfetch is still the user's and wins. When About has no
+# translated copy (no runtime directory, or jq failed) it runs Omarchy's
+# /etc/fastfetch/config.jsonc by path, as the 4.0.6 patch does, rather than
+# plain fastfetch, which would pick up the phone layout.
+#
+# Against Omarchy 4.5.0 (4.5.0-3), after 0030.
+diff --git i/bin/omarchy-launch-about w/bin/omarchy-launch-about
+--- i/bin/omarchy-launch-about
++++ w/bin/omarchy-launch-about
+@@ -11,6 +11,7 @@
+ LOGO_FILE="$HOME/.config/omarchy/branding/about.txt"
+ FIT_FILE="$HOME/.local/state/omarchy/windows/about.fit"
+ OMARCHY_FASTFETCH_DIR=/etc/fastfetch
++OMAMOBILE_FASTFETCH_DIR=/etc/xdg/fastfetch
+ # Without a runtime directory there is nowhere private to put the translated
+ # copy, so the untranslated config runs as it is.
+ ABOUT_CONFIG=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/omarchy/about-fastfetch.jsonc}
+@@ -50,6 +51,8 @@
+   while IFS= read -r directory; do
+     listed=true
+     directory=${directory% (\*)}
++    # Omamobile's phone terminal config, not the user's: About keeps Omarchy's.
++    [[ ${directory%/} == "$OMAMOBILE_FASTFETCH_DIR" ]] && continue
+     [[ ${directory%/} == "$OMARCHY_FASTFETCH_DIR" ]] && return 1
+     [[ -f ${directory%/}/config.jsonc ]] && return 0
+   done < <(fastfetch --list-config-paths 2>/dev/null)
+@@ -114,10 +117,15 @@
+   fi
+ }
+ 
+-# A user's own fastfetch config runs as it is; otherwise the translated copy does.
++# A user's own fastfetch config runs as it is; otherwise the translated copy does,
++# or without one Omarchy's own config, never omamobile's that fastfetch reads first.
+ about_fastfetch() {
+-  if [[ -n $ABOUT_CONFIG && -f $ABOUT_CONFIG ]] && ! custom_fastfetch_config; then
++  if custom_fastfetch_config; then
++    fastfetch "$@"
++  elif [[ -n $ABOUT_CONFIG && -f $ABOUT_CONFIG ]]; then
+     fastfetch -c "$ABOUT_CONFIG" "$@"
++  elif [[ -f $OMARCHY_FASTFETCH_DIR/config.jsonc ]]; then
++    fastfetch -c "$OMARCHY_FASTFETCH_DIR/config.jsonc" "$@"
+   else
+     fastfetch "$@"
+   fi

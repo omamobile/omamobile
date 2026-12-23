@@ -1,0 +1,47 @@
+// omamobile: fastfetch for a phone's terminal. Omarchy's /etc/fastfetch
+// config puts a 54-column logo beside 54-column module boxes, 118 columns in
+// all, and a portrait phone terminal has about 56 (foot at Omarchy's 9 pt on
+// a Pixel 8 Pro). This one puts a small logo above a short list of modules
+// that fit. fastfetch reads /etc/xdg/fastfetch ahead of /etc/fastfetch; a
+// config in ~/.config/fastfetch still wins over both. Omarchy's About keeps
+// its own layout (patch 0043). fastfetch has no width condition, so this
+// narrow layout applies at every width, a wide terminal or a dock's monitor
+// too. No IP module: people share screenshots of fastfetch, and Omarchy's
+// own config shows none.
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": {
+    "type": "builtin",
+    "source": "arch_small",
+    "position": "top",
+    "color": { "1": "green", "2": "green" },
+    "padding": { "top": 1, "left": 2 }
+  },
+  "display": {
+    "disableLinewrap": true,
+    "separator": " ",
+    "key": { "width": 10 },
+    "size": { "binaryPrefix": "jedec" }
+  },
+  "modules": [
+    { "type": "command", "key": "OS", "keyColor": "blue",
+      "text": "if v=$(omarchy-version 2>/dev/null); then echo \"Omarchy $v\"; else . /etc/os-release; echo \"$PRETTY_NAME\"; fi" },
+    { "type": "host", "key": "Device", "keyColor": "blue" },
+    { "type": "kernel", "key": "Kernel", "keyColor": "blue", "format": "{release}" },
+    { "type": "uptime", "key": "Uptime", "keyColor": "blue" },
+    { "type": "packages", "key": "Packages", "keyColor": "blue", "format": "{all}" },
+    { "type": "shell", "key": "Shell", "keyColor": "blue", "format": "{pretty-name} {version}" },
+    "break",
+    { "type": "display", "key": "Display", "keyColor": "green",
+      "format": "{width}x{height} @ {refresh-rate} Hz" },
+    { "type": "cpu", "key": "CPU", "keyColor": "green", "format": "{name} ({cores-logical})" },
+    { "type": "gpu", "key": "GPU", "keyColor": "green", "format": "{name}" },
+    { "type": "memory", "key": "Memory", "keyColor": "green" },
+    { "type": "disk", "key": "Disk", "keyColor": "green", "folders": "/",
+      "format": "{size-used} / {size-total} ({size-percentage})" },
+    { "type": "battery", "key": "Battery", "keyColor": "green",
+      "format": "{capacity} {status}" },
+    "break",
+    "colors"
+  ]
+}
