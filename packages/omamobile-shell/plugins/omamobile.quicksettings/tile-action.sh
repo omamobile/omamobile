@@ -93,6 +93,14 @@ case $tile in
     # it types into the app in front, sends to an agent, or asks it from
     # the home screen. A direction, not toggle, so a second tap while the
     # probe catches up can't undo the first.
+    # When the owner selected a non-voxtype backend in Omarchy, delegate to
+    # omarchy-dictation (which takes Omarchy's lock and invokes the backend's
+    # adapter). The tile's chevron still opens the Voxtype voice settings page.
+    dict_backend=
+    command -v omarchy-default-dictation >/dev/null 2>&1 && dict_backend=$(omarchy-default-dictation 2>/dev/null)
+    if [ -n "$dict_backend" ] && [ "$dict_backend" != voxtype ] && command -v omarchy-dictation >/dev/null 2>&1 && command -v "$dict_backend" >/dev/null 2>&1; then
+      if [ "$want" = on ]; then exec omarchy-dictation start; else exec omarchy-dictation stop; fi
+    fi
     if [ "$want" = on ]; then exec omamobile-voice start; else exec omamobile-voice done; fi
     ;;
   *)

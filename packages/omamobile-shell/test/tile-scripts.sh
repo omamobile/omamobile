@@ -191,3 +191,34 @@ for line in "omamobile-voice start" "omamobile-voice done"; do
   grep -cxF "$line" "$log" >/dev/null || fail "tile-action.sh runs: $line"
 done
 pass "dictation follows voxtype's service and state, opens and finishes the voice bar by direction"
+
+# Dictation: non-voxtype backend (superwhisper). State follows the daemon's
+# service and status JSON; actions delegate to Omarchy's omarchy-dictation.
+sw_fake=$tmp/sw-bin; mkdir -p "$sw_fake"
+printf '#!/bin/sh\necho superwhisper\n' >"$sw_fake/omarchy-default-dictation"
+printf '#!/bin/sh\necho "omarchy-dictation $*" >>"%s"\n' "$log" >"$sw_fake/omarchy-dictation"
+printf '#!/bin/sh\necho "superwhisper $*" >>"%s"\ncase "$1" in\n  status) cat "%s" ;;\n  *) exit 0 ;;\nesac\n' "$log" "$tmp/state/sw-status" >"$sw_fake/superwhisper"
+printf '#!/bin/sh\n[ -e "%s/state/sw-up" ] || exit 3\necho "systemctl $*" >>"%s"\n' "$tmp" "$log" >"$sw_fake/systemctl"
+chmod +x "$sw_fake/omarchy-default-dictation" "$sw_fake/omarchy-dictation" "$sw_fake/superwhisper" "$sw_fake/systemctl"
+sw_run() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" PATH="$sw_fake:$basic" sh "$@"; }
+printf '{"phase":"idle","ready":true}\n' >"$tmp/state/sw-status"
+sw_run "$dir/tile-state.sh" | grep -cx "dictation=down" >/dev/null || fail "superwhisper: down while service is inactive"
+mkdir -p "$tmp/state"; touch "$tmp/state/sw-up"
+sw_run "$dir/tile-state.sh" | grep -cx "dictation=off" >/dev/null || fail "superwhisper: off while idle"
+printf '{"phase":"recording","ready":true}\n' >"$tmp/state/sw-status"
+sw_run "$dir/tile-state.sh" | grep -cx "dictation=on" >/dev/null || fail "superwhisper: on while recording"
+printf '{"phase":"transcribing","ready":true}\n' >"$tmp/state/sw-status"
+sw_run "$dir/tile-state.sh" | grep -cx "dictation=busy" >/dev/null || fail "superwhisper: busy while transcribing"
+sw_run "$dir/tile-action.sh" dictation on
+sw_run "$dir/tile-action.sh" dictation off
+grep -cxF "omarchy-dictation start" "$log" >/dev/null || fail "tile-action.sh runs omarchy-dictation start"
+grep -cxF "omarchy-dictation stop" "$log" >/dev/null || fail "tile-action.sh runs omarchy-dictation stop"
+rm -f "$tmp/state/sw-up"
+# A stale default pointing at an uninstalled backend must fall back to voxtype.
+stale_fake=$tmp/stale-bin; mkdir -p "$stale_fake"
+printf '#!/bin/sh\necho superwhisper\n' >"$stale_fake/omarchy-default-dictation"
+printf '#!/bin/sh\necho "omarchy-dictation $*" >>"%s"\n' "$log" >"$stale_fake/omarchy-dictation"
+chmod +x "$stale_fake/omarchy-default-dictation" "$stale_fake/omarchy-dictation"
+env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" PATH="$stale_fake:$fake:$basic" sh "$dir/tile-state.sh" \
+  | grep -cx "dictation=off" >/dev/null || fail "stale superwhisper default falls back to voxtype"
+pass "dictation delegates non-voxtype actions to omarchy-dictation and falls back to voxtype when missing"

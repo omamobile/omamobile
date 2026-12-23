@@ -28,10 +28,12 @@
 #                 Mobile network page) has the modem off for this boot: the
 #                 tile stays dimmed but keeps its chevron, so the page that
 #                 turns it back on can be reached; absent otherwise
-#   dictation     voxtype: on while recording, busy while transcribing, off
-#                 when idle; down when its user service isn't running, none
-#                 without voxtype (in the root image; Remove > Dictation
-#                 takes it out)
+#   dictation     active Omarchy dictation backend (voxtype, or superwhisper
+#                 when chosen in omarchy-default-dictation and installed): on
+#                 while recording, busy while transcribing, off when idle; down
+#                 when its user service isn't running, none when neither is
+#                 installed (note: the tile's chevron still opens the Voxtype
+#                 voice settings page)
 
 t() { timeout 3 "$@" 2>/dev/null; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -91,10 +93,26 @@ else
   echo "record=none"
 fi
 
-# dictation: the daemon writes idle, recording or transcribing to its state
-# file (state_file = "auto" in Omarchy's voxtype config). A stale file
-# outlives a stopped daemon, so the user service has to be active too.
-if have voxtype; then
+# dictation: follow Omarchy's omarchy-default-dictation when its binary is
+# installed; a stale default falls back to voxtype, then superwhisper.
+dict_backend=
+have omarchy-default-dictation && dict_backend=$(t omarchy-default-dictation 2>/dev/null)
+if have superwhisper && { [ "$dict_backend" = superwhisper ] || { [ -z "$dict_backend" ] && ! have voxtype; }; }; then
+  # superwhisper: the daemon's status JSON carries the phase.
+  if t systemctl --user is-active --quiet superwhisper.service; then
+    sstate=$(t superwhisper status 2>/dev/null)
+    case "$sstate" in
+      *'"phase":"recording"'*|*'"phase": "recording"'*) echo "dictation=on" ;;
+      *'"phase":"transcribing"'*|*'"phase": "transcribing"'*|*'"phase":"processing"'*|*'"phase": "processing"'*) echo "dictation=busy" ;;
+      *) echo "dictation=off" ;;
+    esac
+  else
+    echo "dictation=down"
+  fi
+elif have voxtype; then
+  # the daemon writes idle, recording or transcribing to its state
+  # file (state_file = "auto" in Omarchy's voxtype config). A stale file
+  # outlives a stopped daemon, so the user service has to be active too.
   if t systemctl --user is-active --quiet voxtype.service; then
     vstate=
     [ -n "${XDG_RUNTIME_DIR:-}" ] && vstate=$(head -n1 "$XDG_RUNTIME_DIR/voxtype/state" 2>/dev/null)
