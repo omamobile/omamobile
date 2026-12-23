@@ -90,6 +90,10 @@ done
 [[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-caiman-aoc.service omamobile-caiman-bt.service omamobile-caiman-charge-guard.service omamobile-caiman-usb-rescue.service omamobile-caiman-wifi.service " ]] \
   || fail "enables only usb-rescue, wifi, bt, the AoC and the charge guard"
 pass "stages its files and enables only usb-rescue, wifi, bt, the AoC and the charge guard"
+sitd_dir=$tmp/root/usr/lib/systemd/system/omamobile-sitd.service.d
+[[ $(ls "$sitd_dir") == 10-device-modem.conf && $(grep -c '^ExecStartPre=' "$sitd_dir/10-device-modem.conf") == 1 ]] \
+  && grep -qx 'Restart=on-failure' "$sitd_dir/10-device-modem.conf" || fail "the sitd drop-in is one file that checks the CP once and retries"
+pass "the sitd drop-in is one file that checks the CP once and retries"
 grep -q 'omamobile-sitd-policy' PKGBUILD || fail "the package provides its sitd policy capability"
 
 bash test/graphics-start
