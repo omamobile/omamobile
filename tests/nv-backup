@@ -16,8 +16,11 @@
 # directory that isn't empty, a descriptor without NV_PARTS or naming a
 # partition on UFS_RW, a descriptor that isn't data); a copy that differs
 # from the phone; --check (SAME, a changed NV_BACKUP_EXTRA partition only
-# reported, a changed NV partition failing, a damaged local copy); and the
-# tool run from a release bundle, with the bundle's device.conf.
+# reported, a changed NV partition failing, a damaged local copy); --firmware
+# (FIRMWARE_PARTS copied the same way, without NV_PARTS, into a directory
+# --check refuses, and its refusals); and the
+# tool run from a release bundle, with the bundle's device.conf; and a
+# backup and --check with BSD tools (macOS's chmod, stat and wc).
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 SRC=$PWD
@@ -27,10 +30,10 @@ t=$(mktemp -d)
 cleanup() { chmod -R u+w "$t" 2>/dev/null || true; rm -rf "$t"; }
 trap cleanup EXIT
 
-# The shipped descriptors: every one that names NV_PARTS passes the tool's
-# own checks (names, no duplicates, nothing on UFS_RW)
+# The shipped descriptors: every one that names NV_PARTS or FIRMWARE_PARTS
+# passes the tool's own checks (names, no duplicates, nothing on UFS_RW)
 for c in device/*/device.conf; do
-  grep -c '^NV_PARTS=' "$c" >/dev/null || continue
+  grep -cE '^(NV|FIRMWARE)_PARTS=' "$c" >/dev/null || continue
   d=$(basename "$(dirname "$c")")
   out=$(tools/nv-backup -d "$d" --list 2>&1) || fail "device/$d's NV_PARTS pass tools/nv-backup's checks: $out"
 done
@@ -38,7 +41,10 @@ out=$(tools/nv-backup -d cheetah --list)
 grep -cx 'checked (NV_PARTS): efs efs_backup modem_userdata persist modem_a modem_b' <<<"$out" >/dev/null ||
   fail "cheetah's NV_PARTS are the six partitions of AGENTS.md's check: $out"
 grep -cx 'copied, may change (NV_BACKUP_EXTRA): devinfo' <<<"$out" >/dev/null || fail "cheetah copies devinfo too: $out"
-pass "the shipped descriptors' NV_PARTS pass the tool's checks; cheetah's are AGENTS.md's six, plus devinfo"
+out=$(tools/nv-backup -d enchilada --list)
+grep -cx 'firmware sources, with --firmware (FIRMWARE_PARTS): modem_a bluetooth_a vendor_a' <<<"$out" >/dev/null ||
+  fail "enchilada's firmware comes from stock's modem, bluetooth and vendor partitions: $out"
+pass "the shipped descriptors' NV_PARTS and FIRMWARE_PARTS pass the tool's checks; cheetah's are AGENTS.md's six, plus devinfo; enchilada's firmware partitions are stock's modem, bluetooth and vendor"
 
 # A scratch repository with the tool and a test descriptor
 r=$t/repo
@@ -99,7 +105,7 @@ fi
 if [[ -n ${FAIL_DD:-} && $* == dd\ * ]]; then
   echo x >> "$PHONE_LOG.dds"
   if [[ $FAIL_DD == all || $(wc -l < "$PHONE_LOG.dds") == "$FAIL_DD" ]]; then
-    bash -c "$*" | head -c 300
+    bash -c "$*" | { head -c 300; cat >/dev/null; }
     exit 255
   fi
 fi
@@ -108,7 +114,7 @@ fi
 if [[ -n ${SHORT_DD:-} && $* == dd\ * ]]; then
   echo x >> "$PHONE_LOG.short"
   if [[ $SHORT_DD == all || $(wc -l < "$PHONE_LOG.short") == "$SHORT_DD" ]]; then
-    bash -c "$*" | head -c 300
+    bash -c "$*" | { head -c 300; cat >/dev/null; }
     exit 0
   fi
 fi
@@ -273,26 +279,35 @@ pass "a chunk that comes back short with status 0 is caught by its size check an
 "$r/tools/nv-backup" -d testdev "$t/closed" 2>/dev/null | head -c 10 >/dev/null || true
 [[ -f $t/closed/SHA256SUMS && $(wc -l < "$t/closed/SHA256SUMS") == 7 ]] || fail "a verified backup survives a closed stdout"
 (cd "$t/closed" && sha256sum -c --quiet --strict SHA256SUMS) || fail "the backup behind a closed stdout checks"
-pass "a verified backup survives a closed stdout (| head) during the banner"
+pass "a verified backup survives a closed stdout during the banner"
 
 # --- A partition that changes during the copy --------------------------------------
 # After the seventh (last) verifying read, one partition turns writable,
-# gets mounted, or changes size: the re-probe after the copy must refuse
-# the backup and leave no SHA256SUMS.
+# gets mounted, vanishes or changes size: the re-probe after the copy must
+# refuse the backup and keep nothing.
 changed() {  # changed WHAT PATTERN CHANGE
+  local dir=$t/changed-$1 existed=0
+  [[ -d $dir ]] && existed=1
   rm -f "$PHONE_LOG.sums"
-  if out=$(CHANGE_AFTER=7 CHANGE=$3 "$r/tools/nv-backup" -d testdev "$t/changed-$1" 2>&1); then
+  if out=$(CHANGE_AFTER=7 CHANGE=$3 "$r/tools/nv-backup" -d testdev "$dir" 2>&1); then
     fail "refuses a backup when a partition $1 during the copy"
   fi
   grep -c -- "$2" <<<"$out" >/dev/null || fail "says why when a partition $1 during the copy ($2): $out"
-  [[ ! -e $t/changed-$1/SHA256SUMS ]] || fail "no SHA256SUMS when a partition $1 during the copy"
+  if ((existed)); then
+    [[ -d $dir && -z $(ls -A "$dir") ]] || fail "existing directory is left empty when a partition $1 during the copy"
+  else
+    [[ ! -e $dir ]] || fail "nothing is kept when a partition $1 during the copy"
+  fi
   make_phone
 }
 changed "turns writable" "efs: /dev/$efs is writable" "echo 0 > '$P/sys/class/block/$efs/ro'"
 changed "gets mounted" "persist: /dev/$(dev_of persist) is mounted" "echo '/dev/$(dev_of persist) /mnt ext4 ro 0 0' >> '$P/proc/mounts'"
 changed "moves" "efs: not found by PARTNAME" "sed -i 's/^PARTNAME=efs\$/PARTNAME=gone/' '$P/sys/class/block/$efs/uevent'"
+changed "grows" "efs changed size from 1536 to 2048 bytes" "echo 4 > '$P/sys/class/block/$efs/size'"
+mkdir "$t/changed-shrinks"
+changed "shrinks" "efs changed size from 1536 to 1024 bytes" "echo 2 > '$P/sys/class/block/$efs/size'"
 before=$(tree_state)
-pass "the re-probe after the copy refuses a partition that turned writable, got mounted or vanished"
+pass "the re-probe after the copy refuses a partition that turned writable, got mounted, vanished or changed size"
 
 # --- --check ---------------------------------------------------------------------------
 : > "$PHONE_LOG"
@@ -318,6 +333,54 @@ if out=$("$r/tools/nv-backup" -d testdev --check "$B2" 2>&1); then fail "--check
 grep -c 'backup of a otherdev, not testdev' <<<"$out" >/dev/null || fail "--check says the backup is another device's: $out"
 pass "--check: SAME, devinfo's change reported, a changed NV partition and a damaged copy fail"
 
+# --- --firmware ------------------------------------------------------------------------
+# A descriptor with FIRMWARE_PARTS and no NV_PARTS: the same copy, into a
+# directory of its own, with FIRMWARE-PARTS, the firmware warning and the
+# next step; --check refuses such a copy, and a backup still needs NV_PARTS
+mkdir -p "$r/device/testfw"
+fwdesc() {
+  printf 'CODENAME=testfw\nNAME="Test firmware"\nCOMPATIBLE="test,board-testdev"\n'
+  printf 'UFS_RW="boot_b dtbo_b userdata"\n'
+  printf 'FIRMWARE_PARTS="modem_a devinfo"\n'
+}
+fwdesc > "$r/device/testfw/device.conf"
+make_phone; before=$(tree_state)
+F=$t/fw-1
+: > "$PHONE_LOG"
+out=$("$r/tools/nv-backup" -d testfw --firmware "$F" 2>&1) || fail "--firmware: $out"
+untouched "--firmware"
+for p in modem_a devinfo; do
+  cmp -s "$F/$p.img" "$P/dev/$(dev_of "$p")" || fail "--firmware: $p.img is the phone's $p"
+  grep -cx "sha256sum < $P/dev/$(dev_of "$p")" "$PHONE_LOG" >/dev/null || fail "--firmware: $p is read again on the phone"
+done
+[[ $(cd "$F" && ls | LC_ALL=C sort | tr '\n' ' ') == "FIRMWARE-PARTS SHA256SUMS devinfo.img modem_a.img partitions.txt " ]] ||
+  fail "--firmware: the two copies, SHA256SUMS, partitions.txt and FIRMWARE-PARTS, nothing else: $(ls "$F")"
+(cd "$F" && sha256sum -c --quiet --strict SHA256SUMS) || fail "--firmware: SHA256SUMS checks"
+[[ $(stat -c %a "$F") == 700 ]] || fail "--firmware: the directory is mode 700"
+for f in "$F"/*; do [[ $(stat -c %a "$f") == 600 ]] || fail "--firmware: ${f##*/} is mode 600"; done
+grep -cx 'copied: modem_a devinfo' "$F/FIRMWARE-PARTS" >/dev/null || fail "--firmware: FIRMWARE-PARTS names the partitions"
+grep -c 'These copies are private' <<<"$out" >/dev/null || fail "--firmware: the run warns that the copies are private: $out"
+grep -c "Next: tools/extract-vendor-firmware -d testfw -o OUTDIR $F" <<<"$out" >/dev/null || fail "--firmware: the run names the next step: $out"
+if grep -c 'IMEI' <<<"$out" >/dev/null; then fail "--firmware: not the radio backup's warning"; fi
+out=$("$r/tools/nv-backup" -d testfw --list 2>&1) || fail "--list with FIRMWARE_PARTS only: $out"
+grep -cx 'firmware sources, with --firmware (FIRMWARE_PARTS): modem_a devinfo' <<<"$out" >/dev/null || fail "--list names FIRMWARE_PARTS: $out"
+if out=$("$r/tools/nv-backup" -d testdev --check "$F" 2>&1); then fail "--check refuses a --firmware copy"; fi
+grep -c 'holds firmware partitions (--firmware)' <<<"$out" >/dev/null || fail "--check says the copy is --firmware's: $out"
+pass "--firmware copies FIRMWARE_PARTS as a backup copies, into a directory of their own, without NV_PARTS; --check refuses the copy"
+before=$(tree_state)
+refuse "a backup without NV_PARTS, even with FIRMWARE_PARTS" 'names no NV_PARTS' -d testfw
+refuse "--firmware without FIRMWARE_PARTS" 'names no FIRMWARE_PARTS' -d testdev --firmware
+fwdesc | sed 's/^FIRMWARE_PARTS=.*/FIRMWARE_PARTS="modem_a userdata"/' > "$r/device/testfw/device.conf"
+refuse "userdata in FIRMWARE_PARTS" "userdata is on the storage guard's allowlist (UFS_RW); it can't be in FIRMWARE_PARTS" -d testfw --firmware
+fwdesc | sed 's/^FIRMWARE_PARTS=.*/FIRMWARE_PARTS="modem_a modem_a"/' > "$r/device/testfw/device.conf"
+refuse "a partition named twice in FIRMWARE_PARTS" 'modem_a is named twice in FIRMWARE_PARTS' -d testfw --firmware
+fwdesc > "$r/device/testfw/device.conf"
+phone_edit sh -c "echo 0 > '$P/sys/class/block/$(dev_of modem_a)/ro'"
+before=$(tree_state)
+refuse "--firmware with a writable partition" "modem_a: /dev/$(dev_of modem_a) is writable" -d testfw --firmware
+make_phone; before=$(tree_state)
+pass "--firmware refuses as a backup does (no FIRMWARE_PARTS, userdata or a partition named twice in them, a writable partition), and a backup still needs NV_PARTS"
+
 # --- From a release bundle ----------------------------------------------------------------
 bd=$t/bundle/omamobile-testdev-2026.11.01
 mkdir -p "$bd/tools"
@@ -328,3 +391,34 @@ out=$("$bd/tools/nv-backup" "$t/from-bundle" 2>&1) || fail "the bundled tool tak
 if out=$("$bd/tools/nv-backup" -d cheetah "$t/from-bundle-2" 2>&1); then fail "the bundled tool refuses another device"; fi
 grep -c 'is for testdev, not cheetah' <<<"$out" >/dev/null || fail "says the bundle is for another device: $out"
 pass "the bundled tool reads the bundle's device.conf"
+
+# --- With BSD tools (macOS) on this computer ---------------------------------------
+# Stand-ins that behave like macOS's: chmod refuses "--", stat has no -c,
+# and wc pads its counts with spaces. A backup and --check still work.
+bsd=$t/bsd-bin
+mkdir -p "$bsd"
+real_chmod=$(command -v chmod) real_stat=$(command -v stat) real_wc=$(command -v wc)
+cat > "$bsd/chmod" <<SH
+#!/bin/bash
+for a; do [[ \$a != -- ]] || { echo "chmod: --: No such file or directory" >&2; exit 1; }; done
+exec $real_chmod "\$@"
+SH
+cat > "$bsd/stat" <<SH
+#!/bin/bash
+for a; do [[ \$a != -c ]] || { echo "stat: illegal option -- c" >&2; exit 1; }; done
+exec $real_stat "\$@"
+SH
+cat > "$bsd/wc" <<SH
+#!/bin/bash
+$real_wc "\$@" | sed 's/^ */       /'
+SH
+chmod +x "$bsd"/*
+[[ $(PATH=$bsd:$PATH wc -l <<<x) == "       1" ]] || fail "the wc stand-in pads its count as BSD's does"
+out=$(PATH=$bsd:$PATH "$r/tools/nv-backup" -d testdev "$t/nv-bsd" 2>&1) || fail "a backup with BSD tools: $out"
+[[ $(wc -l < "$t/nv-bsd/SHA256SUMS") == 7 ]] || fail "a backup with BSD tools copies seven partitions"
+[[ $(stat -c %a "$t/nv-bsd") == 700 ]] || fail "with BSD tools the backup directory is mode 700"
+for f in "$t/nv-bsd"/*; do [[ $(stat -c %a "$f") == 600 ]] || fail "with BSD tools ${f##*/} is mode 600"; done
+grep -c '    7 partitions, each verified' <<<"$out" >/dev/null || fail "with BSD tools the count reads as a number: $out"
+out=$(PATH=$bsd:$PATH "$r/tools/nv-backup" -d testdev --check "$t/nv-bsd" 2>&1) || fail "--check with BSD tools: $out"
+grep -c "NV partitions match" <<<"$out" >/dev/null || fail "--check with BSD tools matches: $out"
+pass "a backup and --check with BSD tools (macOS): no chmod --, no stat -c, padded wc counts"

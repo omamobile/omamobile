@@ -55,6 +55,22 @@ if [[ -f ../omamobile-device-husky/vendor/systemd/network/20-usb-gadget.network 
     ../omamobile-device-husky/vendor/NetworkManager/conf.d/10-omamobile-usb.conf \
     || fail "the NetworkManager drop-in drifted from the husky package"
   pass "the USB link's network files match the husky package"
+  # The USB replug rescue too: the same chips on the same bus (BRINGUP-M4).
+  cmp -s bin/omamobile-usb-rescue ../omamobile-device-husky/bin/omamobile-usb-rescue \
+    || fail "the USB rescue drifted from the husky package"
+  cmp -s vendor/systemd/system/omamobile-usb-rescue.service \
+    ../omamobile-device-husky/vendor/systemd/system/omamobile-usb-rescue.service \
+    || fail "the USB rescue unit drifted from the husky package"
+  # Its comment names the 8a: the settings are what must match
+  max=vendor/modprobe.d/omamobile-max77759.conf
+  [[ $(grep -v '^#' "$max") == "$(grep -v '^#' "../omamobile-device-husky/$max")" ]] \
+    || fail "the MAX77759 blacklist's settings drifted from the husky package"
+  pass "the USB rescue, its unit and the MAX77759 blacklist's settings match the husky package"
+  # The Wi-Fi power save: the comment names the 8a, the settings are the 8 Pro's
+  ps=vendor/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf
+  [[ $(grep -v '^#' "$ps") == "$(grep -v '^#' "../omamobile-device-husky/$ps")" ]] \
+    || fail "the Wi-Fi power save's settings drifted from the husky package"
+  pass "the Wi-Fi power save's settings match the husky package"
 fi
 grep -q 'omamobile-keyring' PKGBUILD || fail "pacman needs omamobile-keyring"
 grep -q '^install=omamobile-device-akita.install$' PKGBUILD \
@@ -78,15 +94,23 @@ for f in usr/bin/reboot-to \
          usr/lib/systemd/network/20-usb-gadget.network \
          usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf \
          usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf \
+         etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf \
          usr/lib/systemd/sleep.conf.d/10-omamobile.conf \
+         usr/lib/modprobe.d/omamobile-max77759.conf \
+         usr/lib/modprobe.d/omamobile-akita-clk-acpm.conf \
+         usr/bin/omamobile-usb-rescue \
+         usr/lib/systemd/system/omamobile-usb-rescue.service \
+         usr/bin/omamobile-bt-addr usr/lib/systemd/system/omamobile-bt-addr@.service \
+         usr/lib/udev/rules.d/80-omamobile-bt-addr.rules \
+         usr/lib/udev/rules.d/72-omamobile-feedbackd.rules \
          usr/share/omamobile/device.conf \
          usr/share/omamobile/device-akita/version \
          usr/share/licenses/omamobile-device-akita/LICENSE \
          etc/pacman.d/omamobile-mirrorlist; do
   [[ -f $tmp/root/$f ]] || fail "install stages $f"
 done
-[[ $(find "$tmp/root" -type f -o -type l | wc -l) -eq 10 ]] \
-  || fail "install stages exactly these ten files: $(cd "$tmp/root" && find . -type f -o -type l | sort | tr '\n' ' ')"
+[[ $(find "$tmp/root" -type f -o -type l | wc -l) -eq 20 ]] \
+  || fail "install stages exactly these twenty files (the rescue's wants link is one of them): $(cd "$tmp/root" && find . -type f -o -type l | sort | tr '\n' ' ')"
 grep -qx 'MemorySleepMode=s2idle' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" \
   || fail "suspend must use s2idle: the kernel's default is deep, which zuma can't wake from yet"
 grep -qx 'AllowHibernation=no' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" \
@@ -97,6 +121,15 @@ grep -q 'ID_PART_ENTRY_NAME}!="userdata"' "$tmp/root/usr/lib/udev/rules.d/10-oma
   || fail "userdata is the only partition desktop tools may see"
 grep -q 'Address=172.16.42.1/24' "$tmp/root/usr/lib/systemd/network/20-usb-gadget.network" \
   || fail "usb0 keeps the initramfs address"
+# The haptics, as on the Pixel 7 and 7 Pro: feedbackd may drive cs40l26_vibra
+if [[ -d ../omamobile-device-cheetah ]]; then
+  cmp -s vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+    ../omamobile-device-cheetah/vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+    || fail "the feedbackd rule drifted from the cheetah package"
+fi
+grep -q 'ATTRS{name}=="cs40l26_vibra"' "$tmp/root/usr/lib/udev/rules.d/72-omamobile-feedbackd.rules" \
+  || fail "feedbackd gets the CS40L26 haptics"
+pass "feedbackd gets the CS40L26 haptics, with the cheetah package's rule"
 power="$tmp/root/usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf"
 grep -qx '\[Login\]' "$power" \
   || fail "the power-key drop-in needs a [Login] header"
@@ -104,6 +137,10 @@ grep -q '^HandlePowerKey=ignore$' "$power" \
   || fail "a short press must not power the phone off"
 grep -q '^HandlePowerKeyLongPress=ignore$' "$power" \
   || fail "the long press stays the PMIC reset"
+ps="$tmp/root/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf"
+grep -qx '\[connection\]' "$ps" || fail "the Wi-Fi power save file needs a [connection] header"
+grep -qx 'wifi.powersave=3' "$ps" || fail "Wi-Fi power save is on by default (3 = enable)"
+pass "Wi-Fi power save is on by default"
 grep -q '^PACKAGE=omamobile-device-akita$' "$tmp/root/usr/share/omamobile/device.conf" \
   || fail "the installed descriptor is akita"
 for absent in usr/bin/omamobile-boot-success usr/bin/omamobile-bootctl \
@@ -113,6 +150,30 @@ for absent in usr/bin/omamobile-boot-success usr/bin/omamobile-bootctl \
   [[ ! -e $tmp/root/$absent ]] || fail "install includes $absent"
 done
 pass "install stages the udev rule, the USB link and the mirrorlist, and nothing that marks a slot or starts the radio, the charger or a camera"
+
+conf=vendor/modprobe.d/omamobile-max77759.conf
+! grep -qE '^install ' "$conf" || fail "the MAX77759 file only blacklists, a manual modprobe must still work"
+for m in max77759_charger tcpci_maxim gpio_max77759 nvmem_max77759; do
+  grep -qx "blacklist $m" "$conf" || fail "$m is kept from autoloading"
+done
+! grep -qE '^blacklist (max17042_battery|max77759)$' "$conf" || fail "the fuel gauge and the MFD core keep autoloading"
+pass "the MAX77759 cell drivers and the Type-C driver are blacklisted, the gauge and the MFD core are not"
+grep -qE '^options clk_acpm zuma_gpu_max_khz=[0-9]+$' "$tmp/root/usr/lib/modprobe.d/omamobile-akita-clk-acpm.conf" \
+  || fail "the GPU clock file sets clk_acpm's zuma_gpu_max_khz"
+# The 8a's BCL caps its GPU at 723 MHz at most (vdroop1, zuma-akita-bcl.dtsi)
+(( $(sed -n 's/^options clk_acpm zuma_gpu_max_khz=//p' vendor/modprobe.d/omamobile-akita-clk-acpm.conf) <= 723000 )) \
+  || fail "the GPU's ceiling stays at or below the 8a's highest BCL cap, 723 MHz"
+pass "the GPU clock file sets a ceiling of at most 723 MHz"
+bash -n bin/omamobile-usb-rescue || fail "the USB rescue parses"
+grep -q '10cb0000.i2c' bin/omamobile-usb-rescue || fail "the USB rescue watches akita's bus (hsi2c_11)"
+grep -q 'i2cset -f -y "$bus" $tcpc 0x93 0x09' bin/omamobile-usb-rescue || fail "the USB rescue closes the data switch"
+[[ $(grep -c 'i2cset' bin/omamobile-usb-rescue) -eq 1 ]] || fail "the USB rescue writes one register only"
+grep -q '^ExecStart=/usr/bin/omamobile-usb-rescue$' vendor/systemd/system/omamobile-usb-rescue.service \
+  || fail "the USB rescue unit runs the script"
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-usb-rescue.service") == ../omamobile-usb-rescue.service ]] \
+  || fail "the USB rescue is enabled by a wants link"
+grep -q 'i2c-tools' PKGBUILD || fail "the USB rescue needs i2cget and i2cset"
+pass "the USB replug rescue is installed, enabled by a wants link, and writes one register"
 [[ ! -e $tmp/root/usr/lib/systemd/logind.conf.d/10-omamobile-lid.conf ]] \
   || fail "akita has no lid: no lid drop-in"
 pass "no lid drop-in"
@@ -124,3 +185,22 @@ net=vendor/systemd/network/20-usb-gadget.network
 metric=$(sed -n '/^\[Route\]/,/^\[/{s/^Metric=//p}' "$net")
 [[ ${metric:-0} -gt 700 ]] || fail "usb0's gateway goes after Wi-Fi (600) and mobile data (700)"
 pass "USB is the last gateway"
+
+# The Bluetooth address: the 9a's script, rule and unit (the same BCM4383),
+# with only the placeholder the script's comment describes changed.
+# Only from the repository, as the cheetah comparisons above.
+tegu=../omamobile-device-tegu
+if [[ -d $tegu ]]; then
+  diff <(sed "s/(43:89:00:00:..)/(43:83:A3:..)/" "$tegu/bin/omamobile-bt-addr") bin/omamobile-bt-addr >/dev/null ||
+    fail "bin/omamobile-bt-addr is the 9a's with the 8a's placeholder named"
+  for f in vendor/systemd/system/omamobile-bt-addr@.service vendor/udev/rules.d/80-omamobile-bt-addr.rules; do
+    cmp -s "$tegu/$f" "$f" || fail "$f is the 9a's"
+  done
+  pass "the Bluetooth address script, rule and unit are the 9a's"
+fi
+bash -n bin/omamobile-bt-addr || fail "the Bluetooth address script parses"
+grep -q 'chosen/config/bt_addr' bin/omamobile-bt-addr || fail "the Bluetooth address comes from the bootloader's DT"
+grep -q 'DRIVERS=="hci_uart_bcm"' vendor/udev/rules.d/80-omamobile-bt-addr.rules || fail "the rule matches the BCM UART controller only"
+grep -c '^ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci\[0-9\]\*", ENV{DEVTYPE}=="host", .*omamobile-bt-addr@%k\.service"$' vendor/udev/rules.d/80-omamobile-bt-addr.rules >/dev/null ||
+  fail "the Bluetooth address rule matches controllers only (DEVTYPE host), not their connections"
+pass "the Bluetooth address is read at run time, with the 9a's script"

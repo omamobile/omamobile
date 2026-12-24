@@ -40,12 +40,17 @@ if [[ -f ../omamobile-device-cheetah/src/reboot-to.c ]]; then
     ../omamobile-device-cheetah/omamobile-device-cheetah.install \
     || fail "the pacman install script drifted from the cheetah package"
   pass "the pacman install script matches the cheetah package"
-  # Its comment names zuma, cheetah's gs201: the settings are what must match
-  sleep=vendor/systemd/sleep.conf.d/10-omamobile.conf
-  [[ $(grep -v '^#' "$sleep") == "$(grep -v '^#' "../omamobile-device-cheetah/$sleep")" ]] \
-    || fail "the sleep drop-in's settings drifted from the cheetah package"
-  pass "the sleep drop-in's settings match the cheetah package"
 fi
+# The sleep drop-in: suspend-to-idle only, one state so a refused sleep isn't
+# tried a second time (#619), and nothing that hibernates. Checked by its
+# settings, as the 9a's package does: the 7 Pro's copy gets SuspendState in a
+# change of its own.
+sleepconf=vendor/systemd/sleep.conf.d/10-omamobile.conf
+[[ $(grep -v '^#' "$sleepconf" | grep -c .) -eq 6 && $(grep -v '^#' "$sleepconf" | sed -n 1p) == "[Sleep]" ]] || fail "the sleep drop-in has other lines than its five settings"
+for line in SuspendState=freeze MemorySleepMode=s2idle AllowHibernation=no AllowHybridSleep=no AllowSuspendThenHibernate=no; do
+  grep -qx "$line" "$sleepconf" || fail "the sleep drop-in lacks $line"
+done
+pass "the sleep drop-in: one sleep state (freeze), s2idle, no hibernation"
 grep -q 'omamobile-keyring' PKGBUILD || fail "pacman needs omamobile-keyring"
 grep -q '^install=omamobile-device-husky.install$' PKGBUILD \
   || fail "the pacman install script is not named"
@@ -67,8 +72,12 @@ for f in usr/bin/reboot-to \
          usr/lib/udev/rules.d/10-omamobile-storage.rules \
          usr/lib/systemd/network/20-usb-gadget.network \
          usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf \
+         usr/lib/environment.d/40-omamobile-rotation.conf \
          usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf \
+         etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf \
          usr/lib/systemd/sleep.conf.d/10-omamobile.conf \
+         usr/lib/systemd/system/service.d/10-omamobile-husky-sleep-watchdog.conf \
+         usr/lib/systemd/system-sleep/omamobile-husky-nfc \
          usr/lib/modprobe.d/omamobile-husky-clk-acpm.conf \
          usr/lib/modprobe.d/omamobile-husky-display.conf \
          usr/lib/systemd/system/omamobile-husky-display.service \
@@ -77,16 +86,38 @@ for f in usr/bin/reboot-to \
          usr/bin/omamobile-usb-rescue \
          usr/lib/systemd/system/omamobile-usb-rescue.service \
          usr/lib/systemd/system/plymouth-quit.service.d/10-omamobile-retain-splash.conf \
+         usr/bin/omamobile-bt-addr usr/lib/systemd/system/omamobile-bt-addr@.service \
+         usr/lib/udev/rules.d/80-omamobile-bt-addr.rules \
+         usr/bin/omamobile-wlan-mac usr/lib/udev/rules.d/80-omamobile-wlan-mac.rules \
+         usr/lib/udev/rules.d/80-omamobile-husky-sensors.rules \
          usr/share/omamobile/device.conf \
+         usr/share/omamobile/charge-limit.conf \
+         usr/lib/udev/rules.d/75-omamobile-charge-limit.rules \
+         usr/lib/systemd/system/omamobile-charge-limit-apply.service \
          usr/share/omamobile/device-husky/version \
          usr/share/licenses/omamobile-device-husky/LICENSE \
+         usr/share/omamobile/device-husky/upower-critical.conf \
+         usr/bin/omamobile-upower-critical \
+         usr/lib/systemd/system/omamobile-upower-critical.service \
+         usr/share/libalpm/hooks/90-omamobile-upower-critical.hook \
          etc/pacman.d/omamobile-mirrorlist; do
   [[ -f $tmp/root/$f ]] || fail "install stages $f"
 done
+[[ -x $tmp/root/usr/lib/systemd/system-sleep/omamobile-husky-nfc ]] || fail "the NFC sleep hook is not executable"
+bash -n vendor/systemd/system-sleep/omamobile-husky-nfc || fail "the NFC sleep hook parses"
+test/nfc-sleep || fail "test/nfc-sleep"
 grep -qx 'MemorySleepMode=s2idle' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" \
   || fail "suspend must use s2idle: the kernel's default is deep, which zuma can't wake from yet"
 grep -qx 'AllowHibernation=no' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" \
   || fail "there is no swap to hibernate to"
+# The sleep runs with the kernel's clock ticking, so no service watchdog may
+# outlast it: one drop-in for every service, and nothing else in it (the
+# Pixel 9a's check).
+wd=$tmp/root/usr/lib/systemd/system/service.d/10-omamobile-husky-sleep-watchdog.conf
+[[ $(grep -v '^#' "$wd" | grep -c .) == 2 && $(grep -v '^#' "$wd" | paste -sd' ') == "[Service] WatchdogSec=0" ]] \
+  || fail "the service drop-in turns the watchdogs off and does nothing else"
+[[ $(find "$tmp/root/usr/lib/systemd/system/service.d" -type f | wc -l) == 1 ]] || fail "one drop-in for all services, no more"
+! grep -rl '^WatchdogSec=' vendor/systemd/system --exclude-dir=service.d || fail "a unit or drop-in of this package sets a watchdog the sleep would trip"
 grep -q 'KERNEL=="sda", MODE="0000"' "$tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules" \
   || fail "the whole-disk node is made inaccessible"
 grep -q 'ID_PART_ENTRY_NAME}!="userdata"' "$tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules" \
@@ -102,6 +133,8 @@ grep -q '^HandlePowerKeyLongPress=ignore$' "$power" \
   || fail "the long press stays the PMIC reset"
 grep -qE '^options clk_acpm zuma_gpu_max_khz=[0-9]+$' "$tmp/root/usr/lib/modprobe.d/omamobile-husky-clk-acpm.conf" \
   || fail "the GPU DVFS ceiling is set"
+grep -qx 'OMAMOBILE_ROTATION_HOLD=1' "$tmp/root/usr/lib/environment.d/40-omamobile-rotation.conf" \
+  || fail "the Pixel 8 Pro turns on Hyprland's rotation hold"
 grep -qE '^install ' vendor/modprobe.d/*.conf && fail "an install line in modprobe.d would break the display start's modprobe"
 grep -qx 'blacklist gs_decon' "$tmp/root/usr/lib/modprobe.d/omamobile-husky-display.conf" \
   || fail "gs_decon autoloads ahead of the display start"
@@ -116,14 +149,71 @@ grep -qx 'After=omamobile-husky-display.service' "$tmp/root/usr/lib/systemd/syst
   || fail "the display manager can start before the display driver"
 grep -qx 'ConditionPathExists=/sys/bus/platform/devices/19470000.display-controller' "$tmp/root/usr/lib/systemd/system/omamobile-husky-display.service" \
   || fail "the display start runs (and fails) on a kernel without DECON0"
+# The Wi-Fi address: the script run on a scratch
+# device tree and /sys with a stand-in ip, for each address it must refuse.
+[[ -x $tmp/root/usr/bin/omamobile-wlan-mac ]] || fail "omamobile-wlan-mac is executable"
+grep -q 'DRIVERS=="brcmfmac", RUN+="/usr/bin/omamobile-wlan-mac \$name"' vendor/udev/rules.d/80-omamobile-wlan-mac.rules ||
+  fail "the Wi-Fi address rule passes the renamed link"
+w=$tmp/wlan-mac; mkdir -p "$w/bin" "$w/net/wlp1s0"
+printf '#!/bin/sh\necho "$@" >> "%s/ip.log"\n' "$w" > "$w/bin/ip"; chmod 755 "$w/bin/ip"
+wlan_mac() {  # ADDRESS-IN-DT FLAGS
+  printf '%s\0' "$1" > "$w/dt"; echo "$2" > "$w/net/wlp1s0/flags"
+  echo 02:00:00:00:00:01 > "$w/net/wlp1s0/address"; : > "$w/ip.log"
+  PATH=$w/bin:$PATH OMAMOBILE_DT_WLAN_MAC=$w/dt OMAMOBILE_NET_SYSFS=$w/net bash bin/omamobile-wlan-mac wlp1s0
+}
+wlan_mac 00:00:5E:00:53:01 0x1002 || fail "a valid address is accepted"
+[[ $(cat "$w/ip.log") == $'link set dev wlp1s0 down\nlink set dev wlp1s0 address 00:00:5e:00:53:01' ]] ||
+  fail "a link that is down gets the address and stays down"
+wlan_mac 00:00:5e:00:53:01 0x1003 || fail "a link that is up is accepted"
+[[ $(tail -1 "$w/ip.log") == 'link set dev wlp1s0 up' ]] || fail "a link that was up comes back up"
+doc=00:5e:00:53:01   # the last five octets of RFC 7042's documentation range: nobody's address
+for bad in 00:00:00:00:00:00 "01:$doc" "02:$doc" 00:00:5e:00:53 'not an address' ''; do
+  wlan_mac "$bad" 0x1002 || fail "a bad address is no error ($bad)"
+  [[ ! -s $w/ip.log ]] || fail "a bad address changes nothing ($bad)"
+done
+pass "omamobile-wlan-mac sets the bootloader's address and refuses zero, multicast, local and malformed ones"
+# bt-addr retry
+c=$tmp/root/usr/lib/systemd/system/omamobile-bt-addr@.service.d/10-retry.conf
+for l in Restart=on-failure RestartSec=5 StartLimitIntervalSec=300 StartLimitBurst=5; do grep -qx "$l" "$c" || fail "bt-addr retry: $l"; done
+grep -qx 'Type=oneshot' vendor/systemd/system/omamobile-bt-addr@.service || fail "bt-addr@ is no longer a oneshot (the retry assumes it)"
+pass "bt-addr@ retries on failure, 5 s apart, at most 5 in 5 minutes"
+# staged boot
+d=$tmp/root/usr/lib/systemd/system
+grep -qx 'After=omamobile-husky-speaker-cal.service' "$d/omamobile-sensor-proxy.service.d/10-after-speaker-cal.conf" \
+  || fail "sensor-proxy is ordered after speaker-cal"
+grep -qx 'TimeoutStartSec=50s' "$d/omamobile-husky-speaker-cal.service.d/10-timeout-cap.conf" || fail "speaker-cal is capped at 50 s"
+[[ $(grep -E '^(blacklist|install|options) ' "$tmp/root/usr/lib/modprobe.d/omamobile-late-devices.conf") == $'blacklist nxp_nci_i2c\nblacklist leds_lm3644' ]] \
+  || fail "late-devices only blacklists NFC and the torch"
+for m in nxp_nci_i2c leds_lm3644; do
+  grep -qx "ExecStart=-/usr/bin/modprobe -v $m" "$d/omamobile-late-devices.service" || fail "late-devices loads $m"
+done
+grep -qx 'OnBootSec=10s' "$d/omamobile-late-devices.timer" || fail "late-devices runs 10 s after boot"
+[[ $(readlink "$d/timers.target.wants/omamobile-late-devices.timer") == ../omamobile-late-devices.timer ]] || fail "late-devices timer is enabled"
+pass "staged boot: sensor-proxy after speaker-cal, cal capped at 50 s, NFC and torch loaded 10 s after boot"
+# schedutil rate_limit_us
+s=$tmp/su; mkdir -p "$s/policy0/schedutil" "$s/policy4/schedutil" "$s/policy8"
+echo 1000 > "$s/policy0/schedutil/rate_limit_us"; echo 1000 > "$s/policy4/schedutil/rate_limit_us"
+out=$(OMAMOBILE_CPUFREQ=$s bin/omamobile-husky-schedutil) || fail "schedutil runs"
+[[ $(<"$s/policy0/schedutil/rate_limit_us") == 10000 && $(<"$s/policy4/schedutil/rate_limit_us") == 10000 ]] || fail "schedutil sets 10000"
+[[ $out == *"on 2 file(s)" ]] || fail "schedutil counts files: $out"
+OMAMOBILE_CPUFREQ=$s OMAMOBILE_SCHEDUTIL_RATE_LIMIT_US=x bin/omamobile-husky-schedutil 2>/dev/null && fail "schedutil refuses a non-number"
+OMAMOBILE_CPUFREQ=$tmp/none bin/omamobile-husky-schedutil >/dev/null || fail "no policies is not an error"
+[[ -x $tmp/root/usr/bin/omamobile-husky-schedutil ]] || fail "install stages the schedutil script"
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/timers.target.wants/omamobile-husky-schedutil.timer") == ../omamobile-husky-schedutil.timer ]] \
+  || fail "the schedutil timer is enabled"
+d=$tmp/root/usr/lib/systemd/system
+grep -qx 'ExecStart=/usr/bin/omamobile-husky-schedutil' "$d/omamobile-husky-schedutil.service" || fail "the schedutil unit runs the script"
+[[ $(grep -cE '^OnBootSec=(30|120)s$' "$d/omamobile-husky-schedutil.timer") == 2 ]] || fail "the schedutil timer has both passes"
+pass "schedutil: rate_limit_us 10000 on every schedutil policy, timer enabled"
 # modprobe.d only sets options, except the display file (gs_decon), the
 # MAX77759 file, which keeps the charger and the Type-C driver from loading
 # before their bring-up steps (as on the Pixel 7 Pro), and the AoC file, which
-# leaves the AoC stack to the hang-safe start script: blacklist only, so a
-# manual modprobe still works.
+# leaves the AoC stack to the hang-safe start script, and the late-devices
+# file (NFC, torch: loaded 10 s after boot by omamobile-late-devices):
+# blacklist only, so a manual modprobe still works.
 for conf in vendor/modprobe.d/*.conf; do
   [[ $conf == vendor/modprobe.d/omamobile-max77759.conf || $conf == vendor/modprobe.d/omamobile-husky-display.conf ||
-        $conf == vendor/modprobe.d/omamobile-husky-aoc.conf ]] && continue
+        $conf == vendor/modprobe.d/omamobile-husky-aoc.conf || $conf == vendor/modprobe.d/omamobile-late-devices.conf ]] && continue
   ! grep -qE '^(install|blacklist) ' "$conf" || fail "$conf only sets options"
 done
 conf=vendor/modprobe.d/omamobile-max77759.conf
@@ -137,12 +227,133 @@ bash -n bin/omamobile-usb-rescue || fail "the USB rescue parses"
 grep -q '10cb0000.i2c' bin/omamobile-usb-rescue || fail "the USB rescue watches husky's bus (hsi2c_11)"
 grep -q 'i2cset -f -y "$bus" $tcpc 0x93 0x09' bin/omamobile-usb-rescue || fail "the USB rescue closes the data switch"
 [[ $(grep -c 'i2cset' bin/omamobile-usb-rescue) -eq 1 ]] || fail "the USB rescue writes one register only"
+grep -q 'udevadm monitor --kernel --subsystem-match=power_supply' bin/omamobile-usb-rescue || fail "the USB rescue waits on udev events"
+# The monitor ends early: the rescue falls back to polling and keeps running.
+ur=$tmp/usbrescue; mkdir -p "$ur/bin" "$ur/sys/bus/i2c/devices" "$ur/dev/10cb0000.i2c/i2c-7"
+ln -s "$ur/dev/10cb0000.i2c/i2c-7" "$ur/sys/bus/i2c/devices/i2c-7"
+printf '#!/bin/sh\nexit 0\n' >"$ur/bin/udevadm"
+printf '#!/bin/sh\necho 0x09\n' >"$ur/bin/i2cget"
+printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$ur" >"$ur/bin/i2cset"
+chmod +x "$ur/bin/"*
+PATH="$ur/bin:$PATH" OMAMOBILE_USB_RESCUE_SYS="$ur/sys" OMAMOBILE_USB_RESCUE_RECHECK=1 OMAMOBILE_USB_RESCUE_POLL=0.1 \
+  timeout 3 bash bin/omamobile-usb-rescue >"$ur/log" 2>&1 && rc=0 || rc=$?
+[[ $rc -eq 124 ]] || fail "the USB rescue keeps running after udevadm monitor ends: $(cat "$ur/log")"
+grep -q 'udevadm monitor ended; looking every 2 s' "$ur/log" || fail "the USB rescue falls back to polling: $(cat "$ur/log")"
+! grep -q 'unbound variable' "$ur/log" || fail "the USB rescue survives the reaped coproc"
+[[ ! -e $ur/writes ]] || fail "the USB rescue leaves a closed switch alone"
 grep -q '^ExecStart=/usr/bin/omamobile-usb-rescue$' vendor/systemd/system/omamobile-usb-rescue.service \
   || fail "the USB rescue unit runs the script"
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-usb-rescue.service") == ../omamobile-usb-rescue.service ]] \
   || fail "the USB rescue is enabled by a vendor wants link"
 grep -q 'i2c-tools' PKGBUILD || fail "the USB rescue needs i2cget and i2cset"
 pass "the USB replug rescue is installed, enabled by a wants link, and writes one register"
+# A replug that sends no udev event (the charger driver is blacklisted): the
+# default look is every 2 s, so the switch closes soon after, not 30 s later.
+# Runs the rescue until it writes, for at most 8 s.
+rescue_until_write() { # dir
+  PATH="$1/bin:$PATH" OMAMOBILE_USB_RESCUE_SYS="$1/sys" bash bin/omamobile-usb-rescue >"$1/log" 2>&1 &
+  local pid=$! i
+  for i in $(seq 80); do [[ -s $1/writes ]] && break; sleep 0.1; done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || :
+}
+uq=$tmp/usbquiet; mkdir -p "$uq/bin" "$uq/sys/bus/i2c/devices" "$uq/dev/10cb0000.i2c/i2c-7"
+ln -s "$uq/dev/10cb0000.i2c/i2c-7" "$uq/sys/bus/i2c/devices/i2c-7"
+printf '#!/bin/sh\nexec sleep 30\n' >"$uq/bin/udevadm"
+printf '#!/bin/sh\nif [ "$5" = 0xb5 ]; then [ -e %s/plugged ] && echo 0x60 || echo 0x00; else echo 0x00; fi\n' "$uq" >"$uq/bin/i2cget"
+printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$uq" >"$uq/bin/i2cset"
+chmod +x "$uq/bin/"*
+(sleep 0.5; : >"$uq/plugged") &
+rescue_until_write "$uq"
+wait
+[[ -s $uq/writes ]] || fail "the USB rescue closes the switch soon after a quiet replug: $(cat "$uq/log")"
+pass "the USB rescue sees a replug with no udev event within a few seconds"
+# Plugged, then unplugged and replugged with no udev event at all: the
+# default look (no RECHECK override) still closes the switch within seconds.
+up=$tmp/usbplugged; mkdir -p "$up/bin" "$up/sys/bus/i2c/devices" "$up/dev/10cb0000.i2c/i2c-7"
+ln -s "$up/dev/10cb0000.i2c/i2c-7" "$up/sys/bus/i2c/devices/i2c-7"
+echo plugged >"$up/state"
+printf '#!/bin/sh\nexec sleep 30\n' >"$up/bin/udevadm"
+printf '#!/bin/sh\nst=$(cat %s/state)\nif [ "$5" = 0xb5 ]; then [ "$st" = unplugged ] && echo 0x00 || echo 0x60; else [ "$st" = plugged ] && echo 0x09 || echo 0x00; fi\n' "$up" >"$up/bin/i2cget"
+printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$up" >"$up/bin/i2cset"
+chmod +x "$up/bin/"*
+(sleep 0.5; echo unplugged >"$up/st.new"; mv "$up/st.new" "$up/state"
+ sleep 0.7; echo replugged >"$up/st.new"; mv "$up/st.new" "$up/state") &
+rescue_until_write "$up"
+wait
+[[ -s $up/writes ]] || fail "the USB rescue closes the switch after a quiet unplug and replug: $(cat "$up/log")"
+pass "the USB rescue closes the switch within seconds of a quiet unplug and replug while plugged"
+# A gadget stuck in "default" with VBUS valid and the switch closed (seen
+# 2026-11-26: the host could not enumerate it until a reboot) gets its
+# pull-up cycled through soft_connect, at most TRIES times, and is left on.
+us=$tmp/usbstuck; mkdir -p "$us/bin" "$us/sys/bus/i2c/devices" "$us/dev/10cb0000.i2c/i2c-7" "$us/sys/class/udc/11210000.usb"
+ln -s "$us/dev/10cb0000.i2c/i2c-7" "$us/sys/bus/i2c/devices/i2c-7"
+echo default >"$us/sys/class/udc/11210000.usb/state"
+: >"$us/sys/class/udc/11210000.usb/soft_connect"
+printf '#!/bin/sh\nexit 0\n' >"$us/bin/udevadm"
+printf '#!/bin/sh\n[ "$5" = 0xb5 ] && echo 0x60 || echo 0x09\n' >"$us/bin/i2cget"
+printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$us" >"$us/bin/i2cset"
+chmod +x "$us/bin/"*
+PATH="$us/bin:$PATH" OMAMOBILE_USB_RESCUE_SYS="$us/sys" OMAMOBILE_USB_RESCUE_POLL=0.1 OMAMOBILE_USB_RESCUE_STUCK=1 \
+  timeout 12 bash bin/omamobile-usb-rescue >"$us/log" 2>&1 && rc=0 || rc=$?
+[[ $rc -eq 124 ]] || fail "the USB rescue keeps running with a stuck gadget: $(cat "$us/log")"
+n=$(grep -c 'reconnecting the gadget' "$us/log")
+[[ $n -eq 3 ]] || fail "the USB rescue reconnects a stuck gadget 3 times, not $n: $(cat "$us/log")"
+[[ $(cat "$us/sys/class/udc/11210000.usb/soft_connect") == connect ]] || fail "the USB rescue leaves the gadget's pull-up on"
+[[ ! -e $us/writes ]] || fail "the USB rescue leaves a closed switch alone while reconnecting"
+pass "the USB rescue reconnects a gadget stuck in default, 3 times at most, and leaves it connected"
+# #757: a cold start after a replug while off left the UDC "not attached" at
+# full-speed with VBUS valid and the switch closed: reconnected the same way.
+# The same state at an unknown speed (a wall charger) is left alone.
+rescue_udc() { # dir state speed
+  local d=$1
+  mkdir -p "$d/bin" "$d/sys/bus/i2c/devices" "$d/dev/10cb0000.i2c/i2c-7" "$d/sys/class/udc/11210000.usb"
+  ln -s "$d/dev/10cb0000.i2c/i2c-7" "$d/sys/bus/i2c/devices/i2c-7"
+  echo "$2" >"$d/sys/class/udc/11210000.usb/state"
+  echo "$3" >"$d/sys/class/udc/11210000.usb/current_speed"
+  : >"$d/sys/class/udc/11210000.usb/soft_connect"
+  printf '#!/bin/sh\nexit 0\n' >"$d/bin/udevadm"
+  printf '#!/bin/sh\n[ "$5" = 0xb5 ] && echo 0x60 || echo 0x09\n' >"$d/bin/i2cget"
+  printf '#!/bin/sh\necho "$@" >>%s/writes\n' "$d" >"$d/bin/i2cset"
+  chmod +x "$d/bin/"*
+  PATH="$d/bin:$PATH" OMAMOBILE_USB_RESCUE_SYS="$d/sys" OMAMOBILE_USB_RESCUE_POLL=0.1 OMAMOBILE_USB_RESCUE_STUCK=1 \
+    timeout 6 bash bin/omamobile-usb-rescue >"$d/log" 2>&1 || :
+}
+rescue_udc "$tmp/usbna" 'not attached' full-speed
+grep -q 'UDC not attached (full-speed) for [0-9]* s with VBUS valid: reconnecting the gadget (1/3)' "$tmp/usbna/log" \
+  || fail "the USB rescue reconnects a gadget left not attached at full-speed: $(cat "$tmp/usbna/log")"
+[[ $(cat "$tmp/usbna/sys/class/udc/11210000.usb/soft_connect") == connect ]] || fail "the USB rescue leaves the not-attached gadget's pull-up on"
+[[ ! -e $tmp/usbna/writes ]] || fail "the USB rescue leaves a closed switch alone while reconnecting a not-attached gadget"
+rescue_udc "$tmp/usbwall" 'not attached' UNKNOWN
+grep -q 'udc=not attached' "$tmp/usbwall/log" || fail "the USB rescue logged the not-attached UDC state: $(cat "$tmp/usbwall/log")"
+! grep -q 'reconnecting' "$tmp/usbwall/log" || fail "the USB rescue reconnected a not-attached gadget at an unknown speed (a wall charger): $(cat "$tmp/usbwall/log")"
+[[ ! -s $tmp/usbwall/sys/class/udc/11210000.usb/soft_connect ]] || fail "the USB rescue touched soft_connect on a wall charger"
+pass "the USB rescue reconnects a gadget left not attached at full-speed (#757), not one at an unknown speed"
+# The omarchy-trace Plymouth theme (#266): 30 frames rendered from Omarchy's
+# logo by tools/gen-plymouth-trace.py, and the script and .plymouth file that
+# name them.
+theme=$tmp/root/usr/share/plymouth/themes/omarchy-trace
+[[ -f $theme/omarchy-trace.plymouth && -f $theme/omarchy-trace.script ]] || fail "the trace theme's .plymouth or .script is not staged"
+grep -qx 'ModuleName=script' "$theme/omarchy-trace.plymouth" || fail "the trace theme must use the script module"
+grep -qx 'ScriptFile=/usr/share/plymouth/themes/omarchy-trace/omarchy-trace.script' "$theme/omarchy-trace.plymouth" \
+  || fail "the .plymouth file names another script"
+grep -qx 'ImageDir=/usr/share/plymouth/themes/omarchy-trace' "$theme/omarchy-trace.plymouth" || fail "the .plymouth file names another image dir"
+frames=$(find "$theme" -name 'trace-[0-9][0-9].png' | wc -l)
+((frames == 30)) || fail "the trace theme has $frames frames, not 30"
+grep -q 'global.frame_count = 30;' "$theme/omarchy-trace.script" || fail "the script's frame count is not 30"
+grep -q '"trace-0" + i + ".png"' "$theme/omarchy-trace.script" && grep -q '"trace-" + i + ".png"' "$theme/omarchy-trace.script" \
+  || fail "the script does not load the trace-NN.png frames"
+for n in $(seq -w 1 30); do
+  [[ $(head -c 8 "$theme/trace-$n.png" | od -An -tx1 | tr -d ' ') == 89504e470d0a1a0a ]] || fail "trace-$n.png is not a PNG"
+  [[ $(od -An -tu1 -j16 -N8 "$theme/trace-$n.png" | awk '{print $3*256+$4 "x" $7*256+$8}') == 800x188 ]] || fail "trace-$n.png is not 800x188"
+done
+grep -q 'Plymouth.SetQuitFunction(quit_callback);' "$theme/omarchy-trace.script" || fail "a quit must jump to the last frame"
+# The held frame must be Omarchy's logo exactly (default/plymouth/logo.png in
+# basecamp/omarchy, git blob f185b266), so the end matches the static splash.
+# sha256 of that file, pinned so the test needs nothing beyond coreutils.
+[[ $(sha256sum < "$theme/trace-30.png") == "ba8f1547a02ab5db64fe3923d0b834a220e2c3798c1674374a0eb92a18dfddfb  -" ]] \
+  || fail "trace-30.png is not Omarchy's logo.png"
+pass "the last trace frame is Omarchy's logo.png unchanged"
+pass "the omarchy-trace theme: 30 800x188 frames, and the script and .plymouth file name them"
 splash=vendor/systemd/system/plymouth-quit.service.d/10-omamobile-retain-splash.conf
 if [[ -f ../omamobile-device-raven/$splash ]]; then
   [[ $(grep -v '^#' "$splash") == "$(grep -v '^#' "../omamobile-device-raven/$splash")" ]] \
@@ -165,10 +376,18 @@ pass "install stages the udev rule, the USB link, the mirrorlist and the display
 [[ ! -e $tmp/root/usr/lib/systemd/logind.conf.d/10-omamobile-lid.conf ]] \
   || fail "husky has no lid: no lid drop-in"
 pass "no lid drop-in"
+grep -qx 'supply=max77759-charger' "$tmp/root/usr/share/omamobile/charge-limit.conf" \
+  || fail "husky declares its charge limit on max77759-charger"
+[[ ! -e $tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-charge-limit-apply.service ]] \
+  || fail "the apply unit is pulled in by udev, not enabled"
+pass "the charge limit declaration, its udev rule and the apply unit are staged; the unit is not enabled"
 
 
 # --- the AoC start: hang marker, nothing without the node ------------------
 bash -n bin/omamobile-husky-aoc-start || fail "the AoC start parses"
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/omamobile-aoc.service") == omamobile-husky-aoc.service ]] \
+  || fail "omamobile-aoc.service is an alias of the husky AoC start (the sensor proxy requires it)"
+grep -q "'omamobile-sensors>=0.2.3'" PKGBUILD || fail "the package pulls in the sensor proxy that knows the 120 Hz panel"
 grep -q '^ExecStart=/usr/bin/omamobile-husky-aoc-start$' vendor/systemd/system/omamobile-husky-aoc.service \
   || fail "the AoC unit runs the script"
 grep -q '^ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc$' vendor/systemd/system/omamobile-husky-aoc.service \
@@ -233,6 +452,54 @@ out=$(runaoc) || true; [[ $out != *"already online"* ]] || fail "Services : 0 is
 rm -f "$aoc/node/services"
 pass "a /run marker or an online AoC stops a second start before anything is loaded or written to firmware"
 
+# --- the speaker calibration: installed, not enabled, before the user's WirePlumber ---
+bash -n bin/omamobile-husky-speaker-cal || fail "the speaker calibration parses"
+bash -n test/speaker-cal || fail "test/speaker-cal parses"
+[[ -x $tmp/root/usr/bin/omamobile-husky-speaker-cal && -f $tmp/root/usr/lib/systemd/system/omamobile-husky-speaker-cal.service ]] \
+  || fail "install stages the speaker calibration and its unit"
+[[ ! -e $tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-husky-speaker-cal.service ]] \
+  || fail "the speaker calibration is not linked into multi-user.target.wants (an owner enables it after an attended run)"
+[[ -z $(find "$tmp/root" vendor -path '*.wants/*' -name 'omamobile-husky-speaker-cal.service') ]] \
+  || fail "no wants link of any target pulls the speaker calibration in"
+spkunit=vendor/systemd/system/omamobile-husky-speaker-cal.service
+grep -qx 'WantedBy=multi-user.target' "$spkunit" || fail "the speaker calibration can be enabled"
+grep -qx 'ExecStart=/usr/bin/omamobile-husky-speaker-cal' "$spkunit" || fail "the speaker calibration unit runs the script"
+grep -qx 'ExecStopPost=/usr/bin/omamobile-husky-speaker-cal --stop-post' "$spkunit" || fail "the speaker calibration unit puts a killed run's writes back after a SIGKILL"
+grep -qx 'Requires=omamobile-husky-aoc.service' "$spkunit" || fail "the speaker calibration needs the AoC start"
+grep -qE '^After=(.* )?omamobile-husky-aoc\.service( |$)' "$spkunit" || fail "the speaker calibration runs after the AoC start"
+grep -qE '^After=(.* )?alsa-restore\.service( |$)' "$spkunit" || fail "the speaker calibration runs after alsa-restore"
+! grep -qE '^Before=.*(systemd-user-sessions|display-manager)\.service' "$spkunit" \
+  || fail "the speaker calibration is off the login path (not before user sessions or the display manager)"
+! grep -q '^Before=' "$spkunit" || fail "the speaker calibration unit has no Before= at all"
+spkwp=vendor/systemd/user/wireplumber.service.d/50-omamobile-husky-speaker-cal.conf
+[[ -f $tmp/root/usr/lib/systemd/user/wireplumber.service.d/50-omamobile-husky-speaker-cal.conf ]] \
+  || fail "install stages the WirePlumber drop-in"
+grep -qx 'ExecStartPre=-/usr/bin/omamobile-husky-speaker-cal-wait' "$spkwp" || fail "the drop-in runs the wait, which cannot fail the start"
+[[ $(grep -c '^Exec' "$spkwp") == 1 ]] || fail "the drop-in adds only the wait"
+grep -qx 'TimeoutStartSec=300' "$spkwp" || fail "WirePlumber's start timeout leaves room for the 260 s cap"
+! grep -qE '^(Requires|Requisite|BindsTo|After|Wants)=' "$spkwp" || fail "the drop-in adds no dependency on the system unit"
+[[ -x $tmp/root/usr/bin/omamobile-husky-speaker-cal-wait ]] || fail "install stages the wait"
+wcap=$(sed -n 's/^cap=${OMAMOBILE_SPK_WAIT_CAP:-\([0-9]*\)}$/\1/p' bin/omamobile-husky-speaker-cal-wait)
+aocto=$(sed -n 's/^TimeoutStartSec=//p' vendor/systemd/system/omamobile-husky-aoc.service)
+calto=$(sed -n 's/^TimeoutStartSec=//p' "$spkunit"); calstop=$(sed -n 's/^TimeoutStopSec=//p' "$spkunit")
+wpto=$(sed -n 's/^TimeoutStartSec=//p' "$spkwp")
+[[ $wcap =~ ^[0-9]+$ && $aocto =~ ^[0-9]+$ && $calto =~ ^[0-9]+$ && $calstop =~ ^[0-9]+$ ]] || fail "the timeouts are plain seconds ($wcap $aocto $calto $calstop)"
+# --stop-post runs after the SIGKILL with its own stop timeout (TimeoutStopSec again)
+(( wcap > aocto + calto + calstop + calstop )) || fail "the wait's cap ($wcap s) outlasts the AoC start, the calibration, its stop and --stop-post ($aocto + $calto + $calstop + $calstop s)"
+# worst case in the script: is-enabled 5 s + the cap + one last pass of 5 calls at 5 s
+(( wpto > 5 + wcap + 25 )) || fail "WirePlumber's start timeout ($wpto s) is above the wait's worst case (5 + $wcap + 25 s)"
+[[ $(grep -c 'timeout 5 systemctl' bin/omamobile-husky-speaker-cal-wait) == 1 && $(grep -cE '^[^#]*[^_ ]?systemctl ' bin/omamobile-husky-speaker-cal-wait) == 1 ]] || fail "every systemctl call goes through timeout 5"
+bash -n bin/omamobile-husky-speaker-cal-wait || fail "the wait parses"
+test/speaker-cal-wait || fail "test/speaker-cal-wait"
+grep -qx 'ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc' "$spkunit" || fail "the speaker calibration unit needs the AoC node"
+grep -qx 'TimeoutStopSec=15' "$spkunit" || fail "a timed-out speaker calibration gets SIGKILL 15 s after SIGTERM, not 90 s"
+grep -qx 'SuccessExitStatus=3' "$spkunit" || fail "the script's skip (exit 3) is not a failed unit"
+grep -qx 'export LC_ALL=C' bin/omamobile-husky-speaker-cal || fail "the speaker calibration matches amixer's text under LC_ALL=C"
+grep -qE "^depends=\(.*\bf2fs-tools\b" PKGBUILD || fail "the speaker calibration needs dump.f2fs (f2fs-tools)"
+pass "the speaker calibration is installed, not enabled, ordered after the AoC, not before user sessions; WirePlumber waits for it"
+test/speaker-cal || fail "test/speaker-cal"
+pass "the speaker calibration: hang marker, reload of a DSP that already ran, the writes, check"
+
 test/display-start || fail "test/display-start"
 pass "the display start loads gs_decon after allowing DSI commands for google-hk3 only"
 
@@ -243,3 +510,309 @@ net=vendor/systemd/network/20-usb-gadget.network
 metric=$(sed -n '/^\[Route\]/,/^\[/{s/^Metric=//p}' "$net")
 [[ ${metric:-0} -gt 700 ]] || fail "usb0's gateway goes after Wi-Fi (600) and mobile data (700)"
 pass "USB is the last gateway"
+
+# The Bluetooth address: the 9a's script, rule and unit, with the chip name
+# (and the placeholder it describes) changed for the BCM4398.
+# Only from the repository, as the cheetah comparisons above.
+tegu=../omamobile-device-tegu
+if [[ -d $tegu ]]; then
+  for f in bin/omamobile-bt-addr vendor/systemd/system/omamobile-bt-addr@.service \
+           vendor/udev/rules.d/80-omamobile-bt-addr.rules; do
+    diff <(sed -e s/BCM4383/BCM4398/g -e "s/(43:89:00:00:..)/(43:98:D0:..)/" "$tegu/$f") "$f" >/dev/null ||
+      fail "$f is the 9a's with the BCM4398 named"
+  done
+  pass "the Bluetooth address script, rule and unit are the 9a's with the BCM4398 named"
+fi
+bash -n bin/omamobile-bt-addr || fail "the Bluetooth address script parses"
+grep -q 'chosen/config/bt_addr' bin/omamobile-bt-addr || fail "the Bluetooth address comes from the bootloader's DT"
+grep -q 'DRIVERS=="hci_uart_bcm"' vendor/udev/rules.d/80-omamobile-bt-addr.rules || fail "the rule matches the BCM UART controller only"
+grep -A4 'rfkill\*/state' bin/omamobile-bt-addr | grep -c 'exit 0' > /dev/null || fail "Bluetooth blocked by rfkill is not a failed unit (it would stop the slot-B mark)"
+pass "the Bluetooth address is read at run time, with the 9a's script"
+# The sensor proxy rule: the USF node pulls in the proxy, nothing else.
+sr=vendor/udev/rules.d/80-omamobile-husky-sensors.rules
+grep -qx 'ACTION!="remove", KERNEL=="acd-com.google.usf", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-sensor-proxy.service"' "$sr" \
+  || fail "the sensor rule pulls in the proxy when the USF node appears"
+[[ $(grep -cv '^#' "$sr") -eq 1 ]] || fail "the sensor rule has one rule line"
+! grep -qE 'MOUNT_MATRIX|IIO_SENSOR_PROXY' "$sr" || fail "husky has no iio sensors: no matrix or iio-sensor-proxy keys"
+if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
+  udevadm verify --no-style "$sr" >/dev/null || fail "udevadm verify accepts the sensor rule"
+fi
+pass "the sensor proxy starts when the USF node appears"
+# At a critical battery the phone powers off, at 3 % (the 7 Pro's drop-in,
+# device-cheetah 0.1.55, its SUSPEND-PLAN 6.6). upower's default is a suspend,
+# which has ended eight boots of this phone (SUSPEND-PLAN section 4). Power
+# off holds only on a kernel with linux-omamobile#262 (#578), and 8 Pro owners
+# flash their own kernels, so the package stages the drop-in in /usr/share and
+# omamobile-upower-critical puts it in /etc only when the running kernel has
+# the fix (#997).
+[[ ! -e $tmp/root/etc/UPower ]] || fail "install stages nothing in /etc/UPower: the drop-in is placed at run time"
+uf="$tmp/root/usr/share/omamobile/device-husky/upower-critical.conf"
+# Exactly these settings. upower resets all three percentages to its defaults
+# (20, 5, 2) unless Low > Critical > Action, so an action above the default
+# critical level (5) would silently bring back the suspend at 2 %.
+[[ $(grep -vE '^[[:space:]]*(#|$)' "$uf") == $'[UPower]\nPercentageAction=3\nCriticalPowerAction=PowerOff' ]] \
+  || fail "the upower drop-in powers off at 3 %"
+grep -c 'UPower' PKGBUILD >/dev/null && fail "no upower file is a backup= file: the package doesn't own the copy in /etc"
+if [[ -f ../omamobile-device-cheetah/etc/upower-critical.conf ]]; then
+  [[ $(grep -vE '^[[:space:]]*(#|$)' etc/upower-critical.conf) == "$(grep -vE '^[[:space:]]*(#|$)' ../omamobile-device-cheetah/etc/upower-critical.conf)" ]] \
+    || fail "the upower drop-in's settings drifted from the 7 Pro's"
+fi
+pass "the upower drop-in powers off at 3 % (the 7 Pro's settings) and is not installed in /etc"
+
+# The gate: a unit upower.service wants, ordered before it, so it runs before
+# every start of upower (boot, D-Bus activation, restart).
+uu="$tmp/root/usr/lib/systemd/system/omamobile-upower-critical.service"
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/upower.service.wants/omamobile-upower-critical.service") == ../omamobile-upower-critical.service ]] \
+  || fail "upower.service wants the gate (vendor wants link)"
+grep -qx 'Before=upower.service' "$uu" || fail "the gate runs before upower reads its config"
+grep -qx 'Type=oneshot' "$uu" || fail "the gate is a oneshot"
+grep -qx 'After=local-fs.target sys-kernel-debug.mount' "$uu" || fail "the gate waits for /etc and debugfs"
+grep -qx 'ExecStart=/usr/bin/omamobile-upower-critical' "$uu" || fail "the gate runs the staged script"
+grep -c '^RemainAfterExit=yes' "$uu" >/dev/null && fail "the gate must run again on each start of upower"
+[[ ! -e $tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-upower-critical.service ]] \
+  || fail "the gate is pulled in by upower only"
+bash -n bin/omamobile-upower-critical || fail "the gate script parses"
+pass "the gate unit is pulled in by upower and runs before it"
+# No package owns the copy in /etc, so a pacman hook removes it when this
+# package goes or changes version; otherwise it would outlive the gate.
+uh="$tmp/root/usr/share/libalpm/hooks/90-omamobile-upower-critical.hook"
+[[ -f $uh ]] || fail "install stages the removal hook"
+[[ $(grep -vE '^[[:space:]]*(#|$)' "$uh") == $'[Trigger]\nOperation = Upgrade\nOperation = Remove\nType = Package\nTarget = omamobile-device-husky\n[Action]\nDescription = Removing the upower power-off drop-in with its kernel check...\nWhen = PreTransaction\nExec = /usr/bin/rm -f /etc/UPower/UPower.conf.d/50-omamobile-critical.conf' ]] \
+  || fail "the hook removes the drop-in before this package is upgraded or removed, and only then"
+grep -c 'OMAMOBILE_UPOWER_CRITICAL_DROPIN:-/etc/UPower/UPower.conf.d/50-omamobile-critical.conf}' bin/omamobile-upower-critical >/dev/null \
+  || fail "the hook and the gate name the same drop-in"
+pass "a pacman hook removes the drop-in when the package is upgraded or goes"
+
+# The gate itself, on made-up access files (regmap_access_show's format:
+# "reg: readable writable volatile precious"). Registers 02 (SMPL) and 03
+# (WTSR) are writable only with linux-omamobile#262's first commit.
+g="$tmp/gate"; mkdir -p "$g"
+# Byte-for-byte equal, without cmp: diffutils isn't on every phone.
+same() { [[ $(sha256sum < "$1") == "$(sha256sum < "$2")" ]]; }
+gate() {  # gate ACCESS-FILE -> stderr in $g/log, the drop-in at $g/etc/50-omamobile-critical.conf
+  OMAMOBILE_RTC_ACCESS=$1 OMAMOBILE_RTC_ACCESS_WAIT=0 \
+  OMAMOBILE_UPOWER_CRITICAL_SOURCE=${2:-etc/upower-critical.conf} \
+  OMAMOBILE_UPOWER_CRITICAL_DROPIN="$g/etc/50-omamobile-critical.conf" \
+    bin/omamobile-upower-critical 2> "$g/log" || fail "the gate always exits 0 ($1)"
+}
+access() {  # access NAME FLAGS-FOR-02 FLAGS-FOR-03
+  printf '00: y y y n\n01: y y y n\n02: %s\n03: %s\n04: y n y n\n05: y n y n\n06: y y y n\n' "$2" "$3" > "$g/$1"
+}
+d="$g/etc/50-omamobile-critical.conf"
+access fixed 'y y y n' 'y y y n'
+access old 'y n y n' 'y n y n'
+access half 'y y y n' 'y n y n'
+printf '00: y y y n\n01: y y y n\n' > "$g/short"
+printf '00: y y y n\n01: y y y n\n02: y y y n\n04: y n y n\n' > "$g/only02"
+: > "$g/empty"
+gate "$g/fixed"
+same "$d" etc/upower-critical.conf || fail "a kernel with the fix gets the drop-in"
+[[ $(stat -c %a "$d") == 644 ]] || fail "the drop-in is world-readable (upower runs as root, but users read it)"
+gate "$g/fixed"
+same "$d" etc/upower-critical.conf || fail "a second start keeps the drop-in"
+grep -c 'in place' "$g/log" >/dev/null || fail "a second start leaves an identical drop-in alone"
+printf '[UPower]\nCriticalPowerAction=Suspend\n' > "$d"
+gate "$g/fixed"
+same "$d" etc/upower-critical.conf || fail "an edited copy is replaced on a kernel with the fix"
+for k in old half short only02 empty missing; do
+  gate "$g/fixed"; [[ -f $d ]] || fail "setup: the drop-in is there before the $k case"
+  gate "$g/$k"
+  [[ ! -e $d ]] || fail "the drop-in is removed on a kernel without the fix ($k)"
+  gate "$g/$k"
+  [[ ! -e $d ]] || fail "and stays away ($k)"
+done
+# Named differently: an access file under another regmap's name is never
+# read, and the S2MPG14 RTC's own path is missing, so the answer is no.
+o="$g/regmap/firmware:power-management:pmic-2-rtc"; mkdir -p "$o"; cp "$g/fixed" "$o/access"
+gate "$g/fixed"; [[ -f $d ]] || fail "setup: the drop-in is there before the renamed case"
+gate "$g/regmap/firmware:power-management:pmic-1-rtc/access"
+[[ ! -e $d ]] || fail "the drop-in is removed when the access file is under another name"
+grep -c "can't read" "$g/log" >/dev/null || fail "the log says it can't read the access file"
+grep -qxF 'ACCESS=${OMAMOBILE_RTC_ACCESS:-/sys/kernel/debug/regmap/firmware:power-management:pmic-1-rtc/access}' bin/omamobile-upower-critical \
+  || fail "the gate reads the S2MPG14 RTC regmap by its own name"
+# Unreadable: root reads a mode 000 file anyway, so this case runs as a user.
+if ((EUID != 0)); then
+  cp "$g/fixed" "$g/unreadable"; chmod 000 "$g/unreadable"
+  gate "$g/fixed"; [[ -f $d ]] || fail "setup: the drop-in is there before the unreadable case"
+  gate "$g/unreadable"
+  [[ ! -e $d ]] || fail "the drop-in is removed when the access file can't be read"
+  chmod 600 "$g/unreadable"
+else
+  echo "skip: the unreadable access file case needs a non-root user"
+fi
+gate "$g/old"
+grep -c 'not writable' "$g/log" >/dev/null || fail "the log says why on an older kernel"
+ln -sfn "$g/fixed" "$d"
+gate "$g/old"
+[[ ! -e $d && ! -L $d ]] || fail "a symlink in the drop-in's place is removed too"
+ln -sfn "$g/fixed" "$d"
+gate "$g/fixed"
+[[ -f $d && ! -L $d ]] && same "$d" etc/upower-critical.conf && same "$g/fixed" <(access tmp 'y y y n' 'y y y n'; cat "$g/tmp") \
+  || fail "a symlink in the drop-in's place is replaced, not written through"
+gate "$g/fixed"; [[ -f $d ]] || fail "setup: the drop-in is there before the no-source case"
+gate "$g/fixed" "$g/no-such-source"
+[[ ! -e $d ]] || fail "no source file, no drop-in"
+pass "the gate places the drop-in only when RTC 02 and 03 are writable, and removes it otherwise"
+ps="$tmp/root/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf"
+grep -qx '\[connection\]' "$ps" || fail "the Wi-Fi power save file needs a [connection] header"
+grep -qx 'wifi.powersave=3' "$ps" || fail "Wi-Fi power save is on by default (3 = enable)"
+pass "Wi-Fi power save is on by default"
+
+# The address unit is for a controller (DEVTYPE host) only: a connection to a
+# device is hciN:HANDLE in the same subsystem (DEVTYPE link), and its unit
+# failed ("not a controller") at every connect.
+r=vendor/udev/rules.d/80-omamobile-bt-addr.rules
+grep -c '^ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci\[0-9\]\*", ENV{DEVTYPE}=="host", .*omamobile-bt-addr@%k\.service"$' "$r" >/dev/null ||
+  fail "the Bluetooth address rule matches controllers only (DEVTYPE host), not their connections"
+pass "the Bluetooth address rule matches controllers only, not their connections"
+
+# The thermal guard: run against a fake sysfs (never the real one).
+bash -n bin/omamobile-husky-thermal || fail "the thermal guard parses"
+for f in usr/bin/omamobile-husky-thermal usr/share/omamobile/thermal.conf \
+         usr/lib/systemd/system/omamobile-husky-thermal.service \
+         usr/share/omamobile/power-profile-off; do
+  [[ -f $tmp/root/$f ]] || fail "install stages $f"
+done
+[[ ! -e $tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-husky-thermal.service ]] \
+  || fail "the thermal guard is not enabled by the package (an owner runs systemctl enable --now)"
+grep -qx 'WantedBy=multi-user.target' vendor/systemd/system/omamobile-husky-thermal.service \
+  || fail "the thermal guard can be enabled"
+unit=vendor/systemd/system/omamobile-husky-thermal.service
+grep -qx 'ExecStopPost=/usr/bin/omamobile-husky-thermal --restore' "$unit" || fail "stopping the guard restores the caps"
+mkdir -p "$tmp/bin"
+
+fs=$tmp/sys
+mkzone() { local z=$fs/class/thermal/thermal_zone$1; mkdir -p "$z"; echo "$2" > "$z/type"; echo 50000 > "$z/temp"; }
+mkzone 0 big-thermal; mkzone 1 mid-thermal; mkzone 2 little-thermal; mkzone 4 max170xx_battery
+echo 99000 > "$fs/class/thermal/thermal_zone4/temp"
+mkcap() { mkdir -p "$1"; echo "$3" > "$1/$2"; echo "$4" > "$1/$5"; }
+cpu=$fs/devices/system/cpu/cpufreq
+mkcap "$cpu/policy0" scaling_max_freq 1328000 "324000 610000 1328000 1704000" scaling_available_frequencies
+mkcap "$cpu/policy4" scaling_max_freq 1945000 "402000 1418000 1945000" scaling_available_frequencies
+mkcap "$cpu/policy8" scaling_max_freq 2294000 "500000 1557000 2049000 2294000" scaling_available_frequencies
+gpu=$fs/class/devfreq/1f000000.gpu
+mkcap "$gpu" max_freq 890000000 "150000000 467000000 890000000" available_frequencies
+# a fake /proc/stat, 8 CPUs: each tick adds 1000 jiffies per CPU, $load
+# percent of them busy (or ${cload[N]} for cpuN), half the rest as iowait
+mkdir -p "$tmp/proc"; declare -a ju=(0 0 0 0 0 0 0 0) ji=(0 0 0 0 0 0 0 0) jw=(0 0 0 0 0 0 0 0) cload=(); load=0
+stat() {
+  local c l
+  { echo "cpu  0 0 0 0 0 0 0 0 0 0"
+    for c in 0 1 2 3 4 5 6 7; do
+      l=${cload[c]:-$load}
+      ju[c]=$((ju[c] + l * 10)); ji[c]=$((ji[c] + (1000 - l * 10) / 2)); jw[c]=$((jw[c] + (1000 - l * 10) / 2))
+      echo "cpu$c ${ju[c]} 0 0 ${ji[c]} ${jw[c]} 0 0 0 0 0"
+    done; } > "$tmp/proc/stat"
+}
+stat
+run() { stat 2>/dev/null || true; OMAMOBILE_PROC=$tmp/proc OMAMOBILE_SYSFS=$fs OMAMOBILE_THERMAL_CONF=${tconf:-thermal.conf} OMAMOBILE_THERMAL_STATE=$tmp/run OMAMOBILE_THERMAL_WAIT=2 bin/omamobile-husky-thermal "$@"; }
+temp() { echo "$1" > "$fs/class/thermal/thermal_zone$2/temp"; }
+caps() { echo "$(<"$cpu/policy0/scaling_max_freq") $(<"$cpu/policy4/scaling_max_freq") $(<"$cpu/policy8/scaling_max_freq") $(<"$gpu/max_freq")"; }
+run --tick 2>/dev/null && fail "missing zones fail the guard"
+mkzone 3 gpu-thermal
+temp 55000 0; run --tick || fail "a tick runs"
+[[ $(caps) == "1704000 1945000 2294000 890000000" ]] || fail "55 C idle steps up to the hardware max: $(caps)"
+temp 57000 2; run --tick; run --tick
+[[ $(caps) == "1704000 1945000 2294000 890000000" ]] || fail "56-57 C holds: $(caps)"
+temp 58000 1; run --tick
+[[ $(caps) == "1328000 1418000 2049000 467000000" ]] || fail "58 C steps every cap down one level: $(caps)"
+temp 60000 3; run --tick
+[[ $(caps) == "324000 402000 500000 150000000" ]] || fail "60 C floors everything: $(caps)"
+load=40; temp 57000 3; temp 56000 1; run --tick
+[[ $(caps) == "324000 402000 500000 150000000" ]] || fail "56-57 C and busy holds the floor: $(caps)"
+load=0
+temp 55000 3; temp 55000 1; temp 54000 2; temp 55000 0; run --tick
+[[ $(caps) == "610000 1418000 1557000 467000000" ]] || fail "55 C idle releases the hold, one level up: $(caps)"
+load=20; temp 57000 0; run --tick
+[[ $(caps) == "1328000 1945000 2049000 890000000" ]] || fail "56-57 C and idle (20 %, under idle_busy) climbs one level: $(caps)"
+load=0
+for _ in 1 2 3 4; do run --tick; done
+[[ $(caps) == "1704000 1945000 2294000 890000000" ]] || fail "the caps climb back to the hardware max: $(caps)"
+# 58-59 C held for more ticks than any device has levels: one level above
+# the lowest, never the lowest (that is only for 60 C)
+temp 58000 0; temp 59000 2; for _ in 1 2 3 4 5 6; do run --tick; done
+[[ $(caps) == "610000 1418000 1557000 467000000" ]] || fail "58-59 C stops one level above the lowest: $(caps)"
+temp 55000 0; temp 54000 2; for _ in 1 2 3 4; do run --tick; done
+[[ $(caps) == "1704000 1945000 2294000 890000000" ]] || fail "back to the hardware max after the 58-59 C hold: $(caps)"
+# a failing zone is skipped, not treated as hot
+mv "$fs/class/thermal/thermal_zone1/temp" "$tmp/z1"; mkdir "$fs/class/thermal/thermal_zone1/temp"
+run --tick 2>"$tmp/err" || fail "a failing zone does not fail the tick"
+[[ $(caps) == "1704000 1945000 2294000 890000000" ]] || fail "a failing zone read does not floor: $(caps)"
+grep -q 'cannot read' "$tmp/err" || fail "a failing zone is logged"
+temp 60000 3; run --tick 2>/dev/null
+[[ $(caps) == "324000 402000 500000 150000000" ]] || fail "the other zones still throttle: $(caps)"
+for z in 0 2 3; do mv "$fs/class/thermal/thermal_zone$z/temp" "$tmp/z$z"; mkdir "$fs/class/thermal/thermal_zone$z/temp"; done
+run --tick 2>/dev/null; [[ $(caps) == "324000 402000 500000 150000000" ]] || fail "all zones failing holds the caps: $(caps)"
+for z in 0 1 2 3; do rmdir "$fs/class/thermal/thermal_zone$z/temp"; mv "$tmp/z$z" "$fs/class/thermal/thermal_zone$z/temp"; temp 50000 $z; done
+for _ in 1 2 3 4 5; do run --tick; done
+run --restore || fail "restore runs"
+[[ $(caps) == "1328000 1945000 2294000 890000000" ]] || fail "stop puts the caps found at start back: $(caps)"
+run --restore || fail "a second restore is a no-op"
+# an unsorted OPP list is sorted once at start
+echo "1945000 402000 1418000" > "$cpu/policy4/scaling_available_frequencies"; temp 58000 0; run --tick
+[[ $(<"$cpu/policy4/scaling_max_freq") == 1418000 ]] || fail "an unsorted OPP list steps to the next lower level"
+run --restore; temp 50000 0
+temp 60000 0; rm "$cpu/policy4/scaling_max_freq"
+run --tick 2>/dev/null && fail "a missing policy fails the guard"
+echo 1945000 > "$cpu/policy4/scaling_max_freq"
+# a missing GPU cap (works as root too, unlike chmod)
+mv "$gpu/max_freq" "$tmp/gpumax"; run --tick 2>/dev/null || fail "a missing GPU cap is left alone"
+mv "$tmp/gpumax" "$gpu/max_freq"; run --restore; temp 50000 0
+for bad in 'step_down=58000\nfloor=60000\nstep_up=58000\ninterval=2' 'step_down=58000\nfloor=60000;rm\nstep_up=56000\ninterval=2' \
+           'step_down=58000\nfloor=60000\nstep_up=56000\ninterval=2\nidle_busy=0' 'step_down=58000\nfloor=60000\nstep_up=56000\ninterval=2\nidle_busy=101'; do
+  printf "$bad\n" > "$tmp/bad.conf"
+  tconf=$tmp/bad.conf run --tick 2>/dev/null && fail "a bad conf is refused: $bad"
+done
+pass "the thermal guard: 55 C climbs to the max, 58 C steps down, 60 C floors, 56-57 C holds, a failing zone is skipped, OPPs sorted, restore puts the caps back"
+# The phone case (2026-11-19 night): started over the old stopgap's caps
+# (1328000/1418000/1557000), idle at 56-57 C with a 58 C reading now and
+# then. Ten minutes (300 ticks) must end at the hardware max, and a reading
+# below 60 C never floors.
+sfs=$fs scpu=$cpu sgpu=$gpu; fs=$tmp/sys-phone; cpu=$fs/devices/system/cpu/cpufreq; gpu=$fs/class/devfreq/1f000000.gpu
+mkzone 0 big-thermal; mkzone 1 mid-thermal; mkzone 2 little-thermal; mkzone 3 gpu-thermal
+mkcap "$cpu/policy0" scaling_max_freq 1328000 "324000 610000 820000 955000 1098000 1197000 1328000 1425000 1548000 1704000" scaling_available_frequencies
+mkcap "$cpu/policy4" scaling_max_freq 1418000 "402000 578000 697000 712000 910000 1065000 1221000 1328000 1418000 1572000 1836000 1945000" scaling_available_frequencies
+mkcap "$cpu/policy8" scaling_max_freq 1557000 "500000 880000 1164000 1298000 1557000 1745000 1885000 2049000 2147000 2294000" scaling_available_frequencies
+mkcap "$gpu" max_freq 890000000 "150000000 302000000 337000000 376000000 419000000 467000000 521000000 580000000 649000000 723000000 807000000 850000000 890000000" available_frequencies
+rm -rf "$tmp/run"; load=5
+for ((t = 0; t < 300; t++)); do
+  temp 55000 0; temp 56000 1; temp 55000 2; temp 56000 3
+  (( t % 3 )) || temp 57000 1
+  (( t % 20 == 7 && t < 290 )) && temp 58000 3
+  run --tick 2>/dev/null || fail "a phone tick runs"
+  [[ $(<"$cpu/policy0/scaling_max_freq") != 324000 ]] || fail "58 C floored policy0 at tick $t: $(caps)"
+done
+[[ $(caps) == "1704000 1945000 2294000 890000000" ]] || fail "idle at 56-57 C over the stopgap's caps ends at the hardware max: $(caps)"
+run --restore || fail "restore runs"
+[[ $(caps) == "1328000 1418000 1557000 890000000" ]] || fail "stop puts the stopgap's caps back: $(caps)"
+rm -rf "$tmp/run"; fs=$sfs cpu=$scpu gpu=$sgpu; load=0
+pass "the phone case: idle at 56-57 C over the stopgap's caps, 58 C now and then, ends at the hardware max and never floors below 60 C"
+
+
+hot() { for z in 0 1 2 3; do temp "$1" $z; done; }
+grep -q 'squeeze\|user.slice\|cpuset' bin/omamobile-husky-thermal thermal.conf && fail "no squeeze in the first version"
+# the loop: TERM runs restore
+rm -rf "$tmp/run"; hot 60000
+OMAMOBILE_PROC=$tmp/proc OMAMOBILE_SYSFS=$fs OMAMOBILE_THERMAL_CONF=thermal.conf OMAMOBILE_THERMAL_STATE=$tmp/run OMAMOBILE_THERMAL_WAIT=2 \
+  exec -a omamobile-husky-thermal bin/omamobile-husky-thermal 2>/dev/null & pid=$!
+trap 'kill "$pid" 2>/dev/null; rm -rf "$tmp"' EXIT
+# wait (bounded) for a finished tick, so TERM lands between ticks
+for _ in $(seq 100); do [[ -e $tmp/run/ticked ]] && break; sleep 0.1; done
+[[ -e $tmp/run/ticked && -s $tmp/run/levels ]] || { kill "$pid" 2>/dev/null || true; fail "the loop ran a tick"; }
+kill -0 "$pid" 2>/dev/null || fail "the loop is still running after a tick"
+kill -TERM "$pid" 2>/dev/null || fail "TERM reaches the loop"
+rc=0; wait "$pid" || rc=$?
+(( rc == 0 )) || fail "TERM exits cleanly (rc $rc)"
+[[ ! -e $tmp/run/orig && ! -e $tmp/run/stat && $(caps) == "1328000 1945000 2294000 890000000" ]] || fail "TERM restores the caps: $(caps)"
+trap 'rm -rf "$tmp"' EXIT
+# a cluster offline at start (its policy cannot be read) is taken on once it reads
+rm -rf "$tmp/run"; hot 58000
+mv "$cpu/policy4/scaling_available_frequencies" "$tmp/opp4"; mkdir "$cpu/policy4/scaling_available_frequencies"
+run --tick 2>/dev/null || fail "a tick runs with a cluster offline"
+[[ $(<"$cpu/policy4/scaling_max_freq") == 1945000 ]] || fail "an offline cluster is left alone"
+rmdir "$cpu/policy4/scaling_available_frequencies"; mv "$tmp/opp4" "$cpu/policy4/scaling_available_frequencies"
+run --tick 2>/dev/null
+[[ $(<"$cpu/policy4/scaling_max_freq") == 1418000 ]] || fail "a cluster that reads again is taken on and stepped: $(<"$cpu/policy4/scaling_max_freq")"
+run --restore; hot 50000
+grep -qx 'Environment=LC_ALL=C' "$unit" || fail "the unit forces LC_ALL=C"
+pass "the thermal loop: not enabled by the package, no squeeze, TERM restores the caps, an offline cluster is taken on when it reads"

@@ -345,6 +345,8 @@ def real_package(t):
         ok(rc == 0, "real4.5: the series applies to a second root (%s)" % out.strip().splitlines()[-1])
         show_logo(t, root45, centred=True)
         about_layout(t, root45, tools=os.path.join(root45, "usr/bin"))
+        # The glance under qmltestrunner, on the family phones run
+        lock_glance_run(root45, ex, "real4.5")
         return
 
     root, _ = make_root("real", os.path.join(ex, ".MTREE"))
@@ -396,7 +398,7 @@ def real_package(t):
        "real omarchy: Backspace and Left still go back (0018)")
     ok("property bool cardSettled: false" in menu, "real omarchy: the menu-first-frame bridge applies after 0018")
     qml_parse(root, selected_series)
-    lock_glance(root)
+    lock_glance(root, ex)
     lock_battery(t, root)
     lock_media(root)
     app_icons_largest(root)
@@ -506,7 +508,7 @@ def app_icons_largest(root):
        "real omarchy: the icon index keeps the largest size, an SVG over any PNG (0024: %s)" % (got or p.stderr.strip()[:120]))
 
 
-def lock_glance(root):
+def lock_glance(root, ex):
     """Patch 0023: the lock's glance view. Static checks on the patched
     files, then test/lock-glance (qmltestrunner, offscreen) against them."""
     lock = "usr/share/omarchy/shell/plugins/lock/"
@@ -540,14 +542,30 @@ def lock_glance(root):
     ok("function darkTapWakes()" in view and "if (root.displayDark && !root.darkTapWakes()) return" in view
        and "if (lock.darkTapWakes()) {" in read(root, lock + "LockGlance.qml"),
        "real omarchy: a dark touch-only lock leaves the double tap to omamobile-doubletap (0029)")
+    lock_glance_run(root, ex, "real omarchy")
+
+
+def lock_glance_run(root, ex, label):
+    """test/lock-glance (qmltestrunner, offscreen) against a patched root of
+    either family. ex is the package as extracted, unpatched: the computer
+    lock's password prompt is Omarchy's own expression, a literal on 4.0.6
+    and a translation on 4.5. Our patches put the PIN prompt in front of it
+    (0003, 0011) and must leave it as the other branch; the suite then checks
+    that a computer's lock shows what the view declares."""
+    view = "usr/share/omarchy/shell/plugins/lock/LockView.qml"
+    decl = "  readonly property string placeholderText: "
+    theirs, ours = ([l[len(decl):] for l in (read(d, view) or "").splitlines() if l.startswith(decl)] for d in (ex, root))
+    ok(len(theirs) == 1 and len(ours) == 1 and theirs[0].strip()
+       and ours[0] in (theirs[0], 'padShown ? "Enter PIN" : ' + theirs[0]),
+       "%s: the computer lock's password prompt is Omarchy's own (0003, 0011)" % label)
     p = subprocess.run(["bash", os.path.join(HERE, "lock-glance"), os.path.join(root, "usr/share/omarchy/shell")],
                        capture_output=True, text=True)
     if p.returncode == 77:
-        print("ok - real omarchy: the glance under qmltestrunner # SKIP no qmltestrunner")
+        print("ok - %s: the glance under qmltestrunner # SKIP no qmltestrunner" % label)
         return
     out = p.stdout + p.stderr
     totals = [l for l in out.splitlines() if l.startswith("Totals:")]
-    ok(p.returncode == 0, "real omarchy: the glance under qmltestrunner (0023: %s)" % (totals[-1] if totals else "no result"))
+    ok(p.returncode == 0, "%s: the glance under qmltestrunner (0023: %s)" % (label, totals[-1] if totals else "no result"))
     if p.returncode != 0:
         print("\n".join(l for l in out.splitlines() if l.startswith(("FAIL", "   ", "QWARN")))[:4000])
 
@@ -583,6 +601,14 @@ SUPPLIES = {
     "phone-controller-charging": [("hid-0005:054C:0CE6.0003-battery", "Battery", "1", "40", "Charging", "", "Device"),
                                   ("max170xx_battery", "Battery", "1", "64", "Discharging", "", ""),
                                   ("usb", "USB", "", "", "Not charging", "0", "")],
+    # husky on a kernel with TCPM and no charger driver, on the cable: the port's
+    # tcpm-source-psy is online, nothing charges, the battery drains
+    "tcpm-no-charger": [("max170xx_battery", "Battery", "1", "64", "Discharging", ""),
+                        ("tcpm-source-psy-2-0025", "USB", "", "", "", "1")],
+    # cheetah with the charger driver: the charger online beside the port's supply
+    "tcpm-with-charger": [("max170xx_battery", "Battery", "1", "64", "Discharging", ""),
+                          ("max77759-charger", "USB", "", "", "Charging", "1"),
+                          ("tcpm-source-psy-0-0025", "USB", "", "", "", "1")],
     # a desktop with only a controller: a present Device-scope battery is no battery
     "desktop-controller": [("ps-controller-battery-02:00:00:00:00:01", "Battery", "1", "100", "Full", "", "Device")],
 }
@@ -595,6 +621,7 @@ WANT = {
     "charger-offline": (True, 53, False, False),
     "phone-with-controller": (True, 64, False, False), "phone-controller-charging": (True, 64, False, False),
     "desktop-controller": (False, -1, False, False),
+    "tcpm-no-charger": (True, 64, False, False), "tcpm-with-charger": (True, 64, True, False),
 }
 
 
@@ -649,11 +676,13 @@ def lock_battery(t, root):
         # skipped in bash, before its capacity is read: no line for it.
         lines = [l for l in out.stdout.split("\n") if l]
         peripherals = [s for s in supplies if len(s) > 6 and s[6] == "Device"]
-        skipped = len(lines) == len(supplies) - len(peripherals) and not any(p[3] in l.split("\t") for p in peripherals for l in lines)
+        # TCPM's port supply is skipped in bash too: it is not a charger.
+        tcpm = [s for s in supplies if s[0].startswith("tcpm-source-psy-")]
+        skipped = len(lines) == len(supplies) - len(peripherals) - len(tcpm) and not any(p[3] in l.split("\t") for p in peripherals for l in lines)
         if out.stderr or not got or got[:4] != want or (want[0] and not got[4]) or (not want[0] and got[4]) or not skipped:
             bad.append((name, got, lines if not skipped else "", out.stderr.strip()[:80]))
     ok(not bad, "real omarchy: the lock's battery reads the supplies as omamobile-update does, a charger online is "
-       "charging, a peripheral's Device-scope battery is skipped unread, no battery is nothing (0026)%s"
+       "charging, TCPM's port supply is not a charger, a peripheral's Device-scope battery is skipped unread, no battery is nothing (0026)%s"
        % (" " + repr(bad) if bad else ""))
     # A sysfs read that never returns (a FIFO nobody writes): the lock's argv
     # ends it through timeout(1), non-zero, and the output so far parses to
@@ -1004,12 +1033,12 @@ def notification_phrasing(t, patched, original):
 PROBE_NO_FINGERS = """found 1 devices
 Device at /net/reactivated/Fprint/Device/0
 Using device /net/reactivated/Fprint/Device/0
-User tester has no fingers enrolled for Pixel 7 Pro under-display fingerprint sensor (Omarchy Mobile).
+User tester has no fingers enrolled for Pixel 7 Pro under-display fingerprint sensor (Omamobile).
 """
 PROBE_ENROLLED = """found 1 devices
 Device at /net/reactivated/Fprint/Device/0
 Using device /net/reactivated/Fprint/Device/0
-Fingerprints for user tester on Pixel 7 Pro under-display fingerprint sensor (Omarchy Mobile) (press):
+Fingerprints for user tester on Pixel 7 Pro under-display fingerprint sensor (Omamobile) (press):
  - #0: right-thumb
 """
 PROBE_FAILED = """found 1 devices

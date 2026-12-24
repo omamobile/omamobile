@@ -6,7 +6,15 @@
 # stand-in unzip reads it with Python's zipfile, and a stand-in debugfs
 # fails the copy of build.prop as real debugfs does on a full work
 # directory (an error message, an empty file, exit 0). Checked: each tool
-# then says build.prop can't be read, not that the image has none.
+# then says build.prop can't be read, not that the image has none, and
+# passes on debugfs's own last line, the reason; a failed copy where
+# debugfs said nothing but its banner gets no reason. With mkfs.ext4 and
+# debugfs on the host, the same on real ext4 images: one without
+# build.prop, and one cut short. Also checked: -o resolving to / (including a
+# bind mount of / or one whose name ends in a newline when the host can create
+# a user+mount namespace) or an empty -o in extract-fingerprint-vendor is
+# refused before reading SOURCE or creating -w, while nested, scratch-local ..,
+# newline-ending, dash-prefixed and default output paths proceed.
 # XVC=path and XFP=path run other copies of the tools (a negative control).
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -18,7 +26,7 @@ pass() { printf 'ok - %s\n' "$1"; }
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 
-mkdir -p "$t/bin"
+mkdir -p "$t/bin" "$t/fake"
 cat > "$t/bin/unzip" <<'EOF'
 #!/bin/bash
 # unzip -Z1 ZIP (list) or unzip -p ZIP MEMBER (to stdout)
@@ -31,38 +39,297 @@ with zipfile.ZipFile(sys.argv[2]) as z:
         sys.stdout.buffer.write(z.read(sys.argv[3]))
 ' "$@"
 EOF
-cat > "$t/bin/debugfs" <<'EOF'
+cat > "$t/fake/debugfs" <<'EOF'
 #!/bin/bash
 # debugfs -R "dump /build.prop OUT" IMG on a full disk: real debugfs's
-# messages, an empty OUT, exit 0
+# messages, an empty OUT, exit 0; DFS_REASON="" prints only the banner
 read -r _ _ out <<<"$2"
 out=${out#\"}; out=${out%\"}; out=${out//\"\"/\"}   # debugfs's quoting
 : > "$out"
 echo "debugfs 1.47.2 (stand-in)" >&2
-echo "dump: No space left on device while writing file" >&2
+[[ -z ${DFS_REASON-x} ]] || echo "${DFS_REASON-dump: No space left on device while writing file}" >&2
 exit 0
 EOF
-chmod +x "$t/bin/unzip" "$t/bin/debugfs"
+chmod +x "$t/bin/unzip" "$t/fake/debugfs"
 
 head -c 4096 /dev/zero > "$t/ext4.img"
 printf '\x53\xef' | dd of="$t/ext4.img" bs=1 seek=1080 conv=notrunc status=none
-python3 -I -c '
+# zipimg ZIP VENDOR SYSTEM: an image zip with those two images in it
+zipimg() {
+  python3 -I -c '
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
-    for p in ("vendor.img", "system.img"):
-        z.write(sys.argv[2], p)
-' "$t/image-cheetah-fictional.zip" "$t/ext4.img"
+    z.write(sys.argv[2], "vendor.img")
+    z.write(sys.argv[3], "system.img")
+' "$@"
+}
+zipimg "$t/image-cheetah-fictional.zip" "$t/ext4.img" "$t/ext4.img"
 
-for tool in "$XVC" "$XFP"; do
-  name=${tool##*/}
-  args=()
+# check_one TOOL NAME ZIP LINE [OUT [DIR]]: TOOL exits non-zero and prints
+# LINE as its error (comparing bytes, including trailing blanks from debugfs
+# and embedded newlines). VERDICT overrides the pass suffix; EXPECT_NO_WORK=1
+# also checks -w was never created; NO_OUT=1 omits -o; WRAP prefixes the run.
+WRAP=()
+check_one() {
+  local tool=$1 label=${2//$'\n'/\\n} name=${1##*/} args=() dir=${6:-.} disp=${4//$'\n'/\\n}
   [[ $tool != "$XVC" ]] || args=(-p gnss)
-  if PATH=$t/bin:$PATH "$tool" "${args[@]}" -w "$t/work" -o "$t/out" "$t/image-cheetah-fictional.zip" > "$t/log" 2>&1; then
-    fail "$name: a build.prop whose copy fails is refused"
-  elif ! grep -qF "error: build.prop can't be read from vendor.img" "$t/log"; then
-    cat "$t/log"; fail "$name: a build.prop whose copy fails: says it can't be read"
+  [[ -n ${NO_OUT:-} ]] || args+=(-o "${5-$t/out}")
+  rm -rf "$t/work" "$t/out"
+  if (cd "$dir" && PATH=$t/bin:$PATH "${WRAP[@]}" "$tool" "${args[@]}" -w "$t/work" "$3") > "$t/log" 2>&1; then
+    fail "$name: $label: refused"
+  elif [[ $(sed -n '/^error: /,$p' "$t/log") != "$4" ]]; then
+    cat "$t/log"; fail "$name: $label: says $disp"
+  elif [[ -n ${EXPECT_NO_WORK:-} && -e $t/work ]]; then
+    cat "$t/log"; fail "$name: $label: created work dir before refusing"
   else
-    pass "$name: a build.prop whose copy fails: refused, says it can't be read"
+    pass "$name: $label: ${VERDICT:-refused, says $disp}"
+  fi
+}
+refused() { local tool; for tool in "$XVC" "$XFP"; do check_one "$tool" "$@"; done; }
+msg="error: build.prop can't be read from vendor.img"
+PATH=$t/fake:$PATH refused "a build.prop whose copy fails" "$t/image-cheetah-fictional.zip" \
+  "$msg: dump: No space left on device while writing file"
+DFS_REASON="" PATH=$t/fake:$PATH refused "a failed copy with only debugfs's banner" \
+  "$t/image-cheetah-fictional.zip" "$msg"
+
+# -o resolving to / (or a bind mount of /) is refused before reading SOURCE
+# or creating -w; nested, scratch-local .., newline-ending, dash-prefixed and
+# default output paths proceed.
+nl_bind=$t/root-nl$'\n'
+mkdir -p "$t/a/b" "$t/root-bind" "$nl_bind"
+rel=$(realpath --relative-to="$t/a/b" /)
+ln -s / "$t/link-to-root"
+zip=$t/image-cheetah-fictional.zip
+refused_root() { # LABEL OUT [DIR [ZIP]]
+  EXPECT_NO_WORK=1 PATH=$t/fake:$PATH refused "$1" "${4:-$zip}" \
+    "error: -o '$2' resolves to /: would remove /root" "$2" "${3:-.}"
+}
+for out in / /// /tmp/.. /no-such/.. "$t/link-to-root" "$t/link-to-root/no-such/../.."; do
+  refused_root "-o ${out#"$t/"}" "$out"
+done
+refused_root "-o $rel (from a/b)" "$rel" "$t/a/b"
+refused_root "-o . (from /)" "." "/"
+refused_root "-o / with missing source" "/" "." "$t/missing.zip"
+EXPECT_NO_WORK=1 PATH=$t/fake:$PATH check_one "$XFP" "-o '' (empty)" \
+  "$zip" "error: can't resolve -o ''" ""
+bwrap_cmd=(bwrap --ro-bind / / --dev /dev --proc /proc --bind "$t" "$t" --ro-bind / "$t/root-bind" --ro-bind / "$nl_bind")
+if "${bwrap_cmd[@]}" bash -c '[[ $1 -ef / && $2 -ef / ]]' _ "$t/root-bind" "$nl_bind" 2>/dev/null; then
+  WRAP=("${bwrap_cmd[@]}")
+elif unshare --user --map-root-user --mount \
+     bash -c 'mount --bind / "$1" && mount --bind / "$2" && [[ $1 -ef / && $2 -ef / ]]' _ "$t/root-bind" "$nl_bind" 2>/dev/null; then
+  WRAP=(unshare --user --map-root-user --mount bash -c 'mount --bind / "$1" && mount --bind / "$2" && shift 2 && exec "$@"' _ "$t/root-bind" "$nl_bind")
+fi
+if ((${#WRAP[@]})); then
+  refused_root "-o root-bind (bind mount of /)" "$t/root-bind"
+  refused_root "-o root-nl\\n (bind mount of /)" "$nl_bind"
+  WRAP=()
+else
+  echo "ok - # skip: no user+mount namespace for bind-mount of / check"
+fi
+VERDICT="gets past the -o check"
+dfs_err="$msg: dump: No space left on device while writing file"
+for out in "$t/new/dir" "$t/x/../out" "$t/new-nl"$'\n' $'/\n'; do
+  PATH=$t/fake:$PATH refused "-o ${out#"$t/"}" "$zip" "$dfs_err" "$out"
+done
+PATH=$t/fake:$PATH refused "-o -x (from scratch)" "$zip" "$dfs_err" "-x" "$t"
+NO_OUT=1 PATH=$t/fake:$PATH check_one "$XVC" "default -o (from scratch)" "$zip" "$dfs_err" "" "$t"
+mkdir -p "$t/sym"
+ln -s "$XVC" "$t/sym/extract-vendor-chroot"
+ln -s "$XFP" "$t/sym/extract-fingerprint-vendor"
+orig_xvc=$XVC orig_xfp=$XFP
+XVC=$t/sym/extract-vendor-chroot XFP=$t/sym/extract-fingerprint-vendor
+PATH=$t/fake:$PATH refused "through a symlink: -o out" "$zip" "$dfs_err" "$t/out"
+VERDICT=""
+refused_root "through a symlink: -o /" /
+XVC=$orig_xvc XFP=$orig_xfp
+
+# -p modem-svc is the Pixel 10a's: refused for any other device, before SOURCE
+# is read or -w created.
+for dev in cheetah raven tegu; do
+  rm -rf "$t/work"
+  if PATH=$t/fake:$PATH "$XVC" -p modem-svc -d "$dev" -o "$t/out" -w "$t/work" "$t/missing.zip" > "$t/log" 2>&1; then
+    fail "extract-vendor-chroot: -p modem-svc -d $dev: refused"
+  elif [[ $(cat "$t/log") != "error: $dev: the modem-svc profile is the Pixel 10a's only so far (-d stallion)" ]]; then
+    cat "$t/log"; fail "extract-vendor-chroot: -p modem-svc -d $dev: says why"
+  elif [[ -e $t/work ]]; then
+    fail "extract-vendor-chroot: -p modem-svc -d $dev: created the work dir before refusing"
+  else
+    pass "extract-vendor-chroot: -p modem-svc -d $dev: refused, the 10a's only"
   fi
 done
+rm -rf "$t/work"
+if PATH=$t/fake:$PATH "$XVC" -p modem-svc -o "$t/out" -w "$t/work" "$t/missing.zip" > "$t/log" 2>&1 ||
+   [[ $(cat "$t/log") != "error: cheetah: the modem-svc profile is the Pixel 10a's only so far (-d stallion)" ]]; then
+  cat "$t/log"; fail "extract-vendor-chroot: -p modem-svc without -d (cheetah): refused"
+else
+  pass "extract-vendor-chroot: -p modem-svc without -d (cheetah): refused"
+fi
+PATH=$t/fake:$PATH "$XVC" -p modem-svc -d stallion -o "$t/out" -w "$t/work" "$zip" > "$t/log" 2>&1 || true
+if grep -c "modem-svc profile is the Pixel 10a's" "$t/log" >/dev/null; then
+  cat "$t/log"; fail "extract-vendor-chroot: -p modem-svc -d stallion: gets past the device check"
+else
+  pass "extract-vendor-chroot: -p modem-svc -d stallion: gets past the device check"
+fi
+
+# -d husky (the 8 Pro): the gnss profile only, refused before -w is created.
+for prof in modem gnss-slsi waves; do
+  rm -rf "$t/work"
+  if PATH=$t/fake:$PATH "$XVC" -p "$prof" -d husky -o "$t/out" -w "$t/work" "$t/missing.zip" > "$t/log" 2>&1 ||
+     [[ $(cat "$t/log") != "error: husky: the gnss profile only so far" ]] || [[ -e $t/work ]]; then
+    cat "$t/log"; fail "extract-vendor-chroot: -p $prof -d husky: refused"
+  else
+    pass "extract-vendor-chroot: -p $prof -d husky: refused, gnss only"
+  fi
+done
+PATH=$t/fake:$PATH "$XVC" -p gnss -d husky -o "$t/out" -w "$t/work" "$t/missing.zip" > "$t/log" 2>&1 || true
+if [[ $(cat "$t/log") != "error: no such file: $t/missing.zip" ]]; then
+  cat "$t/log"; fail "extract-vendor-chroot: -p gnss -d husky: gets past the device check"
+else
+  pass "extract-vendor-chroot: -p gnss -d husky: gets past the device check"
+fi
+
+# --- Real ext4 images (made-up files), when the host can make them ------------
+mkdir -p "$t/v" "$t/s/system"
+printf 'ro.product.vendor.device=cheetah\n' > "$t/v/build.prop"
+if command -v debugfs >/dev/null && mkfs.ext4 -q -F -d "$t/s" "$t/system.img" 4M >/dev/null 2>&1 &&
+   mkfs.ext4 -q -F -d "$t/v" "$t/vendor.img" 8M >/dev/null 2>&1 &&
+   mkfs.ext4 -q -F -d "$t/s" "$t/noprop.img" 8M >/dev/null 2>&1; then
+  cp "$t/vendor.img" "$t/short.img"; truncate -s 1M "$t/short.img"
+  zipimg "$t/image-noprop.zip" "$t/noprop.img" "$t/system.img"
+  zipimg "$t/image-short.zip" "$t/short.img" "$t/system.img"
+  for image in noprop short; do
+    err=$(debugfs -R "dump /build.prop \"$t/probe.prop\"" "$t/$image.img" 2>&1 >/dev/null)
+    reason=${err##*$'\n'}
+    if [[ -z $reason || $reason == "debugfs "[0-9]* || -s $t/probe.prop ]]; then
+      fail "real ext4 $image: direct debugfs must fail to copy with a reason"
+      continue
+    fi
+    refused "real ext4 $image" "$t/image-$image.zip" "$msg: $reason"
+  done
+else
+  echo "ok - # skip: no mkfs.ext4 -d and debugfs for the real ext4 checks"
+fi
+# --- A made-up husky factory zip, through to the copied gnss tree -------------
+# vendor.img says ro.product.vendor.device=husky and holds the gnss profile's
+# files with the strings profile_check looks for (lhd and gpsd are ELF files
+# built here: the tool's interpreter check stops on a non-ELF file under
+# bin, as readelf fails under pipefail); system.img holds a
+# servicemanager built here (an ELF whose interpreter is /system/bin/linker64
+# and which needs libbinder_ndk.so from /system/lib64, so the closure walk
+# copies a library), the VINTF and CA directories, and a runtime APEX (a zip
+# whose apex_payload.img is an ext4 image with linker64 and bionic). Checked:
+# -d husky passes the build.prop device check and copies the gnss files and
+# the closure; a build.prop saying cheetah is refused without -f and passes
+# with it. Not checked: Google's real binaries and their real closure.
+hz=$t/husky
+if command -v debugfs >/dev/null && command -v readelf >/dev/null && command -v cc >/dev/null &&
+   mkfs.ext4 -q -F "$t/probe.img" 1M >/dev/null 2>&1; then
+  mkdir -p "$hz/v/bin/hw" "$hz/v/firmware" "$hz/v/etc/gnss" "$hz/v/etc/vintf" \
+    "$hz/s/system/bin" "$hz/s/system/lib64" "$hz/s/system/etc/vintf" \
+    "$hz/s/system/etc/security/cacerts" "$hz/s/system/apex" "$hz/r/bin" "$hz/r/lib64/bionic" "$hz/src"
+  printf 'patch\n' > "$hz/v/firmware/SensorHub.patch"
+  printf 'LhePatch=/vendor/firmware/SensorHub.patch\n' > "$hz/v/etc/gnss/lhd.conf"
+  printf '<gps NmeaOutName="/dev/gnss_nmea"/>\n' > "$hz/v/etc/gnss/gps.xml"
+  printf 'cert\n' > "$hz/v/etc/gnss/gps.cer"
+  printf '<manifest/>\n' > "$hz/v/etc/vintf/manifest.xml"
+  printf 'ro.product.vendor.device=husky\nro.vendor.build.fingerprint=google/husky/husky:16/FAKE/1:user/release-keys\n' \
+    > "$hz/v/build.prop"
+  printf 'ro.system.build.fingerprint=fake\n' > "$hz/s/system/build.prop"
+  printf '<manifest/>\n' > "$hz/s/system/etc/vintf/manifest.xml"
+  printf 'ca\n' > "$hz/s/system/etc/security/cacerts/00000000.0"
+  printf 'void binder_fake(void) {}\n' > "$hz/src/lib.c"
+  printf 'const char tag[] = TAG; void _start(void) { for (;;) ; }\n' > "$hz/src/bin.c"
+  printf 'void binder_fake(void); void _start(void) { binder_fake(); for (;;) ; }\n' > "$hz/src/main.c"
+  for f in bin/linker64 lib64/bionic/libc.so lib64/bionic/libm.so lib64/bionic/libdl.so \
+           lib64/bionic/libdl_android.so; do printf 'fake\n' > "$hz/r/$f"; done
+  if cc -shared -fPIC -nostdlib -Wl,-soname,libbinder_ndk.so -o "$hz/s/system/lib64/libbinder_ndk.so" "$hz/src/lib.c" &&
+     cc -nostdlib -fPIE -pie -Wl,--dynamic-linker=/system/bin/linker64 -o "$hz/s/system/bin/servicemanager" \
+       "$hz/src/main.c" -L"$hz/s/system/lib64" -lbinder_ndk &&
+     cc -nostdlib -fPIE -pie -Wl,--dynamic-linker=/system/bin/linker64 -o "$hz/v/bin/hw/lhd" \
+       -DTAG='"LheBbdPacket"' "$hz/src/bin.c" &&
+     cc -nostdlib -fPIE -pie -Wl,--dynamic-linker=/system/bin/linker64 -o "$hz/v/bin/hw/gpsd" \
+       -DTAG='"gpsd"' "$hz/src/bin.c" &&
+     mkfs.ext4 -q -F -d "$hz/r" "$hz/payload.img" 4M >/dev/null 2>&1 &&
+     python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.write(sys.argv[2], "apex_payload.img")
+' "$hz/s/system/apex/com.android.runtime.apex" "$hz/payload.img" &&
+     mkfs.ext4 -q -F -d "$hz/s" "$hz/system.img" 16M >/dev/null 2>&1 &&
+     mkfs.ext4 -q -F -d "$hz/v" "$hz/vendor.img" 8M >/dev/null 2>&1; then
+    zipimg "$hz/image-husky-fictional.zip" "$hz/vendor.img" "$hz/system.img"
+    rm -rf "$t/work" "$t/out"
+    if ! PATH=$t/bin:$PATH "$XVC" -p gnss -d husky -o "$t/out" -w "$t/work" "$hz/image-husky-fictional.zip" > "$t/log" 2>&1; then
+      cat "$t/log"; fail "extract-vendor-chroot: husky gnss zip: extracts"
+    else
+      pass "extract-vendor-chroot: husky gnss zip: passes the build.prop device check and extracts"
+      for f in vendor/bin/hw/lhd vendor/bin/hw/gpsd vendor/firmware/SensorHub.patch vendor/etc/gnss/lhd.conf \
+               vendor/etc/gnss/gps.xml vendor/etc/gnss/gps.cer vendor/build.prop vendor/etc/vintf/manifest.xml \
+               system/bin/servicemanager system/build.prop system/etc/vintf/manifest.xml \
+               system/etc/security/cacerts/00000000.0 system/lib64/libbinder_ndk.so \
+               apex/com.android.runtime/bin/linker64 apex/com.android.runtime/lib64/bionic/libc.so; do
+        if [[ -f $t/out/root/$f ]] && cmp -s "$t/out/root/$f" "$hz/$( [[ $f == vendor/* ]] && echo "v/${f#vendor/}" ||
+             { [[ $f == apex/* ]] && echo "r/${f#apex/com.android.runtime/}"; } || echo "s/$f")" &&
+           grep -q " $f\$" "$t/out/MANIFEST"; then
+          pass "extract-vendor-chroot: husky gnss zip: copies $f"
+        else
+          fail "extract-vendor-chroot: husky gnss zip: copies $f"
+        fi
+      done
+      [[ $(cat "$t/out/SOURCE") == google/husky/husky:16/FAKE/1:user/release-keys ]] &&
+        pass "extract-vendor-chroot: husky gnss zip: SOURCE is the vendor fingerprint" ||
+        fail "extract-vendor-chroot: husky gnss zip: SOURCE is the vendor fingerprint"
+    fi
+    # The same image saying cheetah: refused for -d husky, unless -f
+    sed -i 's/=husky$/=cheetah/' "$hz/v/build.prop"
+    mkfs.ext4 -q -F -d "$hz/v" "$hz/vendor.img" 8M >/dev/null 2>&1
+    zipimg "$hz/image-other.zip" "$hz/vendor.img" "$hz/system.img"
+    rm -rf "$t/work" "$t/out"
+    if PATH=$t/bin:$PATH "$XVC" -p gnss -d husky -o "$t/out" -w "$t/work" "$hz/image-other.zip" > "$t/log" 2>&1 ||
+       [[ $(sed -n '/^error: /,$p' "$t/log") != "error: vendor partition is for 'cheetah', not husky; use -f to override" ]] ||
+       [[ -e $t/out/root ]]; then
+      cat "$t/log"; fail "extract-vendor-chroot: cheetah build.prop with -d husky: refused"
+    else
+      pass "extract-vendor-chroot: cheetah build.prop with -d husky: refused"
+    fi
+    rm -rf "$t/work" "$t/out"
+    if PATH=$t/bin:$PATH "$XVC" -p gnss -d husky -f -o "$t/out" -w "$t/work" "$hz/image-other.zip" > "$t/log" 2>&1 &&
+       [[ -f $t/out/root/vendor/bin/hw/lhd ]]; then
+      pass "extract-vendor-chroot: cheetah build.prop with -d husky -f: extracts"
+    else
+      cat "$t/log"; fail "extract-vendor-chroot: cheetah build.prop with -d husky -f: extracts"
+    fi
+    # Regression test for #1289: a non-ELF file under system/bin or vendor/bin
+    # must not silently abort under set -e + pipefail in interp "$f", and a
+    # truncated ELF must report a clear diagnostic instead of a silent exit.
+    sed -i 's/=cheetah$/=husky/' "$hz/v/build.prop"
+    printf '#!/bin/sh\necho non-elf\n' > "$hz/v/bin/hw/gpsd"
+    chmod +x "$hz/v/bin/hw/gpsd"
+    mkfs.ext4 -q -F -d "$hz/v" "$hz/vendor.img" 8M >/dev/null 2>&1
+    zipimg "$hz/image-nonelf.zip" "$hz/vendor.img" "$hz/system.img"
+    rm -rf "$t/work" "$t/out"
+    if PATH=$t/bin:$PATH "$XVC" -p gnss -d husky -o "$t/out" -w "$t/work" "$hz/image-nonelf.zip" > "$t/log" 2>&1 &&
+       [[ -f $t/out/root/vendor/bin/hw/gpsd ]] &&
+       [[ -s $t/out/MANIFEST && -s $t/out/SOURCE && -f $t/out/STUBS ]]; then
+      pass "extract-vendor-chroot: non-ELF under vendor/bin skips PT_INTERP and writes manifests"
+    else
+      cat "$t/log"; fail "extract-vendor-chroot: non-ELF under vendor/bin skips PT_INTERP and writes manifests"
+    fi
+    printf '\x7fELFcorrupt' > "$hz/v/bin/hw/gpsd"
+    mkfs.ext4 -q -F -d "$hz/v" "$hz/vendor.img" 8M >/dev/null 2>&1
+    zipimg "$hz/image-badelf.zip" "$hz/vendor.img" "$hz/system.img"
+    rm -rf "$t/work" "$t/out"
+    if PATH=$t/bin:$PATH "$XVC" -p gnss -d husky -o "$t/out" -w "$t/work" "$hz/image-badelf.zip" > "$t/log" 2>&1; then
+      cat "$t/log"; fail "extract-vendor-chroot: corrupt ELF under vendor/bin: refused"
+    elif [[ $(sed -n '/^error: /,$p' "$t/log") != "error: vendor/bin/hw/gpsd: failed to read ELF headers" ]]; then
+      cat "$t/log"; fail "extract-vendor-chroot: corrupt ELF under vendor/bin: reports diagnostic"
+    else
+      pass "extract-vendor-chroot: corrupt ELF under vendor/bin: reports diagnostic"
+    fi
+  else
+    fail "husky gnss zip: building the made-up images"
+  fi
+else
+  echo "ok - # skip: no debugfs, readelf, cc and mkfs.ext4 for the husky gnss zip"
+fi
 ((failed == 0)) || { echo "$failed check(s) failed" >&2; exit 1; }

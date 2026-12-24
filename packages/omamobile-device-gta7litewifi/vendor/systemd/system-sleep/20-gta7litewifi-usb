@@ -1,0 +1,46 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Safety net for the MUSB NCM gadget across s2idle:
+# The kernel keeps the B session (MUSB_PRESERVE_SESSION), but on resume the
+# gadget can intermittently stay in state=configured while ep0/TX queues are
+# stalled ("SetupEnd came in a wrong ep0stage idle" / host NETDEV WATCHDOG).
+# Check real NCM traffic to the host (172.16.42.2) and soft-reconnect if dead.
+[ "$1" = post ] || exit 0
+
+g=/sys/kernel/config/usb_gadget/g1
+[ -r "$g/UDC" ] || exit 0
+udc=$(cat "$g/UDC" 2>/dev/null)
+[ -n "$udc" ] || exit 0
+
+# Run check asynchronously with a short settle delay so systemd resume finishes promptly.
+(
+  sleep 1
+  # If unplugged (no VBUS), do nothing.
+  online=$(cat /sys/class/power_supply/mt6370-charger/online 2>/dev/null || echo 1)
+  [ "$online" = 0 ] && exit 0
+
+  state=$(cat "/sys/class/udc/$udc/state" 2>/dev/null)
+  need_reset=0
+  if [ "$state" != configured ]; then
+    need_reset=1
+  elif [ -d /sys/class/net/usb0 ]; then
+    # State says configured: verify packets actually pass to host 172.16.42.2.
+    if command -v ping >/dev/null 2>&1 && ip -4 addr show dev usb0 2>/dev/null | grep -q '172\.16\.42\.1'; then
+      ping -I usb0 -c 1 -W 2 172.16.42.2 >/dev/null 2>&1 || need_reset=1
+    fi
+  fi
+
+  [ "$need_reset" = 0 ] && exit 0
+
+  logger -t omamobile-usb-resume "USB gadget $udc stalled after resume (state=$state); reconnecting"
+  sc="/sys/class/udc/$udc/soft_connect"
+  if [ -w "$sc" ]; then
+    echo disconnect > "$sc" 2>/dev/null || true
+    sleep 0.5
+    echo connect > "$sc" 2>/dev/null || true
+  else
+    echo "" > "$g/UDC" 2>/dev/null || exit 0
+    sleep 0.5
+    echo "$udc" > "$g/UDC" 2>/dev/null || true
+  fi
+) </dev/null >/dev/null 2>&1 &

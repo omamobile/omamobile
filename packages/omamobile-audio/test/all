@@ -55,6 +55,15 @@ if command -v alsaucm >/dev/null && [[ -r /usr/share/alsa/ucm2/ucm.conf ]]; then
   [[ $(ucmt get PlaybackPCM/Speaker/HiFi) == *"hw:0,5" ]] || fail "UCM tegu: Speaker PCM"
   [[ $(ucmt get CapturePCM/Mic/HiFi) == *"hw:0,8" ]] || fail "UCM tegu: Mic PCM"
   pass "UCM profile parses: tegu HiFi with Speaker and Mic"
+  # stallion: its own long-name file, on the 9a's verb
+  cp "ucm2/conf.d/aoc-snd-card/google,stallion-aoc-snd-card.conf" "$u/conf.virt.d/stalliontest.conf"
+  ucms() { ALSA_CONFIG_UCM2=$u alsaucm -c stalliontest "$@" 2>&1; }
+  [[ $(ucms list _verbs) == *"0: HiFi"* ]] || fail "UCM stallion: the HiFi verb"
+  out=$(ucms list _devices/HiFi)
+  [[ $out == *"0: Speaker"* && $out == *"1: Mic"* ]] || fail "UCM stallion: Speaker and Mic devices"
+  [[ $(ucms get PlaybackPCM/Speaker/HiFi) == *"hw:0,5" ]] || fail "UCM stallion: Speaker PCM"
+  [[ $(ucms get CapturePCM/Mic/HiFi) == *"hw:0,8" ]] || fail "UCM stallion: Mic PCM"
+  pass "UCM profile parses: stallion HiFi (the 9a's verb) with Speaker and Mic"
   # raven: its own long-name file too
   cp -r ucm2/Google/raven "$u/Google/"
   cp "ucm2/conf.d/aoc-snd-card/google,raven-aoc-snd-card.conf" "$u/conf.virt.d/raventest.conf"
@@ -77,7 +86,8 @@ if command -v alsaucm >/dev/null && [[ -r /usr/share/alsa/ucm2/ucm.conf ]]; then
   out=$(ucmh list _devices/HiFi)
   [[ $out == *"0: Speaker"* && $out == *"1: Earpiece"* && $out == *"2: Mic"* ]] || fail "UCM husky: Speaker, Earpiece and Mic devices"
   [[ $(ucmh get CapturePCM/Mic/HiFi) == *"hw:0,8" ]] || fail "UCM husky: Mic PCM is EP1 capture (device 8)"
-  grep -q "BUILDIN MIC ID CAPTURE LIST' 0,-1,-1,-1" ucm2/Google/husky/HiFi.conf || fail "husky records mic id 0 only until the others are mapped"
+  grep -q "BUILDIN MIC ID CAPTURE LIST' 0,2,1,-1" ucm2/Google/husky/HiFi.conf || fail "husky lists its mics bottom (0), top (2), rear (1), as mapped by tapping 2026-11-26"
+  sed -n '/^SectionDevice."Mic"/,/^}/p' ucm2/Google/husky/HiFi.conf | grep -cE '^\s+CaptureChannels 2$' >/dev/null || fail "UCM husky: the Mic records two channels, bottom and top, as the 7 Pro does"
   [[ $(ucmh get PlaybackPCM/Speaker/HiFi) == *"hw:0,5" ]] || fail "UCM husky: Speaker PCM is EP6 (device 5)"
   pass "UCM profile parses: husky HiFi with Speaker and Earpiece on EP6"
 fi
@@ -87,12 +97,19 @@ grep -c "find-device:type=pcm,stream=capture,field=id,regex='^EP1 capture'" ucm2
   fail "UCM: the Mic PCM is found by its id"
 # The 9a's profile is found through the card's long name: the UCM file must be
 # named exactly after the card name the WirePlumber rule matches.
-tegu_card=$(sed -n 's/.*api.alsa.card.name = "\([^"]*\)".*/\1/p' wireplumber/52-omamobile-tegu-aoc.conf | head -1)
+tegu_card=$(sed -n 's/.*api.alsa.card.name = "\([^"]*\)".*/\1/p' wireplumber/52-omamobile-tegu-aoc.conf | sed -n 1p)
 [[ $tegu_card == google,tegu-aoc-snd-card ]] || fail "52-omamobile-tegu-aoc.conf matches the 9a's card name"
 [[ -f "ucm2/conf.d/aoc-snd-card/$tegu_card.conf" ]] || fail "tegu long-name UCM file is named exactly $tegu_card.conf"
 grep -c "channelmix.max-volume = 0.562" wireplumber/52-omamobile-tegu-aoc.conf >/dev/null || fail "the 9a's speaker sink is capped (channelmix.max-volume)"
 grep -c "CAPTURE LIST' 0,1,-1,-1" ucm2/Google/tegu/HiFi.conf >/dev/null || fail "tegu HiFi must set its own mic list (cheetah's 0,3,2 kills the AoC)"
-husky_card=$(sed -n 's/.*api.alsa.card.name = "\([^"]*\)".*/\1/p' wireplumber/55-omamobile-husky-aoc.conf | head -1)
+# The 10a's card has its own name and the 9a's verb; its speaker sink is
+# capped like the 9a's (no protection path on the TAS2572s).
+stallion_card=$(sed -n 's/.*api.alsa.card.name = "\([^"]*\)".*/\1/p' wireplumber/56-omamobile-stallion-aoc.conf | sed -n 1p)
+[[ $stallion_card == google,stallion-aoc-snd-card ]] || fail "56-omamobile-stallion-aoc.conf matches the 10a's card name"
+[[ -f "ucm2/conf.d/aoc-snd-card/$stallion_card.conf" ]] || fail "stallion long-name UCM file is named exactly $stallion_card.conf"
+grep -c 'File "/Google/tegu/HiFi.conf"' "ucm2/conf.d/aoc-snd-card/$stallion_card.conf" >/dev/null || fail "the 10a uses the 9a's verb (never cheetah's mic list)"
+grep -c "channelmix.max-volume = 0.562" wireplumber/56-omamobile-stallion-aoc.conf >/dev/null || fail "the 10a's speaker sink is capped (channelmix.max-volume)"
+husky_card=$(sed -n 's/.*api.alsa.card.name = "\([^"]*\)".*/\1/p' wireplumber/55-omamobile-husky-aoc.conf | sed -n 1p)
 [[ $husky_card == google,husky-aoc-snd-card ]] || fail "55-omamobile-husky-aoc.conf matches husky's card name"
 [[ -f "ucm2/conf.d/aoc-snd-card/$husky_card.conf" ]] || fail "husky long-name UCM file is named exactly $husky_card.conf"
 ! grep -q "husky" ucm2/conf.d/aoc-snd-card/aoc-snd-card.conf || fail "cheetah's shared profile has no husky branch"
@@ -121,7 +138,14 @@ echo "cset \"name='Top Analog PCM Volume' 10\"" > "$ceil"
 ! husky_over "$ceil" Analog 10 || fail "the ceiling check passes analog 10"
 ! husky_over ucm2/Google/husky/HiFi.conf Analog 10 || fail "husky's analog volume stays at 10 or below"
 ! husky_over ucm2/Google/husky/HiFi.conf Digital 737 || fail "husky's digital volume stays at 737 or below"
-raven_card=$(sed -n 's/.*api.alsa.card.name = "\([^"]*\)".*/\1/p' wireplumber/53-omamobile-raven-aoc.conf | head -1)
+shiba_card=$(sed -n 's/.*api.alsa.card.name = "\([^"]*\)".*/\1/p' wireplumber/55-omamobile-shiba-aoc.conf | sed -n 1p)
+[[ $shiba_card == google,shiba-aoc-snd-card ]] || fail "55-omamobile-shiba-aoc.conf matches shiba's card name"
+[[ -f "ucm2/conf.d/aoc-snd-card/$shiba_card.conf" ]] || fail "shiba long-name UCM file is named exactly $shiba_card.conf"
+! grep -qE "TDM_0_RX Mixer EP1|EP1 playback|Mixer EP1' 1" ucm2/Google/shiba/HiFi.conf || fail "shiba never binds EP1 playback (it hangs the AoC; EP1 capture is the microphone)"
+! husky_over ucm2/Google/shiba/HiFi.conf Analog 10 || fail "shiba's analog volume stays at 10 or below"
+! husky_over ucm2/Google/shiba/HiFi.conf Digital 737 || fail "shiba's digital volume stays at 737 or below"
+pass "shiba: its own card name, no EP1 playback, levels within the media stage"
+raven_card=$(sed -n 's/.*api.alsa.card.name = "\([^"]*\)".*/\1/p' wireplumber/53-omamobile-raven-aoc.conf | sed -n 1p)
 [[ $raven_card == google,raven-aoc-snd-card ]] || fail "53-omamobile-raven-aoc.conf matches raven's card name"
 [[ -f "ucm2/conf.d/aoc-snd-card/$raven_card.conf" ]] || fail "raven long-name UCM file is named exactly $raven_card.conf"
 ! grep -c "raven" ucm2/conf.d/aoc-snd-card/aoc-snd-card.conf >/dev/null || fail "cheetah's shared profile has no raven branch"
@@ -255,7 +279,7 @@ muted() { [[ $(val "Top Digital PCM Volume") == 0 && $(val "Bottom Digital PCM V
 # set a DSP word (by key, through the wm_adsp naming)
 dspset() {  # AMP KEY VALUE
   local n
-  n=$(amx controls | sed -n "s/^numid=1,iface=MIXER,name='\($1 DSP1 .*\)'\$/\1/p" | grep -E "[ _]${2#BDLOG_}\$|$2\$" | head -n1)
+  n=$(amx controls | sed -n "s/^numid=1,iface=MIXER,name='\($1 DSP1 .*\)'\$/\1/p" | grep -E "[ _]${2#BDLOG_}\$|$2\$" | sed -n 1p)
   amx cset "name=$n" "$(printf '0x%02x,0x%02x,0x%02x,0x%02x' $(($3 >> 24 & 255)) $(($3 >> 16 & 255)) $(($3 >> 8 & 255)) $(($3 & 255)))" >/dev/null
 }
 # a kernel log record at kernel time T seconds
@@ -919,7 +943,10 @@ pass "earpiece watchdog: the top within 737/6 through ASP, the bottom muted, no 
 media; run e-raven; : > "$r/cset.log"
 rc=0; prep=(OMAMOBILE_SPK_STAGE=media OMAMOBILE_SPK_SYSTEM=raven); sp earpiece on > "$r/ear.out" 2>&1 || rc=$?; prep=()
 ((rc == 1)) && [[ ! -s $r/cset.log ]] && grep -c 'no earpiece check for raven' "$r/ear.out" >/dev/null || { cat "$r/ear.out" >&2; fail "earpiece on is refused on raven (no C9k there yet), nothing written"; }
-pass "earpiece on only where C9k passed (cheetah)"
+media; run e-panther
+rc=0; prep=(OMAMOBILE_SPK_STAGE=media OMAMOBILE_SPK_SYSTEM=panther); sp earpiece on > "$r/ear.out" 2>&1 || rc=$?; prep=()
+! grep -c 'no earpiece check' "$r/ear.out" >/dev/null || { cat "$r/ear.out" >&2; fail "earpiece on is not refused on panther for want of a C9k run (panther AUDIO-PLAN P6)"; }
+pass "earpiece on only where C9k passed (cheetah, panther)"
 
 # omamobile-speaker-protection earpiece on|off with a live watchdog
 bgwatch() {

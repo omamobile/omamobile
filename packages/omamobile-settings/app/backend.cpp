@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSet>
 #include <QTimer>
@@ -30,8 +31,40 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     });
     reloadTheme();
     rebuild();
+    QTimer::singleShot(0, this, [this] { probe("charge"); });
+}
+void Backend::probe(const QString &tool) {
+    // The same fixed-argument call the page makes (actionrunner.cpp): bash, no startup file, one `get`.
+    auto *p = &m_chargeProbe;
+    connect(p, &QProcess::finished, this, [this, p, tool](int code, QProcess::ExitStatus status) {
+        const auto raw = p->readAllStandardOutput().left(4096);
+        p->readAllStandardError();
+        const auto obj = QJsonDocument::fromJson(raw).object();
+        setToolAvailable(tool, code == 0 && status == QProcess::NormalExit && obj["available"].toBool());
+    });
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.remove("BASH_ENV");
+    env.remove("ENV");
+    p->setProcessEnvironment(env);
+    p->start("/usr/bin/bash", {m_backendDir + "/" + tool + ".sh", "get"});
+    p->closeWriteChannel();
+    QTimer::singleShot(5000, p, [p] { if (p->state() != QProcess::NotRunning) p->kill(); });
+}
+void Backend::setToolAvailable(const QString &tool, bool available) {
+    if (available == m_availableTools.contains(tool)) return;
+    if (available) m_availableTools.insert(tool); else m_availableTools.remove(tool);
+    rebuild();
+}
+bool Backend::shown(const QJsonObject &row) const {
+    const auto tool = row["requires"].toString();
+    return tool.isEmpty() || m_availableTools.contains(tool);
 }
 Backend::~Backend() {
+    m_chargeProbe.disconnect(this);
+    if (m_chargeProbe.state() != QProcess::NotRunning) {
+        m_chargeProbe.kill();
+        m_chargeProbe.waitForFinished(1000);
+    }
     m_roundingQuery.disconnect(this);
     if (m_roundingQuery.state() != QProcess::NotRunning) {
         m_roundingQuery.kill();
@@ -80,12 +113,12 @@ void Backend::rebuild() {
     m_rows.clear();
     if (!searching()) {
         for (const auto &row : m_catalog[m_page].toObject()["rows"].toArray())
-            m_rows.append(row.toObject().toVariantMap());
+            if (shown(row.toObject())) m_rows.append(row.toObject().toVariantMap());
     } else {
         for (const auto &page : m_catalog) {
             for (const auto &value : page.toObject()["rows"].toArray()) {
                 const auto row = value.toObject();
-                if ((row["title"].toString() + " " + row["detail"].toString()).contains(m_query, Qt::CaseInsensitive))
+                if (shown(row) && (row["title"].toString() + " " + row["detail"].toString()).contains(m_query, Qt::CaseInsensitive))
                     m_rows.append(row.toVariantMap());
             }
         }
@@ -98,6 +131,33 @@ void Backend::activate(const QString &id) {
         const auto row = value.toMap();
         if (row["id"].toString() == id) { navigate(row["page"].toString()); return; }
     }
+}
+QVariantList Backend::parseCredits(const QByteArray &json, QString *problem) {
+    const auto fail = [problem](const QString &why) { if (problem) *problem = why; return QVariantList(); };
+    QJsonParseError error;
+    const auto doc = QJsonDocument::fromJson(json, &error);
+    if (error.error != QJsonParseError::NoError || !doc.isObject()) return fail("not a JSON object");
+    const auto people = doc.object()["people"];
+    if (!people.isArray() || people.toArray().isEmpty()) return fail("people must be a non-empty array");
+    static const QRegularExpression loginPattern("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$");
+    QVariantList out;
+    QSet<QString> seen;
+    for (const auto &value : people.toArray()) {
+        const auto person = value.toObject();
+        for (auto key = person.begin(); key != person.end(); ++key)
+            if (key.key() != "login") return fail("unknown key " + key.key());
+        const auto login = person["login"].toString();
+        if (!loginPattern.match(login).hasMatch()) return fail("bad login");
+        if (seen.contains(login.toLower())) return fail("duplicate login");
+        seen.insert(login.toLower());
+        out.append(QVariantMap{{"login", login}});
+    }
+    return out;
+}
+QVariantList Backend::credits() const {
+    QFile file(":/credits.json");
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    return parseCredits(file.read(1 << 20));
 }
 QStringList Backend::catalogProblems() const {
     QStringList problems;

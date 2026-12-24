@@ -1,0 +1,373 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-fp-chroot-r8q: run Samsung/Qualcomm's QSEE + Goodix GW9558
+# fingerprint stack on the Samsung Galaxy S20 FE (r8q, SM8250) inside an
+# isolated mount + PID namespace on mainline Linux 7.3.
+#
+#   omamobile-fp-chroot-r8q check           read-only precondition check
+#   omamobile-fp-chroot-r8q probe           start qseecomd + bridge --probe, then stop
+#   omamobile-fp-chroot-r8q start [STAGE]   run qseecomd (+ bridge, default)
+#
+# Safety invariants:
+#   - persist, efs, and sec_efs must all read ro=1 and never be mounted rw.
+#   - sec_efs:/biometrics/meta/{gf_cali_data.bin,cell_id} are read once via
+#     debugfs (without mounting sec_efs) into $STATE/efs/biometrics/meta/.
+#   - All QSEE / biometrics writes stay in $STATE on userdata.
+set -euo pipefail
+
+IMAGE=${OMAMOBILE_FP_IMAGE:-/usr/lib/omamobile-fp/root}
+SHIM=${OMAMOBILE_FP_SHIM:-/usr/lib/omamobile-fp/omamobile-fp-shim-r8q.so}
+BRIDGE=${OMAMOBILE_FP_BRIDGE:-/usr/lib/omamobile-fp/omamobile-fp-bridge-r8q}
+FWDIR=${OMAMOBILE_FP_FWDIR:-/lib/firmware/qcom/sm8250/samsung/r8q}
+STATE=/var/lib/omamobile-fp
+RUN=/run/omamobile-fp
+UIDIR=/run/omamobile-fp-ui
+SYSBLOCK=/sys/class/block
+DEVDIR=/dev
+MOUNTS=/proc/mounts
+BOOT_ID=/proc/sys/kernel/random/boot_id
+ENABLE_FILE=/etc/omamobile/fp-qsee-enable
+if [[ ${OMAMOBILE_FP_TEST:-} == 1 ]]; then
+  STATE=${OMAMOBILE_FP_STATE:-$STATE}
+  RUN=${OMAMOBILE_FP_RUN:-$RUN}
+  UIDIR=${OMAMOBILE_FP_UIDIR:-$UIDIR}
+  SYSBLOCK=${OMAMOBILE_FP_SYSBLOCK:-$SYSBLOCK}
+  DEVDIR=${OMAMOBILE_FP_DEVDIR:-$DEVDIR}
+  MOUNTS=${OMAMOBILE_FP_MOUNTS:-$MOUNTS}
+  BOOT_ID=${OMAMOBILE_FP_BOOT_ID:-$BOOT_ID}
+  ENABLE_FILE=${OMAMOBILE_FP_QSEE_ENABLE:-$ENABLE_FILE}
+fi
+SOCKDIR=$RUN/sock
+INHIBITDIR=$UIDIR/inhibit
+ROOT=$RUN/root
+PROVENANCE=$STATE/provenance
+
+RPMB_LUN=49476
+TOUCH_NAME="stmfts"
+LHBM_HOST="/sys/class/backlight/ae94000.dsi.0/local_hbm_mode"
+CHROOT_BIN=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v chroot || true)
+
+say() { printf 'omamobile-fp-r8q: %s\n' "$*" >&2; }
+die() { say "error: $*"; exit 1; }
+
+rpmb_sg() {
+  local d
+  for d in /sys/class/scsi_generic/sg*; do
+    [[ -e $d/device ]] || continue
+    [[ $(basename "$(readlink -f "$d/device")") == *:$RPMB_LUN ]] && { basename "$d"; return; }
+  done
+}
+
+touch_event() {
+  local d
+  for d in /sys/class/input/event*; do
+    [[ $(cat "$d/device/name" 2>/dev/null) == "$TOUCH_NAME" ]] && { basename "$d"; return; }
+  done
+}
+
+part_dev() {
+  local f
+  for f in /sys/class/block/*/uevent; do
+    grep -qx "PARTNAME=$1" "$f" 2>/dev/null && { basename "$(dirname "$f")"; return 0; }
+  done
+  return 1
+}
+
+check_ro_part() {
+  local name=$1 d
+  d=$(part_dev "$name") || die "partition PARTNAME=$name not found"
+  [[ $(cat "/sys/class/block/$d/ro" 2>/dev/null) == 1 ]] ||
+    die "$name (/dev/$d) is NOT read-only (ro!=1); refusing to start"
+  if awk -v dev="/dev/$d" '$1 == dev && $4 ~ /(^|,)rw(,|$)/ {f=1} END {exit !f}' /proc/mounts; then
+    die "$name (/dev/$d) is mounted rw; refusing to start"
+  fi
+  printf '%s\n' "$d"
+}
+
+check() {
+  local ok=1 sg ev
+  [[ -e $ENABLE_FILE ]] || die "QSEE fingerprint opt-in missing ($ENABLE_FILE); refusing to open /dev/qseecom or bind RPMB"
+  [[ $EUID -eq 0 ]] || die "run as root"
+  [[ -x $CHROOT_BIN ]] || { say "missing chroot(1)"; ok=0; }
+  [[ -x $IMAGE/vendor/bin/qseecomd ]] || { say "missing $IMAGE/vendor/bin/qseecomd"; ok=0; }
+  [[ -f $IMAGE/vendor/lib64/libbauthserver.so ]] || { say "missing libbauthserver.so"; ok=0; }
+  [[ -f $SHIM ]] || { say "missing shim $SHIM"; ok=0; }
+  [[ -x $BRIDGE ]] || { say "missing bridge $BRIDGE"; ok=0; }
+  [[ -f $FWDIR/securefp.mdt && -f $FWDIR/cmnlib64.mdt ]] || { say "missing QSEE TAs in $FWDIR"; ok=0; }
+  [[ -c /dev/qseecom ]] || { say "missing /dev/qseecom (modprobe qcom_qseecom_user)"; ok=0; }
+  [[ -c /dev/goodix_fp ]] || { say "missing /dev/goodix_fp (modprobe goodix_gw9558)"; ok=0; }
+  [[ -c /dev/dma_heap/default_cma_region ]] || { say "missing /dev/dma_heap/default_cma_region"; ok=0; }
+  sg=$(rpmb_sg || true)
+  [[ -n $sg ]] || { say "missing RPMB sg device (modprobe sg)"; ok=0; }
+  [[ -n $sg ]] && say "RPMB: /dev/$sg (LUN $RPMB_LUN)"
+  ev=$(touch_event || true)
+  [[ -n $ev ]] && say "touch: /dev/input/$ev ($TOUCH_NAME)" || say "warning: no $TOUCH_NAME input device"
+  for p in persist efs sec_efs ssd; do
+    d=$(check_ro_part "$p") && say "$p: /dev/$d (ro=1)"
+  done
+  ((ok)) || exit 1
+  say "preconditions met"
+}
+
+provision() {
+  local secefs ssddev
+  check_ro_part persist >/dev/null
+  check_ro_part efs >/dev/null
+  secefs=$(check_ro_part sec_efs)
+  ssddev=$(check_ro_part ssd)
+
+  install -d -m 0700 "$STATE" \
+    "$STATE/efs/biometrics/meta" \
+    "$STATE/mnt-vendor-efs" \
+    "$STATE/persist/data" \
+    "$STATE/data/vendor/tzstorage" \
+    "$STATE/data/vendor/gatekeeper" \
+    "$STATE/data/vendor/biometrics/fp/User_0" \
+    "$STATE/data/vendor/biometrics/meta" \
+    "$STATE/data/vendor/biometrics/bk" \
+    "$STATE/data/vendor/biometrics/ta/bta" \
+    "$STATE/data/vendor/biometrics/ta/dta" \
+    "$STATE/data/vendor/biometrics/log" \
+    "$STATE/data/vendor/fpSnrTest" \
+    "$STATE/data/misc/qsee" \
+    "$STATE/data/system/users"
+
+  if [[ ! -s "$STATE/ssd.img" ]]; then
+    say "copying ssd partition read-only from /dev/$ssddev into $STATE/ssd.img"
+    dd if="/dev/$ssddev" of="$STATE/ssd.img" bs=4096 status=none
+    chmod 0600 "$STATE/ssd.img"
+    sha256sum "$STATE/ssd.img" >> "$PROVENANCE"
+  fi
+
+  if [[ ! -s "$STATE/efs/biometrics/meta/gf_cali_data.bin" ]]; then
+    command -v debugfs >/dev/null || die "debugfs (e2fsprogs) required for read-only calibration copy"
+    say "copying Goodix factory calibration read-only from sec_efs (/dev/$secefs)"
+    debugfs -R "dump -p /biometrics/meta/gf_cali_data.bin $STATE/efs/biometrics/meta/gf_cali_data.bin" "/dev/$secefs" >/dev/null 2>&1 || true
+    debugfs -R "dump -p /biometrics/meta/cell_id $STATE/efs/biometrics/meta/cell_id" "/dev/$secefs" >/dev/null 2>&1 || true
+    if [[ -s "$STATE/efs/biometrics/meta/gf_cali_data.bin" ]]; then
+      {
+        sha256sum "$STATE/efs/biometrics/meta/gf_cali_data.bin"
+        [[ -f "$STATE/efs/biometrics/meta/cell_id" ]] && sha256sum "$STATE/efs/biometrics/meta/cell_id"
+      } > "$PROVENANCE"
+      say "calibration copied ($(stat -c%s "$STATE/efs/biometrics/meta/gf_cali_data.bin") bytes)"
+    else
+      say "warning: gf_cali_data.bin not found in sec_efs:/biometrics/meta"
+    fi
+  fi
+}
+
+setup_props() {
+  local pdir=$ROOT/dev/__omamobile_props__
+  mkdir -p "$pdir"
+  # Seed from vendor/build.prop
+  if [[ -f "$IMAGE/vendor/build.prop" ]]; then
+    while IFS='=' read -r k v; do
+      [[ -z $k || $k == \#* || $k == */* ]] && continue
+      printf '%s' "$v" > "$pdir/$k"
+    done < "$IMAGE/vendor/build.prop"
+  fi
+  # Required SM8250 / Samsung BAuth / QSEE properties
+  printf '%s' "SM8250" > "$pdir/ro.hardware.chipname"
+  printf '%s' "SM8250" > "$pdir/ro.soc.model"
+  printf '%s' "qcom" > "$pdir/ro.hardware"
+  printf '%s' "user" > "$pdir/ro.build.type"
+  printf '%s' "udfps_optical" > "$pdir/ro.vendor.fingerprint.type"
+  printf '%s' "540|2144|100" > "$pdir/ro.vendor.fingerprint.sensor_location"
+  printf '%s' "true" > "$pdir/ro.vendor.fingerprint.request_touch_event"
+  printf '%s' "false" > "$pdir/vendor.sys.listeners.registered"
+  printf '%s' "true" > "$pdir/vendor.sys.qseecomd.enable"
+}
+
+setup_root() {
+  local sg ev
+  sg=$(rpmb_sg) || die "no RPMB sg device"
+  ev=$(touch_event || true)
+
+  mkdir -p "$ROOT" "$SOCKDIR" "$UIDIR" "$INHIBITDIR"
+  rm -f "$SOCKDIR/bridge.sock" "$UIDIR/state.json" "$UIDIR/state.json.new"
+  chmod 0700 "$SOCKDIR"
+  chmod 0755 "$UIDIR"
+  chmod 1777 "$INHIBITDIR"
+
+  mount -t tmpfs -o mode=0755,size=16M tmpfs "$ROOT"
+  mkdir -p "$ROOT"/{system,vendor,apex,proc,sys,dev,data,efs,persist,mnt/vendor/persist,mnt/vendor/efs,usr/lib,tmp}
+  mkdir -p "$ROOT/dev"/{dma_heap,input,socket/omamobile-fp,socket/omamobile-fp-ui}
+  mkdir -p "$ROOT/vendor/firmware_mnt/image"
+
+  # Read-only Android image
+  mount --bind "$IMAGE/system" "$ROOT/system"
+  mount -o remount,ro,bind "$ROOT/system"
+  mount --bind "$IMAGE/vendor" "$ROOT/vendor"
+  mount -o remount,ro,bind "$ROOT/vendor"
+  mount --bind "$IMAGE/apex" "$ROOT/apex"
+  mount -o remount,ro,bind "$ROOT/apex"
+
+  # QSEE TA firmware images (read-only)
+  mount --bind "$FWDIR" "$ROOT/vendor/firmware_mnt/image"
+  mount -o remount,ro,bind "$ROOT/vendor/firmware_mnt/image"
+
+  # Shim and bridge (read-only)
+  install -m 0755 "$SHIM" "$ROOT/usr/lib/omamobile-fp-shim-r8q.so"
+  install -m 0755 "$BRIDGE" "$ROOT/usr/lib/omamobile-fp-bridge-r8q"
+
+  # Proc and sysfs
+  mount -t proc proc "$ROOT/proc"
+  mount --rbind /sys "$ROOT/sys"
+  mount --make-rslave "$ROOT/sys"
+
+  # Synthetic /sys/class/lcd/panel/{lcd_type,window_type} for libbauthserver.so
+  # Mounted on a tiny tmpfs over /sys/class/lcd so host sysfs is untouched.
+  if [[ -d "$ROOT/sys/class" ]]; then
+    mkdir -p "$ROOT/tmp/lcd/panel"
+    printf 'SDC_805081\n' > "$ROOT/tmp/lcd/panel/lcd_type"
+    printf '80 50 81\n' > "$ROOT/tmp/lcd/panel/window_type"
+  fi
+
+  # Devices (bind only the exact device nodes needed)
+  local nodes=(/dev/null /dev/zero /dev/urandom /dev/qseecom /dev/goodix_fp "/dev/$sg")
+  for n in "${nodes[@]}"; do
+    touch "$ROOT$n"
+    mount --bind "$n" "$ROOT$n"
+  done
+  mkdir -p "$ROOT/dev/block/bootdevice/by-name"
+  touch "$ROOT/dev/block/bootdevice/by-name/ssd"
+  mount --bind "$STATE/ssd.img" "$ROOT/dev/block/bootdevice/by-name/ssd"
+  touch "$ROOT/dev/dma_heap/default_cma_region"
+  mount --bind /dev/dma_heap/default_cma_region "$ROOT/dev/dma_heap/default_cma_region"
+  if [[ -n $ev ]]; then
+    touch "$ROOT/dev/input/touchscreen"
+    mount --bind "/dev/input/$ev" "$ROOT/dev/input/touchscreen"
+  fi
+
+  # Writable private state directories (never real efs/sec_efs/persist!)
+  mount --bind "$STATE/data" "$ROOT/data"
+  mount --bind "$STATE/efs" "$ROOT/efs"
+  mount --bind "$STATE/persist" "$ROOT/persist"
+  mount --bind "$STATE/persist" "$ROOT/mnt/vendor/persist"
+  mount --bind "$STATE/mnt-vendor-efs" "$ROOT/mnt/vendor/efs"
+
+  # Host sockets and UI state
+  mount --bind "$SOCKDIR" "$ROOT/dev/socket/omamobile-fp"
+  mount --bind "$UIDIR" "$ROOT/dev/socket/omamobile-fp-ui"
+
+  setup_props
+}
+
+run_in_chroot() {
+  local extra_env=("$@")
+  # Handled by caller passing env vars then '--' then cmd
+  local env_args=() cmd_args=() seen=0
+  for a in "$@"; do
+    if ((seen)); then
+      cmd_args+=("$a")
+    elif [[ $a == -- ]]; then
+      seen=1
+    else
+      env_args+=("$a")
+    fi
+  done
+  env -i \
+    PATH=/vendor/bin:/system/bin \
+    LD_LIBRARY_PATH=/vendor/lib64:/system/lib64 \
+    LD_PRELOAD=/usr/lib/omamobile-fp-shim-r8q.so \
+    OMAMOBILE_FP_PROPS=/dev/__omamobile_props__ \
+    OMAMOBILE_FP_LOGLEVEL="${OMAMOBILE_FP_LOGLEVEL:-3}" \
+    "${env_args[@]}" \
+    "$CHROOT_BIN" "$ROOT" "${cmd_args[@]}"
+}
+
+QSEECOMP_PID=""
+BRIDGE_PID=""
+
+cleanup() {
+  rm -f "$UIDIR/state.json" "$UIDIR/state.json.new"
+  if [[ -n $BRIDGE_PID ]]; then
+    kill -TERM "$BRIDGE_PID" 2>/dev/null || true
+    wait "$BRIDGE_PID" 2>/dev/null || true
+  fi
+  if [[ -n $QSEECOMP_PID ]]; then
+    kill -TERM "$QSEECOMP_PID" 2>/dev/null || true
+    wait "$QSEECOMP_PID" 2>/dev/null || true
+  fi
+}
+
+start_qseecomd() {
+  say "starting qseecomd..."
+  run_in_chroot OMAMOBILE_FP_KEEP_ROOT=1 -- /vendor/bin/qseecomd &
+  QSEECOMP_PID=$!
+
+  local i
+  for ((i = 0; i < 100; i++)); do
+    if ! kill -0 "$QSEECOMP_PID" 2>/dev/null; then
+      wait "$QSEECOMP_PID" || true
+      die "qseecomd exited early"
+    fi
+    if [[ $(cat "$ROOT/dev/__omamobile_props__/vendor.sys.listeners.registered" 2>/dev/null || true) == "true" ]]; then
+      say "qseecomd listeners registered!"
+      return 0
+    fi
+    sleep 0.1
+  done
+  say "warning: vendor.sys.listeners.registered not set after 10 s (continuing)"
+}
+
+inner_main() {
+  local cmd=$1 stage=${2:-bridge}
+  trap cleanup EXIT TERM INT
+  setup_root
+  start_qseecomd
+
+  case "$cmd" in
+    probe)
+      say "running omamobile-fp-bridge-r8q --probe..."
+      run_in_chroot -- /usr/lib/omamobile-fp-bridge-r8q --probe
+      ;;
+    start)
+      if [[ $stage == qseecomd ]]; then
+        wait "$QSEECOMP_PID"
+      else
+        # Enable panel local HBM parameter if present
+        [[ -w /sys/module/panel_samsung_s6e3fc3/parameters/allow_lhbm ]] && \
+          echo 1 > /sys/module/panel_samsung_s6e3fc3/parameters/allow_lhbm || true
+        say "starting omamobile-fp-bridge-r8q..."
+        run_in_chroot -- /usr/lib/omamobile-fp-bridge-r8q \
+          --socket /dev/socket/omamobile-fp/bridge.sock \
+          --lhbm "$LHBM_HOST" \
+          --ui-state /dev/socket/omamobile-fp-ui/state.json \
+          --inhibit /dev/socket/omamobile-fp-ui/inhibit &
+        BRIDGE_PID=$!
+        wait -n "$QSEECOMP_PID" "$BRIDGE_PID" || true
+        say "child exited; stopping stack"
+      fi
+      ;;
+  esac
+}
+
+CMD=${1:-check}
+case "$CMD" in
+  paths)
+    printf 'device=%s\nstate=%s\nrun=%s\nsysblock=%s\ndevdir=%s\nmounts=%s\nboot_id=%s\nuidir=%s\n' \
+      r8q "$STATE" "$RUN" "$SYSBLOCK" "$DEVDIR" "$MOUNTS" "$BOOT_ID" "$UIDIR"
+    ;;
+  check)
+    check
+    ;;
+  probe|start)
+    if [[ ${OMAMOBILE_FP_IN_NS:-} == 1 ]]; then
+      inner_main "$CMD" "${2:-bridge}"
+    else
+      check
+      provision
+      install -d -m 0700 "$RUN"
+      if [[ -e $RUN/qseecomd-started ]]; then
+        die "qseecomd already started this boot: a new start needs a reboot"
+      fi
+      (set -o noclobber; umask 077; echo "$(date -Is 2>/dev/null || date) pid $$" > "$RUN/qseecomd-started") 2>/dev/null ||
+        die "qseecomd already started this boot: a new start needs a reboot"
+      OMAMOBILE_FP_IN_NS=1 exec unshare --mount --pid --fork --mount-proc "$0" "$@"
+    fi
+    ;;
+  *)
+    die "usage: $0 check|probe|start [qseecomd|bridge]"
+    ;;
+esac

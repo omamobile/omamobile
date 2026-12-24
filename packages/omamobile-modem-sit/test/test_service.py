@@ -32,6 +32,25 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn('aa', line)                     # only the first four bytes
         self.client.request.assert_not_called()          # logged, never answered
         self.assertEqual(self.service.indication_counts['0804'], 1)
+    def test_network_time_zone_is_kept_and_published(self):
+        # A test network (PLMN 00101): 2030-06-15 12:34:56 UTC, UTC+5:45 (23 quarter hours), no DST.
+        payload = bytes([1, 30, 6, 15, 12, 34, 56, 23, 0, 4, 1]) + b'00101' + bytes(9)
+        packet = struct.pack('<BBHHH', 2, 0, 0x0905, 8 + len(payload), 0) + payload
+        self.service.publish = Mock()
+        with patch('builtins.print') as out:
+            self.service.event(packet)
+        self.assertEqual(self.service.network_time['utc'], '2030-06-15T12:34:56Z')
+        self.assertEqual(self.service.network_time['offset_minutes'], 345)
+        self.assertEqual(self.service.network_time['dst'], 0)
+        self.assertEqual(self.service.network_time['plmn'], '00101')
+        self.assertIn('UTC+345 min', ' '.join(str(a) for a in out.call_args.args))
+        self.service.publish.assert_called_once()
+        self.client.request.assert_not_called()
+    def test_network_time_west_of_utc_and_short(self):
+        nitz = app_service.network_time(bytes([1, 30, 1, 2, 3, 4, 5, 0xd8, 0]))   # -40 quarter hours
+        self.assertEqual(nitz['offset_minutes'], -600)
+        self.assertEqual(nitz['plmn'], '')
+        self.assertIsNone(app_service.network_time(bytes(8)))
     def test_short_phone_reset_indication(self):
         self.assertIn('bytes 0x08..0x09 = 01 07',
                       app_service.reset_indication(struct.pack('<BBHHH', 2, 0, 0x0804, 10, 0) + b'\x01\x07'))
@@ -156,6 +175,56 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.service.screen_on)
         self.client.request.assert_called_with(0x0928,b'\xff'*4,timeout=5)
 
+    def test_the_modem_follows_the_panel(self):
+        light=self.root/'backlight'/'panel'; light.mkdir(parents=True)
+        power=light/'bl_power'
+        def at(t, value=None):
+            if value is not None: power.write_text(value+'\n')
+            self.client.request.reset_mock()
+            self.service.follow_screen(now=t)
+            return [c.args for c in self.client.request.call_args_list]
+        with patch.object(app_service,'BACKLIGHT',self.root/'backlight'), patch('builtins.print'):
+            # Off by default: nothing is sent, and the sleep hook's request
+            # is answered without a word to the modem.
+            self.assertFalse(app_service.Service(self.client,self.db,paths.config(self.root/'none.conf')).follow)
+            self.service.follow=False
+            power.write_text('4\n')
+            self.assertEqual(at(0),[])
+            self.assertEqual(self.service.dispatch(dict(action='screen-state',on=False,hold=10)),
+                             dict(screen_on=None,following=False))
+            self.client.request.assert_not_called()
+            self.service.follow=True
+            self.assertEqual(at(0,'0'),[(0x0902,b'\x01\0\0\0'),(0x0928,b'\xff'*4)])
+            self.assertEqual(at(1,'4'),[])                        # checked every 2 s
+            self.assertEqual(at(2),[(0x0902,bytes(4)),(0x0928,bytes(4))])
+            self.assertEqual(at(4),[])                            # no change, no request
+            self.assertEqual(at(6,'0'),[(0x0902,b'\x01\0\0\0'),(0x0928,b'\xff'*4)])
+            # During a call the reports stay on.
+            call=self.service.new_call('+12025550123','incoming','ringing-in',7)
+            self.assertEqual(at(8,'4'),[])
+            call['state']='terminated'
+            self.assertEqual(at(10),[(0x0902,bytes(4)),(0x0928,bytes(4))])
+            # A failed request waits 30 s.
+            self.client.request.side_effect=TimeoutError()
+            at(12,'0'); self.assertIsNone(self.service.screen_on)
+            self.client.request.side_effect=None
+            self.assertEqual(at(20),[])
+            self.assertEqual(at(42),[(0x0902,b'\x01\0\0\0'),(0x0928,b'\xff'*4)])
+            # No backlight that reads: nothing is guessed.
+            power.unlink()
+            self.assertEqual(at(50),[])
+            self.assertTrue(self.service.screen_on)
+            # The sleep hook's "off" holds against a lit panel, then lapses.
+            power.write_text('0\n')
+            with patch.object(app_service.time,'monotonic',return_value=100):
+                self.service.dispatch(dict(action='screen-state',on=False,hold=10))
+            self.assertFalse(self.service.screen_on)
+            self.assertEqual(at(105),[])
+            self.assertEqual(at(110),[(0x0902,b'\x01\0\0\0'),(0x0928,b'\xff'*4)])
+            for bad in (-1, 61, True, '5'):
+                with self.assertRaises(ValueError):
+                    self.service.dispatch(dict(action='screen-state',on=False,hold=bad))
+
     def test_public_state_has_no_numbers(self):
         self.service.new_call('+12025550123','incoming','ringing-in',7)
         state=json.loads((self.root/'state.json').read_text())
@@ -248,6 +317,48 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.service.release_unconfirmed)
         self.assertEqual(self.service.live(), [call])
         self.assertTrue(json.loads((self.root/'active.json').read_text()))
+
+
+class AnswerOnceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.paths = patch.object(paths, 'RUN', self.root); self.paths.start()
+        self.db = app_service.database(self.root/'db')
+        self.client = Mock(); self.client.next_indication.return_value = None
+        self.service = app_service.Service(self.client, self.db)
+        self.service.ready = Mock()
+        self.service.audio_start = Mock()
+        self.call = self.service.new_call('+12025550123', 'incoming', 'ringing-in', 3)
+
+    def tearDown(self):
+        self.db.close(); self.paths.stop(); self.tmp.cleanup()
+
+    def answers(self):
+        return [c for c in self.client.request.call_args_list if c.args and c.args[0] == 0x0d02]
+
+    def test_a_second_accept_while_answering_is_not_sent(self):
+        self.client.request.return_value = b''
+        self.service.dispatch(dict(action='accept', id=self.call['id']))
+        self.service.dispatch(dict(action='accept', id=self.call['id']))   # still ringing-in: no state yet
+        self.assertEqual(len(self.answers()), 1)
+        self.assertIsNone(self.service.hangup_deadline)
+
+    def test_a_refused_answer_arms_no_release_deadline(self):
+        self.client.request.side_effect = app_service.ModemError(2, b'')
+        with self.assertRaises(app_service.ModemError):
+            self.service.dispatch(dict(action='accept', id=self.call['id']))
+        self.assertIsNone(self.service.hangup_deadline)
+        self.client.request.side_effect = None
+        self.client.request.return_value = b''
+        self.service.dispatch(dict(action='accept', id=self.call['id']))   # may be tried again
+        self.assertEqual(len(self.answers()), 2)
+
+    def test_an_answer_with_no_reply_still_arms_it(self):
+        self.client.request.side_effect = TimeoutError('SIT AIMS_ANSWER')
+        with self.assertRaises(TimeoutError):
+            self.service.dispatch(dict(action='accept', id=self.call['id']))
+        self.assertIsNotNone(self.service.hangup_deadline)
 
 
 class RefusedAudioTests(unittest.TestCase):

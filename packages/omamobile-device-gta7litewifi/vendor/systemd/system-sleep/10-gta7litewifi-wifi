@@ -1,0 +1,99 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Power down MediaTek CONSYS wmtWifi before suspend so gen4m does not abort
+# noirq suspend, and restore + trigger immediate NetworkManager reconnect on
+# resume (<10 s instead of waiting ~90 s for NM autoconnect backoff).
+[ -w /dev/wmtWifi ] || exit 0
+
+STATE_UUID=/run/omamobile-wifi-resume.uuid
+RESUMING=/run/omamobile-wifi-resuming
+# Keep Wi-Fi associated in low-power mode through s2idle (user choice
+# 2026-12-04: Tailscale/notifications stay reachable). Turned off by removing
+# /etc/omamobile/wifi-sleep-keep, or automatically if a suspend with Wi-Fi on
+# fails (gen4m can abort noirq suspend): that writes wifi-sleep-off and the
+# old power-down path is used from then on.
+KEEP=/etc/omamobile/wifi-sleep-keep
+FAILED=/etc/omamobile/wifi-sleep-off
+KEPT=/run/omamobile-wifi-kept
+keep_mode() { [ -e "$KEEP" ] && [ ! -e "$FAILED" ]; }
+
+case "$1" in
+  pre|pre-force)
+    if [ "$1" = pre ] && keep_mode && [ -d /sys/class/net/wlan0 ]; then
+      iw dev wlan0 set power_save on 2>/dev/null || true
+      date +%s > "$KEPT"
+      exit 0
+    fi
+    : > "$RESUMING"
+    rm -f "$STATE_UUID"
+    if command -v nmcli >/dev/null 2>&1; then
+      uuid=$(nmcli -t -f UUID,TYPE,STATE con show --active 2>/dev/null \
+        | awk -F: '$2 == "802-11-wireless" && $3 == "activated" { print $1; exit }')
+      [ -n "$uuid" ] && printf '%s\n' "$uuid" > "$STATE_UUID"
+      # Cleanly turn NM Wi-Fi radio off before powering down WMT so NM does not
+      # treat the disappearance of wlan0 as an unexpected drop and back off.
+      nmcli radio wifi off 2>/dev/null || true
+    fi
+    echo 0 > /dev/wmtWifi 2>/dev/null || true
+    ;;
+  post|post-force)
+    if [ "$1" = post ] && [ -e "$KEPT" ]; then
+      t0=$(cat "$KEPT" 2>/dev/null); rm -f "$KEPT"
+      # A suspend that returns within 2 s with "failed to suspend" in the
+      # kernel log means the Wi-Fi driver refused: fall back for good.
+      if [ $(( $(date +%s) - ${t0:-0} )) -le 2 ] && \
+         journalctl -k -b --since "@${t0:-0}" --no-pager 2>/dev/null | grep -qiE "failed to suspend|suspend of devices failed|suspend.*abort"; then
+        mkdir -p /etc/omamobile; date > "$FAILED"
+        logger -t omamobile-wifi "suspend aborted with Wi-Fi on; Wi-Fi will power down in sleep from now on"
+        exit 0
+      fi
+      # Driver can come back stuck: give it 8 s, then do the full power cycle.
+      (
+        i=0
+        while [ "$i" -lt 16 ]; do
+          st=$(nmcli -t -f DEVICE,STATE dev 2>/dev/null | awk -F: '$1 == "wlan0" { print $2; exit }')
+          [ "$st" = connected ] && gw=$(ip route show default dev wlan0 2>/dev/null | awk '{print $3; exit}') && \
+            [ -n "$gw" ] && ping -c1 -W1 "$gw" >/dev/null 2>&1 && exit 0
+          sleep 0.5; i=$((i + 1))
+        done
+        logger -t omamobile-wifi "Wi-Fi stuck after sleep; power-cycling"
+        "$0" pre-force; "$0" post-force
+      ) </dev/null >/dev/null 2>&1 &
+      exit 0
+    fi
+    : > "$RESUMING"
+    /usr/bin/omamobile-wifi-start --retry || echo 1 > /dev/wmtWifi 2>/dev/null || true
+    # Reconnect in a short background subshell so systemd resume is not blocked.
+    (
+      trap 'rm -f "$RESUMING"' EXIT
+      i=0
+      while [ "$i" -lt 25 ] && [ ! -d /sys/class/net/wlan0 ]; do
+        sleep 0.2
+        i=$((i + 1))
+      done
+      if command -v nmcli >/dev/null 2>&1; then
+        nmcli radio wifi on 2>/dev/null || true
+        # Wait briefly for NM to register wlan0 as disconnected/connecting.
+        i=0
+        while [ "$i" -lt 25 ]; do
+          st=$(nmcli -t -f DEVICE,STATE dev 2>/dev/null | awk -F: '$1 == "wlan0" { print $2; exit }')
+          case "$st" in
+            connected) exit 0 ;;
+            disconnected) break ;;
+          esac
+          sleep 0.2
+          i=$((i + 1))
+        done
+        if [ -r "$STATE_UUID" ]; then
+          uuid=$(cat "$STATE_UUID" 2>/dev/null)
+          rm -f "$STATE_UUID"
+          if [ -n "$uuid" ]; then
+            nmcli --wait 10 con up uuid "$uuid" >/dev/null 2>&1 || nmcli device wifi rescan >/dev/null 2>&1 || true
+            exit 0
+          fi
+        fi
+        nmcli device wifi rescan >/dev/null 2>&1 || true
+      fi
+    ) </dev/null >/dev/null 2>&1 &
+    ;;
+esac

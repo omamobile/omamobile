@@ -126,14 +126,20 @@ class DoubleTap:
         return False
 
 
-def screen_dark(sysfs="/sys"):
+def dsi_dpms_paths(sysfs="/sys"):
+    """Paths to internal DSI connectors' DRM dpms sysfs files."""
+    return glob.glob(sysfs + "/class/drm/*-DSI-*/dpms")
+
+
+def screen_dark(sysfs="/sys", paths=None):
     """Whether the panel is off: a DSI connector's DPMS isn't On (the state
     omamobile-sensor-proxy sends the AoC). With no DSI connector it can't
     tell, and says dark: the claim is then only made on touches."""
     states = []
-    for path in glob.glob(sysfs + "/class/drm/*-DSI-*/dpms"):
+    for path in (dsi_dpms_paths(sysfs) if paths is None else paths):
         try:
-            states.append(open(path).read().strip())
+            with open(path) as f:
+                states.append(f.read().strip())
         except OSError:
             pass
     return not states or any(s != "On" for s in states)
@@ -214,27 +220,38 @@ def has_dsi(sysfs="/sys"):
 
 # How often the screen's state is looked at for the dark-and-unlocked lock:
 # a sysfs read; at 1 s the lock came 0.7 s after the screen went dark, a
-# window in which a touch still reached the app.
+# window in which a touch still reached the app. Once already dark (and with
+# no proximity claim pending), the lit->dark transition cannot fire, so we
+# sleep longer; a power-key wake without a touch is noticed up to 2 s late,
+# while any touch wakes select() immediately.
 DARK_POLL = 0.25
+DARK_IDLE_POLL = 2.0
+
+
+def poll_timeout(was_dark, claimed):
+    """select() wait before re-checking DPMS or releasing a proximity claim."""
+    return DARK_IDLE_POLL if (was_dark and not claimed) else DARK_POLL
 
 
 def watch(fd, prox):
     try:
         taps = DoubleTap(DIST_MAX * x_range(fd))
         last_touch = 0.0
-        can_tell = has_dsi()
-        was_dark = screen_dark() if can_tell else False
+        dpms_paths = dsi_dpms_paths()
+        can_tell = bool(dpms_paths)
+        was_dark = screen_dark(paths=dpms_paths) if can_tell else False
         while True:
             # The screen went dark: lock it if unlocked, before a touch on it
             # can reach the app underneath.
             if can_tell:
-                dark = screen_dark()
+                dark = screen_dark(paths=dpms_paths)
                 if dark and not was_dark:
                     lock_dark_unlocked()
                 was_dark = dark
             # Nothing to read for a moment: the proximity claim ends after
             # RELEASE_AFTER of no touches, and the screen is looked at again.
-            if not select.select([fd], [], [], DARK_POLL)[0]:
+            poll = poll_timeout(was_dark, prox.claimed_at is not None)
+            if not select.select([fd], [], [], poll)[0]:
                 if prox.claimed_at is not None and time.monotonic() - last_touch >= RELEASE_AFTER:
                     prox.release()
                 continue
@@ -245,7 +262,7 @@ def watch(fd, prox):
                 sec, usec, type_, code, value = EVENT.unpack_from(data, i)
                 if type_ == EV_KEY and code == BTN_TOUCH and value == 1:
                     last_touch = time.monotonic()
-                    if prox.claimed_at is None and screen_dark():
+                    if prox.claimed_at is None and screen_dark(paths=dpms_paths):
                         prox.claim()
                 if taps.feed(sec + usec / 1e6, type_, code, value):
                     if prox.near():

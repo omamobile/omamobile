@@ -1,15 +1,13 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# extract-vendor-firmware: copy the Wi-Fi, Bluetooth, haptics and speaker
-# amplifier firmware the Pixel 7 Pro (cheetah) needs out of a Google factory
-# image, on the user's own machine. The Pixel 7 (panther), the Pixel 6 Pro
-# (raven), the Pixel 9a (tegu) and the Pixel 8 Pro (husky: Wi-Fi, Bluetooth
-# and haptics) are options (-d).
+# extract-vendor-firmware: stage device-specific firmware from the owner's
+# own image. Pixel factory images support cheetah, panther, lynx, raven,
+# tegu, komodo, husky, akita and kodiak. Dipper takes vendor, modem and Bluetooth
+# partition roots, and enchilada images of those partitions (-d).
 #
-# Google's firmware is not ours to redistribute, so Omarchy Mobile never ships it.
-# Like LineageOS's extract-files, this pulls it from an image the user already
-# has (the factory zip from developers.google.com/android/images, or the
-# image-*.zip inside it) and renames it to what the mainline drivers request:
+# Proprietary firmware is not ours to redistribute, so Omamobile never
+# ships it. This stages files from the user's own image and renames them to
+# what the mainline drivers request:
 #
 #   vendor/firmware/fw_bcmdhd.bin     -> brcm/brcmfmac4389c1-pcie.<board>.bin       (brcmfmac)
 #   vendor/firmware/bcmdhd.cal        -> brcm/brcmfmac4389c1-pcie.<board>.txt       (NVRAM)
@@ -38,6 +36,75 @@
 # missing tuning fails to load instead of falling back to the other speaker's
 # (or to linux-firmware's generic cirrus/cs35l41-dsp1-spk-prot.bin).
 #
+# The Pixel 7a (-d lynx; <board> is "google,gs201-lynx") takes only the
+# haptics files, the same five as cheetah's. Its Wi-Fi and Bluetooth are a
+# Qualcomm WCN6855, whose firmware comes from linux-firmware, and its AoC's
+# files wait for their driver, so there is no Broadcom check and no sensor
+# registry.
+#
+# The Pixel 7 (-d panther; <board> is "google,gs201-panther") takes the same
+# files as cheetah under its own names, and also the video codec's:
+#
+#   vendor/firmware/mfc_fw.bin        -> s5p-mfc-v15.fw          (s5p-mfc, the MFC v15.6 decoder)
+#
+# mfc_fw.bin is the MFC's RISC core firmware, plain and unsigned. It starts
+# with that core's vector table (eight ARM branch instructions) and ends with
+# its version word, the one the MFC reports in FW_VERSION once it runs
+# (0x44250901 in the image this was tested with).
+#
+# Xiaomi Mi 8 (dipper) takes files copied from its own partitions into a
+# local directory containing vendor/, modem/ and bluetooth/ roots. The split
+# Qualcomm ELF files keep their .bNN sidecars because
+# qcom_mdt_load requests them beside the .mbn metadata file:
+#
+#   vendor/firmware/{a630_zap,ipa_fws}.mdt      -> qcom/sdm845/Xiaomi/dipper/*.mbn
+#   vendor/firmware/{a630_zap,ipa_fws}.bNN      -> beside the matching .mbn
+#   modem/image/{adsp,modem}.mdt                -> qcom/sdm845/Xiaomi/dipper/*.mbn
+#   modem/image/{adsp,modem}.bNN                -> beside the matching .mbn
+#   modem/image/cdsp.{mdt,bNN}                  -> firmware root
+#   modem/image/slpi.{mdt,bNN} (optional)       -> qcom/sdm845/Xiaomi/dipper/
+#   modem/image/venus.{mdt,bNN}                 -> qcom/venus-5.2/
+#   modem/image/mba.mbn                         -> qcom/sdm845/Xiaomi/dipper/mba.mbn
+#   bluetooth/image/crnv21.bin                  -> qca/Xiaomi/dipper/crnv21.bin
+#   bluetooth/image/crbtfw21.tlv                -> qca/crbtfw21.tlv
+#
+# The OnePlus 6 (-d enchilada) takes images of its own modem (FAT, the
+# NON-HLOS one), bluetooth (FAT) and vendor (ext4, raw or sparse)
+# partitions, read as files: mtools for FAT, debugfs for ext4, nothing
+# mounted. SOURCE is a directory holding them as modem.img, bluetooth.img
+# and vendor.img (the names a stock OxygenOS image's payload.bin unpacks
+# to) or as modem_a.img, bluetooth_a.img and vendor_a.img (stock's slot A,
+# as tools/nv-backup --firmware copies them from the running phone). A P.img
+# is taken before a P_a.img, so a stock vendor.img put beside the phone's
+# copies stands in for a vendor partition a custom ROM replaced. The names
+# are the ones the mainline device tree asks for:
+#
+#   modem/image/{adsp,cdsp,slpi,modem,venus}.mdt  -> qcom/sdm845/OnePlus/enchilada/*.mbn
+#   modem/image/<the same>.bNN                    -> beside the matching .mbn
+#   modem/image/mba.mbn                           -> qcom/sdm845/OnePlus/enchilada/mba.mbn
+#   modem/image/wlanmdsp.mbn                      -> qcom/sdm845/OnePlus/enchilada/wlanmdsp.mbn
+#   vendor/firmware/{a630_zap,ipa_fws}.mdt        -> qcom/sdm845/OnePlus/enchilada/*.mbn
+#   vendor/firmware/<the same>.bNN                -> beside the matching .mbn
+#   bluetooth/image/crnv21.bin                    -> qca/OnePlus/enchilada/crnv21.bin
+#   bluetooth/image/crbtfw21.tlv                  -> qca/crbtfw21.tlv
+#
+# As for dipper, the split images are not merged: the kernel's loaders read
+# each segment from the .bNN beside the .mbn. Each is checked here as they
+# will load it (mdt_loader, and q6v5_mss for the modem): an ELF32 file whose
+# program headers are inside it, its hash segment in it or beside it, and a
+# .bNN of exactly the segment's size for each segment loaded from one. mba.mbn
+# and wlanmdsp.mbn are whole ELF files; wlanmdsp is the modem's WLAN
+# firmware, which the modem reads through tqftpserv from its own firmware
+# directory (tqftpserv searches updates/ there too). The rampatch replaces
+# linux-firmware's crbtfw21.tlv, as for dipper: the NVM is this phone's, and
+# both Bluetooth files are checked as btqca reads them (a TLV header whose
+# length fills the file; the rampatch's of type 1). Not copied: the modem's
+# carrier configurations (modem_pr: the modem asks for them at boot and runs
+# without them) and the remote processors' protection-domain maps (*.jsn: the
+# kernel's qcom_pd_mapper has SDM845's domains). The vendor's build.prop must
+# say OnePlus6 and the modem image's verinfo/ver_info.txt an SDM845 build;
+# -f skips both checks.
+#
 # The Pixel 9a (-d tegu; <board> is "google,zumapro-tegu"):
 #
 #   vendor/firmware/fw_bcmdhd.bin             -> brcm/brcmfmac4383-pcie.<board>.bin         (brcmfmac)
@@ -65,6 +132,27 @@
 # installed as Top- and Bottom-tas2572RCA1.bin; stock's tismartpa_driver_tuning.bin
 # is in another format, device/tegu/AUDIO-PLAN.md). The modem's and GNSS's
 # files are tools/extract-vendor-chroot's.
+#
+# The Pixel 9 Pro XL (-d komodo, <board> is "google,zumapro-komodo"):
+#
+#   vendor/firmware/cs40l26.wmfw                -> cs40l26.wmfw (BUZZGEN)
+#
+# Only the RAM firmware. The development phone's vendor image has a
+# different VIBEGEN revision in the optional wavetable. No tuning files,
+# AoC, speaker firmware or sensor registry are staged for this board.
+#
+# With -r G6BB_V27_KM4, also stage the set used on a BCM4390 rev 5 board:
+#
+#   vendor/firmware/fw_bcmdhd.bin_4390_b1        -> brcm/brcmfmac4390b1-pcie.<board>.bin
+#   vendor/firmware/bcmdhd.cal_USI_G6BB_6327_V27 -> brcm/brcmfmac4390b1-pcie.<board>.txt
+#   vendor/firmware/bcmdhd_clm.blob_4390_b1      -> brcm/brcmfmac4390b1-pcie.<board>.clm_blob
+#   vendor/firmware/bcmdhd_txcap.blob_4390_b1    -> brcm/brcmfmac4390b1-pcie.<board>.txcap_blob
+#   vendor/firmware/brcm/BCM_200.hcd             -> brcm/BCM.<board>.hcd
+#
+# Several radio revisions share this image. Its unsuffixed fw_bcmdhd.bin
+# and BCM.hcd belong to other revisions, and the Bluetooth destination
+# carries no revision. Select this set only for an independently identified
+# G6BB V27 module. The image alone cannot identify the installed radio.
 #
 # The Pixel 8 Pro (-d husky; <board> is "google,zuma-husky"): Wi-Fi, Bluetooth
 # and haptics:
@@ -95,6 +183,56 @@
 # files wait for their drivers (device/husky/ROADMAP.md). An OTA's vendor.img
 # (from its payload.bin) works as SOURCE as well as a factory image.
 #
+# The Pixel 8a (-d akita; <board> is "google,zuma-akita"), Wi-Fi,
+# Bluetooth and the haptics:
+#
+#   vendor/firmware/fw_bcmdhd.bin_4383_a3     -> brcm/brcmfmac4383-pcie.<board>.bin         (brcmfmac)
+#   vendor/firmware/bcmdhd.cal_4383_a3        -> brcm/brcmfmac4383-pcie.<board>.txt         (NVRAM)
+#   vendor/firmware/bcmdhd_clm.blob_4383_a3   -> brcm/brcmfmac4383-pcie.<board>.clm_blob    (regulatory)
+#   vendor/firmware/bcmdhd_txcap.blob_4383_a3 -> brcm/brcmfmac4383-pcie.<board>.txcap_blob  (TX capabilities)
+#   vendor/firmware/brcm/BCM.hcd              -> brcm/BCM.<board>.hcd                       (btbcm)
+#   vendor/firmware/cs40l26*.{wmfw,bin}       -> the same five files as cheetah's
+#
+# The radio is the Pixel 9a's BCM4383, and a retail 8a's is the A3 (MP1.0;
+# its default fw_bcmdhd.bin is the same file as _4383_a3; _a0 and _a1 are
+# pre-production silicon's). Stock's bcm4383 dhd_custom_google.c maps the
+# SKUs to G8HHN MMW, G6GPR ROW, G576D JPN and GKV4X NA (its no-SKU value
+# is DEFAULT), and looks for each file as _4383_a3_<rev>_<SKU>, then
+# _4383_a3_<rev>, _4383_a3_<SKU> and _4383_a3, and only after those as
+# the SKU-only _<SKU>. This vendor image has no _4383_a3 name with a
+# revision or a SKU in it (its _MMW and _NA files are SKU-only), so every
+# 8a, whatever its SKU, loads these four; the CLM and TX capability blobs
+# are found the same way. The Bluetooth patch is stock's BCM.hcd ("BCM4383A3
+# REL ... AK3_COB_ePA"), the file btbcm asks for under the board name. The
+# 9a's patch names the same chip, so the sanity check looks for the chip and
+# then the 8a's board, AK3, as husky's looks for _HK3; a 9a's patch is
+# refused even with -f. The haptics chip is the 8 Pro's CS40L26A at the
+# same address (stock's live tree), so it takes the same five files as
+# husky's (the vendor image has no cs40l26-dbc.bin; its cs40l26-calib.bin is
+# not copied, as on husky). The other files wait for drivers.
+# An OTA's vendor.img (from its payload.bin) works as SOURCE.
+#
+# The Pixel 11 Pro XL (-d kodiak; <board> is "google,malibu-kodiak"):
+# Names follow the planned google,malibu-kodiak board compatible; update when the first kodiak DTS lands.
+#
+#   vendor/firmware/fw_bcmdhd.bin_4390_b1     -> brcm/brcmfmac4390b1-pcie.<board>.bin         (brcmfmac, planned)
+#   vendor/firmware/bcmdhd.cal_4390_b1        -> brcm/brcmfmac4390b1-pcie.<board>.txt         (NVRAM)
+#   vendor/firmware/bcmdhd_clm.blob_4390_b1   -> brcm/brcmfmac4390b1-pcie.<board>.clm_blob    (regulatory)
+#   vendor/firmware/bcmdhd_txcap.blob_4390_b1 -> brcm/brcmfmac4390b1-pcie.<board>.txcap_blob  (TX capabilities)
+#   vendor/firmware/brcm/BCM.hcd              -> brcm/BCM.<board>.hcd                         (btbcm, planned)
+#   vendor/firmware/aoc.bin                   -> aoc-kodiak.bin            (the AoC DSP, under kodiak's own name)
+#   vendor/etc/sensors/registry/              -> /usr/share/omamobile/sensors/registry/
+#   vendor/firmware/cs40l26*.{wmfw,bin}       -> the same five files as cheetah's (cs40l26-vibra on CS40L27B)
+#
+# The radio is a BCM4390 B1 (fw_bcmdhd.bin matches fw_bcmdhd.bin_4390_b1),
+# and stock ships the _4390_b1 NVRAM, CLM and TX capability blobs alongside
+# region TX capability variants (_ROW, _NA and _JP match _4390_b1; _MMW
+# differs). The Bluetooth patch is stock's BCM.hcd ("BCM4390B1_..."),
+# while BTFW_B.hcd is not copied. The haptics chip is a CS40L27B driven by
+# cs40l26-vibra using the same five cs40l26*.{wmfw,bin} files (cs40l26-dbc.bin
+# and cs40l26-calib.bin are not copied). An OTA's vendor.img (from its
+# payload.bin) works as SOURCE as well as a factory image.
+#
 # Output is a tree rooted at /, under usr/lib/firmware/updates (searched before
 # linux-firmware's files, and not owned by any package). Nothing touches the phone.
 # Each run builds a whole new generation in a staging directory inside OUTDIR,
@@ -108,7 +246,8 @@
 # resolves to it) is refused before anything is written.
 #
 # Needs: unzip, debugfs (e2fsprogs); simg2img if vendor.img is sparse;
-# lpunpack if the image only has super.img; fsck.erofs (erofs-utils) if vendor is EROFS.
+# lpunpack if the image only has super.img; fsck.erofs (erofs-utils) if vendor is EROFS;
+# for enchilada mcopy (mtools) and python3, and no unzip.
 set -euo pipefail
 # debugfs and friends live in /sbin on Debian-like hosts
 export PATH=$PATH:/usr/sbin:/sbin
@@ -120,6 +259,18 @@ FW_BASE="brcmfmac4389c1-pcie"
 # and in BCM.hcd ("BCM<CHIP> <release>")
 WIFI_CHIP="4389c1"
 BT_CHIP="BCM4389C1"
+# What the Bluetooth refusal calls the patch, where BT_CHIP is a pattern
+BT_NAME=""
+# dipper and enchilada: the phone's own partitions, not a Pixel factory
+# image, so none of the Pixel checks, outputs or messages below apply
+OWN_PARTS=""
+# ro.product.vendor.device, where it isn't the codename, and a hint for
+# the refusal of another
+VENDOR_DEVICE="" VENDOR_HINT=""
+# enchilada: the partition images (IMG[modem] ...) and the split images
+# (partition root/path/name, without .mdt), mapped once they are read
+declare -A IMG=()
+SPLIT=()
 DEST_REL="usr/lib/firmware/updates"
 
 # source path in the vendor partition -> path under $DEST_REL
@@ -143,21 +294,34 @@ MAP=(
 
 usage() {
   cat <<USAGE
-Usage: extract-vendor-firmware [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
+Usage: extract-vendor-firmware [-d DEV] [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
 
   SOURCE   Google factory zip (<device>-*-factory-*.zip), the image-<device>-*.zip
-           inside it, or a raw/sparse vendor.img
+           inside it, or a raw/sparse vendor.img. For dipper, a local backup
+           directory containing vendor/, modem/ and bluetooth/ partition copies.
+           For enchilada, a directory holding the modem, bluetooth and vendor
+           partition images as P.img (a stock image's) or P_a.img (the phone's,
+           from tools/nv-backup -d enchilada --firmware DIR); P.img goes first
   -o DIR   staging root to write into (default: ./out/vendor-firmware); a
            successful run replaces this script's earlier outputs there
   -w DIR   scratch directory for the ~1 GB vendor.img (default: a temp dir in \$TMPDIR)
-  -d DEV   cheetah (default), panther, raven, tegu or husky
+  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada
+  -r RADIO komodo: add Wi-Fi and Bluetooth for G6BB_V27_KM4 (BCM4390 B1)
+           only if you have identified this module on your phone. Without -r
+           only cs40l26.wmfw is staged, replacing any earlier output
   -s SKU   husky: the hardware SKU (androidboot.hardware.sku), which picks the NVRAM
-  -f       skip the device checks (android-info.txt board=$DEVICE, the vendor build.prop)
+  -f       skip the device checks (android-info.txt board=$DEVICE, the vendor build.prop;
+           enchilada's modem image build); dipper always requires vendor/build.prop
+           to identify the backup as dipper
   -c FILE  also copy the camera HAL APEX (/vendor/apex/com.google.pixel.camera.hal.apex)
            to FILE, for tools/extract-camera-data --apex (tools/phone-provision uses it)
 
-Install on the phone (from the omamobile repo):
-  tar -C OUTDIR -cf - usr | tools/phone-ssh 'tar -C / -xf -'
+Install on the phone (from the omamobile repo), as root's files, leaving the
+phone's own directories (/usr, /usr/lib ...) as they are:
+  tar -C OUTDIR --owner=0 --group=0 --numeric-owner -cf - usr |
+    tools/phone-ssh 'tar -C / -xf - --no-same-owner --no-overwrite-dir'
+Then check them there against the checksum list:
+  tools/phone-ssh 'cd /usr/lib/firmware/updates && sha256sum -c --quiet' < OUTDIR/vendor-firmware.sha256
 USAGE
 }
 
@@ -166,12 +330,13 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "$1 not found ($2)"; }
 
 OUT="./out/vendor-firmware" WORK="" FORCE="" CAMERA_APEX="" DEVICE_OPT=cheetah
-SKU=""
-while getopts "o:w:c:d:s:fh" opt; do
+SKU="" RADIO=""
+while getopts "o:w:c:d:s:r:fh" opt; do
   case $opt in
     o) OUT=$OPTARG ;;
     d) DEVICE_OPT=$OPTARG ;;
     s) SKU=$OPTARG ;;
+    r) RADIO=${OPTARG:-unknown} ;;
     c) CAMERA_APEX=$(realpath -m -- "$OPTARG") ;;
     w) WORK=$OPTARG ;;
     f) FORCE=1 ;;
@@ -189,7 +354,22 @@ case $DEVICE_OPT in
     BOARD="google,gs201-panther"
     DEVICE="panther"
     MAP=("${MAP[@]//google,gs201-cheetah/$BOARD}")
-    MAP=("${MAP[@]//cheetah/$DEVICE}") ;;
+    MAP=("${MAP[@]//cheetah/$DEVICE}")
+    # The video codec (kernel: s5p-mfc's google,gs201-mfc), described for
+    # panther only so far
+    MAP+=("firmware/mfc_fw.bin|s5p-mfc-v15.fw") ;;
+  lynx)
+    # Pixel 7a: the CS40L26 haptics files only (see the header)
+    BOARD="google,gs201-lynx"
+    DEVICE="lynx"
+    WIFI_CHIP="" BT_CHIP=""
+    MAP=(
+      "firmware/cs40l26.wmfw|cs40l26.wmfw"
+      "firmware/cs40l26.bin|cs40l26.bin"
+      "firmware/cs40l26-svc.bin|cs40l26-svc.bin"
+      "firmware/cs40l26-dvl.bin|cs40l26-dvl.bin"
+      "firmware/cs40l26-calib.wmfw|cs40l26-calib.wmfw"
+    ) ;;
   raven)
     # Pixel 6 Pro: Wi-Fi, Bluetooth, the AoC, the speaker amplifiers'
     # protection firmware and the AoC's sensor registry (device/raven/WIFI-PLAN.md,
@@ -236,6 +416,24 @@ case $DEVICE_OPT in
       "firmware/cs40l26-dvl.bin|cs40l26-dvl.bin"
       "firmware/cs40l26-calib.wmfw|cs40l26-calib.wmfw"
     ) ;;
+  komodo)
+    BOARD="google,zumapro-komodo"
+    DEVICE="komodo"
+    WIFI_CHIP="" BT_CHIP=""
+    MAP=("firmware/cs40l26.wmfw|cs40l26.wmfw")
+    if [[ -n $RADIO ]]; then
+      [[ $RADIO == G6BB_V27_KM4 ]] || die "unsupported Komodo radio (expected G6BB_V27_KM4)"
+      FW_BASE="brcmfmac4390b1-pcie"
+      WIFI_CHIP="4390b1"
+      BT_CHIP="BCM4390B1"
+      MAP+=(
+        "firmware/fw_bcmdhd.bin_4390_b1|brcm/$FW_BASE.$BOARD.bin"
+        "firmware/bcmdhd.cal_USI_G6BB_6327_V27|brcm/$FW_BASE.$BOARD.txt"
+        "firmware/bcmdhd_clm.blob_4390_b1|brcm/$FW_BASE.$BOARD.clm_blob"
+        "firmware/bcmdhd_txcap.blob_4390_b1|brcm/$FW_BASE.$BOARD.txcap_blob"
+        "firmware/brcm/BCM_200.hcd|brcm/BCM.$BOARD.hcd"
+      )
+    fi ;;
   husky)
     # Pixel 8 Pro: Wi-Fi (BCM4398 D0) with the NVRAM for the SKU's region,
     # Bluetooth and the haptics files (the header). BT_CHIP is the module and
@@ -245,6 +443,7 @@ case $DEVICE_OPT in
     FW_BASE="brcmfmac4398d0-pcie"
     WIFI_CHIP="4398d0"
     BT_CHIP="G5SN_V[0-9]*_HK3"
+    BT_NAME="Pixel 8 Pro (G5SN_V<n>_HK3)"
     # Google's SKU table (dhd_custom_google.c); husky's vendor has NVRAMs for
     # MMW, ROW and NA only, so the others take the module's default, as on stock
     case $SKU in
@@ -265,18 +464,139 @@ case $DEVICE_OPT in
       "firmware/cs40l26-dvl.bin|cs40l26-dvl.bin"
       "firmware/cs40l26-calib.wmfw|cs40l26-calib.wmfw"
     ) ;;
-  *) die "unknown device $DEVICE_OPT (cheetah, panther, raven, tegu or husky)" ;;
+  akita)
+    # Pixel 8a: Wi-Fi (BCM4383 A3, as the Pixel 9a's, with the TX
+    # capability blob brcmfmac requests on this chip) and Bluetooth (the
+    # header). BT_CHIP is the chip followed by the 8a's board, as the 9a's
+    # patch names the same chip.
+    BOARD="google,zuma-akita"
+    DEVICE="akita"
+    FW_BASE="brcmfmac4383-pcie"
+    WIFI_CHIP="4383a3"
+    BT_CHIP="BCM4383A3 [^[]*AK3"
+    BT_NAME="Pixel 8a (BCM4383A3 ... AK3)"
+    MAP=(
+      "firmware/fw_bcmdhd.bin_4383_a3|brcm/$FW_BASE.$BOARD.bin"
+      "firmware/bcmdhd.cal_4383_a3|brcm/$FW_BASE.$BOARD.txt"
+      "firmware/bcmdhd_clm.blob_4383_a3|brcm/$FW_BASE.$BOARD.clm_blob"
+      "firmware/bcmdhd_txcap.blob_4383_a3|brcm/$FW_BASE.$BOARD.txcap_blob"
+      "firmware/brcm/BCM.hcd|brcm/BCM.$BOARD.hcd"
+      "firmware/cs40l26.wmfw|cs40l26.wmfw"
+      "firmware/cs40l26.bin|cs40l26.bin"
+      "firmware/cs40l26-svc.bin|cs40l26-svc.bin"
+      "firmware/cs40l26-dvl.bin|cs40l26-dvl.bin"
+      "firmware/cs40l26-calib.wmfw|cs40l26-calib.wmfw"
+    ) ;;
+  kodiak)
+    # Pixel 11 Pro XL: Wi-Fi (BCM4390 B1), Bluetooth (BCM4390B1), AoC under
+    # kodiak's own name, CS40L26-compatible haptics files for CS40L27B, and
+    # the AoC sensor registry (kodiak_*.reg).
+    BOARD="google,malibu-kodiak"
+    DEVICE="kodiak"
+    FW_BASE="brcmfmac4390b1-pcie"
+    WIFI_CHIP="4390b1"
+    BT_CHIP="BCM4390B1"
+    MAP=(
+      "firmware/fw_bcmdhd.bin_4390_b1|brcm/$FW_BASE.$BOARD.bin"
+      "firmware/bcmdhd.cal_4390_b1|brcm/$FW_BASE.$BOARD.txt"
+      "firmware/bcmdhd_clm.blob_4390_b1|brcm/$FW_BASE.$BOARD.clm_blob"
+      "firmware/bcmdhd_txcap.blob_4390_b1|brcm/$FW_BASE.$BOARD.txcap_blob"
+      "firmware/brcm/BCM.hcd|brcm/BCM.$BOARD.hcd"
+      "firmware/aoc.bin|aoc-kodiak.bin"
+      "firmware/cs40l26.wmfw|cs40l26.wmfw"
+      "firmware/cs40l26.bin|cs40l26.bin"
+      "firmware/cs40l26-svc.bin|cs40l26-svc.bin"
+      "firmware/cs40l26-dvl.bin|cs40l26-dvl.bin"
+      "firmware/cs40l26-calib.wmfw|cs40l26-calib.wmfw"
+    ) ;;
+  dipper)
+    DEVICE=dipper OWN_PARTS=1
+    MAP=(
+      "vendor/firmware/a630_zap.mdt|qcom/sdm845/Xiaomi/dipper/a630_zap.mbn"
+      "vendor/firmware/ipa_fws.mdt|qcom/sdm845/Xiaomi/dipper/ipa_fws.mbn"
+      "modem/image/adsp.mdt|qcom/sdm845/Xiaomi/dipper/adsp.mbn"
+      "modem/image/cdsp.mdt|cdsp.mdt"
+      "modem/image/mba.mbn|qcom/sdm845/Xiaomi/dipper/mba.mbn"
+      "modem/image/modem.mdt|qcom/sdm845/Xiaomi/dipper/modem.mbn"
+      "modem/image/venus.mdt|qcom/venus-5.2/venus.mbn"
+      "bluetooth/image/crnv21.bin|qca/Xiaomi/dipper/crnv21.bin"
+      "bluetooth/image/crbtfw21.tlv|qca/crbtfw21.tlv"
+    ) ;;
+  enchilada)
+    # OnePlus 6: the files are read out of the partition images into a tree
+    # laid out as dipper's backup, and the split images' .mdt and .bNN are
+    # mapped from there (the header)
+    DEVICE=enchilada OWN_PARTS=1 VENDOR_DEVICE=OnePlus6 BT_CHIP=""
+    VENDOR_HINT="a custom ROM's vendor? put a stock OxygenOS vendor.img in SOURCE: it is taken before vendor_a.img"
+    QCOM_FW=qcom/sdm845/OnePlus/enchilada
+    SPLIT=(modem/image/adsp modem/image/cdsp modem/image/slpi modem/image/modem
+           modem/image/venus vendor/firmware/a630_zap vendor/firmware/ipa_fws)
+    MAP=(
+      "modem/image/mba.mbn|$QCOM_FW/mba.mbn"
+      "modem/image/wlanmdsp.mbn|$QCOM_FW/wlanmdsp.mbn"
+      "bluetooth/image/crnv21.bin|qca/OnePlus/enchilada/crnv21.bin"
+      "bluetooth/image/crbtfw21.tlv|qca/crbtfw21.tlv"
+    ) ;;
+  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada)" ;;
 esac
+[[ $DEVICE == komodo || -z $RADIO ]] || die "-r is for komodo only"
 [[ $DEVICE == husky || -z $SKU ]] || die "-s is for husky only"
 # The camera data flow (tools/extract-camera-data) exists for cheetah only
 [[ $DEVICE == cheetah || -z $CAMERA_APEX ]] || die "-c is cheetah's (no camera support for $DEVICE yet)"
 SRC=$(readlink -f "$1")
-[[ -f "$SRC" ]] || die "no such file: $1"
-# Absolute, because the checksum step runs from inside the staging dir
-OUT=$(realpath -m -- "$OUT")
-# Publishing replaces whole directories under OUT, so OUT=/ would replace this
-# machine's own; refuse before anything is written (WORK included)
-[[ $OUT != / ]] || die "-o resolves to /: publishing would replace this machine's own directories"
+if [[ $DEVICE == dipper ]]; then
+  [[ -d $SRC ]] || die "dipper SOURCE must be a local backup directory containing vendor/, modem/ and bluetooth/"
+  [[ -s $SRC/vendor/build.prop ]] || die "vendor/build.prop is missing from the Dipper backup"
+  dev=$(sed -n 's/^ro.product.vendor.device=//p' "$SRC/vendor/build.prop" | sed -n 1p)
+  [[ $dev == dipper ]] || die "vendor/build.prop identifies '${dev:-unknown}', not dipper"
+  split_images=(adsp cdsp modem venus a630_zap ipa_fws)
+  if [[ -f $SRC/modem/image/slpi.mdt ]]; then
+    MAP+=("modem/image/slpi.mdt|qcom/sdm845/Xiaomi/dipper/slpi.mbn")
+    split_images+=(slpi)
+  fi
+  for name in "${split_images[@]}"; do
+    srcdir=modem/image
+    [[ $name != a630_zap && $name != ipa_fws ]] || srcdir=vendor/firmware
+    segments=0
+    for src in "$SRC"/"$srcdir"/"$name".b[0-9][0-9]; do
+      [[ -f $src ]] || continue
+      segments=$((segments + 1))
+      case $name in
+        cdsp) segment_dir= ;;
+        venus) segment_dir=qcom/venus-5.2/ ;;
+        *) segment_dir=qcom/sdm845/Xiaomi/dipper/ ;;
+      esac
+      MAP+=("${src#"$SRC"/}|${segment_dir}${src##*/}")
+    done
+    ((segments > 0)) || die "$srcdir/$name has no .bNN segment in the Dipper backup"
+  done
+elif [[ $DEVICE == enchilada ]]; then
+  [[ -d $SRC ]] || die "enchilada SOURCE must be a directory holding the modem, bluetooth and vendor partition images"
+  for p in modem bluetooth vendor; do
+    if [[ -f $SRC/$p.img ]]; then IMG[$p]=$SRC/$p.img
+    elif [[ -f $SRC/${p}_a.img ]]; then IMG[$p]=$SRC/${p}_a.img
+    else die "$SRC holds no $p.img or ${p}_a.img (the $p partition's image)"
+    fi
+  done
+  # modem and bluetooth are FAT: the boot sector's signature, and FAT12/16's
+  # or FAT32's file system type
+  for p in modem bluetooth; do
+    [[ $(od -An -tx1 -j 510 -N2 "${IMG[$p]}" | tr -d ' ') == 55aa &&
+       ( $(dd if="${IMG[$p]}" bs=1 skip=54 count=3 status=none) == FAT ||
+         $(dd if="${IMG[$p]}" bs=1 skip=82 count=3 status=none) == FAT ) ]] ||
+      die "${IMG[$p]} is not a FAT image (the $p partition holds a FAT file system)"
+  done
+  need mcopy "install mtools"
+  need python3 "install python3"
+  say "Images: modem ${IMG[modem]##*/}, bluetooth ${IMG[bluetooth]##*/}, vendor ${IMG[vendor]##*/} (in $SRC)"
+else
+  [[ -f "$SRC" ]] || die "no such file: $1"
+fi
+# Absolute, because the checksum step runs from inside the staging dir;
+# publishing replaces whole directories under OUT, so OUT=/ (or a bind mount
+# of /) would replace this machine's own; refuse before anything is written (WORK included)
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/lib/out-dir.sh" || die "can't load lib/out-dir.sh"
+resolve_out_dir OUT "$OUT" "-o resolves to /: publishing would replace this machine's own directories" || exit 1
 [[ -z $CAMERA_APEX || ( -d $(dirname -- "$CAMERA_APEX") && ! -d $CAMERA_APEX ) ]] ||
   die "-c needs a file name in an existing directory: $CAMERA_APEX"
 case $CAMERA_APEX in
@@ -314,7 +634,7 @@ trap cleanup EXIT
 magic_at() { od -An -tx4 -j "$2" -N4 "$1" | tr -d ' \n'; }
 
 # A zip member whose name ends in $2 (first match), or nothing.
-zip_member() { unzip -Z1 "$1" | grep -E "(^|/)$2\$" | head -1 || true; }
+zip_member() { unzip -Z1 "$1" | grep -E "(^|/)$2\$" | sed -n 1p || true; }
 
 # Get vendor.img out of SOURCE into $WORK/vendor.img.
 fetch_vendor() {
@@ -358,6 +678,20 @@ fetch_vendor() {
   rm -rf "$WORK/super" "$WORK/super.img"
 }
 
+if [[ $DEVICE == dipper ]]; then
+  get_file() { [[ -s "$SRC/$1" ]] && cp -- "$SRC/$1" "$2"; }
+else
+if [[ $DEVICE == enchilada ]]; then
+  # Read where it is (debugfs and fsck.erofs only read it); a sparse image
+  # is converted into WORK, so nothing is written beside the owner's copy
+  img=${IMG[vendor]}
+  if [[ "$(magic_at "$img" 0)" == ed26ff3a ]]; then
+    need simg2img "install android-tools"
+    say "Converting the sparse vendor image"
+    simg2img "$img" "$WORK/vendor.img"
+    img="$WORK/vendor.img"
+  fi
+else
 fetch_vendor "$SRC"
 img="$WORK/vendor.img"
 if [[ "$(magic_at "$img" 0)" == ed26ff3a ]]; then
@@ -365,8 +699,10 @@ if [[ "$(magic_at "$img" 0)" == ed26ff3a ]]; then
   say "Converting sparse vendor.img"
   simg2img "$img" "$img.raw" && mv "$img.raw" "$img"
 fi
+fi
 
 # Copy one file out of the vendor filesystem ($1, no leading /) to $2.
+reason=""   # why debugfs couldn't (dfs, below); EROFS gives none
 if [[ "$(od -An -tx2 -j 1080 -N2 "$img" | tr -d ' ')" == ef53 ]]; then
   need debugfs "install e2fsprogs"
   say "vendor.img is ext4; reading it with debugfs (no mount)"
@@ -374,10 +710,14 @@ if [[ "$(od -An -tx2 -j 1080 -N2 "$img" | tr -d ' ')" == ef53 ]]; then
   # full disk) and says so on stderr: anything there but its banner, or
   # rdump's notes that it can't give the files the image's owners (as a
   # user), fails the copy. The copy goes to a new path, so no older file
-  # can stand in for it.
+  # can stand in for it. Its last line says why, and is kept in $reason
+  # for the build.prop refusal (a lookup error's trailing blank dropped).
   dfs() {
-    local err line
-    err=$(debugfs -R "$1" "$img" 2>&1 >/dev/null) || return 1
+    local err line rc=0
+    err=$(debugfs -R "$1" "$img" 2>&1 >/dev/null) || rc=1
+    reason=${err##*$'\n'} reason=${reason% }
+    [[ $reason != "debugfs "[0-9]* ]] || reason=""   # only its banner: no reason
+    ((rc == 0)) || return 1
     while [[ -n $err ]]; do   # line by line in the shell: nothing here can fail
       line=${err%%$'\n'*}
       if [[ $err == *$'\n'* ]]; then err=${err#*$'\n'}; else err=""; fi
@@ -403,16 +743,71 @@ elif [[ "$(magic_at "$img" 1024)" == e0f5e1e2 ]]; then
 else
   die "vendor.img is neither ext4 nor EROFS"
 fi
+fi
 
 # The board list in android-info.txt is shared by pantah devices; the vendor
 # partition itself says which device it was built for.
-if get_file build.prop "$WORK/build.prop"; then
-  dev=$(sed -n 's/^ro.product.vendor.device=//p' "$WORK/build.prop" | head -1)
-  [[ "$dev" == "$DEVICE" || -n "$FORCE" ]] ||
-    die "vendor partition is for '${dev:-unknown}', not $DEVICE; use -f to override"
-  say "Vendor partition: $(sed -n 's/^ro.vendor.build.fingerprint=//p' "$WORK/build.prop" | head -1)"
+if [[ $DEVICE == dipper ]]; then
+  say "Source: local Dipper vendor, modem and Bluetooth backup copies"
+elif get_file build.prop "$WORK/build.prop"; then
+  dev=$(sed -n 's/^ro.product.vendor.device=//p' "$WORK/build.prop" | sed -n 1p)
+  [[ "$dev" == "${VENDOR_DEVICE:-$DEVICE}" || -n "$FORCE" ]] ||
+    die "vendor partition is for '${dev:-unknown}', not ${VENDOR_DEVICE:-$DEVICE}; use -f to override${VENDOR_HINT:+ ($VENDOR_HINT)}"
+  say "Vendor partition: $(sed -n 's/^ro.vendor.build.fingerprint=//p' "$WORK/build.prop" | sed -n 1p)"
 else
-  [[ -n "$FORCE" ]] || die "build.prop can't be read from vendor.img; use -f to override"
+  [[ -n "$FORCE" ]] || die "build.prop can't be read from vendor.img${reason:+: $reason}; use -f to override"
+fi
+
+# enchilada: every file the map names, and each split image's .mdt with
+# every .bNN its program headers can have, read out of the images into
+# $WORK/src (modem/, bluetooth/ and vendor/ roots); a file that can't be
+# read is left out, and the map below names it. Then the map copies from
+# that tree, as dipper's from its backup.
+if [[ $DEVICE == enchilada ]]; then
+  src="$WORK/src"
+  # One file ($2, no leading /) out of partition $1's FAT image into $3.
+  # mtools reads the image as a file, nothing is mounted. MTOOLS_SKIP_CHECK
+  # turns off its checks that a volume is a sound MS-DOS disk (mtools(1)):
+  # these were made by the phone maker's build, not formatted for a PC
+  # (stock's bluetooth one says it is 64 MiB, in a 1 MiB partition, and
+  # neither is a whole number of tracks), and what the copies hold is
+  # checked below. mtools 4.0.50 reads stock's images with or without it.
+  fat_get() { MTOOLS_SKIP_CHECK=1 mcopy -n -i "${IMG[$1]}" "::/$2" "$3" 2>/dev/null && [[ -s $3 ]]; }
+  # A path under one of the roots, from its image into $src
+  read_part() {
+    local ok=0
+    mkdir -p "$src/$(dirname "$1")"
+    case $1 in
+      vendor/*) get_file "${1#vendor/}" "$src/$1" && ok=1 ;;
+      *) fat_get "${1%%/*}" "${1#*/}" "$src/$1" && ok=1 ;;
+    esac
+    ((ok)) || rm -f -- "$src/$1"
+    ((ok))
+  }
+  # The modem image's build (verinfo/ver_info.txt): SDM845's, unless -f
+  meta=""
+  if read_part modem/verinfo/ver_info.txt; then
+    meta=$(sed -n 's/.*"Meta_Build_ID": *"\([^"]*\)".*/\1/p' "$src/modem/verinfo/ver_info.txt" | sed -n 1p)
+  fi
+  [[ $meta == SDM845.* || -n $FORCE ]] ||
+    die "${IMG[modem]} is not an SDM845 modem image (verinfo/ver_info.txt: ${meta:-no Meta_Build_ID}); use -f to override"
+  say "Modem image: ${meta:-unknown build}"
+  for entry in "${MAP[@]}"; do read_part "${entry%%|*}" || true; done
+  for s in "${SPLIT[@]}"; do
+    MAP+=("$s.mdt|$QCOM_FW/${s##*/}.mbn")
+    read_part "$s.mdt" || continue
+    # e_phnum (ELF32): one .bNN per program header at most (zero-sized
+    # segments have none), and two digits' worth (the kernel's "b%02d");
+    # anything odd is the checks' to report
+    n=$(od -An -tu2 -j 44 -N2 "$src/$s.mdt" 2>/dev/null | tr -d ' ') || n=0
+    [[ $n =~ ^[0-9]+$ ]] || n=0
+    ((n <= 100)) || n=100
+    for ((i = 0; i < n; i++)); do
+      b=$(printf '%s.b%02d' "$s" "$i")
+      read_part "$b" && MAP+=("$b|$QCOM_FW/${b##*/}") || true
+    done
+  done
+  get_file() { [[ -s "$src/$1" ]] && cp -- "$src/$1" "$2"; }
 fi
 
 # The new generation: everything below is written into $new, which starts
@@ -424,15 +819,26 @@ dest="$new/$DEST_REL"
 for entry in "${MAP[@]}"; do
   from=${entry%%|*} to=${entry#*|}
   mkdir -p "$dest/$(dirname "$to")"
-  get_file "$from" "$dest/$to" || die "/vendor/$from is missing from this image or could not be copied"
+  if ! get_file "$from" "$dest/$to"; then
+    if [[ $DEVICE == dipper ]]; then
+      die "local Dipper backup/$from is missing or could not be copied"
+    elif [[ $DEVICE == enchilada ]]; then
+      die "${IMG[${from%%/*}]} has no /${from#*/}, or it could not be read"
+    fi
+    die "/vendor/$from is missing from this image or could not be copied"
+  fi
   chmod 0644 "$dest/$to"
-  printf '  /vendor/%-28s -> /%s/%s\n' "$from" "$DEST_REL" "$to"
+  if [[ -n $OWN_PARTS ]]; then
+    printf '  /%-52s -> /%s/%s\n' "$from" "$DEST_REL" "$to"
+  else
+    printf '  /vendor/%-28s -> /%s/%s\n' "$from" "$DEST_REL" "$to"
+  fi
 done
 
 # The AoC's sensor registry (which sensors this board has, their buses and
 # settings), read by omamobile-sensor-proxy; without it only virtual sensors.
-# husky has no AoC driver yet, so it skips the registry.
-if [[ $DEVICE != husky ]]; then
+# No AoC staged for akita, lynx, komodo, dipper or enchilada.
+if [[ $DEVICE != akita && $DEVICE != lynx && $DEVICE != komodo && -z $OWN_PARTS ]]; then
   reg="$new/usr/share/omamobile/sensors"
   get_dir etc/sensors/registry "$reg" ||
     die "/vendor/etc/sensors/registry is missing from this image or could not be copied"
@@ -450,12 +856,20 @@ fi
 
 # Sanity checks: right chip, text NVRAM, Cirrus file formats.
 brcm="$dest/brcm"
-grep -aq "$WIFI_CHIP-roml" "$brcm/$FW_BASE.$BOARD.bin" ||
-  die "fw_bcmdhd.bin is not a $WIFI_CHIP PCIe firmware"
-[[ -z $BT_CHIP ]] || grep -aq "$BT_CHIP" "$brcm/BCM.$BOARD.hcd" ||
-  die "BCM.hcd is not a $BT_CHIP Bluetooth patch"
-grep -aq '^NVRAMRev=' "$brcm/$FW_BASE.$BOARD.txt" ||
-  die "bcmdhd.cal does not look like a Broadcom text NVRAM"
+if [[ -z $OWN_PARTS && -n $WIFI_CHIP ]]; then
+  grep -aq "$WIFI_CHIP-roml" "$brcm/$FW_BASE.$BOARD.bin" ||
+    die "fw_bcmdhd.bin is not a $WIFI_CHIP PCIe firmware"
+  [[ -z $BT_CHIP ]] || grep -aq "$BT_CHIP" "$brcm/BCM.$BOARD.hcd" ||
+    die "BCM.hcd is not a ${BT_NAME:-$BT_CHIP} Bluetooth patch"
+  grep -aq '^NVRAMRev=' "$brcm/$FW_BASE.$BOARD.txt" ||
+    die "bcmdhd.cal does not look like a Broadcom text NVRAM"
+  if [[ $DEVICE == komodo ]]; then
+    grep -aqF "$RADIO" "$brcm/BCM.$BOARD.hcd" ||
+      die "BCM_200.hcd is missing the $RADIO board string"
+    grep -aqF G6BB "$brcm/$FW_BASE.$BOARD.txt" && grep -aqF 4390B1 "$brcm/$FW_BASE.$BOARD.txt" ||
+      die "expected G6BB BCM4390 B1 NVRAM"
+  fi
+fi
 wmfw_halo() { # WMFW, Halo core (4): what cs_dsp accepts for this part
   [[ "$(head -c4 "$dest/$1")" == WMFW && "$(od -An -tu1 -j10 -N1 "$dest/$1" | tr -d ' ')" == 4 ]] ||
     die "$1 is not a Halo Core WMFW firmware"
@@ -474,9 +888,10 @@ if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == raven ]]; then
       die "the $f speaker tuning is not a WMDR coefficient file"
   done
 fi
-# The CS40L26 haptics (the gs201 phones, tegu and husky)
-if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == tegu || $DEVICE == husky ]]; then
-  for f in cs40l26.wmfw cs40l26-calib.wmfw; do wmfw_halo "$f"; done
+# The CS40L26 haptics. Komodo stages only the RAM firmware.
+if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == husky || $DEVICE == akita || $DEVICE == kodiak || $DEVICE == komodo ]]; then
+  wmfw_halo cs40l26.wmfw
+  [[ $DEVICE == komodo ]] || wmfw_halo cs40l26-calib.wmfw
   grep -aq 'FIRMWARE_CS40L26' "$dest/cs40l26.wmfw" ||
     die "cs40l26.wmfw is not a CS40L26 firmware"
   grep -aq 'BUZZ_EFFECTS2_BUZZ_LEVEL' "$dest/cs40l26.wmfw" ||
@@ -491,31 +906,130 @@ if [[ $DEVICE == cheetah || $DEVICE == panther ]]; then
       "$dest/cirrus/cs35l41-$DEVICE-$f-media-delta.txt" || die "the $f media delta is not a word list"
   done
 fi
-if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == tegu || $DEVICE == husky ]]; then
+if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == husky || $DEVICE == akita || $DEVICE == kodiak ]]; then
   for f in cs40l26.bin cs40l26-svc.bin cs40l26-dvl.bin; do
     [[ "$(head -c4 "$dest/$f")" == WMDR ]] || die "$f is not a WMDR coefficient file"
   done
 fi
 
-ver=$(grep -ao 'Version=[0-9.]* ([^)]*)' "$brcm/$FW_BASE.$BOARD.bin" | head -1)
-bt=""
-[[ -z $BT_CHIP ]] || bt=$(grep -ao "$BT_CHIP [^[]*" "$brcm/BCM.$BOARD.hcd" | head -1)
+# The MFC firmware: a vector table of eight ARM branches (cond AL, opcode
+# 0xea in each word's top byte), and its version as the last word
+if [[ $DEVICE == panther ]]; then
+  od -An -tx1 -w32 -N32 "$dest/s5p-mfc-v15.fw" |
+    awk '{ for (i = 4; i <= 32; i += 4) if ($i != "ea") exit 1 } END { if (NR != 1) exit 1 }' ||
+    die "mfc_fw.bin does not start with an ARM vector table"
+  mfc_size=$(stat -c %s "$dest/s5p-mfc-v15.fw")
+  (( mfc_size >= 4096 && mfc_size % 4 == 0 )) || die "mfc_fw.bin is not a whole number of words"
+  mfc_ver=$(od -An -tx4 -j $((mfc_size - 4)) -N4 "$dest/s5p-mfc-v15.fw" | tr -d ' ')
+fi
+
+# enchilada: each split image as the kernel will load it. mdt_loader takes
+# an image as split once one segment runs past the file
+# (qcom_mdt_bins_are_split), and then reads every loadable segment from its
+# .bNN, which must be exactly the segment's size; q6v5_mss reads the modem's
+# segments one by one, from the file when one starts inside it. Loadable:
+# PT_LOAD, not the hash segment, with a size in memory (mdt_phdr_loadable,
+# q6v5_phdr_valid). The hash (qcom_mdt_read_metadata) follows the first
+# segment in the file, sits in its own segment inside it, or is its .bNN.
+if [[ $DEVICE == enchilada ]]; then
+  mdt_check=$(cat <<'PY'
+import os, struct, sys
+path = sys.argv[1]
+name = os.path.basename(path)
+data = open(path, "rb").read()
+size = len(data)
+def bad(why):
+    sys.exit(f"{name} {why}")
+if size < 52 or data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
+    bad("is not a 32-bit little-endian ELF file, which is what the kernel loaders read")
+phoff, = struct.unpack_from("<I", data, 28)
+phentsize, phnum = struct.unpack_from("<HH", data, 42)
+if phentsize != 32 or not phnum or phoff + 32 * phnum > size:
+    bad("does not hold its program headers")
+phdrs = [struct.unpack_from("<8I", data, phoff + 32 * i) for i in range(phnum)]
+def kind(p):  # QCOM_MDT_TYPE_MASK; 2 is the hash segment
+    return (p[6] >> 24) & 7
+def segment(i):  # the name the kernel asks for: the last three letters made bNN
+    return path[:-3] + "b%02d" % i
+def segment_ok(i, want):
+    return os.path.isfile(segment(i)) and os.path.getsize(segment(i)) == want
+hashes = [i for i, p in enumerate(phdrs) if kind(p) == 2]
+if len(hashes) != 1:
+    bad("has no hash segment" if not hashes else "has more than one hash segment")
+h = hashes[0]
+hash_size = phdrs[h][4]
+if not (phdrs[0][4] + hash_size == size or phdrs[h][1] + hash_size <= size or segment_ok(h, hash_size)):
+    bad(f"holds no hash, and {os.path.basename(segment(h))} is missing or not {hash_size} bytes")
+split = any(p[4] and p[1] + p[4] > size for p in phdrs)
+for i, (p_type, offset, _, _, filesz, memsz, _, _) in enumerate(phdrs):
+    if p_type != 1 or kind(phdrs[i]) == 2 or not memsz or not filesz:
+        continue
+    if filesz > memsz:
+        bad(f"segment {i} is bigger in the file than in memory")
+    if not split:
+        continue
+    if offset < size < offset + filesz:
+        bad(f"segment {i} starts inside the file and runs past its end")
+    if not segment_ok(i, filesz):
+        bad(f"segment {i}: {os.path.basename(segment(i))} is missing or not {filesz} bytes")
+PY
+)
+  for s in "${SPLIT[@]}"; do
+    msg=$(python3 -I -c "$mdt_check" "$dest/$QCOM_FW/${s##*/}.mbn" 2>&1) || die "${msg:-${s##*/}.mbn failed its check}"
+  done
+  for f in mba wlanmdsp; do
+    [[ $(od -An -tx1 -N4 "$dest/$QCOM_FW/$f.mbn" | tr -d ' ') == 7f454c46 ]] ||
+      die "$f.mbn is not an ELF file"
+  done
+  # btqca: a TLV header (type in the low byte, then the length) for the rest
+  # of the file; the rampatch's type is 1
+  tlv_fits() {
+    local tl
+    tl=$(od -An -tu4 -N4 "$1" | tr -d ' ')
+    [[ $tl =~ ^[0-9]+$ ]] && ((tl >> 8 == $(stat -c %s "$1") - 4)) && [[ -z ${2:-} || $((tl & 255)) == "$2" ]]
+  }
+  tlv_fits "$dest/qca/crbtfw21.tlv" 1 || die "crbtfw21.tlv is not a Qualcomm Bluetooth rampatch (a TLV of type 1 that fills the file)"
+  tlv_fits "$dest/qca/OnePlus/enchilada/crnv21.bin" || die "crnv21.bin is not a Qualcomm Bluetooth NVM (a TLV that fills the file)"
+fi
+
+ver= bt=""
+if [[ -z $OWN_PARTS && -n $WIFI_CHIP ]]; then
+  ver=$(grep -ao 'Version=[0-9.]* ([^)]*)' "$brcm/$FW_BASE.$BOARD.bin" | sed -n 1p)
+  if [[ $DEVICE == komodo ]]; then
+    bt="$BT_CHIP $RADIO"
+  else
+    [[ -z $BT_CHIP ]] || bt=$(grep -ao "$BT_CHIP[^[]*" "$brcm/BCM.$BOARD.hcd" | sed -n 1p)
+  fi
+fi
 (cd "$dest" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum -- > "$new/vendor-firmware.sha256")
 # The checksum list names exactly the mapped files
 for entry in "${MAP[@]}"; do printf '%s\n' "${entry#*|}"; done | LC_ALL=C sort > "$stage/expected"
 cut -c67- "$new/vendor-firmware.sha256" | cmp -s - "$stage/expected" ||
   die "the staged firmware is not exactly the mapped files"
 
+if [[ $DEVICE == dipper ]]; then
+  say "Mapped Dipper firmware and split Qualcomm modem segments"
+elif [[ $DEVICE == komodo && -z $RADIO ]]; then
+  say "Wi-Fi and Bluetooth skipped (no -r radio selection)"
+elif [[ $DEVICE == lynx ]]; then
+  say "Wi-Fi and Bluetooth: linux-firmware's (Qualcomm WCN6855), nothing from this image"
+elif [[ $DEVICE == enchilada ]]; then
+  say "Mapped OnePlus 6 firmware: ${#SPLIT[@]} split Qualcomm images with their segments, mba, wlanmdsp and Bluetooth's rampatch and NVM"
+else
 say "Wi-Fi firmware: ${ver:-unknown version}"
+fi
 if [[ $DEVICE == husky ]]; then
   say "NVRAM: /vendor/firmware/$nvram${SKU:+ (SKU $SKU)}"
   [[ -n $SKU ]] || say "No -s SKU: stock's default NVRAM; pass the phone's SKU for its region's"
 fi
 [[ -z $BT_CHIP ]] || say "Bluetooth patch: ${bt:-unknown version}"
-[[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == tegu || $DEVICE == husky ]] &&
+[[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == husky || $DEVICE == kodiak ]] &&
   say "Haptics firmware: cs40l26.wmfw ($(stat -c %s "$dest/cs40l26.wmfw") bytes) and its wavetable"
-[[ $DEVICE == tegu ]] &&
-  say "AoC firmware: aoc-tegu.bin ($(stat -c %s "$dest/aoc-tegu.bin") bytes)"
+[[ $DEVICE == komodo ]] && say "Haptics firmware: cs40l26.wmfw only"
+[[ $DEVICE == panther ]] &&
+  say "Video codec firmware: s5p-mfc-v15.fw (version 0x$mfc_ver)"
+[[ $DEVICE == tegu || $DEVICE == kodiak ]] &&
+  say "AoC firmware: aoc-$DEVICE.bin ($(stat -c %s "$dest/aoc-$DEVICE.bin") bytes)"
 [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == raven ]] &&
   say "Speaker protection: cs35l41-dsp1-spk-prot-$DEVICE.wmfw and the top and bottom tunings"
 # Publish: move the previous outputs aside, then the new ones into place, all
@@ -540,4 +1054,8 @@ fi
 publishing=""   # published: nothing below may undo it
 [[ -z $CAMERA_APEX ]] || say "Camera HAL APEX copied to $CAMERA_APEX"
 say "Staged in $OUT (checksums in $OUT/vendor-firmware.sha256)"
-echo "This is Google's proprietary firmware from your own factory image. Do not redistribute it."
+if [[ -n $OWN_PARTS ]]; then
+  echo "This is proprietary firmware from your own device image. Do not redistribute it."
+else
+  echo "This is Google's proprietary firmware from your own factory image. Do not redistribute it."
+fi

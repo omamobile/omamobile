@@ -22,6 +22,11 @@ assert.strictEqual(M.cellText(c({})), "LTE")
 assert.strictEqual(M.cellText(c({ roaming: true })), "LTE R")
 assert.strictEqual(M.cellText(c({ tech: "", roaming: true })), "R")
 assert.strictEqual(M.parseCell("nope"), null)
+assert.strictEqual(M.cellGlyph(c({ state: "connected", strength: 90, data: false })), cp(0xF0783), "mobile data off: crossed out, as the tile")
+assert.strictEqual(M.cellGlyph(c({ state: "connected", strength: 90, data: true })), cp(0xF08BE))
+assert.strictEqual(M.cellGlyph(M.parseCell('{"modem":true,"state":"connected","strength":90,"tech":"LTE"}')), cp(0xF08BE), "a watcher without data: the bars")
+assert.strictEqual(M.parseCell('{"modem":true,"state":"connected","data":false}').data, false)
+assert.strictEqual(M.cellText(c({ state: "connected", data: false })), "LTE", "the network type stays beside it")
 console.log("ok - status model: the mobile network's icon and words")
 
 const now = 1760000000000
@@ -70,3 +75,41 @@ assert.strictEqual(M.unreadStored("[{\"ts\": 5", 0), 0, "torn")
 assert.strictEqual(M.unreadStored(JSON.stringify([null, 4, { ts: "x" }, { ts: -1 }, {}, { ts: 5 }]), 0), 1)
 assert.strictEqual(M.unreadStored(undefined, 0), 0)
 console.log("ok - status model: unread notifications on Omarchy 4.5")
+// shell.json bar.batteryStyle and bar.statusIcons.
+assert.strictEqual(M.batteryStyle(undefined), "icon-percent", "no config: icon and number, as before")
+assert.strictEqual(M.batteryStyle({}), "icon-percent")
+assert.strictEqual(M.batteryStyle({ showBatteryPercent: false }), "icon", "the older switch still counts")
+assert.strictEqual(M.batteryStyle({ showBatteryPercent: true }), "icon-percent")
+for (const s of ["icon", "percent", "icon-percent", "horizontal", "horizontal-percent"])
+  assert.strictEqual(M.batteryStyle({ batteryStyle: s, showBatteryPercent: false }), s, "the style wins over the older switch")
+assert.strictEqual(M.batteryStyle({ batteryStyle: "round" }), "icon-percent", "an unknown style is the default")
+assert.strictEqual(M.batteryStyle({ batteryStyle: 3, showBatteryPercent: false }), "icon")
+assert.strictEqual(M.iconShown(undefined, "bluetooth"), true)
+assert.strictEqual(M.iconShown({ statusIcons: { bluetooth: false } }, "bluetooth"), false)
+assert.strictEqual(M.iconShown({ statusIcons: { bluetooth: false } }, "wifi"), true)
+assert.strictEqual(M.iconShown({ statusIcons: { wifi: "no" } }, "wifi"), true, "only false hides")
+assert.strictEqual(M.iconShown({ statusIcons: null }, "cell"), true)
+// Every charging glyph differs from the plain one at the same level (it
+// carries the bolt), so the icon styles show it without a side bolt.
+for (let p = 0; p <= 100; p += 5)
+  assert.notStrictEqual(M.batteryIcon(p, true, false), M.batteryIcon(p, false, false), "charging glyph at " + p)
+assert.strictEqual(M.boltGlyph(), cp(0xF140B))
+assert.strictEqual(M.batteryLow(10, false), true)
+assert.strictEqual(M.batteryLow(10, true), false, "charging is never the low colour")
+assert.strictEqual(M.batteryLow(11, false), false)
+assert.strictEqual(M.batteryLow(-1, false), false, "no reading is not low")
+assert.deepStrictEqual(M.parseCutout('{"left": 56}'), { left: 56 })
+assert.deepStrictEqual(M.parseCutout('{"left": 40, "right": 30}'), { left: 40, right: 30 })
+assert.deepStrictEqual(M.parseCutout('{"left": "56", "right": -4}'), {}, "only positive numbers")
+assert.deepStrictEqual(M.parseCutout("not json"), {})
+assert.deepStrictEqual(M.parseCutout(""), {}, "no device file")
+console.log("ok - status model: battery styles, icon switches, the bolt, cutout insets")
+
+const WIFI = 1, WIRED = 2
+const awareUnmanaged = { type: WIFI, connected: false, nmManaged: false, name: "aware_nmi0" }
+const p2pManaged = { type: WIFI, connected: false, nmManaged: true, name: "p2p-dev-wlan0" }
+const wlan0 = { type: WIFI, connected: false, nmManaged: true, name: "wlan0" }
+const wiredConn = { type: WIRED, connected: true, name: "eth0" }
+assert.strictEqual(M.findDevice([wiredConn, awareUnmanaged, p2pManaged, wlan0], WIFI), wlan0)
+assert.strictEqual(M.findDevice([awareUnmanaged], WIFI), awareUnmanaged)
+console.log("ok - status model: managed primary Wi-Fi selection")

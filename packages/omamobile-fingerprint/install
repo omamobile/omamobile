@@ -13,14 +13,28 @@ d=${1:?Usage: ./install DESTDIR}
 [[ $d == /* && $d != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
 l=$d/usr/lib/omamobile-fp
 install -Dm755 lib/omamobile-fp-chroot "$l/omamobile-fp-chroot"
+install -Dm755 lib/omamobile-fp-chroot-r8q "$l/omamobile-fp-chroot-r8q"
 install -Dm755 lib/omamobile-tipc-probe "$l/omamobile-tipc-probe"
 install -Dm755 lib/omamobile-fp-ctl "$l/omamobile-fp-ctl"
 install -Dm644 lib/props.conf "$l/props.conf"
 install -Dm644 lib/props-cheetah.conf "$l/props-cheetah.conf"
 install -Dm644 lib/props-tegu.conf "$l/props-tegu.conf"
+install -Dm644 lib/props-husky.conf "$l/props-husky.conf"
+install -Dm644 lib/props-stallion.conf "$l/props-stallion.conf"
 install -Dm644 lib/props-panther.conf "$l/props-panther.conf"
+# Pixel prebuilts are always required so a build lacking them fails loudly
+# instead of publishing a package that breaks fingerprint on Pixels.
 install -Dm644 prebuilt/omamobile-fp-shim.so "$l/omamobile-fp-shim.so"
 install -Dm755 prebuilt/omamobile-fp-bridge "$l/omamobile-fp-bridge"
+# r8q (Samsung Galaxy S20 FE) prebuilts: built by the owner from their own
+# vendor image via fingerprint/Makefile.r8q, never committed; staged only when
+# present in prebuilt/.
+if [[ -f prebuilt/omamobile-fp-shim-r8q.so ]]; then
+  install -Dm644 prebuilt/omamobile-fp-shim-r8q.so "$l/omamobile-fp-shim-r8q.so"
+fi
+if [[ -f prebuilt/omamobile-fp-bridge-r8q ]]; then
+  install -Dm755 prebuilt/omamobile-fp-bridge-r8q "$l/omamobile-fp-bridge-r8q"
+fi
 install -Dm644 vendor/systemd/system/omamobile-fp.service "$d/usr/lib/systemd/system/omamobile-fp.service"
 # Enabled by a vendor wants link: fingerprint starts by default, and only
 # with this runner (its copies, TDP guard and one proxy per boot). The unit is

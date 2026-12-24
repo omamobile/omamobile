@@ -9,6 +9,9 @@
 #   tools/nv-backup [-d CODENAME] --check DIR  compare the phone with a backup
 #   tools/nv-backup [-d CODENAME] --list       the partitions, from the
 #                                              descriptor (no phone)
+#   tools/nv-backup [-d CODENAME] --firmware DIR
+#                                              copy the partitions the phone's
+#                                              own firmware is read from into DIR
 #
 # The partitions come from the device descriptor, never from this script:
 # NV_PARTS (the radio's NV and calibration partitions, which nothing on
@@ -35,7 +38,7 @@
 #     copy's size, reads the whole partition again on the phone and compares
 #     that SHA-256 with the copy's;
 #  4. finds the partitions again and refuses a backup if anything changed
-#     meanwhile (a partition writable, mounted or moved);
+#     meanwhile (a partition writable, mounted, moved or a different size);
 #  5. writes SHA256SUMS ("<sha256>  NAME.img", the format tools/phone-provision
 #     --nv-backup reads), partitions.txt and NV-BACKUP (codename, date, which
 #     partitions are checked), the directory mode 700 and every file 600.
@@ -43,6 +46,14 @@
 # wrote into DIR (and DIR, if it made it), so running it again is safe.
 # The backup holds the phone's IMEI, serial numbers and calibration: keep
 # it, never share it.
+#
+# --firmware DIR copies the descriptor's FIRMWARE_PARTS instead, exactly as
+# a backup copies its partitions (steps 1-5; FIRMWARE-PARTS in place of
+# NV-BACKUP), for tools/extract-vendor-firmware to read the phone's own
+# firmware from (enchilada: stock's modem, bluetooth and vendor partitions,
+# whose names it takes). No NV_PARTS needed; --check refuses such a copy.
+# The copies hold the phone maker's proprietary firmware: keep them, never
+# share them.
 #
 # --check DIR re-verifies a backup later (the AGENTS.md checksum check):
 # the local copies against SHA256SUMS (those present), then every NV_PARTS
@@ -58,6 +69,19 @@
 # partitions are regular files); NV_CHUNK_BS and NV_CHUNK_BLOCKS, dd's block
 # size and blocks per chunk (default 1048576 and 8); NV_RETRY_DELAY, seconds
 # between tries (default 2).
+#
+# It runs on Linux and macOS: the associative arrays need bash 4 or newer
+# (macOS's /bin/bash is 3.2, so it re-runs itself under a newer bash from
+# PATH or Homebrew), and on this computer it uses only what BSD and GNU
+# tools share: no "chmod --", no "stat -c", and wc's counts are read as
+# numbers (BSD pads them with spaces).
+if ((BASH_VERSINFO[0] < 4)); then
+  for b in $(type -ap bash) /opt/homebrew/bin/bash /usr/local/bin/bash; do
+    [[ -x $b ]] && "$b" -c '((BASH_VERSINFO[0] >= 4))' 2>/dev/null && exec "$b" "$0" "$@"
+  done
+  printf 'nv-backup: needs bash 4 or newer, and this is bash %s (on macOS: brew install bash)\n' "$BASH_VERSION" >&2
+  exit 1
+fi
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 ROOT=$PWD
@@ -76,13 +100,16 @@ while (($#)); do
     -d) device=${2:?}; shift ;;
     --check) mode=check; dir=${2:?--check needs the backup directory}; shift ;;
     --list) mode=list ;;
+    --firmware) [[ $mode == backup ]] || die "--firmware goes alone"; mode=firmware ;;
     -h|--help) awk 'NR > 2 && !/^#/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "$ROOT/tools/nv-backup"; exit 0 ;;
     -*) die "unknown option $1" ;;
-    *) [[ -z $dir && $mode == backup ]] || die "one directory only"; dir=$1 ;;
+    *) [[ -z $dir && ( $mode == backup || $mode == firmware ) ]] || die "one directory only"; dir=$1 ;;
   esac
   shift
 done
-[[ $mode == list || -n $dir ]] || die "usage: tools/nv-backup [-d CODENAME] DIR | --check DIR | --list"
+[[ $mode == list || -n $dir ]] || die "usage: tools/nv-backup [-d CODENAME] DIR | --check DIR | --list | --firmware DIR"
+# BSD chmod takes no "--", so DIR never starts with "-"
+[[ $dir != -* ]] || dir=./$dir
 
 # The default runs through bash, so a bundle whose files lost their
 # execute bit in a download still works
@@ -123,27 +150,48 @@ done < "$conf"
 codename=${D[CODENAME]:-}
 [[ $codename =~ ^[a-z0-9]+$ ]] || die "$conf has no CODENAME"
 [[ -z $device || $device == "$codename" ]] || die "$conf is for $codename, not $device"
-nv_parts=${D[NV_PARTS]:-} extra_parts=${D[NV_BACKUP_EXTRA]:-}
-[[ -n $nv_parts ]] || die "$conf names no NV_PARTS: the radio partitions of $codename aren't known yet, so there is nothing to back up"
+nv_parts=${D[NV_PARTS]:-} extra_parts=${D[NV_BACKUP_EXTRA]:-} fw_parts=${D[FIRMWARE_PARTS]:-}
+if [[ $mode == firmware ]]; then
+  [[ -n $fw_parts ]] || die "$conf names no FIRMWARE_PARTS: the partitions $codename's firmware is read from aren't known, so there is nothing to copy"
+elif [[ $mode != list || -z $fw_parts ]]; then
+  [[ -n $nv_parts ]] || die "$conf names no NV_PARTS: the radio partitions of $codename aren't known yet, so there is nothing to back up"
+fi
 compatible=${D[COMPATIBLE]:-}
 [[ -n $compatible ]] || die "$conf has no COMPATIBLE, so the phone can't be checked"
 [[ $compatible =~ ^[a-z0-9,._-]+$ ]] || die "$conf: COMPATIBLE is not a plain compatible string"
-parts=() seen=" "
-for p in $nv_parts $extra_parts; do
-  [[ $p =~ ^[a-z0-9_]+$ ]] || die "$conf: NV_PARTS and NV_BACKUP_EXTRA hold partition names ([a-z0-9_]), not $p"
-  [[ $seen != *" $p "* ]] || die "$conf: $p is named twice in NV_PARTS and NV_BACKUP_EXTRA"
-  # A partition the storage guard leaves writable is never radio data
-  [[ $p != userdata && " ${D[UFS_RW]:-} " != *" $p "* ]] ||
-    die "$conf: $p is on the storage guard's allowlist (UFS_RW); it can't be in NV_PARTS or NV_BACKUP_EXTRA"
-  seen+="$p "
-  parts+=("$p")
-done
+# Each list: partition names, each once, none the storage guard leaves
+# writable (never radio data, nor a source of firmware: ours to write).
+# check_list "KEYS hold(s)" "KEYS (and)" "KEYS (or)" NAME...
+check_list() {
+  local hold=$1 and=$2 or=$3 p seen=" "
+  shift 3
+  for p; do
+    [[ $p =~ ^[a-z0-9_]+$ ]] || die "$conf: $hold partition names ([a-z0-9_]), not $p"
+    [[ $seen != *" $p "* ]] || die "$conf: $p is named twice in $and"
+    [[ $p != userdata && " ${D[UFS_RW]:-} " != *" $p "* ]] ||
+      die "$conf: $p is on the storage guard's allowlist (UFS_RW); it can't be in $or"
+    seen+="$p "
+  done
+}
+# shellcheck disable=SC2086 # the lists are words, checked here
+check_list "NV_PARTS and NV_BACKUP_EXTRA hold" "NV_PARTS and NV_BACKUP_EXTRA" "NV_PARTS or NV_BACKUP_EXTRA" $nv_parts $extra_parts
+# shellcheck disable=SC2086
+check_list "FIRMWARE_PARTS holds" FIRMWARE_PARTS FIRMWARE_PARTS $fw_parts
+parts=()
+if [[ $mode == firmware ]]; then
+  for p in $fw_parts; do parts+=("$p"); done
+else
+  for p in $nv_parts $extra_parts; do parts+=("$p"); done
+fi
+# A file's size in bytes (BSD stat has no -c; wc -c reads it on both)
+bytes() { local n; n=$(wc -c < "$1") && echo $((n)); }
 is_nv() { [[ " $nv_parts " == *" $1 "* ]]; }
 
 if [[ $mode == list ]]; then
   echo "device: $codename ($conf)"
-  echo "checked (NV_PARTS): $nv_parts"
+  echo "checked (NV_PARTS): ${nv_parts:-none}"
   echo "copied, may change (NV_BACKUP_EXTRA): ${extra_parts:-none}"
+  [[ -z $fw_parts ]] || echo "firmware sources, with --firmware (FIRMWARE_PARTS): $fw_parts"
   exit 0
 fi
 
@@ -153,7 +201,7 @@ fi
 # when PARTNAME isn't found, many when it is found more than once). Every
 # name is [a-z0-9_] and R is checked above, so nothing here needs quoting.
 probe() {
-  phone "c=\$(tr '\\0' '\\n' < $R/proc/device-tree/compatible 2>/dev/null | head -1)
+  phone "c=\$(tr '\\0' '\\n' < $R/proc/device-tree/compatible 2>/dev/null | sed -n 1p)
 echo \"compatible \${c:-none}\"
 for p in ${parts[*]}; do
   m=\$(grep -lx \"PARTNAME=\$p\" $R/sys/class/block/*/uevent 2>/dev/null)
@@ -217,6 +265,8 @@ phone_sha() {
 # --- --check ---------------------------------------------------------------------
 if [[ $mode == check ]]; then
   [[ -f $dir/SHA256SUMS ]] || die "no $dir/SHA256SUMS: is $dir a backup made by tools/nv-backup?"
+  [[ -f $dir/NV-BACKUP || ! -f $dir/FIRMWARE-PARTS ]] ||
+    die "$dir holds firmware partitions (--firmware), not a backup of the radio partitions: there is nothing in it to check"
   if [[ -f $dir/NV-BACKUP ]]; then
     made_for=$(sed -n 's/^device: //p' "$dir/NV-BACKUP")
     [[ $made_for == "$codename" ]] || die "$dir is a backup of a ${made_for:-unknown device}, not $codename"
@@ -233,7 +283,7 @@ if [[ $mode == check ]]; then
   differ=()
   for p in "${parts[@]}"; do
     want=$(grep -E "^[0-9a-f]{64}  $p\\.img\$" "$dir/SHA256SUMS" | cut -d' ' -f1 || true)
-    if [[ $(wc -w <<<"$want") != 1 ]]; then
+    if (($(wc -w <<<"$want") != 1)); then
       is_nv "$p" || { note "$p: not in this backup (copied, may change)"; continue; }
       die "$dir/SHA256SUMS needs one '<sha256>  $p.img' line"
     fi
@@ -264,7 +314,7 @@ else
   mkdir -m 700 -- "$dir"
   existed=0
 fi
-chmod 700 -- "$dir"
+chmod 700 "$dir"
 umask 077
 # A failed run removes only what it wrote (and the directory, if it made
 # it), so running it again with the same DIR is safe
@@ -290,7 +340,7 @@ for p in "${parts[@]}"; do
     for ((n = 1; ; n++)); do
       # dd opens if= read-only; one chunk streams to this computer
       if phone "dd if=$R/dev/$d bs=$chunk_bs skip=$((off / chunk_bs)) count=$chunk_blocks iflag=fullblock status=none" > "$part" &&
-         [[ $(stat -c %s -- "$part") == "$want" ]]; then
+         [[ $(bytes "$part") == "$want" ]]; then
         break
       fi
       ((n < tries)) || die "reading $p at byte $off failed $tries times; nothing is kept. Check the USB cable and run again; if it keeps happening, ask"
@@ -301,7 +351,7 @@ for p in "${parts[@]}"; do
   done
   rm -f -- "$part"
   ((retried == 0)) || note "$p: $retried chunk read(s) failed and were read again"
-  got=$(stat -c %s -- "$img")
+  got=$(bytes "$img")
   [[ $got == "$size" ]] || die "$p.img is $got bytes, the partition $size; nothing is kept: run again"
   copy=$(sha256sum < "$img" | cut -d' ' -f1)
   on_phone=$(phone_sha "$d") || die "can't read $p's SHA-256 on the phone; nothing is kept: run again"
@@ -310,36 +360,61 @@ for p in "${parts[@]}"; do
   note "$p.img: copied, verified against the phone"
 done
 
-# The same partitions, still read-only and unmounted, after the copy
+# The same partitions, still read-only, unmounted and the same size, after the copy
 again=$(probe) || die "can't reach the phone after the copy; nothing is kept: run again"
-declare -A before=()
-for p in "${parts[@]}"; do before[$p]=${DEV[$p]}; done
+declare -A before=() before_size=()
+for p in "${parts[@]}"; do before[$p]=${DEV[$p]} before_size[$p]=${SIZE[$p]}; done
 check_probe "$again"
 for p in "${parts[@]}"; do
   [[ ${DEV[$p]} == "${before[$p]}" ]] || die "$p moved from /dev/${before[$p]} to /dev/${DEV[$p]} during the copy; nothing is kept: run again"
+  [[ ${SIZE[$p]} == "${before_size[$p]}" ]] || die "$p changed size from ${before_size[$p]} to ${SIZE[$p]} bytes during the copy; nothing is kept: run again"
 done
 
-written+=("$dir/SHA256SUMS" "$dir/partitions.txt" "$dir/NV-BACKUP")
+marker=NV-BACKUP
+[[ $mode != firmware ]] || marker=FIRMWARE-PARTS
+written+=("$dir/SHA256SUMS" "$dir/partitions.txt" "$dir/$marker")
 printf '%s\n' "${sums[@]}" > "$dir/SHA256SUMS"
 {
   for p in "${parts[@]}"; do echo "$p ${DEV[$p]} ro=1 mounted=0 ${SIZE[$p]}"; done
 } > "$dir/partitions.txt"
-{
-  echo "# tools/nv-backup: a read-only copy of the phone's radio and calibration partitions"
-  echo "device: $codename"
-  echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "checked: $nv_parts"
-  echo "copied, may change: ${extra_parts:-none}"
-} > "$dir/NV-BACKUP"
-chmod 700 -- "$dir"
-chmod 600 -- "$dir"/*
+if [[ $mode == firmware ]]; then
+  {
+    echo "# tools/nv-backup --firmware: read-only copies of the partitions the phone's own firmware is read from"
+    echo "device: $codename"
+    echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "copied: $fw_parts"
+  } > "$dir/FIRMWARE-PARTS"
+else
+  {
+    echo "# tools/nv-backup: a read-only copy of the phone's radio and calibration partitions"
+    echo "device: $codename"
+    echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "checked: $nv_parts"
+    echo "copied, may change: ${extra_parts:-none}"
+  } > "$dir/NV-BACKUP"
+fi
+chmod 700 "$dir"
+chmod 600 "$dir"/*
 (cd "$dir" && sha256sum -c --quiet --strict SHA256SUMS) || die "$dir doesn't check against its own SHA256SUMS"
 # Verified: from here on nothing may remove it (a closed stdout during the
 # banner below must not take a good backup with it)
 trap - EXIT
 
+if [[ $mode == firmware ]]; then
+  say "Firmware partitions copied: $dir"
+  note "$(($(wc -l < "$dir/SHA256SUMS"))) partitions, each verified against the phone; SHA256SUMS, partitions.txt, FIRMWARE-PARTS"
+  cat <<EOF
+
+  $(printf '\e[1;31mThese copies are private.\e[0m') They hold the phone maker's proprietary
+  firmware, which isn't ours to share: never share, post, upload or attach
+  them, not even in a bug report.
+
+  Next: tools/extract-vendor-firmware -d $codename -o OUTDIR $dir
+EOF
+  exit 0
+fi
 say "Backup done: $dir"
-note "$(wc -l < "$dir/SHA256SUMS") partitions, each verified against the phone; SHA256SUMS, partitions.txt, NV-BACKUP"
+note "$(($(wc -l < "$dir/SHA256SUMS"))) partitions, each verified against the phone; SHA256SUMS, partitions.txt, NV-BACKUP"
 cat <<EOF
 
   $(printf '\e[1;31mThis backup is private.\e[0m') It holds this phone's IMEI, serial numbers and

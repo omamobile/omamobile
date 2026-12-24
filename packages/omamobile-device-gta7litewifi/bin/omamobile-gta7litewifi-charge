@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Charging policy for the Galaxy Tab A7 Lite (MT6370 charger, MT6357 gauge).
+# The mt6370-charger driver starts with charging inhibited and a 500 mA input
+# limit and leaves the decision to a policy. This one:
+#   - charges only between 0 and 45 C battery temperature (else inhibit),
+#   - input limit = what the Type-C port advertises (tcpm), capped at 1.5 A;
+#     500 mA when unknown,
+#   - charge current 1.5 A between 15 and 45 C on a >= 1.5 A source, else 0.9 A.
+# Runs as a small loop (one pass every 30 s, writes only on change).
+set -u
+ps=${OMAMOBILE_CHARGE_SYSFS:-/sys/class/power_supply}
+chg=$ps/mt6370-charger
+bat=$ps/mt6357-battery
+once=${1:-}
+last=
+
+put() { [[ $(cat "$1" 2>/dev/null) == "$2" ]] || echo "$2" > "$1" 2>/dev/null; }
+
+pass() {
+  [[ -w $chg/charge_behaviour ]] || return 0
+  local t in=500000 ichg=900000 want c f
+  t=$(cat "$bat/temp" 2>/dev/null) || t=
+  for f in "$ps"/tcpm-source-psy-*/current_now; do
+    [[ -r $f && $(cat "${f%/*}/online" 2>/dev/null) == 1 ]] || continue
+    c=$(cat "$f"); (( c > in )) && in=$c
+  done
+  (( in > 1500000 )) && in=1500000
+  if [[ -z $t ]] || (( t < 0 || t >= 450 )); then
+    want=inhibit-charge
+  else
+    want=auto
+    (( t >= 150 && in >= 1500000 )) && ichg=1500000
+  fi
+  if [[ "$want $in $ichg" != "$last" ]]; then
+    echo "omamobile-gta7litewifi-charge: temp=${t:-none} -> $want, input $((in / 1000)) mA, charge $((ichg / 1000)) mA"
+    last="$want $in $ichg"
+  fi
+  put "$chg/input_current_limit" "$in"
+  [[ $want == auto ]] && put "$chg/constant_charge_current" "$ichg"
+  # charge_behaviour reads back as "auto [inhibit-charge]"; compare the bracketed one
+  [[ $(cat "$chg/charge_behaviour") == *"[$want]"* ]] || echo "$want" > "$chg/charge_behaviour"
+}
+
+if [[ $once == --once ]]; then pass; exit 0; fi
+while :; do pass; sleep 30; done

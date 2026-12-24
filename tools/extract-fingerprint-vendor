@@ -1,13 +1,15 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # extract-fingerprint-vendor: build the fingerprint chroot's Android files for
-# the Pixel 7 Pro (cheetah), the Pixel 7 (-d panther) or, with -d tegu, the
-# Pixel 9a out of a Google factory image, on the user's own machine.
+# the Pixel 7 Pro (cheetah), the Pixel 7 (-d panther), the Pixel 8 Pro
+# (-d husky) or, with -d tegu or -d stallion, the Pixel 9a or Pixel 10a out
+# of a Google factory image, on
+# the user's own machine.
 #
-# Fingerprint on Omarchy Mobile runs Google's own fingerprint HAL against the
+# Fingerprint on Omamobile runs Google's own fingerprint HAL against the
 # Goodix trusted application (g7.app) in Trusty, inside a small chroot
 # (device/cheetah/FINGERPRINT-RESEARCH.md). Those binaries are Google's and
-# not ours to redistribute, so Omarchy Mobile never ships them: this tool pulls
+# not ours to redistribute, so Omamobile never ships them: this tool pulls
 # exactly what the chroot needs from an image the user already has (the
 # factory zip from developers.google.com/android/images, or the
 # image-*.zip inside it) and nothing else.
@@ -61,7 +63,7 @@ Usage: extract-fingerprint-vendor [-d DEVICE] [-o OUTDIR] [-w WORKDIR] [-f] SOUR
 
   SOURCE   Google factory zip (DEVICE-*-factory-*.zip) or the
            image-DEVICE-*.zip inside it
-  -d NAME  cheetah (default), panther or tegu
+  -d NAME  cheetah (default), panther, lynx, husky, tegu or stallion
   -o DIR   output directory (default: ./out/fingerprint-vendor)
   -w DIR   scratch directory for vendor.img and system.img, about 2.5 GB
            (default: a temp dir in \$TMPDIR)
@@ -93,11 +95,13 @@ shift $((OPTIND - 1))
 case $DEVICE in
   # The Pixel 7's vendor image ships the 7 Pro's files under the same names
   # (device/panther/FINGERPRINT-PLAN.md).
-  cheetah|panther) ;;
-  tegu)
+  cheetah|panther|lynx) ;;
+  tegu|stallion|husky)
     # The Pixel 9a: the same Goodix HAL family against g7a.app, and the Rust
     # KeyMint (device/tegu/FINGERPRINT-PLAN.md). fp_utils.so and
     # biometricsuez.so are the HAL's DT_NEEDED, so the closure walk finds them.
+    # The Pixel 10a has the same files, against g7b.app; the Pixel 8 Pro
+    # has them against the 7 Pro's g7.app (device/husky/FINGERPRINT-PLAN.md).
     VENDOR_BINS=(
       bin/hw/android.hardware.biometrics.fingerprint-service.goodix
       bin/hw/android.hardware.gatekeeper-service.trusty
@@ -107,9 +111,14 @@ case $DEVICE in
       bin/vndservicemanager
     )
     VENDOR_FILES=(firmware/g7a.app build.prop)
+    [[ $DEVICE == stallion ]] && VENDOR_FILES=(firmware/g7b.app build.prop)
+    [[ $DEVICE == husky ]] && VENDOR_FILES=(firmware/g7.app build.prop)
     ;;
-  *) die "unknown device '$DEVICE' (cheetah, panther, tegu)" ;;
+  *) die "unknown device '$DEVICE' (cheetah, panther, lynx, husky, tegu, stallion)" ;;
 esac
+# Copy replaces $OUT/root and writes $OUT/MANIFEST, so OUT=/ would remove /root
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/lib/out-dir.sh" || die "can't load lib/out-dir.sh"
+resolve_out_dir - "$OUT" "-o '$OUT' resolves to /: would remove /root" || exit 1
 SRC=$(readlink -f "$1")
 [[ -f "$SRC" ]] || die "no such file: $1"
 
@@ -129,7 +138,7 @@ fi
 trap 'rm -rf "$WORK"' EXIT
 
 magic_at() { od -An -tx4 -j "$2" -N4 "$1" | tr -d ' \n'; }
-zip_member() { unzip -Z1 "$1" | grep -E "(^|/)$2\$" | head -1 || true; }
+zip_member() { unzip -Z1 "$1" | grep -E "(^|/)$2\$" | sed -n 1p || true; }
 
 unsparse() {
   if [[ "$(magic_at "$1" 0)" == ed26ff3a ]]; then
@@ -199,12 +208,16 @@ done
 
 # The vendor partition says which device it was built for.
 mkdir -p "$WORK/v"
-debugfs -R "dump /build.prop $(dq "$WORK/v/build.prop")" "$WORK/vendor.img" 2>/dev/null
-[[ -s "$WORK/v/build.prop" ]] || die "build.prop can't be read from vendor.img"
-dev=$(sed -n 's/^ro.product.vendor.device=//p' "$WORK/v/build.prop" | head -1)
+# debugfs exits 0 when the copy fails, and the last line it writes to stderr
+# says why: kept in a variable, not a file in $WORK, which may be full
+{ err=$(debugfs -R "dump /build.prop $(dq "$WORK/v/build.prop")" "$WORK/vendor.img" 2>&1 >&3); } 3>&1
+reason=${err##*$'\n'}
+[[ $reason != "debugfs "[0-9]* ]] || reason=""   # only its banner: no reason
+[[ -s "$WORK/v/build.prop" ]] || die "build.prop can't be read from vendor.img${reason:+: $reason}"
+dev=$(sed -n 's/^ro.product.vendor.device=//p' "$WORK/v/build.prop" | sed -n 1p)
 [[ "$dev" == "$DEVICE" || -n "$FORCE" ]] ||
   die "vendor partition is for '${dev:-unknown}', not $DEVICE; use -f to override"
-fp=$(sed -n 's/^ro.vendor.build.fingerprint=//p' "$WORK/v/build.prop" | head -1)
+fp=$(sed -n 's/^ro.vendor.build.fingerprint=//p' "$WORK/v/build.prop" | sed -n 1p)
 say "Vendor partition: $fp"
 
 # Stage whole lib directories and the entry points into $WORK/{v,s,r}, then
@@ -342,7 +355,11 @@ while read -r l; do
 done < <(find "$root" -type l)
 
 # Sanity checks: the TA is a signed Trusty app; the HAL is the Goodix one.
-ta=g7.app; [[ $DEVICE == tegu ]] && ta=g7a.app
+case $DEVICE in
+  tegu) ta=g7a.app ;;
+  stallion) ta=g7b.app ;;
+  *) ta=g7.app ;;
+esac
 head -c 64 "$root/vendor/firmware/$ta" | grep -ac TrustyApp >/dev/null ||
   die "$ta does not look like a Trusty application package"
 grep -aq 'g7_trusty' "$root/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.goodix" ||
