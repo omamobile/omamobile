@@ -38,7 +38,7 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
   `tools/install-phone` followed, while omamobile-installer's `manifest.rs`
   still requires `product == codename`. *Check:* `git diff <base> <head> --
   tools/bundle-manifest | grep '^[-+].*"'` for changed keys or values, then
-  `gh api repos/derekross/omamobile-installer/contents/core/src/manifest.rs
+  `gh api repos/omamobile/omamobile-installer/contents/core/src/manifest.rs
   --jq .content | base64 -d | grep -n '<key>'`, and put "a new key, or a
   change on both sides" to the maintainer. Extends L-791 and L-424. *From:*
   #1139, round 71, 2026-11-28.

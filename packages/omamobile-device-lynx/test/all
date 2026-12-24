@@ -163,6 +163,9 @@ grep -q '^HandlePowerKeyLongPress=ignore$' "$power" \
   || fail "the long press stays the PMIC reset"
 grep -qx 'MemorySleepMode=s2idle' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" \
   || fail "sleep is s2idle: gs201's deep sleep never wakes"
+rule="$tmp/root/usr/lib/tmpfiles.d/omamobile-lynx-sleep.conf"
+[[ $(grep -v '^#' "$rule") == 'w /sys/power/mem_sleep - - - - s2idle' ]] \
+  || fail "direct mem requests default to s2idle after boot"
 grep -q '^PACKAGE=omamobile-device-lynx$' "$tmp/root/usr/share/omamobile/device.conf" \
   || fail "the installed descriptor is lynx"
 grep -q 'DRIVERS=="hci_uart_qca"' "$tmp/root/usr/lib/udev/rules.d/80-omamobile-bt-addr.rules" \
@@ -171,12 +174,51 @@ grep -qx 'Before=bluetooth.service' "$tmp/root/usr/lib/systemd/system/omamobile-
   || fail "the address is set before bluetoothd starts"
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-boot-success.service") == ../omamobile-boot-success.service ]] \
   || fail "the boot-success unit is enabled by a vendor wants link"
+# USB after a replug, as on the Pixel 7 and 7 Pro: the same script and unit,
+# started at boot, with i2c-tools for its register access
+cmp -s bin/omamobile-usb-rescue ../omamobile-device-cheetah/bin/omamobile-usb-rescue \
+  || fail "omamobile-usb-rescue drifted from the cheetah package"
+cmp -s vendor/systemd/system/omamobile-usb-rescue.service \
+  ../omamobile-device-cheetah/vendor/systemd/system/omamobile-usb-rescue.service \
+  || fail "the usb-rescue unit drifted from the cheetah package"
+[[ -x $tmp/root/usr/bin/omamobile-usb-rescue ]] || fail "omamobile-usb-rescue is executable"
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-usb-rescue.service") == ../omamobile-usb-rescue.service ]] \
+  || fail "omamobile-usb-rescue starts at boot"
+grep -q 'i2c-tools' PKGBUILD || fail "omamobile-usb-rescue needs i2c-tools"
+pass "omamobile-usb-rescue and its unit match the cheetah package and start at boot"
+# The haptics, as on the Pixel 7 and 7 Pro: feedbackd may drive cs40l26_vibra
+cmp -s vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+  ../omamobile-device-cheetah/vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+  || fail "the feedbackd rule drifted from the cheetah package"
+grep -q 'ATTRS{name}=="cs40l26_vibra"' "$tmp/root/usr/lib/udev/rules.d/72-omamobile-feedbackd.rules" \
+  || fail "feedbackd gets the CS40L26 haptics"
+pass "feedbackd gets the CS40L26 haptics, with the cheetah package's rule"
+grep -qx 'OMAMOBILE_LOCK_AROUND_SENSOR=1' "$tmp/root/usr/lib/omamobile/shell-env.d/70-lynx.conf" \
+  || fail "the shell lays out the PIN view around the fingerprint sensor"
 for absent in usr/bin/omamobile-wifi-start usr/bin/omamobile-charge-guard \
               usr/bin/omamobile-camera-start; do
   [[ ! -e $tmp/root/$absent ]] || fail "install includes $absent"
 done
 [[ -f $tmp/root/usr/lib/modprobe.d/omamobile-display.conf ]] \
   || fail "install stages the display modprobe file"
+grep -qx 'blacklist pcie_gs201_cp' "$tmp/root/usr/lib/modprobe.d/omamobile-modem.conf" \
+  || fail "the modem link driver is blacklisted, so only the runbook loads it"
+# The charger, as on the Pixel 7: it loads at boot with both of its
+# options, after the gauge; without default_ilim_ua it turns charging off
+# at probe without a Type-C source, and tcpci_maxim would take the USB-C port.
+mod=$tmp/root/usr/lib/modprobe.d
+grep -qx 'options max77759_charger default_ilim_ua=500000 temp_guard=1' "$mod/omamobile-charger.conf" \
+  || fail "the charger charges without a Type-C source, under the temperature guard"
+grep -qx 'softdep max77759_charger pre: max17042_battery' "$mod/omamobile-charger.conf" \
+  || fail "the gauge loads before the charger, for the guard's first reading"
+for m in tcpci_maxim gpio_max77759; do
+  grep -qx "blacklist $m" "$mod/omamobile-max77759.conf" || fail "$m stays blacklisted"
+done
+grep -qx 'blacklist max77759_charger' "$mod/omamobile-max77759.conf" && fail "the charger is not blacklisted"
+grep -qx 'blacklist nvmem_max77759' "$mod/omamobile-max77759.conf" && fail "nvmem_max77759 loads, for the reboot reason"
+[[ $(grep -h '^options max77759_charger' "$mod/omamobile-charger.conf") == "$(grep -h '^options max77759_charger' ../omamobile-device-panther/vendor/modprobe.d/omamobile-charger.conf)" ]] \
+  || fail "the charger options are the Pixel 7's"
+pass "the charger loads with its input limit and the temperature guard, after the gauge; tcpci_maxim and the GPIO cell stay out, and the reboot-reason cell loads"
 [[ -x $tmp/root/usr/bin/omamobile-lynx-display-start ]] \
   || fail "install stages the display start script"
 [[ -f $tmp/root/usr/lib/systemd/system/omamobile-lynx-display.service ]] \
@@ -256,3 +298,11 @@ net=vendor/systemd/network/20-usb-gadget.network
 metric=$(sed -n '/^\[Route\]/,/^\[/{s/^Metric=//p}' "$net")
 [[ ${metric:-0} -gt 700 ]] || fail "usb0's gateway goes after Wi-Fi (600) and mobile data (700)"
 pass "USB is the last gateway"
+
+# The address unit is for a controller (DEVTYPE host) only: a connection to a
+# device is hciN:HANDLE in the same subsystem (DEVTYPE link), and its unit
+# failed ("not a controller") at every connect.
+r=vendor/udev/rules.d/80-omamobile-bt-addr.rules
+grep -c '^ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci\[0-9\]\*", ENV{DEVTYPE}=="host", .*omamobile-bt-addr@%k\.service"$' "$r" >/dev/null ||
+  fail "the Bluetooth address rule matches controllers only (DEVTYPE host), not their connections"
+pass "the Bluetooth address rule matches controllers only, not their connections"

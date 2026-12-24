@@ -1,0 +1,251 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+cd "$(dirname "$0")/.."
+[[ ! -f ../../device/r8q/initramfs/reboot-to.c ]] || cmp reboot-to.c ../../device/r8q/initramfs/reboot-to.c
+grep -q "vm.swappiness = 150" 90-r8q-vm.conf
+grep -q "vm.dirty_background_bytes = 16777216" 90-r8q-vm.conf
+grep -q "vm.dirty_bytes = 67108864" 90-r8q-vm.conf
+grep -Eq '^backup=\(.*etc/pacman\.d/omamobile-mirrorlist' PKGBUILD
+grep -Eq '^backup=\(.*etc/NetworkManager/conf\.d/zz-omamobile-wifi-powersave\.conf' PKGBUILD
+grep -q "zram-size = ram / 2" 91-r8q-zram.conf
+grep -Eq '^depends=.*zram-generator' PKGBUILD
+grep -Eq '^depends=.*pd-mapper' PKGBUILD
+grep -Eq '^makedepends=.*cargo' PKGBUILD
+grep -q 'pd-mapper.service' PKGBUILD
+grep -q "min_ttl_ms" 80-r8q-mglru.conf
+grep -q "simple_ondemand" 80-r8q-gpu.rules
+grep -q 'min_freq.*305000000' 80-r8q-gpu.rules
+grep -q 'max_freq.*587000000' 80-r8q-gpu.rules
+grep -q "enabled = false" hyprland-r8q.conf
+test -f ucm2/conf.d/kona-mtp-snd-card/kona-mtp-snd-card.conf
+test -f ucm2/Samsung/r8q/HiFi.conf
+# Suspend never wakes on this port: the gate, the seat and the masks ship.
+grep -qx 'AllowSuspend=no' 10-r8q-no-suspend.conf
+grep -qx 'AllowHibernation=no' 10-r8q-no-suspend.conf
+grep -qx 'IdleAction=ignore' 10-r8q-no-idle.conf
+grep -qx 'RuntimeWatchdogSec=30s' 10-r8q-watchdog.conf
+! grep -qx 'blacklist msm' 50-r8q-gpu-blacklist.conf || exit 1
+grep -q 'auto_hibern8' ufs-no-autohibern8
+grep -q 'clkscale_enable' ufs-no-autohibern8
+grep -q 'clkgate_enable' ufs-no-autohibern8
+grep -q 'auto_hibern8' omamobile-r8q-ufs.service
+test -x cpuidle-no-deep-sleep
+grep -q '!= WFI' cpuidle-no-deep-sleep
+grep -q 'cpuidle-no-deep-sleep' omamobile-r8q-cpuidle.service
+test -x cpufreq-no-dvfs
+grep -q 'scaling_governor' cpufreq-no-dvfs
+grep -q 'cpufreq-no-dvfs' omamobile-r8q-cpuidle.service
+grep -q 'cpufreq-no-dvfs' PKGBUILD
+grep -q 'omamobile-r8q-cpuidle.service' PKGBUILD
+test -x r8q-rtc-epoch
+sh -n r8q-rtc-epoch
+! ./r8q-rtc-epoch bogus 2>/dev/null || exit 1
+test -x r8q-wifi-aspm
+sh -n r8q-wifi-aspm
+grep -q 'l0s_aspm' r8q-wifi-aspm
+grep -q 'r8q-wifi-aspm' omamobile-r8q-wifi.service
+grep -q 'omamobile-r8q-wifi.service' PKGBUILD
+grep -q 'r8q-rtc-epoch restore' omamobile-r8q-rtc.service
+grep -q 'r8q-rtc-epoch save' omamobile-r8q-rtc.service
+grep -q 'WantedBy=sysinit.target' omamobile-r8q-rtc.service
+grep -q 'DefaultDependencies=no' omamobile-r8q-rtc.service
+grep -q 'sysinit.target.wants' PKGBUILD
+grep -q 'sysinit_wants/omamobile-r8q-rtc.service' PKGBUILD
+grep -q 'omamobile-r8q-rtc.service' PKGBUILD
+grep -q '/sys/class/graphics/fb0/blank' omamobile-r8q-panel.service
+grep -qx 'OnUnitActiveSec=4min' omamobile-r8q-panel.timer
+# Liveness net: a wedged core stops ticking and no kernel detector can fire
+# on it (the r8q crash class); the monitor must ship with its unit, the
+# heartbeat must be FIFO on the pinned CPU, and the decision logic must
+# flag exactly the stale online CPU.
+bash -n r8q-liveness-monitor
+test -f r8q-liveness-heartbeat.c
+grep -q 'SCHED_FIFO' r8q-liveness-heartbeat.c
+grep -q 'CLOCK_MONOTONIC' r8q-liveness-heartbeat.c
+grep -q 'sched_getcpu' r8q-liveness-heartbeat.c
+grep -q 'sysrq-trigger' r8q-liveness-monitor
+grep -q 'reboot-to' r8q-liveness-monitor
+grep -q 'omamobile-r8q-liveness.service' PKGBUILD
+grep -q 'Restart=always' omamobile-r8q-liveness.service
+sys=$(mktemp -d) run=$(mktemp -d)
+trap 'rm -rf "$sys" "$run"' EXIT
+for c in 0 1; do
+  mkdir -p "$sys/devices/system/cpu/cpu$c"
+  echo 1 > "$sys/devices/system/cpu/cpu$c/online"
+done
+# Case A: both heartbeats fresh -> no "stale" output (timeout kills it).
+awk '{ printf "%.0f", $1 * 1000000000 }' /proc/uptime > "$run/cpu0"
+cp "$run/cpu0" "$run/cpu1"
+out=$(R8Q_LIVENESS_SYS="$sys" R8Q_LIVENESS_RUN="$run" \
+  R8Q_LIVENESS_STALE_NS=10000000000 \
+  timeout 8 ./r8q-liveness-monitor --check-only 2>&1) || true
+! printf '%s' "$out" | grep -q 'stale' || exit 1
+# Case B: cpu1 one hour stale -> "stale 1" and only that. Refresh cpu0
+# right before the run: case A's timeout has already elapsed, and on a
+# slow machine its timestamp would itself be past the 10 s threshold.
+awk '{ printf "%.0f", $1 * 1000000000 }' /proc/uptime > "$run/cpu0"
+awk '{ printf "%.0f", ($1 - 3600) * 1000000000 }' /proc/uptime > "$run/cpu1"
+out=$(R8Q_LIVENESS_SYS="$sys" R8Q_LIVENESS_RUN="$run" \
+  R8Q_LIVENESS_STALE_NS=10000000000 \
+  timeout 60 ./r8q-liveness-monitor --check-only 2>&1) || true
+printf '%s' "$out" | grep -q 'stale 1'
+! printf '%s' "$out" | grep -q 'stale 0' || exit 1
+# Case C: an appended heartbeat file with a stale FIRST line and a fresh
+# LAST line must not fire. The heartbeat once opened its file with "w" and
+# never seeked back, so it appended: the monitor then compared the oldest
+# timestamp and would have rebooted a healthy phone every 15 s.
+awk '{ printf "%.0f", $1 * 1000000000 }' /proc/uptime > "$run/cpu0"
+awk '{ printf "%.0f\n", ($1 - 3600) * 1000000000 }' /proc/uptime > "$run/cpu1"
+awk '{ printf "%.0f\n", $1 * 1000000000 }' /proc/uptime >> "$run/cpu1"
+out=$(R8Q_LIVENESS_SYS="$sys" R8Q_LIVENESS_RUN="$run" \
+  R8Q_LIVENESS_STALE_NS=10000000000 \
+  timeout 8 ./r8q-liveness-monitor --check-only 2>&1) || true
+! printf '%s' "$out" | grep -q 'stale' || exit 1
+rm -rf "$sys" "$run"
+# Battery & charger (M6.1): the modular MAX77705/MAX17042 stack loads
+# after early boot and its unit ships enabled.
+sh -n r8q-battery-modprobe
+grep -q 'max77705_charger' r8q-battery-modprobe
+grep -q 'max17042_battery' r8q-battery-modprobe
+grep -q 'omamobile-r8q-battery.service' PKGBUILD
+# Networking, mirrorlist, GPU udev, UCM2, panel-unblank guard, and Rust r8q-preflight (0.1.14)
+grep -q 'Metric=2000' 20-usb-gadget.network
+grep -q 'DNS=9.9.9.9' 20-usb-gadget.network
+grep -q 'https://pkgs.omamobile.org/stable/\$arch' omamobile-mirrorlist
+grep -q 'KERNEL=="3d00000.gpu"' 80-r8q-gpu.rules
+grep -q '305000000' 80-r8q-gpu.rules
+grep -q 'power/control.*on' 80-r8q-gpu.rules
+# The gpu/gmu runtime PM stays live: a power/control="on" pin on them
+# defeats a6xx recovery's CX collapse (NOTES §46) — assert not pinned.
+! grep -q 'KERNEL=="3d00000.gpu", ATTR{power/control}' 80-r8q-gpu.rules || exit 1
+! grep -q 'KERNEL=="3d6a000.gmu", ATTR{power/control}' 80-r8q-gpu.rules || exit 1
+! grep -q '3d00000.gpu/power/control' r8q-liveness-monitor || exit 1
+! grep -q '3d6a000.gmu/power/control' r8q-liveness-monitor || exit 1
+grep -q 'KERNEL=="9c0000.geniqup"' 80-r8q-gpu.rules
+grep -q 'KERNEL=="980000.i2c"' 80-r8q-gpu.rules
+grep -q 'KERNEL=="994000.i2c"' 80-r8q-gpu.rules
+grep -q 'KERNEL=="998000.serial"' 80-r8q-gpu.rules
+grep -q 'KERNEL=="5-0049"' 80-r8q-gpu.rules
+grep -q '1080x2400@60' hyprland-r8q.conf
+! grep -q 'vfr' hyprland-r8q.conf || exit 1
+grep -q 'offline_unreserved_xpu_pages' r8q-liveness-monitor
+grep -q 'pin_r8q_power_control' r8q-liveness-monitor
+grep -q 'ensure_r8q_clock' r8q-liveness-monitor
+grep -q 'ensure_r8q_touch_driver' r8q-liveness-monitor
+grep -q 'ensure_r8q_bt_uart' r8q-liveness-monitor
+grep -q 'ensure_r8q_desktop' r8q-liveness-monitor
+grep -q 'ensure_r8q_remoteprocs' r8q-liveness-monitor
+grep -q 'ensure_r8q_audio' r8q-liveness-monitor
+grep -q 'ac0000.geniqup/a8c000.i2c' r8q-liveness-monitor
+grep -q 'a00000.dma-controller' r8q-liveness-monitor
+grep -q '11-\$addr' r8q-liveness-monitor
+! grep -q 'rpmsg' r8q-liveness-monitor || exit 1
+! grep -q '3d000000.i2c' r8q-liveness-monitor || exit 1
+grep -q '/sys/class/backlight' omamobile-r8q-panel.service
+test -f omamobile-device-r8q.install
+grep -q 'Samsung-Galaxy-S20-FE.conf' PKGBUILD
+test -f ucm2/conf.d/sm8250/Samsung-Galaxy-S20-FE.conf
+grep -q 'r8q-preflight' PKGBUILD
+# Bring-up overlays (device/r8q/overlays/): check DTSO headers and compile with dtc when available.
+if [[ -d ../../device/r8q/overlays ]]; then
+for ov in ../../device/r8q/overlays/*.dtso; do
+  [ -f "$ov" ] || continue
+  grep -q 'SPDX-License-Identifier:' "$ov"
+  grep -q '/dts-v1/;' "$ov"
+  grep -q '/plugin/;' "$ov"
+  if command -v dtc >/dev/null 2>&1; then
+    dtc -q -@ -I dts -O dtb -o /dev/null "$ov"
+  fi
+done
+test -f ../../device/r8q/overlays/remoteprocs.dtso
+test -f ../../device/r8q/overlays/audio-amps.dtso
+test -f ../../device/r8q/overlays/audio-sound.dtso
+test -f ../../device/r8q/overlays/display.dtso
+test -f ../../device/r8q/overlays/camera.dtso
+test -f ../../device/r8q/overlays/slpi-sensors.dtso
+test -f ../../device/r8q/overlays/vol-up.dtso
+test -f ../../device/r8q/overlays/torch.dtso
+test -f ../../device/r8q/overlays/dmic-va.dtso
+fi
+grep -q 'SectionDevice."Mic"' ucm2/Samsung/r8q/HiFi.conf
+grep -q 'VA DMIC MUX0.*DMIC3' ucm2/Samsung/r8q/HiFi.conf
+grep -q '50-r8q-audio.conf' PKGBUILD
+grep -q 'audio.format = "S16LE"' 50-r8q-audio.conf
+grep -q '10-r8q-hexagonrpcd.conf' PKGBUILD
+grep -q '79-r8q-iio-sensor-proxy.rules' PKGBUILD
+grep -q '70-omamobile-dma-heap.rules' PKGBUILD
+grep -q 'SUBSYSTEM=="dma_heap"' 70-omamobile-dma-heap.rules
+grep -q '20-r8q-torch.rules' PKGBUILD
+grep -q 'white:torch' 20-r8q-torch.rules
+grep -q '99-r8q-udisks-ignore.rules' PKGBUILD
+grep -q '1d84000.ufshc' 99-r8q-udisks-ignore.rules
+grep -q 'UDISKS_IGNORE' 99-r8q-udisks-ignore.rules
+grep -q '70-r8q-libcamera.conf' PKGBUILD
+grep -qx 'LIBCAMERA_SOFTISP_MODE=cpu' 70-r8q-libcamera.conf
+grep -q 'omacam-lenses.toml' PKGBUILD
+grep -q 'omacam-lenses.toml' omamobile-device-r8q.install
+grep -q 'camera@2d' omacam-lenses.toml
+grep -q 'camera@21' omacam-lenses.toml
+grep -q 'ConditionPathExists=/usr/share/qcom/sm8250/samsung/r8q/sensors/sns_reg.conf' 10-r8q-hexagonrpcd.conf
+grep -q 'Before=iio-sensor-proxy.service' 10-r8q-hexagonrpcd.conf
+grep -q 'ssc-accel' 79-r8q-iio-sensor-proxy.rules
+grep -q 'ACCEL_MOUNT_MATRIX' 79-r8q-iio-sensor-proxy.rules
+grep -q 'SYSTEMD_WANTS.*hexagonrpcd-sdsp.service' 79-r8q-iio-sensor-proxy.rules
+if command -v cargo >/dev/null 2>&1 || [ -x "$HOME/.cargo/bin/cargo" ]; then
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --manifest-path rust/r8q-preflight/Cargo.toml --quiet
+fi
+echo ok config
+echo ok wrapper
+echo ok sources
+echo ok liveness
+echo ok battery
+echo ok preflight
+# Device-specific omamobile-ai tuning for sm8250.
+wp=etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf
+test -f "$wp"
+[ "$(grep -v '^#' "$wp" | paste -sd' ')" = "[connection] wifi.powersave=3" ]
+printf '%s\n%s\n' omarchy-wifi-powersave.conf "${wp##*/}" | LC_ALL=C sort -c
+grep -q 'etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf' PKGBUILD
+echo ok wifi-powersave
+# SDX55M modem opt-in package hooks (mdm-05): udev ignore + tqftpserv v3 + unenabled units.
+python3 -m py_compile r8q-sahara run17_diag.py
+grep -q 'wwan\*sahara\*.*ID_MM_PORT_IGNORE' 77-mm-r8q-ignore.rules
+grep -qx 'Environment=TQFTP_QRTR_VERSION=3' 10-r8q-tqftpserv.conf
+grep -q 'ConditionPathExists=/lib/firmware/qcom/sdx55m/apps.mbn' omamobile-r8q-modem-sahara.service
+grep -q 'ConditionPathExists=/lib/firmware/qcom/sdx55m/apps.mbn' omamobile-r8q-modem-efs.service
+grep -q '/dev/wwan0sahara1.*--idle 0' omamobile-r8q-modem-efs.service
+for f in 77-mm-r8q-ignore.rules 10-r8q-tqftpserv.conf r8q-sahara run17_diag.py omamobile-r8q-modem-sahara.service omamobile-r8q-modem-efs.service; do
+  grep -q "$f" PKGBUILD
+done
+! grep -q 'omamobile-r8q-modem-sahara\.service.*wants\|wants/omamobile-r8q-modem-sahara\.service' PKGBUILD || exit 1
+! grep -q 'omamobile-r8q-modem-efs\.service.*wants\|wants/omamobile-r8q-modem-efs\.service' PKGBUILD || exit 1
+echo ok modem-optin
+# Arch half of the storage guard.
+test -f 10-omamobile-storage.rules
+grep -q 'SUBSYSTEM=="block", KERNEL=="sda", MODE="0000"' 10-omamobile-storage.rules
+grep -q 'ENV{UDISKS_IGNORE}="1"' 10-omamobile-storage.rules
+grep -q 'KERNEL=="sd\[a-f\]\[0-9\]\*"' 10-omamobile-storage.rules
+grep -q 'ID_PART_ENTRY_NAME}!="userdata"' 10-omamobile-storage.rules
+grep -q '10-omamobile-storage.rules' PKGBUILD
+# reboot-to and r8q-preflight install into /usr/bin only.
+grep -q 'usr/bin/reboot-to' PKGBUILD
+grep -q 'usr/bin/r8q-preflight' PKGBUILD
+! grep -q 'usr/local/bin' PKGBUILD || exit 1
+! grep -q 'etc/systemd/system' PKGBUILD || exit 1
+! grep -q 'serial-getty@ttyGS0' PKGBUILD || exit 1
+# Fingerprint module loader stays gated on the QSEE opt-in file.
+grep -qx 'ConditionPathExists=/etc/omamobile/fp-qsee-enable' omamobile-r8q-fingerprint.service
+# Installer hygiene.
+! grep -q 'TrustAll' ../../tools/r8q-install || exit 1
+! grep -q 'NOPASSWD' ../../tools/r8q-install || exit 1
+! grep -q '1234' ../../tools/r8q-install || exit 1
+! grep -q 'serial-getty@ttyGS0' ../../tools/r8q-install || exit 1
+sudo_tmp=$(mktemp)
+sudo_cmd=$(grep '10-alarm' ../../tools/r8q-install | grep 'printf' | sed "s|> /etc/sudoers.d/10-alarm|> \"$sudo_tmp\"|")
+sh -c "$sudo_cmd"
+grep -qx '%wheel ALL=(ALL:ALL) ALL' "$sudo_tmp"
+rm -f "$sudo_tmp"
+# Boot tool hygiene.
+! grep -q 'flash-recovery\|restore-recovery' ../../tools/r8q-boot || exit 1
+! grep -q 'root::' ../../tools/r8q-boot || exit 1

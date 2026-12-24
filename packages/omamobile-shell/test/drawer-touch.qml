@@ -4,6 +4,8 @@
 // from Launcher.qml (launcher/DrawerHarness.qml, cut out by the script).
 import QtQuick
 import QtTest
+import Quickshell
+import qs.Commons
 import "launcher"
 
 Item {
@@ -38,11 +40,18 @@ Item {
     }
 
     function init() {
+      Quickshell.envVars = ({})
+      Style.reduceMotion = false
+      harness.warm = false
       harness.close()
       tryCompare(harness, "progress", 0, 3000)
       harness.calls = []
       harness.launched = []
       grid.contentY = 0
+    }
+
+    function cleanup() {
+      Quickshell.envVars = ({})
     }
 
     function openSettled() {
@@ -268,6 +277,44 @@ Item {
     function test_no_home_swipe_while_open() {
       openSettled()
       verify(!harness.gestureBegin(), "an open drawer ignores the home screen's swipe")
+    }
+
+    function test_drawer_visibility_backend_gate() {
+      // Default/GPU: the drawer surface stays mapped even when closed and idle.
+      Quickshell.envVars = ({})
+      compare(harness.softwareRender, false)
+      compare(harness.drawerVisible, true, "default/GPU keeps drawer mapped while closed")
+
+      // Software scene graph: unmapped while closed and idle, mapped on gesture/warm/open.
+      Quickshell.envVars = ({ QT_QUICK_BACKEND: "software" })
+      compare(harness.softwareRender, true)
+      harness.warm = false
+      compare(harness.drawerVisible, false, "software backend unmaps closed idle drawer")
+      verify(harness.gesturePrepare())
+      compare(harness.drawerVisible, true, "gesturePrepare maps drawer before swipe")
+      verify(harness.gestureBegin())
+      harness.gestureMove(200)
+      compare(harness.drawerVisible, true, "drawer stays mapped during swipe")
+      verify(harness.gestureEnd(-800))
+      tryCompare(harness, "progress", 1, 3000)
+      compare(harness.drawerVisible, true, "open drawer stays mapped")
+      harness.close()
+      tryCompare(harness, "progress", 0, 3000)
+      harness.warm = false
+      tryCompare(harness, "drawerVisible", false, 3000, "closing unmaps idle software drawer again")
+      Quickshell.envVars = ({})
+    }
+
+    function test_reduce_motion_collapses_settle() {
+      Style.reduceMotion = true
+      try {
+        harness.settleTo(true, 0)
+        compare(harness.progress, 1, "Style.duration(ms) == 0 snaps drawer open immediately")
+        harness.settleTo(false, 0)
+        compare(harness.progress, 0, "Style.duration(ms) == 0 snaps drawer closed immediately")
+      } finally {
+        Style.reduceMotion = false
+      }
     }
   }
 }

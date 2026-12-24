@@ -74,8 +74,14 @@ source tools/lib/alarm.sh
 SLOW=(mesa hyprland libcamera)
 # Packed from a staged kernel build: built only when named (see above).
 # omamobile-device-achilles6 is an experimental device whose kernel is
-# outside linux-omamobile: built only when named (#1073)
-NAMED_ONLY=(linux-omamobile omamobile-device-achilles6)
+# outside linux-omamobile: built only when named (#1073). The SM8250
+# userspace (#1215), the S20 FE's device package (#1216) and the
+# on-device llama.cpp runtime (#1221, #1222) are opt-in: named only, and
+# so is omamobile-device-gta7litewifi (Samsung Galaxy Tab A7 Lite Wi-Fi),
+# whose kernel is outside linux-omamobile too. lpac is a new upstream
+# source, opt-in until the maintainer takes it into the nightly (#1312):
+# only an owner who wants omamobile-esim builds and installs it.
+NAMED_ONLY=(linux-omamobile omamobile-device-achilles6 qrtr pd-mapper rmtfs tqftpserv hexagonrpc omamobile-device-r8q omamobile-llama omamobile-ai omamobile-device-gta7litewifi lpac omamobile-device-mustang omamobile-device-rango)
 repo=out/repo/aarch64
 # Exit 3 means exactly "built and signed everything but the skipped device
 # packages", which <repo>/../.skipped then lists: any other exit with 3 (a

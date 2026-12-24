@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel 11 Pro XL (kodiak)
 
-Tracking issue: https://github.com/derekross/omamobile/issues/199
+Tracking issue: https://github.com/omamobile/omamobile/issues/199
 
 ## Verified Stock-D1 + M1/G7/G8 bringup findings (2026-12-03 / 2026-12-04)
 
@@ -82,3 +82,12 @@ Tracking issue: https://github.com/derekross/omamobile/issues/199
 Device descriptor added in `device/kodiak/device.conf`.  
 Critical calibration partitions backed up off-device with SHA-256 checksums (persist, modem_a/b, nvdata, nvram, devinfo, trusty_userdata). Taken from OrangeFox recovery on slot B (contents at that time; recovery may have mounted persist/metadata). Not a clean stock baseline.
 - **2026-12-03 / 2026-12-04 (`CP4A.261105.040.D1` B0 unit):** Slot A holds untouched stock `CP4A.261105.040.D1` and bootloader `spacecraft-17.4-16729013` on both slots A and B. A fresh read-only backup of all 13 calibration/recovery partitions was taken from the Slot-B Stock-D1 NV-rescue RAM boot after the D1 update (`ro=1` across all 108 UFS nodes). Slot B subsequently booted the five `fastboot flash *_b` images for mainline `v73` M1/G7/G8 (read-only tmpfs `/dev/loop0` Omarchy root, `userdata` untouched) and the Stock-D1 RAM-overlay bring-up session (`BRINGUP-NOTES.md`).
+
+## Mainline 7.3 hardware findings (2026-12-10)
+
+Evidence labels: `[V]` = measured on the phone, `[C]` = compiled or tested offline only, `[U]` = unknown or not yet measured. `M/` = mainline `7.3.0-rc6-omamobile-kodiak-slotb` (a `linux-omamobile` build) booted on Slot B only, RAM-backed rootfs, all UFS LUNs kept `ro=1`; Slot A, `userdata` and the calibration partitions were never written. Kernel patches behind these findings are in unmerged draft PRs on `omamobile/linux-omamobile` (`#357`–`#398`, author sign-off pending) or on fork-only display/DTS branches (`kodiak-malibu-display-first-light`, `kodiak-malibu-dts-c97`).
+
+- `[V]` **Boot and storage (M/):** the mainline kernel boots from Slot B with USB gadget SSH, read-only UFS (`sda`..`sdd` `ro=1`, `loop*` images `ro=1`), Sway 1.12 on `DSI-1` (`1344x2992@120`), Wi-Fi, Bluetooth, touch, haptics, AoC audio, RTC wake and `s2idle` have each been exercised on this kernel, most of them together in one boot, and `49de024.pcie` (`pcie0`) enumerated its root port (`0000:00:00.0`, `1ae0:c001`) via runtime overlay. Per-subsystem details are in [`CONNECTIVITY-PLAN.md`](CONNECTIVITY-PLAN.md), [`TOUCH-HAPTICS-PLAN.md`](TOUCH-HAPTICS-PLAN.md), [`AUDIO-PLAN.md`](AUDIO-PLAN.md), [`SUSPEND-PLAN.md`](SUSPEND-PLAN.md), [`POWER-PLAN.md`](POWER-PLAN.md), [`UFS-PLAN.md`](UFS-PLAN.md), [`USB-C-PLAN.md`](USB-C-PLAN.md), [`MODEM-PLAN.md`](MODEM-PLAN.md) and [`WAYDROID-PLAN.md`](WAYDROID-PLAN.md); the display work and Sway session proposal are tracked in [`DISPLAY-PLAN.md`](DISPLAY-PLAN.md) (#1292/#1318).
+- `[U]` **Not yet measured on M/:** unplugged multi-hour battery drain, native cellular (`pci14c3,0900` modem endpoint), the camera, fingerprint, Waydroid container execution, and automatic Bluetooth headset reconnect across `s2idle` wake (A2DP playback and HFP mic capture were tested manually on paired Bluetooth headphones).
+- `[U]` **Display density in `omamobile-shell`:** the OWL phone helper lists `kodiak` at `487` dpi (`1344x2992`), which has no cited source: no panel size is recorded in these notes, and the Pixel 8 Pro with the same resolution is listed at `489`. (The `LCD density: 480` and `density 390` above are Android density buckets, not the physical dpi.) Read the panel's physical size on the phone (the stock panel node's size, or the connector's EDID/size in `/sys/class/drm/`) before anything relies on `487`.
+- `[C]` **Board revision name:** stock's second board revision is `google,malibu-kodiak_2` (`dtbo.img` entry `48`, above). The OWL phone helper's `boardFrom()` takes everything after the first `-` of the board's first compatible as the codename, so it would report `kodiak_2` (and find no entry in `BOARDS`) if our device tree ever carried that name. That only matters then; the lookup is unchanged.

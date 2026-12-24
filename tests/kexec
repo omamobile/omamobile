@@ -1,0 +1,120 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# `omamobile kexec` against a fake phone: the staged musl kexec must run
+# through the staged loader (the installed Arch root has none), a refused load
+# must stop before the jump, and only a new boot id counts as the phone back.
+# On the installed system a running modem or a storage proxy that already ran
+# is refused, and the new boot is told not to start them again.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+mkdir -p "$t/repo/bin" "$t/repo/tools" "$t/repo/device/cheetah" "$t/bin" "$t/run"
+mkdir -p "$t/out/arch/arm64/boot" "$t/out/initramfs/lib" "$t/out/initramfs/usr/lib" "$t/out/initramfs/usr/sbin"
+cp bin/omamobile "$t/repo/bin/"
+cp device/cheetah/device.conf "$t/repo/device/cheetah/"
+printf 'DEVICE=cheetah\nSRC_DIR=/unused\n' > "$t/repo/omamobile.conf"
+mkdir -p "$t/out/images"; printf 'cheetah\n' > "$t/out/images/DEVICE"
+printf 'image\n' > "$t/out/arch/arm64/boot/Image"
+printf 'initramfs\n' > "$t/out/initramfs.cpio.lz4"
+printf 'kexec binary\n' > "$t/out/initramfs/usr/sbin/kexec"
+for l in liblzma.so.5 libzstd.so.1; do printf '%s\n' "$l" > "$t/out/initramfs/usr/lib/$l"; done
+printf 'libz\n' > "$t/out/initramfs/usr/lib/libz.so.1.3.2"
+ln -s libz.so.1.3.2 "$t/out/initramfs/usr/lib/libz.so.1"
+# The loader is a script that records how it was called; "-e" is the jump.
+cat > "$t/out/initramfs/lib/ld-musl-aarch64.so.1" <<'SH'
+#!/bin/bash
+echo "loader $*" >> "$CALLS"
+[[ $* == *' -l '* && ${LOAD_FAIL:-0} == 1 ]] && { echo 'fixture: cannot load' >&2; exit 1; }
+# Write the new boot id atomically: a plain "> $BOOT" truncates first, and a
+# poll landing in that gap reads an empty id and calls it a new boot.
+[[ $* == *' -e'* ]] && { echo "$RANDOM-after" > "$BOOT.tmp.$$" && mv -f "$BOOT.tmp.$$" "$BOOT"; }
+exit 0
+SH
+chmod +x "$t/out/initramfs/lib/ld-musl-aarch64.so.1"
+# Fake phone: the remote /run/kexec lives in the fixture, commands run here.
+cat > "$t/repo/tools/phone-ssh" <<'SH'
+#!/bin/bash
+set -euo pipefail
+cmd=${*//\/run\/kexec/$RUN}
+cmd=${cmd//\/run\/systemd\/system/$PHONE/systemd}
+cmd=${cmd//\/run\/omamobile-fp/$PHONE/fp}
+printf '%s\n' "$cmd" >> "$CALLS"
+case $cmd in
+  true) exit 0 ;;
+  *boot_id*) cat "$BOOT"; echo fixture-uname; echo '1.00 1.00'; exit 0 ;;
+esac
+exec bash -c "$cmd"
+SH
+# The installed system's systemctl: only the modem's state is asked for.
+cat > "$t/bin/systemctl" <<'SH'
+#!/bin/bash
+[[ $* == 'show -p ActiveState --value omamobile-modem.service' ]] || { echo "forbidden: systemctl $*" >&2; exit 99; }
+[[ ${MODEM_STATE:-inactive} != unknown ]] || exit 1
+echo "${MODEM_STATE:-inactive}"
+SH
+# No waiting in the fixture, and nothing may touch a real transport.
+printf '#!/bin/sh\nexec /bin/sleep 0.1\n' > "$t/bin/sleep"
+for cmd in ssh fastboot dd; do printf '#!/bin/sh\necho forbidden-command >&2\nexit 99\n' > "$t/bin/$cmd"; done
+chmod +x "$t/repo/tools/phone-ssh" "$t/bin/"*
+export PATH="$t/bin:$PATH" RUN="$t/run" CALLS="$t/calls" BOOT="$t/boot" KERNEL_OUT="$t/out" CLANG_DIR=/unused PHONE="$t/phone"
+fail() { echo "not ok - $*" >&2; cat "$t/log" "$t/calls" >&2; exit 1; }
+pass() { echo "ok - $*"; }
+reset() { rm -rf "$RUN"; mkdir -p "$RUN"; : > "$CALLS"; echo before > "$BOOT"; rm -rf "$PHONE"; mkdir -p "$PHONE"; unset LOAD_FAIL MODEM_STATE; }
+installed() { mkdir -p "$PHONE/systemd" "$PHONE/fp"; }
+
+reset
+"$t/repo/bin/omamobile" kexec > "$t/log" 2>&1 || fail 'kexec failed against a phone that jumps'
+for f in Image initramfs.cpio.lz4 kexec lib/ld-musl-aarch64.so.1 lib/libz.so.1 lib/liblzma.so.5 lib/libzstd.so.1; do
+  [[ -s $RUN/$f ]] || fail "$f was not streamed"
+done
+[[ $(cat "$RUN/lib/libz.so.1") == libz ]] || fail 'libz.so.1 is not the staged one'
+grep -q -- "loader --library-path $RUN/lib ./kexec -l Image --initrd=initramfs.cpio.lz4 --reuse-cmdline" "$t/calls" \
+  || fail 'the load did not go through the staged loader'
+grep -q -- "loader --library-path $RUN/lib ./kexec -e" "$t/calls" || fail 'the jump did not go through the staged loader'
+first() { grep -n -- "$1" "$t/calls" | sed -n '1p' | cut -d: -f1; }
+[[ $(first 'kexec -l') -lt $(first 'kexec -e') ]] || fail 'jumped before loading'
+grep -q fixture-uname "$t/log" || fail 'the new kernel was not reported'
+grep -q -- "^loader .*--reuse-cmdline --append=fbcon=font:TER16x32$" "$t/calls" \
+  || fail 'from the initramfs the command line got more than the font'
+pass 'kexec runs the staged kexec through the staged musl loader and waits for a new boot'
+
+# Nothing sent, nothing loaded, no jump
+refused() {
+  if "$t/repo/bin/omamobile" kexec > "$t/log" 2>&1; then fail "$1 was accepted"; fi
+  grep -q -- "$2" "$t/log" || fail "$1 was refused without saying: $2"
+  [[ -z $(ls -A "$RUN") ]] || fail "$1: files were sent"
+  grep -q '^loader' "$t/calls" && fail "$1: kexec ran"
+  return 0
+}
+
+for state in active activating deactivating reloading; do
+  reset; installed; export MODEM_STATE=$state
+  refused "a modem that is $state" "systemctl stop omamobile-modem"
+done
+reset; installed; export MODEM_STATE=unknown
+refused 'a modem nobody could ask about' 'cannot ask the phone about its modem'
+reset; installed; : > "$PHONE/fp/storageproxyd-started"
+refused 'a storage proxy that already ran' 'systemctl mask omamobile-fp.service && systemctl reboot'
+pass 'the installed system with a running modem or a used storage proxy is refused before anything is sent'
+
+for state in inactive failed; do
+  reset; installed; export MODEM_STATE=$state
+  "$t/repo/bin/omamobile" kexec > "$t/log" 2>&1 || fail "a modem that is $state was refused"
+  grep -q -- "^loader .*--append=fbcon=font:TER16x32 systemd.mask=omamobile-modem-boot.target systemd.mask=omamobile-modem.service systemd.mask=omamobile-aoc.service systemd.mask=omamobile-fp.service$" "$t/calls" \
+    || fail 'the new boot is not told to leave the modem, the AoC and fingerprint off'
+done
+pass 'from the installed system the new boot starts without the modem, the AoC and fingerprint'
+
+reset
+export LOAD_FAIL=1
+if "$t/repo/bin/omamobile" kexec > "$t/log" 2>&1; then fail 'a refused load was reported as success'; fi
+grep -q -- 'kexec -e' "$t/calls" && fail 'jumped after a refused load'
+grep -q 'phone has not moved' "$t/log" || fail 'the refusal was not explained'
+pass 'a refused load stops before the jump'
+
+reset
+rm "$t/out/initramfs/lib/ld-musl-aarch64.so.1"
+if "$t/repo/bin/omamobile" kexec > "$t/log" 2>&1; then fail 'a missing loader was accepted'; fi
+grep -q 'no musl loader' "$t/log" || fail 'a missing loader was not explained'
+[[ $(grep -c -v '^true$' "$t/calls" || true) == 0 ]] || fail 'the phone was written to before the stage was checked'
+pass 'a stage without the loader is refused before anything is sent'

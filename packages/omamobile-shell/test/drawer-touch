@@ -68,6 +68,8 @@ Item {
     hide: function(id) { root.calls = root.calls.concat(["hide"]); root.close(); return true }
   })
   readonly property string pluginId: "omamobile.launcher"
+  readonly property bool softwareRender: Quickshell.env("QT_QUICK_BACKEND") === "software"
+  readonly property bool drawerVisible: drawer.visible
   property bool opened: false
   property string query: ""
   property var apps: []

@@ -20,6 +20,12 @@
 # 2026-11-26, host: "unable to enumerate USB device", until a reboot). If the
 # UDC sits in default or addressed for STUCK s, reconnect it through its
 # soft_connect file (pull-up off, then on), at most TRIES times per plug.
+# A third (#757, seen once): a cold start after a replug while the phone was
+# off left the UDC "not attached" with current_speed "full-speed", the switch
+# at 0x09 and VBUS valid; the host failed to enumerate (error -71) until the
+# gadget was re-attached. That state gets the same reconnect. A wall charger
+# should also leave the UDC "not attached" (not checked on a phone), so only
+# full-speed counts.
 # A UDC state change sends no udev event (only sysfs_notify), so while VBUS
 # is valid and the state is not "configured" it looks every 2 s instead.
 set -uo pipefail
@@ -43,6 +49,15 @@ udc_state() {
   udc=
   for f in "$SYS"/class/udc/*/state; do
     { read -r udc < "$f" || [[ -n $udc ]]; } 2>/dev/null && return
+  done
+}
+# current_speed of the first UDC, into $speed.
+speed=
+udc_speed() {
+  local f
+  speed=
+  for f in "$SYS"/class/udc/*/current_speed; do
+    { read -r speed < "$f" || [[ -n $speed ]]; } 2>/dev/null && return
   done
 }
 udc_dir() { local d; for d in "$SYS"/class/udc/*; do [[ -e $d/soft_connect ]] && { echo "$d"; return; }; done; }
@@ -91,7 +106,13 @@ while :; do
   fi
   wait_s=$RECHECK
   udc_state; st=$udc
-  if (( vb == 1 )) && [[ $sw == 0x09 && ( $st == default || $st == addressed ) ]]; then
+  stuck='' speed=''
+  if (( vb == 1 )) && [[ $sw == 0x09 ]]; then
+    if [[ $st == default || $st == addressed ]]; then stuck=1
+    elif [[ $st == "not attached" ]]; then udc_speed; [[ $speed == full-speed ]] && stuck=1
+    fi
+  fi
+  if [[ -n $stuck ]]; then
     t=$(mono)
     [[ -n $stuck_since ]] || stuck_since=$t
     if (( t - stuck_since >= STUCK && tries < TRIES )); then
@@ -100,7 +121,7 @@ while :; do
       if [[ -z $u ]]; then
         log "UDC $st with VBUS valid, but no soft_connect file to reconnect it"
       else
-        log "UDC $st for $((t - stuck_since)) s with VBUS valid: reconnecting the gadget ($tries/$TRIES)"
+        log "UDC $st${speed:+ ($speed)} for $((t - stuck_since)) s with VBUS valid: reconnecting the gadget ($tries/$TRIES)"
         off=$u
         echo disconnect > "$u/soft_connect" 2>/dev/null || log "soft_connect disconnect failed"
         sleep 1
