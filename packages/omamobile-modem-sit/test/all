@@ -26,14 +26,16 @@ pass "unit tests$([[ -n ${SIT_SIM:-} ]] && echo ', RIL against sit-sim' || echo 
 
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 ./install "$stage"
-for f in usr/bin/omamobile-sitd usr/bin/omamobile-sit usr/bin/omamobile-sit-data \
+for f in usr/bin/omamobile-sitd usr/bin/omamobile-sit usr/bin/omamobile-sit-data usr/bin/omamobile-esim \
          usr/lib/omamobile-sit/service.py usr/lib/omamobile-sit/sit.py usr/lib/omamobile-sit/sit_names.py \
+         usr/lib/omamobile-sit/esim.py \
          usr/lib/systemd/system/omamobile-sitd.service usr/lib/systemd/system/omamobile-sit-data.service \
          usr/lib/NetworkManager/conf.d/90-omamobile-rmnet.conf etc/omamobile/modem-sit.conf \
          usr/lib/omamobile-sit/omamobile-sit-config usr/lib/omamobile-sit/carrier_apn.py \
          usr/share/polkit-1/actions/org.omamobile.modem-sit.policy \
          usr/share/polkit-1/rules.d/50-omamobile-sit-data.rules \
          usr/share/omamobile/modem-sit/apn-overrides.conf \
+         usr/share/omamobile/modem-sit/gsma-ci.pem \
          usr/share/licenses/omamobile-modem-sit/LICENSE \
          usr/lib/systemd/system-sleep/omamobile-modem-sit; do
   [[ -e $stage/$f ]] || fail "staged $f"
@@ -85,6 +87,7 @@ pass "sleep hook: screen off before a sleep (follow_screen only), never blocking
 # the installed launchers find the installed library
 python3 "$stage/usr/bin/omamobile-sitd" --help >/dev/null || fail "the staged daemon imports its library"
 python3 "$stage/usr/bin/omamobile-sit" --help >/dev/null || fail "the staged CLI runs"
+python3 "$stage/usr/bin/omamobile-esim" --help >/dev/null || fail "the staged eSIM command imports its library"
 python3 -c 'import configparser,sys; configparser.ConfigParser(interpolation=None).read(sys.argv[1])' \
   etc/omamobile/modem-sit.conf || fail "the config parses"
 # Only what systemd-analyze says about the staged unit counts: it also loads the

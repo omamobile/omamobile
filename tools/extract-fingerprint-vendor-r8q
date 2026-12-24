@@ -1,0 +1,258 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# extract-fingerprint-vendor-r8q: build the minimal Android bionic chroot for
+# the Samsung Galaxy S20 FE (r8q, SM8250) fingerprint + QSEE stack from the
+# user's own stock/LineageOS vendor and system images, on the computer.
+#
+# Never ships or commits vendor binaries: writes to ./out/fingerprint-vendor-r8q
+# (gitignored).
+#
+# Usage:
+#   tools/extract-fingerprint-vendor-r8q [--vendor-dir DIR] [--system-img IMG] \
+#       [--super-img IMG] [--firmware-dir DIR] [-o OUTDIR]
+set -euo pipefail
+
+VENDOR_DIR=""
+SYSTEM_IMG=""
+SUPER_IMG=""
+FIRMWARE_DIR=""
+OUT="./out/fingerprint-vendor-r8q"
+
+VENDOR_BINS=(
+  bin/qseecomd
+)
+# Dynamically dlopen'd by qseecomd and omamobile-fp-bridge-r8q
+VENDOR_LIBS=(
+  lib64/libbauthserver.so
+  lib64/libbauthtzcommon.so
+  lib64/libQSEEComAPI.so
+  lib64/librpmb.so
+  lib64/libdrmfs.so
+  lib64/libdrmtime.so
+  lib64/libssd.so
+  lib64/libGPreqcancel.so
+  lib64/libGPreqcancel_svc.so
+  lib64/libqisl.so
+  lib64/libspl.so
+  lib64/libops.so
+  lib64/libgf_in_system_lib.so
+  lib64/libsynaFpSensorTestNwd.so
+  lib64/libegis_fp_normal_sensor_test.so
+  lib64/libqfp_sensortest.so
+  lib64/libtime_genoff.so
+  lib64/libdiag.so
+  lib64/libxml2.so
+  lib64/libion.so
+  lib64/hw/gatekeeper.mdfpp.so
+)
+VENDOR_FILES=(
+  build.prop
+  etc/gpfspath_oem_config.xml
+)
+RUNTIME_APEX="system/apex/com.android.runtime.apex"
+RUNTIME_FILES=(
+  bin/linker64
+  lib64/bionic/libc.so
+  lib64/bionic/libm.so
+  lib64/bionic/libdl.so
+  lib64/bionic/libdl_android.so
+)
+TA_NAMES=(
+  cmnlib64
+  cmnlib
+  securefp
+  skeymast
+  authhat
+  fingerpr
+)
+
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null || die "$1 not found ($2)"; }
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --vendor-dir)   VENDOR_DIR=$2; shift 2 ;;
+    --system-img)   SYSTEM_IMG=$2; shift 2 ;;
+    --super-img)    SUPER_IMG=$2; shift 2 ;;
+    --firmware-dir) FIRMWARE_DIR=$2; shift 2 ;;
+    -o|--out)       OUT=$2; shift 2 ;;
+    -h|--help)
+      sed -n '2,12p' "$0"; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+done
+
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/lib/out-dir.sh" || exit 1
+resolve_out_dir OUT "$OUT" "refusing -o / (would overwrite root)" || exit 1
+
+need debugfs "install e2fsprogs"
+need unzip "install unzip"
+need sha256sum "install coreutils"
+if command -v llvm-readelf >/dev/null; then READELF=llvm-readelf
+elif command -v readelf >/dev/null; then READELF=readelf
+else die "readelf or llvm-readelf required"; fi
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/xfp-r8q.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+if [[ -n "$SUPER_IMG" && -z "$SYSTEM_IMG" ]]; then
+  need lpunpack "install android-tools"
+  say "Unpacking system.img from super.img"
+  mkdir -p "$WORK/super"
+  lpunpack -p system "$SUPER_IMG" "$WORK/super"
+  SYSTEM_IMG="$WORK/super/system.img"
+fi
+
+[[ -d "$VENDOR_DIR" ]] || die "--vendor-dir DIR is required"
+[[ -f "$SYSTEM_IMG" ]] || die "--system-img IMG (or --super-img) is required"
+[[ "$(od -An -tx2 -j 1080 -N2 "$SYSTEM_IMG" | tr -d ' ')" == ef53 ]] ||
+  die "system.img is not ext4"
+
+dq() { printf '"%s"' "${1//\"/\"\"}"; }
+rdump() {
+  mkdir -p "$3"
+  debugfs -R "rdump /$2 $(dq "$3")" "$1" 2>&1 |
+    grep -v -e '^debugfs ' -e 'Operation not permitted while changing ownership' >&2 || true
+}
+
+say "Reading system libraries and com.android.runtime.apex"
+mkdir -p "$WORK/s/system/apex" "$WORK/r"
+rdump "$SYSTEM_IMG" "system/lib64" "$WORK/s/system"
+debugfs -R "dump /system/build.prop $(dq "$WORK/s/system/build.prop")" "$SYSTEM_IMG" >/dev/null 2>&1 || true
+debugfs -R "dump /$RUNTIME_APEX $(dq "$WORK/s/$RUNTIME_APEX")" "$SYSTEM_IMG" >/dev/null 2>&1
+[[ -s "$WORK/s/$RUNTIME_APEX" ]] || die "no $RUNTIME_APEX in system.img"
+
+unzip -p "$WORK/s/$RUNTIME_APEX" apex_payload.img > "$WORK/runtime.img"
+for d in bin lib64; do rdump "$WORK/runtime.img" "$d" "$WORK/r"; done
+
+# Walk DT_NEEDED closure across vendor/lib64, system/lib64, and runtime bionic
+declare -A PICKED=()
+lib_path() {
+  local n=$1
+  case $n in
+    libc.so|libm.so|libdl.so|libdl_android.so)
+      echo "$WORK/r/lib64/bionic/$n|apex/com.android.runtime/lib64/bionic/$n"
+      return ;;
+  esac
+  if [[ -e "$VENDOR_DIR/lib64/$n" ]]; then
+    echo "$VENDOR_DIR/lib64/$n|vendor/lib64/$n"; return
+  fi
+  if [[ -e "$VENDOR_DIR/lib64/hw/$n" ]]; then
+    echo "$VENDOR_DIR/lib64/hw/$n|vendor/lib64/hw/$n"; return
+  fi
+  if [[ -e "$WORK/s/system/lib64/$n" ]]; then
+    echo "$WORK/s/system/lib64/$n|system/lib64/$n"; return
+  fi
+}
+
+stage_target() {
+  local f=$1 t
+  while [[ -L $f ]]; do
+    t=$(readlink "$f")
+    case $t in
+      /apex/com.android.runtime/*) f="$WORK/r/${t#/apex/com.android.runtime/}" ;;
+      /system/*) f="$WORK/s$t" ;;
+      /vendor/*) f="$VENDOR_DIR/${t#/vendor/}" ;;
+      /*) die "$f points outside chroot: $t" ;;
+      *) f="$(dirname "$f")/$t" ;;
+    esac
+  done
+  echo "$f"
+}
+
+needed() { "$READELF" -d "$1" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
+
+missing=()
+walk() {
+  local n hit src
+  while read -r n; do
+    [[ -n $n ]] || continue
+    [[ -n "${PICKED[$n]:-}" ]] && continue
+    hit=$(lib_path "$n")
+    if [[ -z $hit ]]; then
+      missing+=("$n")
+      PICKED[$n]=missing
+      continue
+    fi
+    PICKED[$n]=${hit#*|}
+    src=${hit%%|*}
+    walk "$(stage_target "$src")"
+  done < <(needed "$1")
+}
+
+for b in "${VENDOR_BINS[@]}" "${VENDOR_LIBS[@]}"; do
+  if [[ -e "$VENDOR_DIR/$b" ]]; then
+    walk "$VENDOR_DIR/$b"
+  else
+    say "note: optional /vendor/$b not found, skipping"
+  fi
+done
+((${#missing[@]} == 0)) || die "unresolved libraries: ${missing[*]}"
+
+root="$OUT/root"
+rm -rf "$root"
+mkdir -p "$root"
+
+put() {
+  mkdir -p "$root/$(dirname "$2")"
+  if [[ -L "$1" ]]; then cp -P "$1" "$root/$2"; else cp "$1" "$root/$2"; fi
+}
+
+for b in "${VENDOR_BINS[@]}" "${VENDOR_LIBS[@]}" "${VENDOR_FILES[@]}"; do
+  [[ -e "$VENDOR_DIR/$b" ]] && put "$VENDOR_DIR/$b" "vendor/$b"
+done
+[[ -f "$WORK/s/system/build.prop" ]] && put "$WORK/s/system/build.prop" "system/build.prop"
+for f in "${RUNTIME_FILES[@]}"; do
+  put "$WORK/r/$f" "apex/com.android.runtime/$f"
+done
+
+mkdir -p "$root/system/bin/bootstrap" "$root/system/lib64" "$root/vendor/lib64" "$root/vendor/firmware_mnt/image"
+ln -sfn /apex/com.android.runtime/bin/linker64 "$root/system/bin/linker64"
+ln -sfn /apex/com.android.runtime/bin/linker64 "$root/system/bin/bootstrap/linker64"
+
+for n in "${!PICKED[@]}"; do
+  dst=${PICKED[$n]}
+  [[ $dst == apex/* || -e "$root/$dst" || -L "$root/$dst" ]] && continue
+  case $dst in
+    vendor/*) put "$VENDOR_DIR/${dst#vendor/}" "$dst" ;;
+    *)        put "$WORK/s/$dst" "$dst" ;;
+  esac
+done
+
+for n in libc.so libm.so libdl.so libdl_android.so; do
+  ln -sfn "/apex/com.android.runtime/lib64/bionic/$n" "$root/system/lib64/$n"
+done
+
+chmod -R u+w,go-w "$root"
+chmod 0755 "$root/vendor/bin/qseecomd" "$root/apex/com.android.runtime/bin/linker64"
+
+if [[ -n "$FIRMWARE_DIR" && -d "$FIRMWARE_DIR" ]]; then
+  say "Staging QSEE TA firmware images into $OUT/firmware"
+  rm -rf "$OUT/firmware"
+  mkdir -p "$OUT/firmware"
+  for ta in "${TA_NAMES[@]}"; do
+    for f in "$FIRMWARE_DIR/$ta".mdt "$FIRMWARE_DIR/$ta".b[0-9][0-9]; do
+      [[ -f "$f" ]] && cp "$f" "$OUT/firmware/"
+    done
+  done
+fi
+
+# Verify all symlinks resolve inside root
+while read -r l; do
+  t=$(readlink "$l")
+  [[ $t == /* ]] && t="$root$t" || t="$(dirname "$l")/$t"
+  [[ -e "$t" ]] || die "dangling symlink in chroot: ${l#"$root"/} -> $(readlink "$l")"
+done < <(find "$root" -type l)
+
+(cd "$root" && find . -type f -o -type l | sort | while read -r p; do
+  p=${p#./}
+  if [[ -L "$p" ]]; then
+    printf 'symlink  %s -> %s\n' "$p" "$(readlink "$p")"
+  else
+    printf '%s  %s\n' "$(sha256sum "$p" | cut -d' ' -f1)" "$p"
+  fi
+done) > "$OUT/MANIFEST"
+
+sed -n '/^ro\.vendor\.build\.fingerprint=/{s///p;q;}' "$VENDOR_DIR/build.prop" > "$OUT/SOURCE"
+say "Done: $(wc -l < "$OUT/MANIFEST") entries in $OUT/root ($(du -sh "$OUT/root" | cut -f1))"

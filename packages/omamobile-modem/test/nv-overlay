@@ -135,7 +135,7 @@ pass "identity and calibration files are never taken from the overlay"
 
 # 5. A corrupt overlay (one byte of a stored object) falls back to the base.
 rm -rf "$s" "$s".set-aside-*; cp -a "$t/good-store" "$s"
-obj=$(find "$s/objects" -type f -size +1k | head -1)
+obj=$(find "$s/objects" -type f -size +1k | sed -n 1p)
 printf '\x00' | dd of="$obj" bs=1 seek=10 conv=notrunc status=none
 boot
 out=$(ov apply --sums "$t/sums" --root "$t/root" --run "$t/run" 2>&1) || fail "apply with a corrupt overlay: $out"
@@ -148,7 +148,7 @@ for breakage in manifest mode symlink; do
   case $breakage in
     manifest) sed -i 's/ stop$/ timer/' "$s/MANIFEST" ;;
     mode) chmod 0755 "$s" ;;
-    symlink) obj=$(find "$s/objects" -type f | head -1); mv "$obj" "$t/elsewhere"; ln -s "$t/elsewhere" "$obj" ;;
+    symlink) obj=$(find "$s/objects" -type f | sed -n 1p); mv "$obj" "$t/elsewhere"; ln -s "$t/elsewhere" "$obj" ;;
   esac
   boot
   out=$(ov apply --sums "$t/sums" --root "$t/root" --run "$t/run" 2>&1) || fail "apply ($breakage): $out"

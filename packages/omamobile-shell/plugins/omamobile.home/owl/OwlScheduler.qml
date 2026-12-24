@@ -9,17 +9,23 @@ import "phone.js" as Phone
 // Frames come at 20 fps, 30 while a widget is touched (touched()), and a
 // widget whose frames cost more than the budget gets every other one
 // (Phone.CLOCK). While paused, the tick slows to every 10 s: only `at`
-// triggers run then, and resuming ticks at once.
+// triggers run then, and resuming ticks at once. Stopped (the panel is
+// off), neither clock runs at all: no `at` trigger can be seen on a dark
+// panel, a software-rendered compositor repaints the whole output for any
+// commit, and coming back ticks at once, as resuming does.
 // Widgets register with add() and leave with remove().
 Item {
   id: scheduler
 
   property bool paused: false
+  property bool stopped: false
   property var clients: []
   property var animating: ({})
   readonly property bool framesWanted: Object.keys(scheduler.animating).length > 0
   // The frame clock is running (tests and the status read it).
   readonly property bool framing: frames.running
+  // The per-second tick is armed (tests and the status read it).
+  readonly property bool ticking: seconds.running
   // Milliseconds to the next tick (tests read it).
   readonly property int tickInterval: seconds.interval
   // `time` for animations: seconds since the shell started (small numbers
@@ -58,7 +64,13 @@ Item {
 
   // Resuming runs a tick at once, so nothing shows hours-old data.
   onPausedChanged: {
+    if (scheduler.stopped || scheduler.clients.length === 0) return
     if (!scheduler.paused) scheduler.tick()
+    scheduler.armTick()
+  }
+  onStoppedChanged: {
+    if (scheduler.stopped || scheduler.clients.length === 0) { seconds.stop(); return }
+    scheduler.tick()
     scheduler.armTick()
   }
 
@@ -70,13 +82,18 @@ Item {
     }
   }
   function armTick() {
+    if (scheduler.stopped || scheduler.clients.length === 0) {
+      seconds.stop()
+      return
+    }
     seconds.interval = Phone.tickDelay(Date.now(), scheduler.paused)
     seconds.restart()
   }
+  onClientsChanged: scheduler.armTick()
 
   Timer {
     id: seconds
-    running: true
+    running: !scheduler.stopped && scheduler.clients.length > 0
     // Restarted on the next boundary each time.
     interval: Phone.tickDelay(Date.now(), scheduler.paused)
     onTriggered: {
@@ -92,7 +109,7 @@ Item {
     id: frames
     interval: scheduler.frameInterval
     repeat: true
-    running: !scheduler.paused && scheduler.framesWanted
+    running: !scheduler.paused && !scheduler.stopped && scheduler.framesWanted
     onTriggered: scheduler.frame()
   }
   function frame() {

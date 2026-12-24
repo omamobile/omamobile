@@ -3,6 +3,130 @@
 
 Findings from real hardware, newest first. Tracking issue: #36.
 
+## 2026-12-17: modem stages M2.0 and M2.1 (overlays `modem-link-test`, `modem-lines`)
+
+Tested on `7.3.0-rc6-omamobile-push1-gf5f293f59a1e`, `omamobile-device-lynx`
+as installed on that phone, stock radio on slot A untouched, no SIM, no modem
+firmware, after the radio backup (`tools/nv-backup`). Stages as in
+`device/cheetah/MODEM-PLAN.md`.
+
+- **M2.0 (bind, read-only):** `modem-link-test` (the cheetah overlay, unchanged:
+  its paths exist on lynx) turns on the HSI1 pin controller, PCIe GEN4A_0 and its
+  PHY. `modprobe pcie-gs201-cp` binds with "2 lanes, steps disabled"; PMU 0x3ec0
+  bit 0 reads 0 (PHY isolated), PERST# asserted, faults 0.
+- **M2.1 (modem power only):** the first try with `allow_hw=1` failed, `cp_on:
+  -19`: the lynx DTB has no `modem` node under the PCIe link (cheetah's board file
+  has one), so the link driver does not own the lines. `modem-lines` adds it, with
+  cheetah's eleven pins (same SoC and modem; lynx's idle levels match, M0.3:
+  https://github.com/flyboy-byte/pixel-linux-research/blob/main/docs/RADIOS.md).
+  The banks are named by label (`<&gph1 1 0>`), which the lynx DTB carries in
+  `__symbols__`, so the lines follow the right bank on any kernel.
+  `memory-region` is left out: the link driver does not read it, and
+  the two cp-rmem nodes have no phandles in the base DTB (CPIF will need them).
+  Then `cp_on`: pda-active, pwr-on, nreset, cp-wrst and pm-wrst read 1,
+  **cp2ap-wakeup read 1** (the modem answered), the other cp2ap lines stayed 0, no
+  faults, the phone stayed up for 10 s. `cp_off` and `pda_off` put every line back
+  to 0.
+- **Since linux-omamobile#440** the lynx board file has this `modem` node (the 7 Pro's, with its `memory-region` by path), off with `pcie_0`, so `modem-link-test` alone gives the link driver its lines and `modem-lines` was removed.
+- **Not run:** M2.2 and later (the link itself).
+
+## 2026-12-16: `reboot bootloader` writes the MAXQ cell
+
+With linux-omamobile#434 and device-lynx 0.2.14, `reboot bootloader` writes
+`0x800000fc` to the reboot-reason cell in the MAX77759's MAXQ user memory, as on
+the Pixel 7 Pro (#176, #534), and the phone stops in fastboot with no buttons.
+
+Tested on a third Pixel 7a (stock `CP4A.261205.008.B2` on slot A, bootloader
+`lynx-17.0-16466937`), on one local test kernel with #434's nodes, with
+`systemctl reboot --reboot-argument=bootloader` each time:
+
+| `nvmem_max77759` | `nvmem-reboot-mode` bound | Result |
+| --- | --- | --- |
+| loaded at boot | yes | fastboot |
+| blacklisted | no | Linux again |
+| loaded by hand in that next boot | yes | fastboot |
+
+Only `bootloader` is mapped. The syscon reboot reason alone does not reach
+fastboot on this phone, so a kernel without #434 still needs the buttons.
+
+## 2026-12-11 to 12-13: a second lynx, from a release-style install to keys, power, torch, haptics and sleep
+
+A second Pixel 7a, used for bring-up: stock CP2A.260705.006 on slot A, bootloader
+`lynx-17.0-15199429` on both slots. Everything was built on an arm64 laptop. Each
+item below names the kernel release it was tested on. The pull requests were open
+at the time of writing.
+
+**Install.** `tools/install-phone` in repository mode, with the published kernel
+(`7.3.0-rc6-omamobile-push1-gaadbf53d543e`) and a root image from `main` with
+`omamobile-device-lynx` 0.2.6, signed with a local key. It wrote the five `*_b`
+images and `userdata`, then `--set-active=b`. The first boot reached Hyprland and
+the shell, the USB network came up by DHCP, and `omamobile-boot-success` marked
+slot B. The installer refused every time zone at first, because the laptop's
+zoneinfo lives outside `/usr/share/zoneinfo` (fixed in #1358). `phone-smoke` passed
+its required checks. It skipped buttons and battery, because neither was described
+for lynx yet.
+
+**Keys** (linux-omamobile#404, `…-g5cfa88d6808a`). `gpio-keys` with Power on
+gpa10-0, Volume Down on gpa10-1 and Volume Up on gpa8-5, all `wakeup-source`. Each
+key gave a press and a release, and Power turned the screen off and on.
+
+**Fuel gauge and charger** (linux-omamobile#405, `…-g9994ba62758a` and
+`…-g1df80c050250`). The MAX77759 fuel gauge (`maxim,max77759-fg`) at `hsi2c_13` 0x36 (interrupt gpa9-3), with
+stock's `lsn-pack-b-3k` model, and the MAX77759 PMIC at 0x66 (gpa9-4) with its
+charger at 0x69. The bootloader leaves the charger's float at 4350 mV. The battery
+node's `constant-charge-voltage-max-microvolt` (4450000, stock's top level) raises
+it to 4450 mV. With `omamobile-device-lynx` 0.2.8's input limit of 500 mA
+(#1364), charging from a laptop port nets about +200 mA with the screen on (54 % to
+57 % in 53 minutes). On 12-13 the phone charged to 100 %. The charger tapered and
+reported Full at 16:21 with the battery at about 4.41 V. It never stopped near
+93 %, the point where a phone left at the bootloader's 4.35 V stops (#36). The
+gauge settled at `charge_full` 4366 mAh (design 4434). The battery's `status`
+flips between Charging and Discharging from minute to minute while the charger
+reads Charging, because it follows the instantaneous current, which swings around
+zero at 500 mA with the screen on.
+
+**USB after a replug** (`omamobile-device-lynx` 0.2.8, #1364). As on the other
+Tensor phones, the MAX77759 opens the USB2 switch on unplug. `omamobile-usb-rescue`
+writes `USBSW_CTRL` back to 0x09 while VBUS is valid. After replugs from the laptop
+and a night on a wall charger, SSH came back without a reboot.
+
+**Torch** (linux-omamobile#406, #1365, `…-g775c12a14f1a`). LM3644 at `hsi2c_15`
+0x63, HWEN on gpp8-2. Its node is disabled in the base DT and turned on by
+`overlays/torch.dtso`. It lit, both from a `brightness` write and from the shell's
+toggle.
+
+**Haptics** (linux-omamobile#407, #1366, `…-g22d3c2ce0f79`). CS40L26A at `hsi2c_8`
+0x43 (interrupt gpa8-1, reset gpp24-3), boost 10 V, f0 170 Hz, ReDC 13 Ω, with the
+owner's own `cs40l26*` firmware from `tools/extract-vendor-firmware -d lynx`. Three
+effects of rising strength were felt, and feedbackd drives it (0.2.10). Bluetooth
+(`hci0`) was up from the first boot, and a scan listed nearby devices.
+
+**Radio backup** (#1380). `device.conf` now names lynx's NV partitions (`efs`,
+`efs_backup`, `modem_userdata`, `persist`, `modem_a`, `modem_b`, plus `devinfo`).
+`tools/nv-backup -d lynx` took and verified a read-only backup. The backup stays
+off the repository.
+
+**Display test** (linux-omamobile#181, #202 and #829, merged locally,
+`…-g8cdab94daec8`). The native S6E3FC5 path at 60 Hz with Panthor felt much
+smoother than simpledrm. simpledrm had reported a 285 × 635 mm panel, which made
+the on-screen keyboard look squashed. The DSI panel reports its real 64 × 141 mm,
+and the keyboard is right at scale 1.0. `systemd-backlight@…` fails at every boot,
+because it runs before `omamobile-lynx-display-start` allows DSI commands. The
+brightness is still restored and saved. The first slider touch of each boot
+flickers briefly (reported on linux-omamobile#202).
+
+**Sleep** (#1388 on `…-g8cdab94daec8`, then linux-omamobile#412 on
+`…-gd13ba856570d`). A boot without #1388's tmpfiles rule reads `s2idle [deep]`
+until the first systemd suspend. With it, `[s2idle] deep` from 7 s of uptime. On
+each kernel, `rtcwake -m mem` for 10, 20 and 60 s entered s2idle and woke on the
+alarm. `spm_lvl` read 5, there were no UFS errors, and each resume logged one
+`dme-set: attr-id 0x4021 … failed 0 retries` followed by a normal G4 power mode.
+On the #412 kernel, `systemctl suspend` with a 130 s RTC fallback armed woke on
+Power after 21 s and on Volume Up after 20 s. The panel lit and took touch after
+the sleeps. In s2idle the wake does not depend on the PMU's EINT wake mask, so
+these runs show #412 is safe, not that its bit numbers are right. Deep sleep was
+not tried.
+
 ## 2026-11-14: later old-kernel Wi-Fi restoration receipts reconciled
 
 Private receipts saved after the earlier report record guarded startup after
@@ -134,7 +258,7 @@ The retry byte (`0x34`) is 1 in both reads, and `0x35` is `0x0c`.
 
 The WCN6855 BT core works on the APM USI1 UART (`serial@181b0000`, ttySAC18
 in Google's kernel), the shape of cheetah's BCM4389. Kernel side, merged as
-[linux-omamobile#98](https://github.com/derekross/linux-omamobile/pull/98):
+[linux-omamobile#98](https://github.com/omamobile/linux-omamobile/pull/98):
 `cmu_apm`, `usi_apm1`, `serial_apm1`, `pinctrl_peric0`, `pinctrl_hsi2`, and a
 `qcom,wcn6855-bt` node fed by a `qcom,wcn6855-pmu` node (`pwrseq-qcom-wcn`):
 the 0.95 V buck on `gph2-5` as a fixed regulator with a 7 ms ramp, then BT_EN
@@ -240,7 +364,7 @@ a Wi-Fi run's kernel had the Bluetooth node.
 - **simpledrm drives the panel through ABL's pipeline.** The board file reserves `0xfac00000` (`splash@fac00000`, no-map, 1080 x 2400 x 4 bytes) and adds a 1080x2400 a8r8g8b8 simple-framebuffer on it. simpledrm binds it, fbcon switches to it at 67x75 (Terminus 16x32), and the boot log and a shell prompt show on the panel. No panel driver: the framebuffer node has no panel phandle.
 - **DECON0 TRIG_CON (`0x1c240030`) reads `0x3070` after ABL,** the same masked value as the Pixel 7 Pro. The initramfs writes cheetah's `0x3061` (`SIMPLEFB_TRIG_CON`), and it reads back `0x3061`. Without it the panel, a command-mode panel, keeps ABL's last frame. `BRINGUP_PROBE=1` logs `dpp0 cfg 0x40000004 base 0xfac00000`.
 - **ABL rewrites the console arguments.** It drops our `console=tty0` from `bootargs` and appends `console=null`. fbcon still takes the framebuffer and the init's messages reach it.
-- **Getting into fastboot without buttons works:** `omamobile fastboot` (reboot-to is ignored, so it crashes our Linux, ABL falls back to slot A, then `adb reboot bootloader`). Holding Volume Down during `reboot-to omamobile` was missed once: by the orange warning it is too late.
+- **Getting into fastboot without buttons works** (the old way; since 2026-12-16 `reboot bootloader` does it, see above)**:** `omamobile fastboot` (reboot-to is ignored, so it crashes our Linux, ABL falls back to slot A, then `adb reboot bootloader`). Holding Volume Down during `reboot-to omamobile` was missed once: by the orange warning it is too late.
 
 ## 2026-10-23: first light
 

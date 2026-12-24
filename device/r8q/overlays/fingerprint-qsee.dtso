@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Bring-up overlay: enable the Qualcomm QSEECOM /dev/qseecom userspace
+ * interface on Samsung Galaxy S20 FE (r8q, secapp-region 0x82400000..0x85e00000,
+ * already reserved no-map inside removed_mem).
+ */
+
+/dts-v1/;
+/plugin/;
+
+&qseecom {
+	status = "okay";
+};
+
+&scm {
+	qcom,appsbl-qseecom-support;
+};

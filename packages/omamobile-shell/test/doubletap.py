@@ -149,5 +149,17 @@ with tempfile.TemporaryDirectory() as sysfs:
     check("its DPMS On reads lit", not dt.screen_dark(sysfs))
     open(sysfs + "/class/drm/card0-DSI-1/dpms", "w").write("Off\n")
     check("its DPMS Off reads dark", dt.screen_dark(sysfs))
+    paths = dt.dsi_dpms_paths(sysfs)
+    check("cached paths: DPMS Off reads dark", dt.screen_dark(paths=paths) is True)
+    open(sysfs + "/class/drm/card0-DSI-1/dpms", "w").write("On\n")
+    check("cached paths: DPMS On reads lit", dt.screen_dark(paths=paths) is False)
+    check("cached paths: empty list reads dark", dt.screen_dark(paths=[]) is True)
+
+check("poll_timeout: dark without proximity claim uses idle poll",
+      dt.poll_timeout(True, False) == dt.DARK_IDLE_POLL)
+check("poll_timeout: dark with proximity claim uses fast poll",
+      dt.poll_timeout(True, True) == dt.DARK_POLL)
+check("poll_timeout: lit screen uses fast poll",
+      dt.poll_timeout(False, False) == dt.DARK_POLL and dt.poll_timeout(False, True) == dt.DARK_POLL)
 
 sys.exit(1 if failures else 0)

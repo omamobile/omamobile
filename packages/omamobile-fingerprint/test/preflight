@@ -248,7 +248,7 @@ pass "the device, state and path overrides need OMAMOBILE_FP_TEST=1"
 # The inner start needs this boot's preflight token
 phone; pf || fail "setup"
 for tok in "" wrong none 0123456789abcdef0123456789abcdef; do
-  if PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_STATE=$S \
+  if PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_DEVICE=cheetah OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_STATE=$S \
      OMAMOBILE_FP_IN_NS=1 OMAMOBILE_FP_TOKEN=$tok "$RUNNER" start storage > "$t/out" 2>&1; then
     fail "the inner start with token '$tok' is refused"
   fi
@@ -273,7 +273,7 @@ sed "s|/run/omamobile-fp|$t/p/run/omamobile-fp|g" omamobile-fingerprint.install 
 [[ -e $marker ]] || fail "post_upgrade marks a proxy started by an older runner"
 pf && fail "after that marker, a start in the upgrade boot is refused"
 for tok in "" none "$(sed -n 's/.* token //p' "$marker")"; do
-  if PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_STATE=$S \
+  if PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_DEVICE=cheetah OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_STATE=$S \
      OMAMOBILE_FP_IN_NS=1 OMAMOBILE_FP_TOKEN=$tok "$RUNNER" start storage > "$t/out" 2>&1; then
     fail "the inner start passes post_upgrade's marker with token '$tok'"
   fi

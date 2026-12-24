@@ -83,7 +83,7 @@ started() { fake tactus "$1"; out=$(osk 2>"$t/err") || true; }
 started 'echo "tactus runs"; exit 1'
 [[ $out == $'tactus runs\nsqueekboard runs' ]] && grep -c 'tactus ended at its start (status 1): squeekboard instead' "$t/err" >/dev/null \
   || fail "an error at Tactus's start brings squeekboard: $out / $(cat "$t/err")"
-started 'echo "tactus runs"; kill -SEGV $$'
+started 'echo "tactus runs"; exit 139'
 [[ $out == $'tactus runs\nsqueekboard runs' ]] || fail "a crash at Tactus's start brings squeekboard: $out"
 started 'echo "tactus runs"; kill -TERM $$'
 [[ $out == "tactus runs" ]] || fail "a Tactus stopped by a signal from elsewhere is not followed: $out"

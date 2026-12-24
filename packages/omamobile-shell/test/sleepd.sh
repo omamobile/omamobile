@@ -279,4 +279,19 @@ reset; out=$(sleepd check) || fail "check: exit 0 when nothing stops sleep"
 echo true >"$t/dpms"; echo 0 >"$t/sys/class/backlight/panel/bl_power"
 out=$(sleepd check) && fail "check: exit 1 with the screen on"
 [[ $out == "not sleeping: the screen is on" ]] || fail "check names the reason ($out)"
-echo "ok - sleepd: check names what stops sleep"
+# A lit monitor's full Hyprland JSON has later false fields (vrr, disabled,
+# activelyTearing); screen_off must still reject it without invoking jq.
+: >"$t/jqcalls"
+real_jq=$(command -v jq)
+fake jq "echo x >>\"\$T/jqcalls\"; exec $(printf '%q' "$real_jq") \"\$@\""
+fake hyprctl '[[ $1 == monitors ]] && printf "[{\"name\":\"DSI-1\",\"dpmsStatus\": %s,\"vrr\": false,\"activelyTearing\": false,\"disabled\": false}]\n" "$(cat "$T/dpms")"'
+echo true >"$t/dpms"; echo 0 >"$t/sys/class/backlight/panel/bl_power"
+out=$(sleepd check) && fail "check: lit monitor with false vrr/disabled fields still refuses sleep"
+[[ $out == "not sleeping: the screen is on" ]] || fail "check: lit monitor reason ($out)"
+[[ ! -s $t/jqcalls ]] || fail "screen_off invoked jq on a lit monitor ($(wc -l <"$t/jqcalls") times)"
+echo false >"$t/dpms"
+out=$(sleepd check) || fail "check: DPMS-off monitor with full JSON allows sleep"
+[[ -s $t/jqcalls ]] || fail "screen_off still verifies DPMS-off JSON with jq"
+rm -f "$F/jq"
+fake hyprctl '[[ $1 == monitors ]] && printf "[{\"dpmsStatus\": %s}]\n" "$(cat "$T/dpms")"'
+echo "ok - sleepd: check names what stops sleep and skips jq on a lit monitor"

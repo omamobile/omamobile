@@ -108,6 +108,34 @@ if [ -e /etc/omamobile/sensors.enable ]; then
 		systemctl start omamobile-sensors.service 2>/dev/null || true
 fi
 
+# Devices that registered during early boot, before the overlay existed, never
+# got their module (qcom-pon: no power key; pm8941-pwrkey is built in but only
+# binds once qcom-pon populates the pwrkey/resin children). Ask udev to replay
+# "add" for every platform/spmi/i2c/spi device that still has no driver, so
+# the modules just added are loaded by alias, then let probes settle. Set
+# OMAMOBILE_TIP_NO_RETRIGGER=1 to skip.
+retrigger_unbound() {
+	n=0
+	for bus in platform spmi i2c spi; do
+		for d in /sys/bus/$bus/devices/*; do
+			[ -e "$d/uevent" ] || continue
+			[ -e "$d/driver" ] && continue
+			[ -e "$d/modalias" ] || [ -e "$d/of_node" ] || continue
+			udevadm trigger --action=add "$d" 2>/dev/null && n=$((n + 1))
+		done
+	done
+	# The power-on controller is the one that must not be missed; load it by name
+	# when its device exists but udev did not (no modalias match, or no udev).
+	if ls -d /sys/bus/platform/devices/*pon@* >/dev/null 2>&1; then
+		modprobe -q qcom-pon 2>/dev/null || true
+	fi
+	udevadm settle --timeout=20 2>/dev/null || true
+	log "replayed udev add for $n driverless devices"
+}
+if [ -z "${OMAMOBILE_TIP_NO_RETRIGGER:-}" ] && command -v udevadm >/dev/null 2>&1; then
+	retrigger_unbound
+fi
+
 # Session: tip boots start sddm on simpledrm; msm handoff kills
 # sddm-helper (exit 255). On B, sddm.service.d/50-dodge.conf After=
 # omamobile-display-msm so the greeter never starts on simpledrm. After tip

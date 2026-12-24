@@ -3,16 +3,30 @@
 // network (panels/network/Model.js) and power (panels/power/Model.js) panels,
 // so the phone reads the same as the desktop bar.
 
+function isAuxiliaryDevice(device) {
+  var name = String((device && device.name) || "")
+  return /^(?:aware_|p2p-)/.test(name)
+}
+
 function findDevice(devices, type) {
   var list = devices || []
+  var managedPrimary = null
+  var managedFallback = null
   var fallback = null
   for (var i = 0; i < list.length; i++) {
     var device = list[i]
     if (!device || device.type !== type) continue
     if (device.connected) return device
-    if (!fallback) fallback = device
+    var managed = device.nmManaged !== false
+    if (managed && !isAuxiliaryDevice(device)) {
+      if (!managedPrimary) managedPrimary = device
+    } else if (managed) {
+      if (!managedFallback) managedFallback = device
+    } else if (!fallback) {
+      fallback = device
+    }
   }
-  return fallback
+  return managedPrimary || managedFallback || fallback
 }
 
 function connectedNetwork(networks) {

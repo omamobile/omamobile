@@ -181,6 +181,7 @@ ShellRoot {
     var s = harness.shot
     var out = { w: screen.width, h: screen.height, landscape: home.landscape === true, grid: home.viewLayout ? home.viewLayout.grid : home.layout.grid,
                 pages: home.viewLayout ? home.viewLayout.pages.length : home.layout.pages.length, page: home.currentPage,
+                softwareRender: home.softwareRender === true, owlStopped: home.owlScheduler ? home.owlScheduler.stopped === true : false,
                 sheet: s.sheet || "", hold: s.hold === true, cells: [], named: {} }
     harness.collect(home, out, null)
     console.log("geometry " + s.name + " " + JSON.stringify(out))

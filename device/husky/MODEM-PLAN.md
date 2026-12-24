@@ -6,7 +6,7 @@ hung, oopsed or raised a UFS error (S5c stopped on its own current abort,
 see below). No modem step and no power-line step has been run since S5e
 ended at 2026-11-07 21:21 UTC (23:21 here), and I take none on the 8 Pro
 until derekross answers the question on omamobile#472
-(https://github.com/derekross/omamobile/pull/472#issuecomment-6711065625;
+(https://github.com/omamobile/omamobile/pull/472#issuecomment-6711065625;
 see "Current state: on hold" below).
 
 I asked that question on 2026-11-07 at 18:04 UTC and wrote that I would not
@@ -383,7 +383,7 @@ Two battery-only runs, three power-on phases, one phone and one gauge.
   S5e, which should have waited as well.
 - No further modem step and no power-line step on the 8 Pro until derekross
   answers the question on omamobile#472
-  (https://github.com/derekross/omamobile/pull/472#issuecomment-6711065625);
+  (https://github.com/omamobile/omamobile/pull/472#issuecomment-6711065625);
   his instruction to wait is on linux-omamobile#187.
 - The hook is on the branch `husky-modem-cpif-test-hook` of
   Somnius/linux-omarchy-mobile (commit 058a439b3). It is test only and not

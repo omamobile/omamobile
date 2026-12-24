@@ -78,14 +78,21 @@ fp_device() {
   c=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null || true)
   case $c in
     *google,zumapro-tegu*) echo tegu ;;
+    *google,zuma-husky*) echo husky ;;
     *google,zumapro-stallion*) echo stallion ;;
     *google,gs201-panther*) echo panther ;;
+    *samsung,r8q*) echo r8q ;;
     *) echo cheetah ;;
   esac
 }
 # From the board's compatible string; only test/preflight may override it
 DEVICE=$(fp_device)
 [[ ${OMAMOBILE_FP_TEST:-} == 1 ]] && DEVICE=${OMAMOBILE_FP_DEVICE:-$DEVICE}
+# r8q (Samsung Galaxy S20 FE) uses its own QSEE-based runner; everything
+# else is the Pixel stack below.
+if [[ $DEVICE == r8q ]]; then
+  exec "$(dirname -- "${BASH_SOURCE[0]}")/omamobile-fp-chroot-r8q" "$@"
+fi
 # Our touchscreen driver's input device name (synaptics_tcm); panther's
 # case replaces it.
 TOUCH_NAME="Synaptics TouchComm Touchscreen"
@@ -127,7 +134,21 @@ case $DEVICE in
     PANEL=1080x2400 PANEL_HZ=60 PANEL_STATE=on LHBM_FIRST=0
     PANEL_NAME=sdc-s6e3fc3-p10 MAP_STORES=0
     TOUCH_NAME="FocalTech FT3658" ;;
-  *) echo "omamobile-fp: unknown device '$DEVICE' (cheetah, tegu, stallion, panther)" >&2; exit 1 ;;
+  husky)
+    # the Pixel 8 Pro: its vendor image ships g7.app and the 9a's Rust
+    # KeyMint (no C++ one), and its storageproxyd maps no stores (-r
+    # /dev/sg1 -p /data/vendor/ss -t ufs, as the 7 Pro). Its HAL has the
+    # 9a's "Failed to parse refresh rate", so it gets the 9a's state line
+    # and circle order; the panel name is ABL's exynos_drm.panel_name as-is
+    # (as cheetah, panther, tegu and stallion); touchscreen from the phone.
+    # Rate, state line, name and circle order are not verified on the
+    # phone yet (device/husky/FINGERPRINT-PLAN.md).
+    TA=g7.app
+    KEYMINT=/vendor/bin/hw/android.hardware.security.keymint-service.rust.trusty
+    PANEL=1344x2992 PANEL_HZ=120 PANEL_STATE="On: 1344x2992@120" LHBM_FIRST=1
+    PANEL_NAME=google-hk3.20800a MAP_STORES=0
+    TOUCH_NAME="SALIXP Touchscreen" ;;
+  *) echo "omamobile-fp: unknown device '$DEVICE' (cheetah, tegu, stallion, panther, husky)" >&2; exit 1 ;;
 esac
 PANEL_NAME=${OMAMOBILE_FP_PANEL_NAME:-$PANEL_NAME}
 PROPS_DEVICE=${OMAMOBILE_FP_PROPS_DEVICE:-/usr/lib/omamobile-fp/props-$DEVICE.conf}

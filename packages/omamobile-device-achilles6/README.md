@@ -20,7 +20,7 @@ Omamobile system support for the Lenovo Tab M10 FHD Plus (codename `achilles6`, 
 | `vendor/systemd/system-sleep/10-achilles6-wifi` | `/usr/lib/systemd/system-sleep` | Powers down `/dev/wmtWifi` before suspend (preventing `gen4m` IRQ 208 abort) and restores it on resume |
 | `vendor/systemd/system.conf.d/10-omamobile-watchdog.conf` | `/usr/lib/systemd/system.conf.d` | Configures systemd hardware watchdog feeding |
 | `uwsm/env.d/20-omamobile-achilles6-graphics` | `/usr/share/uwsm/env.d` | Forces software rendering (`WLR_RENDERER_ALLOW_SOFTWARE=1`) until PowerVR userspace support is available |
-| `ucm2/conf.d/mt6765-mt6357/lenovo-tb-x606f.conf` + `ucm2/Lenovo/tb-x606f/HiFi.conf` | `/usr/share/alsa/ucm2` | ALSA UCM2 profile routing stereo speaker playback through `MT6357` `int_hp_buf` (`Headphone Left/Right Source = DAC`, `Headphone Switch = 1`, `Speaker Switch = 1`) |
+| `ucm2/conf.d/mt6765-mt6357/lenovo-tb-x606f.conf` + `ucm2/Lenovo/tb-x606f/HiFi.conf` | `/usr/share/alsa/ucm2` | ALSA UCM2 profile routing stereo speaker playback through `MT6357` `int_hp_buf` (`Headphone Left/Right Source = DAC`, `Line Out Source = Open`, `Headphone Volume = 10`, `Headphone Switch = 1`, `Speaker Switch = 1`; since 0.1.1 requires kernel commit `462ce5fd5` for the `Headphones -> Speaker` DAPM route) |
 | `etc/omamobile-mirrorlist` | `/etc/pacman.d/omamobile-mirrorlist` | Arch Linux ARM mirrorlist fallback |
 
 `./build [DIR]` compiles `reboot-to`, `./install DESTDIR [DIR]` stages everything, and `test/all` runs the package staging tests.

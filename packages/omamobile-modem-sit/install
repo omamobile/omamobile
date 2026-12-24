@@ -15,6 +15,8 @@ install -Dm644 polkit/org.omamobile.modem-sit.policy "$d/usr/share/polkit-1/acti
 # Mobile data on and off with no password (omamobile-sit data, the quick-settings tile)
 install -Dm644 polkit/50-omamobile-sit-data.rules "$d/usr/share/polkit-1/rules.d/50-omamobile-sit-data.rules"
 install -Dm644 share/apn-overrides.conf "$d/usr/share/omamobile/modem-sit/apn-overrides.conf"
+# omamobile-esim: lpac's trust store for the SM-DP+ (the GSMA eSIM CI)
+install -Dm644 share/gsma-ci.pem "$d/usr/share/omamobile/modem-sit/gsma-ci.pem"
 for f in systemd/*.service; do install -Dm644 "$f" "$d/usr/lib/systemd/system/${f#systemd/}"; done
 install -Dm755 systemd/system-sleep/omamobile-modem-sit "$d/usr/lib/systemd/system-sleep/omamobile-modem-sit"
 install -Dm644 networkmanager/90-omamobile-rmnet.conf "$d/usr/lib/NetworkManager/conf.d/90-omamobile-rmnet.conf"

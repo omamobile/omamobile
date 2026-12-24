@@ -48,13 +48,41 @@ chmod +x "$t"/fake/*
 
 run() {
   : >"$t/calls"
-  PATH=$t/fake:$PATH CALLS=$t/calls OMARCHY_BACKLIGHT_PATH=$t/backlight "$lock" "$@" 2>/dev/null
+  PATH=$t/fake:$PATH CALLS=$t/calls OMARCHY_BACKLIGHT_PATH=$t/backlight OMARCHY_DRM_PATH=${DRM_PATH:-$t/drm-empty} "$lock" "$@" 2>/dev/null
 }
 
 touch "$t/backlight/panel/bl_power"
 run 2000 || fail "a secure lock exits 0"
 [[ $(<"$t/calls") == off ]] || fail "the display goes off once the lock is secure (got '$(<"$t/calls")')"
 pass "a panel with a writable bl_power: the display goes off after a secure lock"
+
+ms() { local t; t=$(date +%s%N); echo $((t / 1000000)); }   # not %3N: uutils' date drops leading zeros first
+
+if [[ $series == patches ]]; then
+# Async DPMS disable: wait until the internal DRM connector reports Off so
+# systemd-sleep does not freeze the compositor with the display still scanning.
+mkdir -p "$t/drm/card0-DSI-1"
+echo connected >"$t/drm/card0-DSI-1/status"
+echo On >"$t/drm/card0-DSI-1/dpms"
+( sleep 0.25; echo Off >"$t/drm/card0-DSI-1/dpms" ) &
+DRM_PATH=$t/drm run 2000 || fail "waits for DRM dpms Off and exits 0"
+at_return=$(<"$t/drm/card0-DSI-1/dpms")
+wait
+[[ $at_return == Off ]] || fail "returned while the DRM connector still read $at_return"
+pass "waits for connected internal DRM connector to reach dpms=Off before returning"
+
+# A connector that never reports Off still returns 0 within the 2 s cap and logs.
+echo On >"$t/drm/card0-DSI-1/dpms"
+start=$(ms)
+PATH=$t/fake:$PATH CALLS=$t/calls OMARCHY_BACKLIGHT_PATH=$t/backlight OMARCHY_DRM_PATH=$t/drm \
+  "$lock" 4500 2>"$t/stderr" || fail "a connector stuck On still exits 0"
+elapsed=$(($(ms) - start))
+((elapsed >= 1800 && elapsed < 3000)) || fail "stuck DRM connector waited ${elapsed} ms instead of ~2000 ms cap"
+grep -q 'still not Off' "$t/stderr" || fail "stuck DRM connector logged no warning"
+pass "a connector stuck On returns 0 at the 2 s cap and logs a warning"
+else
+  pass "the DRM dpms=Off wait # SKIP only the 4.5 family waits (legacy-4.0.6 takes update fixes only)"
+fi
 
 rm "$t/backlight/panel/bl_power"
 run 2000 || fail "a secure lock exits 0 without bl_power"
@@ -67,7 +95,6 @@ rc=0; LOCK_STATE=locking run 600 || rc=$?
 [[ ! -s $t/calls ]] || fail "the display stays on while the lock isn't secure"
 pass "a lock that never secures: the display is not turned off behind it"
 
-ms() { local t; t=$(date +%s%N); echo $((t / 1000000)); }   # not %3N: uutils' date drops leading zeros first
 start=$(ms)
 DISPLAY_HANG=1 run 1500 || fail "a hung display call still exits 0"
 ((($(ms) - start) < 2500)) || fail "a hung display call held the suspend past the budget"

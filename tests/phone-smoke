@@ -223,6 +223,30 @@ echo 0 > "$fr/sys/block/sda/ro"; rows
 has 'not ok|1|storage guard|writable UFS nodes: disks sda; partitions none' || fail "a writable whole disk fails"
 pass "RAM-only descriptor and whole-disk guard"
 
+# The console row (#1187): on the 7 Pro and 7, a console on ttySAC0 (the Bluetooth UART,
+# the bootloader's apc debug UART left on) is named; other boards get no row.
+crow() { out=$(tools/phone-smoke --compatible-from "$1" --slot-from "$fr"); }
+fakeroot _b $B5
+echo 'console=ttySAC0,115200n8 earlycon=exynos4210,0x10A00000 androidboot.x=1' > "$fr/proc/cmdline"
+crow "$t/compat-cheetah"
+has 'not ok|0|console|on ttySAC0, the Bluetooth UART' && has 'fastboot oem uart disable apc' \
+  && ! has 'earlycon' && ! has '0x10A00000' || fail "gs201 with console=ttySAC0: the console row names it, not the command line"
+pass "gs201 with console=ttySAC0: the console row names it, not the command line"
+echo 'console=ttySAC0' > "$fr/proc/cmdline"; crow "$t/compat-cheetah"
+has 'not ok|0|console|' || fail "console=ttySAC0 alone at the end of the command line is caught"
+pass "console=ttySAC0 alone at the end of the command line is caught"
+echo 'console=null console=ttySAC01' > "$fr/proc/cmdline"; crow "$t/compat-cheetah"
+has 'ok|0|console|not on ttySAC0' && ! has 'not ok|0|console' || fail "gs201 with console=null: the console row is ok"
+pass "gs201 with console=null: the console row is ok"
+echo 'console=ttySAC0,115200n8' > "$fr/proc/cmdline"; crow "$t/compat-stallion"
+! has '|console|' || fail "other boards get no console row"
+printf 'google,gs201-lynx\0google,gs201\0' > "$t/compat-lynx"; crow "$t/compat-lynx"
+! has '|console|' || fail "other boards get no console row"
+pass "other boards, other gs201 ones too, get no console row"
+rm "$fr/proc/cmdline"; crow "$t/compat-cheetah"
+has 'skip|0|console|' || fail "an unreadable command line is a skip"
+pass "an unreadable command line is a skip"
+
 # From the laptop: PHONE_SSH stands in for the phone. It answers the
 # compatible question and records what the smoke run was started with.
 printf '%s\n' '#!/bin/bash' 'case $1 in' '  tr*) echo "$COMPAT" ;;' \

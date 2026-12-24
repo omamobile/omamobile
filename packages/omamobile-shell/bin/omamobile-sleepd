@@ -73,13 +73,15 @@ enabled() { omarchy-toggle-enabled omamobile-sleep; }
 # As omamobile-keys: off when the backlight's bl_power says so, or when
 # Hyprland has the display powered off. Only a positive "off" counts.
 screen_off() {
-  local device
-  device=$(omarchy-hw-display 2>/dev/null)
+  local device=${panel:-} mon
+  [[ -n $device ]] || device=$(omarchy-hw-display 2>/dev/null)
   if [[ -n $device && -r $sys/class/backlight/$device/bl_power ]] &&
      [[ $(<"$sys/class/backlight/$device/bl_power") != 0 ]]; then
     return 0
   fi
-  hyprctl monitors -j 2>/dev/null | jq -e 'length > 0 and all(.[]; .dpmsStatus == false)' >/dev/null 2>&1
+  mon=$(hyprctl monitors -j 2>/dev/null) || return 1
+  [[ $mon == *'"dpmsStatus": true'* || $mon == *'"dpmsStatus":true'* ]] && return 1
+  jq -e 'length > 0 and all(.[]; .dpmsStatus == false)' <<<"$mon" >/dev/null 2>&1
 }
 
 # The backlight alone says the screen is off, read without starting a
@@ -134,7 +136,8 @@ refusal() {
   return 1
 }
 
-count() { local v; v=$(cat "$sys/power/suspend_stats/$1" 2>/dev/null); echo "${v:-0}"; }
+count() { local v=; read -r v 2>/dev/null <"$sys/power/suspend_stats/$1"; echo "${v:-0}"; }
+read_count() { local v=; read -r v 2>/dev/null <"$sys/power/suspend_stats/$1"; printf -v "$2" '%s' "${v:-0}"; }
 # No suspend has completed since the watcher last looked (its last_ok), read
 # without starting a process: the quiet polls ask this.
 no_resume() { local v=; read -r v 2>/dev/null <"$sys/power/suspend_stats/success"; [[ ${v:-0} == "$last_ok" ]]; }
@@ -263,8 +266,8 @@ watch() {
       continue
     fi
     evt=0 refused_at=
-    ok=$(count success)
-    fail=$(count fail)
+    read_count success ok
+    read_count fail fail
     if [[ $ok != "$last_ok" ]]; then
       last_ok=$ok
       woke=$(wake_reason)
