@@ -52,7 +52,9 @@ def keysym_ok(sym):
 
 HAND_MADE = {"squeekboard/keyboards/terminal/us.yaml", "squeekboard/keyboards/terminal/us_wide.yaml",
              "squeekboard/keyboards/terminal/gr.yaml", "squeekboard/keyboards/terminal/gr_wide.yaml",
-             "squeekboard/keyboards/terminal/ru.yaml", "squeekboard/keyboards/terminal/ru_wide.yaml"}
+             "squeekboard/keyboards/terminal/ru.yaml", "squeekboard/keyboards/terminal/ru_wide.yaml",
+             "squeekboard/keyboards/jp+romaji.yaml", "squeekboard/keyboards/jp+romaji_wide.yaml",
+             "squeekboard/keyboards/terminal/jp+romaji.yaml", "squeekboard/keyboards/terminal/jp+romaji_wide.yaml"}
 GENERATED = "# squeekboard/generate (change the generator, not this file)."
 paths = sorted(glob.glob("squeekboard/keyboards/**/*.yaml", recursive=True))
 names = {p[len("squeekboard/keyboards/"):] for p in paths}
