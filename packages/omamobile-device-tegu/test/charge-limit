@@ -26,10 +26,18 @@ for bad in abc 0 101 -5 8.5; do
   "$script" >/dev/null 2>&1 && fail "$bad was accepted"
   [[ $(cat "$threshold") == 90 ]] || fail "$bad changed the charger"
 done
-rm -f "$threshold"
+behaviour=${threshold%/*}/charge_behaviour
+echo 80 > "$file"
+echo 'auto [inhibit-charge]' > "$behaviour"
+out=$("$script") || fail "an inhibit left by a reset is an error"
+[[ $(cat "$behaviour") == auto && $out == *"back to auto"* ]] || fail "an inhibit left by a reset stayed: $out"
+echo '[auto] inhibit-charge' > "$behaviour"
+"$script" >/dev/null || fail "auto is an error"
+[[ $(cat "$behaviour") == '[auto] inhibit-charge' ]] || fail "auto was rewritten"
+rm -f "$threshold" "$behaviour"
 echo 80 > "$file"
 "$script" >/dev/null || fail "a missing charger is an error"
-echo 'ok - charge-limit: percentages only, the charger otherwise untouched'
+echo 'ok - charge-limit: percentages only, a leftover inhibit lifted, the charger otherwise untouched'
 
 # The kernel's driver: no threshold, charge_behaviour instead, by capacity.
 b=$OMAMOBILE_TEGU_ROOT/sys/class/power_supply/max77779-charger/charge_behaviour

@@ -34,7 +34,15 @@ if [[ -s $file ]]; then
   limit=$((10#$limit))
 fi
 
+selected() { grep -o '\[[a-z-]*\]' "$behaviour" 2>/dev/null | tr -d '[]'; }
+
 if [[ -w $threshold ]]; then
+  # A reset while the threshold held leaves the charger in an inhibit the
+  # driver reads back at probe; only charge_behaviour lifts it.
+  if [[ -w $behaviour && $(selected) == inhibit-charge ]]; then
+    echo auto > "$behaviour" || { log "the charger refused auto"; exit 1; }
+    log "charging inhibited at start: back to auto"
+  fi
   [[ -s $file ]] || exit 0
   echo "$limit" > "$threshold" || { log "the charger refused $limit"; exit 1; }
   log "charge limit $(cat "$threshold") %"
@@ -59,7 +67,7 @@ else
   exit 0
 fi
 [[ -n $want ]] || exit 0
-current=$(grep -o '\[[a-z-]*\]' "$behaviour" 2>/dev/null | tr -d '[]')
+current=$(selected)
 [[ -n $current ]] || current=$(tr -d ' \t\n' < "$behaviour")
 [[ $current == "$want" ]] && exit 0
 echo "$want" > "$behaviour" || { log "the charger refused $want"; exit 1; }
