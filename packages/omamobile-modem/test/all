@@ -334,9 +334,12 @@ grep -q 'SLEEP_POLICY=\${OMAMOBILE_MODEM_SLEEP_POLICY:-\$LIB/omamobile-modem-sle
 pol=lib/omamobile-modem-sleep-policy
 ! grep -q '^set -e' $pol || fail "the policy has no set -e: an error must fall through to keeping the inhibitor"
 mkdir -p "$m/m6"
+printf 'google,gs201\0' > "$m/m6/compatible"
 policy() { # policy MODE: the answer's exit code; its line in $m/m6/why
   OMAMOBILE_MODEM_SUSPEND_VERIFIED=$m/m6/verified OMAMOBILE_MODEM_SUSPEND_RUNBOOK=$m/m6/runbook \
   OMAMOBILE_MODEM_SUSPEND_ENABLE=$m/m6/enable OMAMOBILE_MODEM_SUSPEND_DISABLE=$m/m6/disable \
+  OMAMOBILE_MODEM_SYSFS=$m/m6/sys \
+  OMAMOBILE_MODEM_DT_COMPATIBLE=$m/m6/compatible \
   OMAMOBILE_MODEM_LINK_MODULE=$m/m6/link.ko bash $pol "$1" 2> "$m/m6/why"
 }
 new_kernel() { printf '\x7fELF\0\0016sleep refused before the freeze: link %%s, PHY %%s\n' > "$m/m6/link.ko"; }
@@ -357,6 +360,40 @@ rm "$m/m6/enable"; touch "$m/m6/runbook"; expect no "the runbook marker alone"
 touch "$m/m6/enable"; expect yes "the attended runbook's pair (#556's enable file beside the runbook marker)"
 reset_m6; new_kernel; touch "$m/m6/verified"; expect yes "the device's suspend-verified on a kernel with #232 (the 7 Pro's default)"
 grep -c "may sleep with the modem up" "$m/m6/why" >/dev/null || fail "the yes says so: $(cat "$m/m6/why")"
+printf 'google,lga\0google,lga-rango\0' > "$m/m6/compatible"
+expect no "Rango cannot use the GS201 module marker as a sleep guard"
+rm "$m/m6/verified"
+touch "$m/m6/enable" "$m/m6/runbook"
+expect no "Rango keeps the inhibitor even with the owner's opt-in"
+grep -q "Rango's Laguna" "$m/m6/why" || fail "the sleep policy identifies the actual Laguna backend"
+m6_dt=$m/m6/sys/firmware/devicetree/base/soc
+m6_driver=$m/m6/sys/bus/platform/drivers/google-lga-pcie
+m6_rc=$m/m6/sys/devices/c500000.pcie
+mkdir -p "$m6_dt/pcie@c500000" "$m6_dt/pcie@3c500000" "$m6_driver" "$m6_rc"
+ln -s "$m6_rc" "$m6_driver/c500000.pcie"
+ln -s "$m6_dt/pcie@3c500000" "$m6_rc/of_node"
+printf '1\n' > "$m6_rc/modem_sleep_guard"
+expect no "an active guard on the wrong Rango controller does not count"
+ln -sfn "$m6_dt/pcie@c500000" "$m6_rc/of_node"
+expect yes "Rango uses the active Laguna guard with an attended opt-in"
+mkdir -p "$m/m6/failbin"
+for path in "$m6_dt/pcie@c500000" "$m6_driver/c500000.pcie/of_node"; do
+  # the right answer, but a failed read
+  printf '#!/bin/sh\n/usr/bin/readlink "$@" || exit\n[ "$2" != "%s" ] || exit 2\n' "$path" > "$m/m6/failbin/readlink"
+  chmod +x "$m/m6/failbin/readlink"
+  PATH=$m/m6/failbin:$PATH expect no "Rango refuses when reading a device-tree node fails"
+done
+expect yes "Rango accepts the same nodes when they can be read"
+printf '0\n' > "$m6_rc/modem_sleep_guard"
+expect no "Rango refuses a guard without an active value"
+printf '1\n' > "$m6_rc/modem_sleep_guard"
+touch "$m/m6/disable"
+expect no "the owner opt-out also wins over an active Laguna guard"
+rm "$m/m6/disable"
+mv "$m/m6/compatible" "$m/m6/rango-compatible"
+expect no "the sleep policy refuses when it cannot read the device-tree identity"
+printf 'google,gs201\0' > "$m/m6/compatible"
+reset_m6; new_kernel; touch "$m/m6/verified"
 sym_kernel; expect yes "a kernel module with the notifier's symbol only"
 old_kernel; expect no "the device's suspend-verified on a kernel without #232's early refusal"
 grep -c "lacks the modem link's early sleep refusal" "$m/m6/why" >/dev/null || fail "the old kernel is named as the reason: $(cat "$m/m6/why")"
@@ -371,6 +408,7 @@ reset_m6; touch "$m/m6/verified"
 if command -v zstd >/dev/null; then
   printf '\x7fELF\0\0016sleep refused before the freeze\n' | zstd -q -o "$m/m6/link.ko.zst"
   OMAMOBILE_MODEM_SUSPEND_VERIFIED=$m/m6/verified OMAMOBILE_MODEM_SUSPEND_DISABLE=$m/m6/disable \
+    OMAMOBILE_MODEM_DT_COMPATIBLE=$m/m6/compatible \
     OMAMOBILE_MODEM_LINK_MODULE=$m/m6/link.ko.zst bash $pol check 2>/dev/null || fail "a zstd-compressed module with #232 is read"
   rm -f "$m/m6/link.ko.zst"
 fi
@@ -379,6 +417,7 @@ fi
 # phone finds the real one) means no.
 mkdir -p "$m/m6/bin"; printf '#!/bin/sh\nexit 1\n' > "$m/m6/bin/modinfo"; chmod +x "$m/m6/bin/modinfo"
 PATH=$m/m6/bin:$PATH OMAMOBILE_MODEM_SUSPEND_VERIFIED=$m/m6/verified OMAMOBILE_MODEM_SUSPEND_DISABLE=$m/m6/disable \
+  OMAMOBILE_MODEM_DT_COMPATIBLE=$m/m6/compatible \
   OMAMOBILE_MODEM_LINK_MODULE= bash $pol inhibit 2>/dev/null || fail "no link module found by modinfo: the inhibitor holds"
 rc=0; bash $pol bogus 2>/dev/null || rc=$?; [[ $rc == 2 ]] || fail "an unknown mode is a usage error"
 reset_m6

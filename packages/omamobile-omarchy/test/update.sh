@@ -292,6 +292,7 @@ rc=0; out=$(python3 -I "$U" check --json) || rc=$?
 ok "empty channel: check is ok (exit 0), no blocker, nothing to update, and says so" '[[ $rc == 0 ]] && python3 -c "
 import json,sys; d=json.loads(sys.argv[1])
 assert d[\"ok\"] and d[\"blockers\"] == [] and d[\"update_count\"] == 0 and d[\"updates\"] == [], d
+assert d[\"checked\"] is True, d
 assert d[\"channel\"][\"empty\"] is True and d[\"channel\"][\"name\"] == \"stable\"
 assert \"The stable channel has no updates yet\" in d[\"channel\"][\"note\"], d[\"channel\"]
 " "$out"'
@@ -305,6 +306,14 @@ import json,sys; d=json.loads(sys.argv[1])
 assert not d[\"ok\"] and d[\"channel\"][\"empty\"] is False and d[\"channel\"][\"note\"] == \"\"
 assert any(b.startswith(\"could not check for updates\") and \"404\" in b for b in d[\"blockers\"]), d[\"blockers\"]
 " "$out"'
+rc=0; out=$(python3 -I "$U" check) || rc=$?
+ok "a failed check doesn't say 0 packages to update" '[[ $rc == 1 && $out == *"; updates not checked"* && $out == *"Blocked: could not check for updates"* && $out != *"package(s) to update"* ]]'
+rc=0; out=$(python3 -I "$U" check --json) || rc=$?
+ok "a failed check says so to the sheet" '[[ $rc == 1 ]] && python3 -c "import json,sys; assert json.loads(sys.argv[1])[\"checked\"] is False" "$out"'
+rc=0; out=$(OMAMOBILE_CHECKUPDATES=/nonexistent python3 -I "$U" check) || rc=$?
+ok "nor does a check with no checkupdates to run" '[[ $rc == 1 && $out == *"; updates not checked"* && $out == *"Blocked: checkupdates: "* && $out != *"package(s) to update"* ]]'
+rc=0; out=$(python3 -I "$U" check --offline) || rc=$?
+ok "check --offline doesn't say 0 packages to update" '[[ $out == *"; updates not checked"* && $out != *"package(s) to update"* ]]'
 echo missing >"$t/index-answer"; rm -f "$t/probes"
 printf 'Server = https://mirror.example/omamobile/$arch\n' >"$OMAMOBILE_MIRRORLIST"
 rc=0; out=$(python3 -I "$U" check --json) || rc=$?

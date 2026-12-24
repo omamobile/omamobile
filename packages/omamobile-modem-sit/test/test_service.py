@@ -282,6 +282,35 @@ class ServiceTests(unittest.TestCase):
     def test_radio_state_10_is_on(self):
         self.assertEqual(app_service.RADIO[10], 'on')
 
+    def poll_with(self, radio, ps):
+        def request(ident, *args, **kwargs):
+            if ident == 0x0801:
+                return struct.pack('<I', radio)
+            if ident == 0x0701:
+                if ps is None:
+                    raise TimeoutError()
+                return bytes([ps, 0, 0, 14])
+            raise TimeoutError()
+        self.client.request.side_effect = request
+        self.service.next_poll = 0
+        self.service.publish = Mock()
+        with patch('builtins.print'):
+            self.service.poll()
+        return self.service.radio
+
+    def test_registered_modem_reading_radio_1_is_on(self):
+        self.assertEqual(self.poll_with(1, 1), 'on')
+        self.assertEqual(self.poll_with(1, 5), 'on')
+
+    def test_radio_1_stays_off_without_a_registration_read_this_poll(self):
+        self.service.net['reg'] = 'home'                  # stale from an earlier poll
+        self.assertEqual(self.poll_with(0, None), 'off')
+        self.assertEqual(self.poll_with(1, None), 'off')
+        self.assertEqual(self.poll_with(1, 0), 'off')
+
+    def test_radio_10_is_on_unregistered_too(self):
+        self.assertEqual(self.poll_with(10, 0), 'on')
+
     def test_lte_rsrp_and_signal_percent(self):
         self.assertEqual(app_service.lte_rsrp(self.signal_packet(4, 109)[8:]), -109)
         self.assertIsNone(app_service.lte_rsrp(self.signal_packet(0, 109)[8:]))       # no LTE bit

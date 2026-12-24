@@ -56,6 +56,10 @@ function overview(info) {
   } else if ((info.update_count || 0) > 0) {
     title = plural(info.update_count, "package update", "package updates")
     body = "Omarchy " + (info.omarchy || "") + " stays; the system packages update."
+  } else if (info.checked === false) {
+    // omamobile-omarchy 0.1.68 and later: no list came back
+    title = "Couldn't check for updates"
+    body = info.omarchy ? "Omarchy " + info.omarchy + " is installed." : ""
   } else {
     title = "Up to date"
     body = "Omarchy " + (info.omarchy || "") + " and its packages are current."

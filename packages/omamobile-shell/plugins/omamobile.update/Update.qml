@@ -176,7 +176,7 @@ Item {
       root.checking = false
       var parsed = UpdateModel.parseJson(checkOut.text)
       if (parsed) root.info = parsed
-      else root.info = { ok: false, blockers: ["omamobile-update is not installed or failed (exit " + exitCode + ")"], update_count: 0 }
+      else root.info = { ok: false, blockers: ["omamobile-update is not installed or failed (exit " + exitCode + ")"], checked: false, update_count: 0 }
     }
   }
 

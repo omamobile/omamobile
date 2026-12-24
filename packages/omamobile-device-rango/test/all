@@ -914,3 +914,51 @@ grep -qx '500000' "$tcg_root/psy/max77779-charger/input_current_limit"
 grep -qx '7' "$tcg_root/thermal/cooling_device0/cur_state"
 
 echo "ok - omamobile-device-rango laguna-graphics-start, uwsm env.d, chromium-flags.conf, reboot-to, bluetooth coex/addr, and thermal-charger-guard"
+
+fail() { echo "not ok - $*" >&2; exit 1; }
+
+# lacks PATTERN FILE: the file was read and has no such line; a failed read
+# is not that
+lacks() { local rc=0; grep -Eq -- "$1" "$2" || rc=$?; [[ $rc == 1 ]]; }
+printf 'x\n' > "$tmp/lacks"
+lacks '^y$' "$tmp/lacks" || fail "lacks: a line that isn't there"
+if lacks '^x$' "$tmp/lacks"; then fail "lacks: a line that is there"; fi
+if lacks '^x$' "$tmp/lacks-missing" 2>/dev/null; then fail "lacks: a file that can't be read"; fi
+
+grep -qx 'provides=(omamobile-device omamobile-modem-policy omamobile-sitd-policy)' "$pkg_dir/PKGBUILD" \
+  || { echo "not ok - rango package provides the modem and SIT policy capabilities" >&2; exit 1; }
+lacks 'systemctl (enable|start).*omamobile-(modem|sit)' "$pkg_dir/install" \
+  || { echo "not ok - Rango must not start/enable the modem or SIT" >&2; exit 1; }
+sitd_policy=$tmp/stage/usr/lib/systemd/system/omamobile-sitd.service.d/10-device-modem.conf
+[[ -f $sitd_policy ]] || fail "the Rango sitd policy is staged"
+grep -qx 'Requisite=omamobile-modem.service' "$sitd_policy" || fail "sitd refuses unless the modem was started separately"
+grep -qx 'After=omamobile-modem.service' "$sitd_policy" || fail "sitd waits for the attended modem unit"
+lacks '^Requires=omamobile-modem.service$' "$sitd_policy" || fail "sitd cannot pull in a one-shot modem start"
+grep -qx 'ExecStartPre=/usr/lib/omamobile-vendor/omamobile-modem-cp wait-online 120' \
+  "$tmp/stage/usr/lib/systemd/system/omamobile-sitd.service.d/20-cp-online.conf" \
+  || fail "sitd waits for CP ONLINE after the modem unit"
+grep -qx 'ConditionPathExists=/dev/umts_ipc0' \
+  "$tmp/stage/usr/lib/systemd/system/omamobile-sit-data.service.d/20-cp-online.conf" \
+  || fail "cellular data fallback is skipped without CP ports"
+defaults=$tmp/stage/usr/lib/omamobile/modem-sit.conf.d/50-rango.conf
+[[ -f $defaults ]] || fail "Rango SIT defaults are staged"
+python3 - "$defaults" <<'PY'
+import configparser,sys
+p=configparser.ConfigParser(interpolation=None); p.read(sys.argv[1])
+assert p.get('audio','card') == 'none'
+assert p.get('control','follow_screen') == 'no'
+PY
+for unit in omamobile-sitd.service omamobile-sit-data.service omamobile-modem.service omamobile-modem-boot.target; do
+  # -L as well: systemd follows the link's name, a dangling one counts
+  for link in "$tmp/stage/usr/lib/systemd/system/multi-user.target".{wants,requires}/"$unit"; do
+    [[ ! -e $link && ! -L $link ]] || fail "Rango policy does not enable $unit"
+  done
+done
+for module in cpif shm_ipc; do
+  grep -qx "blacklist $module" "$tmp/stage/usr/lib/modprobe.d/omamobile-rango-modem.conf" \
+    || fail "only the modem's start loads $module"
+done
+for conf in "$tmp/stage/usr/lib/modules-load.d/"*; do
+  lacks '^[[:space:]]*(cpif|shm[-_]ipc)[[:space:]]*$' "$conf" || fail "the modem's drivers must not load at boot ($conf)"
+done
+echo 'ok - Rango modem and SIT policy: an explicit start, no drivers at boot, no call audio route'
