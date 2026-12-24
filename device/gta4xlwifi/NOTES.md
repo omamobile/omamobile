@@ -9,6 +9,26 @@ off the repository, in `~/android/reference/gta4xlwifi-stock/`; only verified
 facts are quoted here, with no serial numbers, MAC addresses, SSIDs or account
 names.
 
+## 2026-12-23: stock `boot.img` / `dtbo.img` IC verification (offline)
+
+Decompiled `boot.img` (base `exynos9610` FDT) and `dtbo.img` (five board
+revisions, `EUR OPEN 00` through `05A`) offline from the tablet's own
+`P610XXS7FYD1` (`XAR`) factory image (stored privately outside the repository):
+
+- **Touch / panel:** Himax `HX83102E` (`himax_ts@0`, `himax,hxcommon`,
+  firmware `tsp_himax/hx83102e_gta4xl.fw`) on `spi6.0`.
+- **S-Pen:** Wacom `W90xx` (`wacom@56`, `wacom,w90xx`, bootloader `0x09`) on
+  `i2c-8`.
+- **Audio:** Cirrus Logic `CS47L15` (`cirrus,cs47l15` over SPI on rev `05A`;
+  `realtek,rt5665` disabled) + dual TI `TAS2562` (`ti,tas2562` on `i2c-7@0x4c`
+  left / `0x4d` right).
+- **Power:** Samsung `S2MPU09` main PMIC (`speedy@11a10000`), `S2MPB03`
+  sub-PMIC (`i2c-3@0x56`), `SM5713` MFD (`i2c-1`: MUIC `0x25`, charger `0x49`,
+  fuel gauge `0x71`) and `SM5713-USBPD` (`i2c-0@0x33`).
+- **Connectivity / storage / cameras:** Samsung `SCSC WLBT` Wi-Fi/BT,
+  `bcm4753` GNSS, `dwmmc2@13550000` microSD, `S5K4HA` (rear 8 MP) and `S5K5E9`
+  (front 5 MP).
+
 ## 2026-12-23: stage 0 stock facts (read-only, adb, no root)
 
 The tablet was on stock Android 13 with a locked bootloader and intact Knox
