@@ -689,15 +689,19 @@ class Service:
             self.sim = sim_status(self.client.request(0x0200, timeout=5))
         except (ModemError, TimeoutError, ValueError) as error:
             print('SIM status poll failed:', type(error).__name__, flush=True)
+        raw_radio = None
         try:
             value = self.client.request(0x0801, timeout=5)
             if len(value) >= 4:
-                self.radio = RADIO.get(struct.unpack_from('<I', value)[0], 'unknown')
+                raw_radio = struct.unpack_from('<I', value)[0]
+                self.radio = RADIO.get(raw_radio, 'unknown')
         except (ModemError, TimeoutError) as error:
             print('Radio state poll failed:', type(error).__name__, flush=True)
+        registered = False
         try:
             ps = self.client.request(0x0701, timeout=5)
             if len(ps) >= 4:
+                registered = ps[0] in (1, 5)
                 self.net['reg'] = {0: 'not-registered', 1: 'home', 2: 'searching', 3: 'denied',
                                    5: 'roaming'}.get(ps[0], 'unknown')
                 self.net['rat'] = RATS.get(ps[3], str(ps[3]))
@@ -713,6 +717,10 @@ class Service:
                 self.net.update(operator='', plmn='')
         except (ModemError, TimeoutError, ValueError) as error:
             print('Status poll failed:', type(error).__name__, flush=True)
+        # The S5400 answers GET_RADIO_POWER with 1 (STOP_NETWORK) at AT+CFUN=1
+        # while registered. Only this poll's own reads count, not a stale reg.
+        if raw_radio == 1 and registered:
+            self.radio = 'on'
         self.publish()
 
     def pump(self):
