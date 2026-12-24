@@ -20,6 +20,7 @@ os.environ.update({
     'OMAMOBILE_SIT_ROUTER': 'unix:' + os.path.join(TMP, 'router'),
     'OMAMOBILE_SIT_BOOT': 'none',
     'OMAMOBILE_SIT_BACKLIGHT': os.path.join(TMP, 'backlight'),  # never the host's panel
+    'OMAMOBILE_SIT_DRM': os.path.join(TMP, 'drm'),  # nor its connectors
 })
 os.makedirs(os.path.join(TMP, 'run'), mode=0o700)
 if LIB not in sys.path:

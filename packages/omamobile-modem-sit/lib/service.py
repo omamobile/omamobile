@@ -68,6 +68,10 @@ RATS = {0: '', 1: 'GPRS', 2: 'EDGE', 3: 'UMTS', 9: 'HSDPA', 10: 'HSUPA', 11: 'HS
 SOCKET = paths.RUN / 'socket'
 # The panel's power, which the shell drives (bl_power 4 = off, 0 = on).
 BACKLIGHT = Path(os.environ.get('OMAMOBILE_SIT_BACKLIGHT', '/sys/class/backlight'))
+# The built-in panel's connector, where a panel driver leaves bl_power at 0
+# with the display off (the Pixel 9 Pro XL, 2026-12-14): its dpms reads "Off".
+DRM = Path(os.environ.get('OMAMOBILE_SIT_DRM', '/sys/class/drm'))
+PANEL_CONNECTORS = ('DSI', 'eDP', 'LVDS')
 # GET_RADIO_POWER / IND_RADIO_STATE_CHANGED (MODEM-SIT-RESEARCH 3.1):
 # INITIALIZED and STOP_NETWORK are off, START_NETWORK on, POWER_OFF is the
 # state without a SIM (M4.1i), RESET is unavailable. GET_RADIO_POWER answers
@@ -866,9 +870,9 @@ class Service:
         """Tell the modem when the panel goes off or on, as stock's RIL does:
         with the screen off it sends the optional signal and dormancy reports
         no more (calls, SMS and registration changes still come), so it wakes
-        the AP less. Off only when a backlight positively reads off; never
-        during a call (stock keeps the reports then, and screen-state refuses
-        it), and a failed request waits 30 s before the next try. Only with
+        the AP less. All readable backlights off or all connected built-in
+        panels reporting DPMS Off can signal screen-off. During a call
+        keep the reports on. Retry failed requests after 30 s. Only with
         [control] follow_screen = yes in modem-sit.conf."""
         if not self.follow:
             return
@@ -884,7 +888,8 @@ class Service:
                 pass
         if not states:
             return
-        on = not any(states)
+        # One unused backlight can be off while the other panel is lit.
+        on = not all(states) and not self.panels_off()
         if on == self.screen_on or (not on and self.live()):
             return
         try:
@@ -893,6 +898,29 @@ class Service:
         except (OSError, RuntimeError, ValueError) as e:
             print('Screen state not sent:', e, flush=True)
             self.next_screen_check = now + 30
+
+    @staticmethod
+    def panels_off():
+        """Whether every built-in panel's connector positively reads dpms
+        "Off": for a panel whose backlight keeps bl_power at 0 with the
+        display off. False without such a connector or on any other value."""
+        found = False
+        # Enumerate connectors, so a missing dpms file on a second panel
+        # cannot be mistaken for evidence that both panels are off.
+        for panel in DRM.glob('card*-*'):
+            kind = panel.name.split('-', 1)[1].rsplit('-', 1)[0]
+            if kind not in PANEL_CONNECTORS:
+                continue
+            try:
+                status = (panel / 'status').read_text().strip()
+                if status == 'disconnected':
+                    continue
+                if status != 'connected' or (panel / 'dpms').read_text().strip() != 'Off':
+                    return False
+                found = True
+            except OSError:
+                return False
+        return found
 
     def dispatch(self, request):
         action = request.get('action')

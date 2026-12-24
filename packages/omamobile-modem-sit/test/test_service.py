@@ -225,6 +225,89 @@ class ServiceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.service.dispatch(dict(action='screen-state',on=False,hold=bad))
 
+    def test_a_panel_whose_backlight_stays_on_is_read_from_its_connector(self):
+        # The Pixel 9 Pro XL: bl_power stays 0 with the display off, and the
+        # DSI connector's dpms says so.
+        light=self.root/'backlight'/'panel'; light.mkdir(parents=True)
+        (light/'bl_power').write_text('0\n')
+        dsi=self.root/'drm'/'card0-DSI-1'; dsi.mkdir(parents=True)
+        (dsi/'status').write_text('connected\n'); dpms=dsi/'dpms'
+        other=self.root/'drm'/'card0-DP-1'; other.mkdir()
+        (other/'status').write_text('connected\n'); (other/'dpms').write_text('On\n')
+        def at(t, value):
+            dpms.write_text(value+'\n')
+            self.client.request.reset_mock()
+            self.service.follow_screen(now=t)
+            return [c.args for c in self.client.request.call_args_list]
+        with patch.object(app_service,'BACKLIGHT',self.root/'backlight'), \
+             patch.object(app_service,'DRM',self.root/'drm'), patch('builtins.print'):
+            self.service.follow=True
+            self.assertEqual(at(0,'On'),[(0x0902,b'\x01\0\0\0'),(0x0928,b'\xff'*4)])
+            self.assertEqual(at(2,'Off'),[(0x0902,bytes(4)),(0x0928,bytes(4))])
+            self.assertEqual(at(4,'Off'),[])
+            self.assertEqual(at(6,'Standby'),[(0x0902,b'\x01\0\0\0'),(0x0928,b'\xff'*4)])
+            # A disconnected panel connector says nothing.
+            (dsi/'status').write_text('disconnected\n')
+            self.assertEqual(at(8,'Off'),[])
+            self.assertTrue(self.service.screen_on)
+            # The connector must also respect the call guard.
+            (dsi/'status').write_text('connected\n')
+            call=self.service.new_call('+12025550123','incoming','ringing-in',7)
+            self.assertEqual(at(10,'Off'),[])
+            call['state']='terminated'
+            self.assertEqual(at(12,'Off'),[(0x0902,bytes(4)),(0x0928,bytes(4))])
+            self.assertEqual(at(14,'On'),[(0x0902,b'\x01\0\0\0'),(0x0928,b'\xff'*4)])
+            (light/'bl_power').unlink()
+            self.assertEqual(at(16,'Off'),[])
+            self.assertTrue(self.service.screen_on)
+
+    def test_mixed_backlights_do_not_override_a_lit_panel(self):
+        # A dual-panel device can leave the unused backlight off.
+        backlight=self.root/'backlight'
+        drm=self.root/'drm'
+        for i, power, state in [(1,'4','Off'), (2,'0','On')]:
+            light=backlight/str(i); light.mkdir(parents=True)
+            (light/'bl_power').write_text(power)
+            panel=drm/f'card0-DSI-{i}'; panel.mkdir(parents=True)
+            (panel/'status').write_text('connected')
+            (panel/'dpms').write_text(state)
+        with patch.object(app_service,'BACKLIGHT',backlight), \
+             patch.object(app_service,'DRM',drm), patch('builtins.print'):
+            self.service.follow=True
+            self.service.follow_screen(now=0)
+            self.assertTrue(self.service.screen_on)
+            dpms=drm/'card0-DSI-2'/'dpms'
+            dpms.write_text('Off')
+            self.service.follow_screen(now=2)
+            self.assertFalse(self.service.screen_on)
+            dpms.unlink()
+            self.service.follow_screen(now=4)
+            self.assertTrue(self.service.screen_on)
+            (backlight/'2'/'bl_power').write_text('4')
+            self.service.follow_screen(now=6)
+            self.assertFalse(self.service.screen_on)
+
+    def test_every_connected_internal_panel_must_report_off(self):
+        drm=self.root/'drm'
+        with patch.object(app_service,'DRM',drm):
+            self.assertFalse(self.service.panels_off())
+            for name in ('card0-DSI-1', 'card1-DSI-2'):
+                panel=drm/name
+                panel.mkdir(parents=True)
+                (panel/'status').write_text('connected\n')
+                (panel/'dpms').write_text('Off\n')
+            self.assertTrue(self.service.panels_off())
+            (panel/'dpms').write_text('On\n')
+            self.assertFalse(self.service.panels_off())
+            (panel/'dpms').unlink()
+            self.assertFalse(self.service.panels_off())
+            (panel/'status').write_text('unknown\n')
+            self.assertFalse(self.service.panels_off())
+            (panel/'status').write_text('disconnected\n')
+            self.assertTrue(self.service.panels_off())
+            (panel/'status').unlink()
+            self.assertFalse(self.service.panels_off())
+
     def test_public_state_has_no_numbers(self):
         self.service.new_call('+12025550123','incoming','ringing-in',7)
         state=json.loads((self.root/'state.json').read_text())
