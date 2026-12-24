@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Wayne Nilsen <waynenilsen@gmail.com>
+#
+# linux-auto, an Android Auto phone companion and car viewport shell:
+# Blood CLI + C ABI, a GTK4/libadwaita companion, and a landscape car
+# shell. Its own repository carries the full app, desktop entry, icon,
+# systemd user unit, udev rule, Hyprland car-output helper, and
+# pkgbuild/PKGBUILD; this one builds a pinned GitHub release.
+#
+# Built only when named (tools/build-packages NAMED_ONLY): opt-in, so
+# it is not in the nightly image. An owner who wants Android Auto on
+# the phone builds and installs it themselves.
+#
+# A new release: tag it in linux-auto (`vX.Y.Z`), set pkgver here, put
+# the tarball's sha256 in sha256sums
+# (`curl -sL https://github.com/waynenilsen/linux-auto/archive/refs/tags/vX.Y.Z.tar.gz | sha256sum`),
+# and run tools/build-packages packages/linux-auto.
+pkgname=linux-auto
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Linux Auto: Android Auto phone + touch-first Omamobile companion"
+arch=(aarch64 x86_64)
+url="https://github.com/waynenilsen/linux-auto"
+license=('MIT')
+depends=(
+  bluez
+  bluez-libs
+  ffmpeg
+  glib2
+  glibc
+  'gtk4>=4.14'
+  hicolor-icon-theme
+  'libadwaita>=1.5'
+  libx11
+  libxtst
+  libxkbcommon
+  openssl
+  pipewire
+  python
+  python-gobject
+  systemd
+  wayland
+)
+makedepends=(
+  clang
+  pkgconf
+  python
+)
+optdepends=(
+  'labwc: preferred headless Wayland car display'
+  'sway: Wayland car display fallback'
+  'wlr-randr: set HEADLESS-1 mode'
+  'grim: car-display screenshots'
+  'wf-recorder: fast H.264 capture'
+  'networkmanager: join the head-unit Wi-Fi for wireless Android Auto'
+  'gnome-maps: Maps tile on the car viewport'
+  'omaphone: Phone tile on the car viewport'
+  'omamessages: Messages tile on the car viewport'
+)
+options=('!debug' '!lto' '!strip')
+source=("linux-auto-$pkgver.tar.gz::https://github.com/waynenilsen/linux-auto/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('ceb08dc4f10fa33414ecb3dc481153b77c89a95be73e6379cc27a885d4c545c2')
+
+prepare() {
+  cd "linux-auto-$pkgver"
+  if ! command -v blood >/dev/null 2>&1; then
+    ./tools/fetch-blood.sh "$srcdir/blood-root"
+  fi
+}
+
+build() {
+  cd "linux-auto-$pkgver"
+  if ! command -v blood >/dev/null 2>&1; then
+    export PATH="$srcdir/blood-root/bin:$PATH"
+  fi
+  make PREFIX=/usr cli lib
+}
+
+check() {
+  cd "linux-auto-$pkgver"
+  PYTHONPATH=ui python3 -m unittest discover -s tests/ui -t . -p 'test_*.py'
+}
+
+package() {
+  cd "linux-auto-$pkgver"
+  make PREFIX=/usr DESTDIR="$pkgdir" install
+}
