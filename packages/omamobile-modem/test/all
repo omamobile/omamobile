@@ -78,6 +78,10 @@ pass "rfsd's exit ends the profile except during this invocation's orderly stop"
 python3 test/power-off.py || fail "omamobile-modem-cp power-off"
 pass "power-off confirms OFFLINE from the device, never from its absence"
 
+# watch: orderly stop suppresses crash recording only on OFFLINE with valid intent
+python3 test/watch.py || fail "omamobile-modem-cp watch"
+pass "watch suppresses crash recording only on orderly OFFLINE"
+
 # The stop witness: profile_stop, with a stand-in CP helper and capture. A
 # failed power-off still captures the NV but fails the stop and leaves no
 # witness; a confirmed one writes its invocation's witness once; no main

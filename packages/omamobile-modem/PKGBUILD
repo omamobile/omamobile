@@ -7,7 +7,7 @@ pkgdesc="Omamobile modem runtime for the Pixel 7 Pro: stock rfsd and cbd in a ve
 arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT)
-depends=(bash python util-linux coreutils kmod systemd omamobile-gnss omamobile-modem-policy)
+depends=(bash python util-linux coreutils kmod systemd 'omamobile-gnss>=0.2.13' omamobile-modem-policy)
 install=omamobile-modem.install
 
 check() {

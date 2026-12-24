@@ -285,7 +285,10 @@ start() {
   mkdir -p "$RUN"
   if [[ -z ${OMAMOBILE_VENDOR_IN_NS:-} ]]; then
     rm -f "$NSPID"
-    exec unshare --mount --propagation private --pid --fork --kill-child \
+    local fwd=()
+    # systemd sends SIGTERM only to MAINPID (KillMode=mixed); forward it to our PID 1.
+    unshare --help 2>/dev/null | grep -c -- '--forward-signals' >/dev/null && fwd=(--forward-signals)
+    exec unshare --mount --propagation private --pid --fork --kill-child ${fwd[@]+"${fwd[@]}"} \
       env OMAMOBILE_VENDOR_IN_NS=1 "$0" "$PROFILE" start
   fi
   awk '/^NSpid:/ {print $2}' /proc/self/status > "$NSPID"

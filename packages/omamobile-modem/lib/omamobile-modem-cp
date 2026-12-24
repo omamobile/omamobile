@@ -28,6 +28,7 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
@@ -176,6 +177,28 @@ def watch_seconds():
     return seconds
 
 
+def orderly_stop():
+    """True when profile_stop() wrote a regular stop intent for this invocation."""
+    invocation = os.environ.get('INVOCATION_ID', '')
+    if len(invocation) != 32 or any(c not in '0123456789abcdef' for c in invocation):
+        return False
+    intent = RUN / f'intent-{invocation}'
+    try:
+        fd = os.open(intent, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return False
+        stream = os.fdopen(fd, 'r')
+    except OSError:
+        os.close(fd)
+        return False
+    with stream:
+        return stream.read(64).strip() == invocation
+
+
 def watch(marker=None):
     seconds = watch_seconds()
     was_online = False
@@ -212,11 +235,14 @@ def watch(marker=None):
                 os.sync()
         elif was_online and now != ONLINE and not crashed:
             crashed = True
-            record_crash()
-            RUN.mkdir(parents=True, exist_ok=True)
-            (RUN / 'crashed').write_text(STATES.get(now, str(now)) + '\n')
-            say('the CP left ONLINE: crash recorded; nothing restarts it. '
-                'Reboot to recover (the reboot powers it off).')
+            if now == 0 and orderly_stop():
+                say('CP OFFLINE during orderly stop')
+            else:
+                record_crash()
+                RUN.mkdir(parents=True, exist_ok=True)
+                (RUN / 'crashed').write_text(STATES.get(now, str(now)) + '\n')
+                say('the CP left ONLINE: crash recorded; nothing restarts it. '
+                    'Reboot to recover (the reboot powers it off).')
         time.sleep(seconds)
 
 
