@@ -192,19 +192,46 @@ fi
 # logical; the Pixel 9a's 1080x2424 at 8/3 is 405x909, its owner's choice
 # (device/tegu NOTES, 2026-10-25). monitors.lua is Lua, so 8 / 3 is a value.
 # The Galaxy Tab A7 Lite's 800x1340 at 1.25 is 640x1072 logical.
+# The Pixel 8 Pro's 1344x2992 at 3.2 is 420x935: Hyprland turns 3 down on
+# that panel and uses 3.2, so a config of 3 never matches the live scale and
+# Omarchy's wake clamshell sync re-applies the monitor at its preferred
+# 120 Hz over the user's 60 Hz (2026-11-29).
 scale=3
 tablet=0
-tr -d '\0' < "${OMAMOBILE_DT:-/proc/device-tree}/compatible" 2>/dev/null | grep -c 'google,zumapro-tegu' >/dev/null && scale='8 \/ 3'
-tr -d '\0' < "${OMAMOBILE_DT:-/proc/device-tree}/compatible" 2>/dev/null | grep -c 'samsung,gta7litewifi' >/dev/null && { scale=1.25; tablet=1; }
+compat=$(tr -d '\0' 2>/dev/null < "${OMAMOBILE_DT:-/proc/device-tree}/compatible" || true)
+[[ $compat == *google,zumapro-tegu* ]] && scale='8 \/ 3'
+[[ $compat == *google,zuma-husky* ]] && scale=3.2
+[[ $compat == *samsung,gta7litewifi* ]] && { scale=1.25; tablet=1; }
 if omarchy-done ensure omamobile-monitor-scale; then
   sed -i "s/^local omarchy_monitor_scale = .*/local omarchy_monitor_scale = $scale/" ~/.config/hypr/monitors.lua
+fi
+# The steps below read the monitor scale's value only: its line may end in
+# spaces or a Lua comment (an owner's note on it), so 3.2 with a note still
+# counts as 3.2. An 8 Pro seeded at 3 before that moves to 3.2, once, keeping
+# such a note; a user's own value stays.
+if [[ $scale == 3.2 ]] && omarchy-done ensure omamobile-husky-scale-32 \
+  && grep -qE '^local omarchy_monitor_scale = 3[[:space:]]*(--.*)?$' ~/.config/hypr/monitors.lua 2>/dev/null; then
+  sed -E -i 's/^(local omarchy_monitor_scale =) 3([[:space:]]*(--.*)?)$/\1 3.2\2/' ~/.config/hypr/monitors.lua
+fi
+# Grok Bot and Chromium were sized for 448 px at 3 (0.77); at 3.2 it is 420 px
+# (0.72). Once, on an 8 Pro now at 3.2 by either path above; only a factor of
+# exactly 0.77 moves, a user's own value stays.
+if [[ $scale == 3.2 ]] && grep -qE '^local omarchy_monitor_scale = 3\.2[[:space:]]*(--.*)?$' ~/.config/hypr/monitors.lua 2>/dev/null \
+  && omarchy-done ensure omamobile-husky-factor-072; then
+  for f in ~/.config/grok-bot-flags.conf ~/.config/chromium-flags.conf; do
+    # sed -i writes a temp file next to the flags file; if it can't, the step runs again next login
+    if [[ -f $f ]] && ! sed -i --follow-symlinks 's/^--force-device-scale-factor=0\.77$/--force-device-scale-factor=0.72/' "$f"; then
+      rm -f "$HOME/.local/state/omarchy/done/omamobile-husky-factor-072"
+    fi
+  done
 fi
 # ...and GDK_SCALE to match (TOUCH-PLAN 2.8): at Omarchy's 2, X11 GTK apps
 # (xwayland force_zero_scaling) drew at two thirds of the size of the rest.
 # Once, for new and existing users, and only while the monitor scale is the
-# phone's 3 and GDK_SCALE is still Omarchy's 2 (a user's own values stay).
+# phone's 3 (3.2 on the 8 Pro) and GDK_SCALE is still Omarchy's 2 (a user's
+# own values stay).
 if omarchy-done ensure omamobile-gdk-scale; then
-  if grep -c '^local omarchy_monitor_scale = 3$' ~/.config/hypr/monitors.lua >/dev/null 2>&1; then
+  if grep -cE '^local omarchy_monitor_scale = 3(\.2)?[[:space:]]*(--.*)?$' ~/.config/hypr/monitors.lua >/dev/null 2>&1; then
     sed -i 's/^local omarchy_gdk_scale = 2$/local omarchy_gdk_scale = 3/' ~/.config/hypr/monitors.lua
   elif ((tablet)); then
     # a fractional monitor scale: GDK_SCALE is an integer, so 1 (at 2, X11 GTK

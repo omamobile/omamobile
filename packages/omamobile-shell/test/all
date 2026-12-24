@@ -106,13 +106,13 @@ b=plugins/omamobile.back/Back.qml
 python3 -c 'import json; assert {"id": "omamobile.back"} in json.load(open("profile/shell.json"))["plugins"]' \
   || fail "the phone profile enables the back gesture"
 grep -c 'add_plugin omamobile.back' bin/omamobile-setup-user >/dev/null || fail "existing users get the back gesture"
-grep -c "google,zumapro-tegu' >/dev/null && scale='8 \\\\/ 3'" bin/omamobile-setup-user >/dev/null || fail "the 9a's scale is 8/3"
-grep -cF "samsung,gta7litewifi' >/dev/null && { scale=1.25; tablet=1; }" bin/omamobile-setup-user >/dev/null || fail "the Galaxy Tab A7 Lite's scale is 1.25"
+grep -c "google,zumapro-tegu\\* \\]\\] && scale='8 \\\\/ 3'" bin/omamobile-setup-user >/dev/null || fail "the 9a's scale is 8/3"
+grep -cF "samsung,gta7litewifi* ]] && { scale=1.25; tablet=1; }" bin/omamobile-setup-user >/dev/null || fail "the Galaxy Tab A7 Lite's scale is 1.25"
 grep -cF 's/^local omarchy_gdk_scale = 2$/local omarchy_gdk_scale = 1/' bin/omamobile-setup-user >/dev/null || fail "the Galaxy Tab A7 Lite's GDK scale is 1"
 # the seeded line stays valid Lua for every scale
-for sc in 3 '8 \/ 3' 1.25; do
+for sc in 3 3.2 '8 \/ 3' 1.25; do
   t=$(printf 'local omarchy_monitor_scale = 2\n' | sed "s/^local omarchy_monitor_scale = .*/local omarchy_monitor_scale = $sc/")
-  [[ $t == 'local omarchy_monitor_scale = 3' || $t == 'local omarchy_monitor_scale = 8 / 3' || $t == 'local omarchy_monitor_scale = 1.25' ]] || fail "the seeded scale line ($t)"
+  [[ $t == 'local omarchy_monitor_scale = 3' || $t == 'local omarchy_monitor_scale = 3.2' || $t == 'local omarchy_monitor_scale = 8 / 3' || $t == 'local omarchy_monitor_scale = 1.25' ]] || fail "the seeded scale line ($t)"
 done
 grep -c 'Quickshell.execDetached(BackModel.ESCAPE_ARGV)' "$b" >/dev/null || fail "back sends Escape through BackModel"
 grep -c 'WlrLayershell.namespace: "omamobile-back"' "$b" >/dev/null || fail "back strips' namespace"
@@ -586,6 +586,8 @@ bash -n hooks/theme-set-keyboard || fail "the theme-set hook parses"
 # The hardware-key binds skip squeekboard's virtual keyboard: its layout's
 # key codes reach 124 (XF86PowerOff in Hyprland's keymap) and share the held
 # state with the real buttons.
+grep -c 'backends/display.sh' hypr/phone.lua >/dev/null && grep -c 'logger -t omamobile-display' hypr/phone.lua >/dev/null || fail "the refresh rate seed runs at session start, errors logged"
+! grep -q 'rate_rule\|config.reloaded.*apply_rate' hypr/phone.lua || fail "phone.lua re-applies no refresh rate at a reload"
 [[ $(grep -c 'device = hw_keys' hypr/phone.lua) == 5 ]] || fail "the five hardware-key binds are limited to real keyboards"
 grep -c 'local osk_devices = { "hl-virtual-keyboard-squeekboard", "hl-virtual-keyboard-tactus" }' hypr/phone.lua >/dev/null &&
   grep -c 'local hw_keys = { inclusive = false, list = osk_devices }' hypr/phone.lua >/dev/null || fail "squeekboard and Tactus are excluded from the hardware-key binds"

@@ -87,6 +87,9 @@ install -Dm644 vendor/udev/rules.d/75-omamobile-charge-limit.rules \
   "$destination/usr/lib/udev/rules.d/75-omamobile-charge-limit.rules"
 install -Dm644 vendor/systemd/system/omamobile-charge-limit-apply.service \
   "$destination/usr/lib/systemd/system/omamobile-charge-limit-apply.service"
+# a bare number, the refresh rate used while the user has chosen none in Settings (display.sh, autorotate)
+install -Dm644 refresh-rate-default \
+  "$destination/usr/share/omamobile/refresh-rate-default"
 # bt-addr@ retries when hci0 is not powered on yet (5 s apart, at most 5 in 5 minutes).
 install -Dm644 vendor/systemd/system/omamobile-bt-addr@.service.d/10-retry.conf \
   "$destination/usr/lib/systemd/system/omamobile-bt-addr@.service.d/10-retry.conf"

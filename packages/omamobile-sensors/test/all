@@ -140,6 +140,43 @@ assert len(sent(usf.REQ_STOP_SAMPLING)) == 1
 PY
 pass "gyroscope rates, records, AoC clock and USF backend"
 
+# the refresh rate Hyprland runs survives a rotation (it lives in monitors.lua, set from Settings). The fake
+# hyprctl reports a turned monitor (transform 1, width and height swapped, modes in the panel's orientation) and
+# rejects any mode it does not list. Real Hyprland does not (it tries an unlisted mode as a custom one and
+# falls back); this strict stub is ours, to check that the exact listed token is sent.
+mkdir -p "$tmp/bin" "$tmp/home"
+cat > "$tmp/bin/hyprctl" <<'EOT'
+#!/bin/bash
+if [[ $1 == -j ]]; then
+  if [[ -n ${MONJSON:-} ]]; then echo "$MONJSON"; else
+  echo '[{"name":"DSI-1","width":2992,"height":1344,"scale":3.2,"transform":1,"availableModes":["1344x2992@120.00Hz","1344x2992@60.00Hz"]}]'; fi
+elif [[ $1 == eval ]]; then
+  mode=$(sed -n 's/.*mode = "\([^"]*\)".*/\1/p' <<<"$2")
+  if [[ $mode == preferred || $mode == 1344x2992@120.00 || $mode == 1344x2992@60.00 ]]; then echo "$*" >> "$HYPR_LOG"; echo ok
+  else echo "error: bad mode $mode"; fi
+else echo "$*" >> "$HYPR_LOG"; echo ok; fi
+EOT
+chmod +x "$tmp/bin/hyprctl"
+rot() { : > "$tmp/hypr.log"
+  PATH="$tmp/bin:$PATH" HYPR_LOG="$tmp/hypr.log" HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/elsewhere" PYTHONPATH=lib python3 -c 'import autorotate; autorotate.apply(1)' 2>/dev/null
+  cat "$tmp/hypr.log"; }
+# the mode Hyprland runs now is kept (the exact listed token, the turned size matched), never "preferred"
+cur() { echo "[{\"name\":\"DSI-1\",\"width\":2992,\"height\":1344,\"scale\":3.2,\"transform\":1,\"refreshRate\":$1,\"availableModes\":[\"1344x2992@120.00Hz\",\"1344x2992@60.00Hz\"]}]"; }
+MONJSON=$(cur 60.0) rot | grep -c 'mode = "1344x2992@60.00".*transform = 1' >/dev/null || fail "autorotate keeps the current 60 Hz mode"
+MONJSON=$(cur 119.98) rot | grep -c 'mode = "1344x2992@120.00".*transform = 1' >/dev/null || fail "autorotate keeps the current 120 Hz mode"
+MONJSON=$(cur 60.0) rot | grep -c '^keyword' >/dev/null && fail "autorotate fell back to the keyword path"
+rot | grep -c 'preferred' >/dev/null && fail "autorotate sent preferred"
+# no refresh rate read: no turn at all rather than preferred
+rot | grep -c 'eval' >/dev/null && fail "autorotate turned with no mode read"
+PYTHONPATH=lib python3 -c '
+import autorotate as a
+m = {"width": 1344, "height": 2992, "refreshRate": 60.5, "availableModes": ["1344x2992@odd", "2992x1344@60.00Hz", "1344x2992@60.50Hz"]}
+assert a.current_mode(m) == "1344x2992@60.50", a.current_mode(m)
+m = {"width": 1344, "height": 2992, "refreshRate": 90.0, "availableModes": ["1344x2992@60.00Hz"]}
+assert a.current_mode(m) == "1344x2992@90.000", a.current_mode(m)
+assert a.current_mode({"width": 1, "height": 1}) is None' || fail "autorotate current_mode: odd modes, an unlisted rate, no rate"
+pass "autorotate keeps the current refresh rate"
+
 PYTHONPATH=lib OMAMOBILE_SENSORS_LOCAL_REGISTRY="$tmp/local-registry" python3 - "$tmp" <<'PY' || fail "registry load order"
 import os, sys
 tmp = sys.argv[1]

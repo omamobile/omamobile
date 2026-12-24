@@ -57,12 +57,12 @@ printf '[Desktop Entry]\nType=Application\nName=Papers\nExec=papers\n' >"$A/org.
 
 # The board, from a fake device tree so the host's own doesn't matter: the
 # Pixel 7 Pro by default, the Pixel 9a where a test asks for it
-for b in gs201-cheetah:gs201 zumapro-tegu:zumapro; do
+for b in gs201-cheetah:gs201 zumapro-tegu:zumapro zuma-husky:zuma; do
   mkdir -p "$t/dt-${b%%:*}"; printf 'google,%s\0google,%s\0' "${b%%:*}" "${b#*:}" >"$t/dt-${b%%:*}/compatible"
 done
 # The panel's modes, from a fake /sys/class/drm: the 7 Pro's by default, the
 # 9a's, a 1080x2400 panel, and none at all
-for p in 1440x3120 1080x2424 1080x2400; do
+for p in 1440x3120 1080x2424 1080x2400 1344x2992; do
   mkdir -p "$t/drm-$p/card2-DSI-1" "$t/drm-$p/card2-DP-1"
   printf '%s\n%s\n' "$p" "${p%x*}x$((${p#*x} / 2))" >"$t/drm-$p/card2-DSI-1/modes"
   echo 3840x2160 >"$t/drm-$p/card2-DP-1/modes"   # an external display isn't the panel
@@ -350,6 +350,101 @@ grep -cx 'local omarchy_monitor_scale = 8 / 3' "$h9/.config/hypr/monitors.lua" >
 grep -cx 'local omarchy_gdk_scale = 2' "$h9/.config/hypr/monitors.lua" >/dev/null || fail "the 9a's GDK_SCALE step is skipped"
 grep -cx -- --force-device-scale-factor=0.70 "$h9/.config/grok-bot-flags.conf" >/dev/null || fail "Grok Bot's factor on the 9a (405 px) is 0.70"
 pass "the Pixel 9a's scale: 8 / 3, GDK_SCALE left at 2, Grok Bot at 0.70"
+
+# The Pixel 8 Pro: a new user gets 3.2 (420x935 logical; Hyprland refuses 3
+# on that panel), GDK_SCALE 3 with it, and Grok Bot 0.72 (420 px)
+h8=$t/husky; mkdir -p "$h8/.config/hypr" "$h8/.config/omarchy/extensions"
+cp "$H"/.config/hypr/{looknfeel,autostart}.lua "$h8/.config/hypr/"
+printf 'local omarchy_gdk_scale = 2\nlocal omarchy_monitor_scale = "auto"\n' >"$h8/.config/hypr/monitors.lua"
+RUN_HOME=$h8 RUN_DT=$t/dt-zuma-husky RUN_DRM=$t/drm-1344x2992 run
+grep -cx 'local omarchy_monitor_scale = 3.2' "$h8/.config/hypr/monitors.lua" >/dev/null || fail "the 8 Pro's monitor scale is 3.2"
+grep -cx 'local omarchy_gdk_scale = 3' "$h8/.config/hypr/monitors.lua" >/dev/null || fail "the 8 Pro's GDK_SCALE is 3"
+grep -cx -- --force-device-scale-factor=0.72 "$h8/.config/grok-bot-flags.conf" >/dev/null || fail "Grok Bot's factor on the 8 Pro (420 px) is 0.72"
+# An 8 Pro already seeded at 3 moves to 3.2 once; a user's own 2 stays
+for c in 3:3.2 2:2; do
+  hx=$t/husky-old-${c%%:*}; mkdir -p "$hx/.config/hypr" "$hx/.config/omarchy/extensions" "$hx/.local/state/omarchy/done"
+  cp "$H"/.config/hypr/{looknfeel,autostart}.lua "$hx/.config/hypr/"
+  printf 'local omarchy_gdk_scale = 3\nlocal omarchy_monitor_scale = %s\n' "${c%%:*}" >"$hx/.config/hypr/monitors.lua"
+  touch "$hx/.local/state/omarchy/done/"{omamobile-monitor-scale,omamobile-gdk-scale}
+  for app in grok-bot chromium; do echo --force-device-scale-factor=0.77 >"$hx/.config/$app-flags.conf"; done
+  RUN_HOME=$hx RUN_DT=$t/dt-zuma-husky RUN_DRM=$t/drm-1344x2992 run
+  grep -cx "local omarchy_monitor_scale = ${c#*:}" "$hx/.config/hypr/monitors.lua" >/dev/null || fail "an 8 Pro at ${c%%:*} ends at ${c#*:}"
+  want=0.77; [[ ${c%%:*} == 3 ]] && want=0.72
+  for app in grok-bot chromium; do
+    grep -cx -- "--force-device-scale-factor=$want" "$hx/.config/$app-flags.conf" >/dev/null || fail "$app on an 8 Pro at ${c%%:*} has $want"
+  done
+done
+# Factor 0.77 -> 0.72 on its own marker: a fresh 8 Pro with no markers at 3,
+# a phone whose scale marker the earlier build spent (Chromium still 0.77),
+# and a user's own 0.83 kept
+for c in fresh spent own; do
+  hx=$t/husky-factor-$c; mkdir -p "$hx/.config/hypr" "$hx/.config/omarchy/extensions" "$hx/.local/state/omarchy/done"
+  cp "$H"/.config/hypr/{looknfeel,autostart}.lua "$hx/.config/hypr/"
+  f0=0.77; s0=3
+  [[ $c == own ]] && f0=0.83
+  [[ $c == spent ]] && s0=3.2 && touch "$hx/.local/state/omarchy/done/"{omamobile-monitor-scale,omamobile-gdk-scale,omamobile-husky-scale-32}
+  printf 'local omarchy_gdk_scale = 3\nlocal omarchy_monitor_scale = %s\n' "$s0" >"$hx/.config/hypr/monitors.lua"
+  for app in grok-bot chromium; do echo "--force-device-scale-factor=$f0" >"$hx/.config/$app-flags.conf"; done
+  [[ $c == spent ]] && echo --force-device-scale-factor=0.72 >"$hx/.config/grok-bot-flags.conf"
+  RUN_HOME=$hx RUN_DT=$t/dt-zuma-husky RUN_DRM=$t/drm-1344x2992 run
+  grep -cx 'local omarchy_monitor_scale = 3.2' "$hx/.config/hypr/monitors.lua" >/dev/null || fail "8 Pro ($c) ends at 3.2"
+  want=0.72; [[ $c == own ]] && want=0.83
+  for app in grok-bot chromium; do
+    grep -cx -- "--force-device-scale-factor=$want" "$hx/.config/$app-flags.conf" >/dev/null || fail "$app on an 8 Pro ($c) has $want"
+  done
+  [[ -e $hx/.local/state/omarchy/done/omamobile-husky-factor-072 ]] || fail "factor marker spent ($c)"
+done
+# A scale line with a trailing Lua comment (as an owner's hand edit leaves it)
+# still counts: 3.2 with a note moves the factor, 3 with a note moves to 3.2
+# and keeps the note; other values (3.25, a user's 2 with a note) stay, the
+# factor stays 0.77 and its marker is left for a later login
+for c in 'c32|3.2  -- my note|3.2  -- my note|0.72|1' 'c3|3 -- my note|3.2 -- my note|0.72|1' \
+         'o325|3.25|3.25|0.77|0' 'o2|2  -- mine|2  -- mine|0.77|0'; do
+  IFS='|' read -r n s0 s1 want spent <<<"$c"
+  hx=$t/husky-note-$n; mkdir -p "$hx/.config/hypr" "$hx/.config/omarchy/extensions" "$hx/.local/state/omarchy/done"
+  cp "$H"/.config/hypr/{looknfeel,autostart}.lua "$hx/.config/hypr/"
+  # the 3 -> 3.2 marker is left unset, so every case also goes through that step's match
+  touch "$hx/.local/state/omarchy/done/"{omamobile-monitor-scale,omamobile-gdk-scale}
+  printf 'local omarchy_gdk_scale = 3\nlocal omarchy_monitor_scale = %s\n' "$s0" >"$hx/.config/hypr/monitors.lua"
+  for app in grok-bot chromium; do echo --force-device-scale-factor=0.77 >"$hx/.config/$app-flags.conf"; done
+  RUN_HOME=$hx RUN_DT=$t/dt-zuma-husky RUN_DRM=$t/drm-1344x2992 run
+  [[ $(grep '^local omarchy_monitor_scale' "$hx/.config/hypr/monitors.lua") == "local omarchy_monitor_scale = $s1" ]] \
+    || fail "an 8 Pro at '$s0' ends at '$s1'"
+  for app in grok-bot chromium; do
+    grep -cx -- "--force-device-scale-factor=$want" "$hx/.config/$app-flags.conf" >/dev/null || fail "$app on an 8 Pro at '$s0' has $want"
+  done
+  if [[ $spent == 1 ]]; then [[ -e $hx/.local/state/omarchy/done/omamobile-husky-factor-072 ]] || fail "factor marker spent ('$s0')"
+  else [[ ! -e $hx/.local/state/omarchy/done/omamobile-husky-factor-072 ]] || fail "factor marker kept ('$s0')"; fi
+done
+# GDK_SCALE follows a commented 3.2 too; a commented 2 leaves it at 2
+for c in 'c32|3.2  -- my note|3' 'o2|2  -- mine|2'; do
+  IFS='|' read -r n s0 want <<<"$c"
+  hx=$t/husky-gdk-$n; mkdir -p "$hx/.config/hypr" "$hx/.config/omarchy/extensions" "$hx/.local/state/omarchy/done"
+  cp "$H"/.config/hypr/{looknfeel,autostart}.lua "$hx/.config/hypr/"
+  touch "$hx/.local/state/omarchy/done/"{omamobile-monitor-scale,omamobile-husky-scale-32}
+  printf 'local omarchy_gdk_scale = 2\nlocal omarchy_monitor_scale = %s\n' "$s0" >"$hx/.config/hypr/monitors.lua"
+  RUN_HOME=$hx RUN_DT=$t/dt-zuma-husky RUN_DRM=$t/drm-1344x2992 run
+  grep -cx "local omarchy_gdk_scale = $want" "$hx/.config/hypr/monitors.lua" >/dev/null || fail "GDK_SCALE at '$s0' is $want"
+done
+# A read-only flags directory (sed -i can't make its temp file): the marker is
+# taken back for the next login and the rest of setup goes on
+if [[ $(id -u) != 0 ]]; then
+  hx=$t/husky-factor-ro; mkdir -p "$hx/.config/hypr" "$hx/.config/omarchy/extensions" "$hx/.local/state/omarchy/done"
+  cp "$H"/.config/hypr/{looknfeel,autostart}.lua "$hx/.config/hypr/"
+  printf 'local omarchy_gdk_scale = 3\nlocal omarchy_monitor_scale = 3.2\n' >"$hx/.config/hypr/monitors.lua"
+  touch "$hx/.local/state/omarchy/done/"{omamobile-monitor-scale,omamobile-gdk-scale,omamobile-husky-scale-32}
+  mkdir -p "$hx/ro"; echo --force-device-scale-factor=0.77 >"$hx/ro/chromium-flags.conf"
+  ln -s "$hx/ro/chromium-flags.conf" "$hx/.config/chromium-flags.conf"; chmod a-w "$hx/ro"
+  RUN_HOME=$hx RUN_DT=$t/dt-zuma-husky RUN_DRM=$t/drm-1344x2992 run || fail "a read-only flags file doesn't stop the login"
+  chmod u+w "$hx/ro"
+  grep -cx -- --force-device-scale-factor=0.77 "$hx/ro/chromium-flags.conf" >/dev/null && ! grep -cx -- --force-device-scale-factor=0.72 "$hx/ro/chromium-flags.conf" >/dev/null || fail "a failed factor write leaves the factor at 0.77"
+  [[ ! -e $hx/.local/state/omarchy/done/omamobile-husky-factor-072 ]] || fail "a failed factor write leaves the step for the next login"
+  [[ -e $hx/.local/state/omarchy/done/omamobile-hide-cursor ]] || fail "a failed factor write doesn't stop the later steps"
+fi
+# ...and the 7 Pro's 3 is left alone
+grep -cx 'local omarchy_monitor_scale = 3' "$H/.config/hypr/monitors.lua" >/dev/null || fail "the 7 Pro stays at 3"
+[[ ! -e $H/.local/state/omarchy/done/omamobile-husky-factor-072 ]] || fail "the 7 Pro skips the 8 Pro's factor step"
+pass "the Pixel 8 Pro's scale: 3.2, an old 3 migrated once, GDK_SCALE 3, Grok Bot at 0.72"
 
 # Grok Bot's factor follows the panel: 0.62 for a 1080 px panel at scale 3
 # (360 px); no geometry defers only scale, keeping Chromium's other defaults

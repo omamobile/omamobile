@@ -8,9 +8,19 @@ Unknown values remain unavailable. It opens from the desktop launcher.
 
 This package contains the read-only foundation and one settings page, Display
 (brightness and, where the monitor lists more than one, the refresh rate; the
-refresh rate changes the running session only: turning the phone makes
-auto-rotate apply the monitor's preferred mode again, and a session restart or a
-reload of Hyprland's config does too). The page runs
+refresh rate is kept in one place, Omarchy's `~/.config/hypr/monitors.lua`, as
+the mode of the panel's own monitor rule, which Hyprland applies at every config
+load, so a reload keeps it. A tap sets the rate live (the turn kept)
+and, once the panel reports it, writes that one value into monitors.lua, keeping
+the rest of the file. That write makes Hyprland reload its config by itself (it
+watches the file), and on an 8 Pro the rate held through it; whether that reload turns a
+turned screen back is not tested yet. At the first session start `display.sh seed` moves a choice
+kept by earlier test builds in `~/.config/omamobile/refresh-rate` into monitors.lua
+and removes that file, or writes the device default there:
+`/usr/share/omamobile/refresh-rate-default`, 60 on husky, only if the panel lists
+it. The Default button goes back to that, and the page names it only when
+`display.sh get` reports one in "default". A monitors.lua that is a link is
+never written. The page runs
 `backends/display.sh` through a fixed-argument runner, with no shell string.
 A second page, Battery, sets the charge limit: a "Limit charging" switch turns
 it on or off (off is 100 %), and a slider picks where charging stops, from 50

@@ -25,6 +25,7 @@ portrait or an orientation is waiting.
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -68,24 +69,47 @@ def shell_locked(dry_run=False):
     return r.stdout.strip() == 'true'
 
 
+def current_mode(m):
+    """The mode the monitor runs now, as the exact token it lists (without "Hz"), so a turn keeps the refresh rate
+    Hyprland holds, whatever set it (monitors.lua, Settings). Never "preferred": that would put the panel back to
+    its own pick (120 on the 8 Pro). The size as reported first, then turned (hyprctl may report it either way);
+    with no listed match, the size and rate as reported."""
+    try:
+        w, h = int(m['width']), int(m['height'])
+        hz = float(m['refreshRate'])
+    except (KeyError, ValueError, TypeError):
+        return None
+    for wanted in (f'{w}x{h}', f'{h}x{w}'):
+        for mode in m.get('availableModes', []):
+            size, _, rate = mode.partition('@')
+            rate = rate.removesuffix('Hz')
+            try:
+                ok = size == wanted and abs(float(rate) - hz) < 0.5
+            except ValueError:
+                continue  # a mode this parser does not know is skipped
+            if ok and re.fullmatch(r'\d{1,5}x\d{1,5}@\d{1,4}(\.\d{1,6})?', size + '@' + rate):
+                return size + '@' + rate
+    return f'{w}x{h}@{hz:.3f}' if 0 < w < 100000 and 0 < h < 100000 and 0 < hz < 10000 else None
+
+
 def monitor(name=None):
-    """(name, scale) of the given monitor, or of the first one."""
+    """(name, scale, mode) of the given monitor, or of the first one."""
     try:
         mons = json.loads(hyprctl('-j', 'monitors').stdout or '[]')
     except json.JSONDecodeError:
         mons = []
     for m in mons:
         if name is None or m.get('name') == name:
-            return m.get('name'), m.get('scale', 1.0)
-    return None, None
+            return m.get('name'), m.get('scale', 1.0), current_mode(m)
+    return None, None, None
 
 
 def apply(transform, name=None, dry_run=False):
-    mon, scale = (name or 'DSI-1', 1.0) if dry_run else monitor(name)
-    if mon is None:
-        log('no monitor')
+    mon, scale, mode = (name or 'DSI-1', 1.0, '1344x2992@60.00') if dry_run else monitor(name)
+    if mon is None or mode is None:
+        log('no monitor, or no mode read')
         return
-    lua = (f'hl.monitor({{ output = "{mon}", mode = "preferred", position = "auto", '
+    lua = (f'hl.monitor({{ output = "{mon}", mode = "{mode}", position = "auto", '
            f'scale = {scale:g}, transform = {transform} }}); '
            f'hl.config({{ input = {{ touchdevice = {{ transform = {transform}, output = "{mon}" }} }} }})')
     if dry_run:
@@ -94,7 +118,7 @@ def apply(transform, name=None, dry_run=False):
     r = hyprctl('eval', lua)
     if r.returncode != 0 or 'error' in (r.stdout + r.stderr).lower():
         # Older Hyprland: the keyword interface
-        hyprctl('keyword', 'monitor', f'{mon},preferred,auto,{scale:g},transform,{transform}')
+        hyprctl('keyword', 'monitor', f'{mon},{mode},auto,{scale:g},transform,{transform}')
         hyprctl('keyword', 'input:touchdevice:transform', str(transform))
         hyprctl('keyword', 'input:touchdevice:output', mon)
     log(f'{mon}: transform {transform}')

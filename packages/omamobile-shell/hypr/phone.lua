@@ -133,6 +133,22 @@ o.bind("XF86AudioRaiseVolume", "Volume up released", "omamobile-keys volume-up-r
 -- onboarding that Omarchy's installer does on a computer.
 o.launch_on_start("omamobile-onboarding --nudge")
 
+-- The refresh rate lives in Omarchy's ~/.config/hypr/monitors.lua, as the
+-- mode of the panel's monitor rule (Settings > Display writes it), so every
+-- config load and reload applies it and nothing here re-applies it. At a
+-- session start omamobile-settings' display.sh seed runs once per user: it
+-- moves a rate kept by earlier test builds in ~/.config/omamobile/refresh-rate
+-- into monitors.lua, or writes the device default there
+-- (/usr/share/omamobile/refresh-rate-default, husky: 60) when the panel lists
+-- it, and sets it live. After its first success it only checks its mark. The
+-- script may be absent without the Settings app; a failure is logged.
+local seed_rate = o.launch("bash -c 'f=/usr/lib/omamobile-settings/backends/display.sh; [ -r \"$f\" ] || exit 0; "
+  .. "out=$(bash \"$f\" seed 2>&1) || logger -t omamobile-display \"seed failed: $out\"; exit 0'")
+hl.on("hyprland.start", function() hl.exec_cmd(seed_rate) end)
+-- and at a reload too (an upgrade from the earlier test builds reloads the
+-- config, which drops their live rate); after its first success a no-op
+hl.on("config.reloaded", function() hl.exec_cmd(seed_rate) end)
+
 -- The screensaver turns the on-screen keyboard off while it runs and back on
 -- when it exits (patches/omarchy/0006). A session restart, a reboot or the
 -- lock can end it before it does, which left the keyboard off for good. No

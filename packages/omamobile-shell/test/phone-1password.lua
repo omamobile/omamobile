@@ -11,6 +11,7 @@ local noop = function() end
 local binds = {}
 local function dsp(name) return function(arg) return { dsp = name, arg = arg } end end
 hl = {
+  on = noop, exec_cmd = noop,
   config = noop, window_rule = noop, layer_rule = noop, animation = noop, curve = noop, device = noop,
   unbind = function(keys)
     local kept = {}
@@ -24,6 +25,7 @@ o = {
     binds[#binds + 1] = { keys = keys, description = description, dispatcher = dispatcher, opts = opts or {} }
   end,
   launch_on_start = noop,
+  launch = function(c) return c end,
   cmd_present = function(cmd) return cmd == "1password" and scenario ~= "absent" end,
 }
 -- Omarchy's default binding (default/hypr/bindings/applications.lua)
