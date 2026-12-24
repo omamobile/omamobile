@@ -154,6 +154,8 @@ grep -qx 'ConditionPathExists=/sys/bus/platform/devices/19470000.display-control
 [[ -x $tmp/root/usr/bin/omamobile-wlan-mac ]] || fail "omamobile-wlan-mac is executable"
 grep -q 'DRIVERS=="brcmfmac", RUN+="/usr/bin/omamobile-wlan-mac \$name"' vendor/udev/rules.d/80-omamobile-wlan-mac.rules ||
   fail "the Wi-Fi address rule passes the renamed link"
+grep -qF 'KERNEL!="ap[0-9]*"' vendor/udev/rules.d/80-omamobile-wlan-mac.rules ||
+  fail "the Wi-Fi address rule leaves the hotspot's ap0 alone"
 w=$tmp/wlan-mac; mkdir -p "$w/bin" "$w/net/wlp1s0"
 printf '#!/bin/sh\necho "$@" >> "%s/ip.log"\n' "$w" > "$w/bin/ip"; chmod 755 "$w/bin/ip"
 wlan_mac() {  # ADDRESS-IN-DT FLAGS
@@ -657,6 +659,15 @@ ps="$tmp/root/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf"
 grep -qx '\[connection\]' "$ps" || fail "the Wi-Fi power save file needs a [connection] header"
 grep -qx 'wifi.powersave=3' "$ps" || fail "Wi-Fi power save is on by default (3 = enable)"
 pass "Wi-Fi power save is on by default"
+[[ $(readlink "$tmp/root/etc/omamobile/hotspot-backend") == /usr/lib/omamobile-hotspot/hotspot-backend ]] ||
+  fail "the shell finds the shared hotspot backend at /etc/omamobile/hotspot-backend"
+grep -qx 'interface=ap0' "$tmp/root/usr/share/omamobile/hotspot.conf" || fail "the hotspot runs on ap0"
+[[ ! -e $tmp/root/usr/lib/omamobile-hotspot ]] || fail "husky must not ship the hotspot helper itself"
+grep -q "omamobile-hotspot)" PKGBUILD || fail "this phone opts in by depending on omamobile-hotspot"
+if [[ -f ../omamobile-hotspot/lib/hotspot-backend ]]; then
+  [[ -x ../omamobile-hotspot/lib/hotspot-backend ]] || fail "the link points at an executable backend"
+fi
+pass "the hotspot: this phone opts in to omamobile-hotspot's shared one on ap0"
 
 # The address unit is for a controller (DEVTYPE host) only: a connection to a
 # device is hciN:HANDLE in the same subsystem (DEVTYPE link), and its unit
