@@ -24,6 +24,8 @@ fictional 555-01xx ones, addresses are from the documentation ranges.
 
   tools/sit-sim --ipc PATH --router PATH [--transcript FILE] [--search-polls N]
                 [--incoming-sms] [--no-sim] [--reject-setup CAUSE]
+                [--reject-ims-sms CAUSE] [--reject-cs-sms ERROR]
+                [--reject-cs-sms-cause CAUSE]
                 [--no-ims-registration] [--unconfirmed-hangup] [--control PATH]
                 [--imsi-plmn MCCMNC] [--no-imsi]
 
@@ -31,7 +33,11 @@ GET_IMSI answers a home network code (--imsi-plmn, default the test
 network 00101) and a made-up subscriber part; --no-imsi refuses it.
 
 --no-ims-registration accepts ADD_PDN_INFO but never registers IMS (a
-carrier whose IMS values differ). --unconfirmed-hangup acknowledges hangup
+carrier whose IMS values differ). --reject-ims-sms CAUSE answers every
+AIMS_SEND_SMS with that RP cause (Telcel's 127), --reject-cs-sms ERROR every
+SEND_SMS (the CS domain) with that SIT error, and --reject-cs-sms-cause CAUSE
+every SEND_SMS with SIT error 0 and that RP cause at 249 of the reply, as the
+network's refusal came on the Pixel 6 Pro (cause 28). --unconfirmed-hangup acknowledges hangup
 requests but leaves the call active and never sends a release indication.
 --control PATH is a datagram socket for tests: "ring" (an incoming IMS call),
 "remote-hangup" (the far end ends the current call), "sms" (one text
@@ -69,7 +75,7 @@ DENIED = {0x0947, 0x0937, 0x0948, 0x0907, 0x0908, 0x0910, 0x093A, 0x0942, 0x0940
           0x0762, 0x0401, 0x0402}
 DENIED_FAMILIES = (0x0E, 0x13)
 # Expected request lengths (the stock builders').
-LENGTHS = {0x0600: 983, 0x0603: 251, 0x0613: 246, 0x0d00: 12 + 679, 0x0d1b: 272,
+LENGTHS = {0x0600: 983, 0x0603: 251, 0x0613: 246, 0x0d00: 12 + 679, 0x0d1b: 272, 0x0100: 271,
            0x0d08: 12 + 679, 0x0102: 21, 0x0d1d: 21, 0x0748: 13, 0x0710: 13, 0x0625: 14,
            0x061b: 16, 0x0d39: 14, 0x0d03: 15, 0x0d02: 18, 0x0d0a: 15, 0x0902: 16, 0x0928: 16, 0x0400: 29}
 
@@ -276,7 +282,18 @@ class Sim:
 
     def r_0d1b(self, mid, token, p):            # AIMS_SEND_SMS
         self.log(event='send_sms', tpdu_len=p[13])
-        self.respond(mid, token, 0, bytes(253))
+        answer = bytearray(253)                 # the RP cause at 249, 0: delivered
+        struct.pack_into('<I', answer, 249, self.a.reject_ims_sms)
+        self.respond(mid, token, 0, bytes(answer))
+
+    def r_0100(self, mid, token, p):            # SEND_SMS (the CS domain)
+        self.log(event='send_sms_cs', domain=p[0], smsc_len=p[1], tpdu_len=p[14])
+        if self.a.reject_cs_sms:
+            return self.respond(mid, token, self.a.reject_cs_sms)
+        answer = bytearray(253)                 # the RP cause at 249, 0: delivered
+        answer[0] = 1
+        struct.pack_into('<I', answer, 249, self.a.reject_cs_sms_cause)
+        self.respond(mid, token, 0, bytes(answer))
 
     def r_0000(self, mid, token, p):            # GET_CURRENT_CALLS
         self.respond(mid, token, 0, struct.pack('<I', len(self.calls)))
@@ -366,6 +383,9 @@ def main():
     p.add_argument('--incoming-sms', action='store_true')
     p.add_argument('--no-sim', action='store_true')
     p.add_argument('--reject-setup', type=int, default=0)
+    p.add_argument('--reject-ims-sms', type=int, default=0)
+    p.add_argument('--reject-cs-sms', type=int, default=0)
+    p.add_argument('--reject-cs-sms-cause', type=int, default=0)
     p.add_argument('--no-ims-registration', action='store_true')
     p.add_argument('--unconfirmed-hangup', action='store_true')
     p.add_argument('--control')

@@ -332,6 +332,63 @@ class SimulatorTests(unittest.TestCase):
         self.assertNotIn(0x0d1b, ids)                # no SMS went out
         self.assertIn('serving data only', (self.dir / 'daemon.log').read_text())
 
+    def send_sms(self):
+        return subprocess.run([sys.executable, str(BIN / 'omamobile-sit'), 'sms', 'send', '+12025550199', 'x'],
+                              cwd=self.dir, env=self.env, capture_output=True, text=True, timeout=120)
+
+    def sms_events(self):
+        entries = self.transcript_entries()
+        self.assertFalse([e for e in entries if 'violation' in e])
+        return ([e for e in entries if e.get('event') == 'send_sms'],
+                [e for e in entries if e.get('event') == 'send_sms_cs'])
+
+    def test_ims_sms_refusal_retries_on_the_cs_domain(self):
+        self.start('--reject-ims-sms', '127')
+        self.wait_ready()
+        sent = self.send_sms()
+        self.assertEqual((sent.returncode, sent.stdout.strip()), (0, 'sent'), sent.stdout + sent.stderr)
+        ims, cs = self.sms_events()
+        self.assertEqual((len(ims), len(cs)), (1, 1))
+        # the same TPDU, on stock's default domain, with the SMSC as GET_SMSC_ADDR gave it
+        self.assertEqual((cs[0]['domain'], cs[0]['smsc_len'], cs[0]['tpdu_len']), (0, 7, ims[0]['tpdu_len']))
+        log = (self.dir / 'daemon.log').read_text()
+        self.assertIn('Outgoing SMS refused over IMS: cause 127', log)
+        self.assertIn('Outgoing SMS sent on the CS domain', log)
+
+    def test_cs_fallback_off_keeps_the_ims_refusal(self):
+        (self.dir / 'modem-sit.conf').write_text(
+            '[network]\napn = internet.example\nsim_timeout = 20\nregister_timeout = 30\n'
+            'sms_cs_fallback = no\n[audio]\ncard = none\n')
+        self.start('--reject-ims-sms', '127')
+        self.wait_ready()
+        sent = self.send_sms()
+        self.assertEqual(sent.returncode, 1)
+        self.assertEqual(sent.stdout.strip(), 'failed: The carrier rejected this message')
+        ims, cs = self.sms_events()
+        self.assertEqual((len(ims), len(cs)), (1, 0))
+
+    def test_a_cs_refusal_fails_the_message(self):
+        self.start('--reject-ims-sms', '127', '--reject-cs-sms', '28')
+        self.wait_ready()
+        sent = self.send_sms()
+        self.assertEqual(sent.returncode, 1)
+        self.assertEqual(sent.stdout.strip(), 'failed: The carrier rejected this message')
+        ims, cs = self.sms_events()
+        self.assertEqual((len(ims), len(cs)), (1, 1))
+
+    def test_a_cs_refusal_in_the_reply_fails_the_message(self):
+        # SIT error 0 with the RP cause at 249, as on the Pixel 6 Pro
+        self.start('--reject-ims-sms', '127', '--reject-cs-sms-cause', '28')
+        self.wait_ready()
+        sent = self.send_sms()
+        self.assertEqual(sent.returncode, 1)
+        self.assertEqual(sent.stdout.strip(), 'failed: The carrier rejected this message')
+        ims, cs = self.sms_events()
+        self.assertEqual((len(ims), len(cs)), (1, 1))
+        log = (self.dir / 'daemon.log').read_text()
+        self.assertIn('Outgoing SMS refused on the CS domain: cause 28', log)
+        self.assertNotIn('Outgoing SMS sent on the CS domain', log)
+
     def test_ims_required_ends_startup_when_ims_fails(self):
         (self.dir / 'modem-sit.conf').write_text(
             '[network]\napn = internet.example\nsim_timeout = 20\nregister_timeout = 30\nims_timeout = 2\n'

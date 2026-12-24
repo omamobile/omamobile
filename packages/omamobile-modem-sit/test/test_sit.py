@@ -60,7 +60,7 @@ class TransportTests(unittest.TestCase):
         self.assertFalse(self.client.indications)
 
     def test_disallowed_commands_never_write(self):
-        for command in (0x0001, 0x0100, 0x0d00, 0x0d02, 0x0d03, 0x0d0a, 0x0d1b, 0x0201, 0x0208, 0x020c, 0x0249):
+        for command in (0x0001, 0x0100, 0x0101, 0x0d00, 0x0d02, 0x0d03, 0x0d0a, 0x0d1b, 0x0201, 0x0208, 0x020c, 0x0249):
             with self.assertRaises(ValueError):
                 self.client.request(command)
         self.peer.setblocking(False)
@@ -82,10 +82,13 @@ class TransportTests(unittest.TestCase):
     def test_calls_and_sms_need_the_owner_flags(self):
         self.client.allow_calls = True
         self.client.allow_sms = True
-        for ident in (0x0d00, 0x0d1b):
+        for ident in (0x0d00, 0x0d1b, 0x0100):
             sit.check(ident, sms=True, calls=True)
+        # SEND_SMS is the CS-domain retry of an outgoing SMS: owner flag only
         with self.assertRaises(ValueError):
-            sit.check(0x0100, sms=True, calls=True)
+            sit.check(0x0100, sms=False, calls=True)
+        with self.assertRaises(ValueError):
+            sit.check(0x0101, sms=True, calls=True)
 
     def test_invalid_length_is_rejected(self):
         self.peer.sendall(struct.pack('<BBHH', 1, 0, 0x0701, 8))

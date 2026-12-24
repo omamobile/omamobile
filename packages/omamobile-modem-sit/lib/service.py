@@ -324,6 +324,7 @@ class Service:
         # The carrier profile: the configured manifest ID ('' off), whether
         # the one reply went out, and the modem's 0x4601 (status, cause).
         self.manifest_setting = self.settings['network'].get('carrier_manifest', '').strip()
+        self.sms_cs_fallback = self.settings['network'].getboolean('sms_cs_fallback', True)
         self.manifest_sent = False
         self.carrier_status = None
         self.network_time = None
@@ -725,6 +726,27 @@ class Service:
             self.release_unconfirmed = True
             unconfirmed_release(self.client, 'hangup deadline expired')
 
+    def send_sms_cs(self, smsc, pdu):
+        """One SMS-SUBMIT on the CS domain (SEND_SMS, 0x0100, stock's layout:
+        domain, the SMSC as GET_SMSC_ADDR gave it, the TPDU). Domain 0 is
+        stock's default (vendor.radio.smsdomain). The network's refusal comes
+        back with SIT error 0 and the RP cause in the u32 at 249 of the reply,
+        as AIMS_SEND_SMS's does (device/raven/MODEM-PLAN.md, "Sending works");
+        either a cause or a SIT error raises ModemError."""
+        payload = bytearray(259)
+        payload[0] = 0
+        payload[1:14] = smsc
+        payload[14] = len(pdu)
+        payload[15:15+len(pdu)] = pdu
+        result = self.client.request(0x0100, bytes(payload), timeout=90)
+        if len(result) < 253:
+            raise TimeoutError('Unknown SMS response')
+        cause = struct.unpack_from('<I', result, 249)[0]
+        if cause:
+            print(f'Outgoing SMS refused on the CS domain: cause {cause}', flush=True)
+            raise ModemError(cause, b'')
+        print('Outgoing SMS sent on the CS domain', flush=True)
+
     def send_sms(self, request):
         key = request.get('request_id', '')
         if not isinstance(key, str) or len(key) != 32 or any(c not in '0123456789abcdef' for c in key):
@@ -758,7 +780,18 @@ class Service:
                     raise TimeoutError('Unknown SMS response')
                 cause = struct.unpack_from('<I', result, 249)[0]
                 if cause:
-                    raise ModemError(cause, b'')
+                    # The network refused it over IMS (an RP cause, TS 24.011),
+                    # so it wasn't delivered and a second copy can't duplicate
+                    # it. Android can move such a message to the CS domain (SGs
+                    # on LTE): AOSP's ImsSmsDispatcher does when the ImsService
+                    # reports SEND_STATUS_ERROR_FALLBACK, for causes the vendor
+                    # picks. Telcel (Mexico) refuses every outgoing IMS SMS with
+                    # 127 "interworking, unspecified" and takes the same PDU on
+                    # the CS domain (device/panther/MODEM-PLAN.md M5).
+                    print(f'Outgoing SMS refused over IMS: cause {cause}', flush=True)
+                    if not self.sms_cs_fallback:
+                        raise ModemError(cause, b'')
+                    self.send_sms_cs(smsc, pdu)
                 completed += 1
                 self.db.execute('UPDATE outgoing SET completed=? WHERE id=?', (completed, key))
                 self.db.commit()

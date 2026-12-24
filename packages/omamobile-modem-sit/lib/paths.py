@@ -42,7 +42,8 @@ DEFAULTS = {
                 'ims_required': 'no', 'ims_pcscf_required': 'yes',
                 'ims_pcscf_from_isim': 'yes', 'ims_first': 'auto', 'internet_cid': 'auto',
                 'carrier_manifest': '', 'carrier_manifest_timeout': '60', 'ims_timeout': '120',
-                'nr': 'off', 'sim_timeout': '120', 'register_timeout': '180'},
+                'nr': 'off', 'sim_timeout': '120', 'register_timeout': '180',
+                'sms_cs_fallback': 'yes'},
     # Extra modem-managed data profiles, one per line (data_call.parse_profile).
     'profiles': {},
     'data': {'route': 'yes', 'metric': '700', 'roaming': 'yes'},
