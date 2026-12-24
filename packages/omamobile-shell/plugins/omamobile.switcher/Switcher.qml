@@ -237,375 +237,397 @@ Item {
   readonly property color foreground: Commons.Color.menu.text
   readonly property int touch: Math.max(44, Style.space(44))
 
-  PanelWindow {
-    id: overlay
-
-    visible: root.opened
-    anchors { top: true; bottom: true; left: true; right: true }
-    exclusionMode: ExclusionMode.Ignore
-    color: "transparent"
-    WlrLayershell.namespace: "omamobile-switcher"
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-
-    onVisibleChanged: if (visible) cards.centreOn(0)
-
-    Rectangle {
-      anchors.fill: parent
-      color: Commons.Color.menu.background
-      opacity: 0.94
+  // Target internal phone/foldable panels (`DSI-*`, `eDP-*`, `LVDS-*`) so
+  // external HDMI/DP monitors never open a phone overlay unless opted in via
+  // OMAMOBILE_ALL_SCREENS=1; offscreen/headless harnesses fall back to [screens[0]].
+  readonly property var panelScreens: {
+    var all = Quickshell.screens
+    if (Quickshell.env("OMAMOBILE_ALL_SCREENS") === "1") return all
+    var internal = []
+    for (var i = 0; i < all.length; i++) {
+      var nm = String(all[i] && all[i].name ? all[i].name : "")
+      if (nm.indexOf("DSI") === 0 || nm.indexOf("eDP") === 0 || nm.indexOf("LVDS") === 0)
+        internal.push(all[i])
     }
+    if (internal.length > 0) return internal
+    return all.length > 0 ? [all[0]] : []
+  }
 
-    // Tapping empty space goes back to whatever was on screen.
-    MouseArea {
-      anchors.fill: parent
-      onClicked: root.dismiss()
-    }
+  Variants {
+    model: root.panelScreens
 
-    Item {
-      anchors.fill: parent
-      focus: root.opened
-      Keys.onEscapePressed: {
-        // One level: "Show with…" back to the window's menu, as its Back row.
-        if (root.actionsOpen && root.actionPage === "pick") root.actionPage = "menu"
-        else if (root.actionsOpen) root.closeActions()
-        else root.dismiss()
-      }
-    }
+    PanelWindow {
+      id: overlay
+      required property var modelData
+      screen: modelData
 
-    Text {
-      anchors.centerIn: parent
-      visible: root.windows.length === 0
-      textFormat: Text.PlainText
-      text: "No recent apps"
-      color: Qt.darker(root.foreground, 1.4)
-      font.family: Style.font.family
-      font.pixelSize: Style.font.subtitle
-    }
+      visible: root.opened
+      anchors { top: true; bottom: true; left: true; right: true }
+      exclusionMode: ExclusionMode.Ignore
+      color: "transparent"
+      WlrLayershell.namespace: "omamobile-switcher"
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
-    ListView {
-      id: cards
-
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.verticalCenterOffset: -Style.space(24)
-      height: Math.round(parent.height * 0.68)
-
-      orientation: ListView.Horizontal
-      spacing: Style.space(18)
-      snapMode: ListView.SnapToItem
-      highlightRangeMode: ListView.StrictlyEnforceRange
-      preferredHighlightBegin: (width - cardWidth) / 2
-      preferredHighlightEnd: (width + cardWidth) / 2
-      boundsBehavior: Flickable.StopAtBounds
-      highlightMoveDuration: 180
-      model: root.windows
-
-      // A card is always centred, its neighbours peeking in at the sides: a
-      // swipe ends on the nearest card (SnapToItem in the strictly enforced
-      // centre range), and the newest card is centred when recent apps open.
-      // Centring runs again once the window has its size (a layer surface is
-      // sized after it is shown, and a range worked out from width 0 left
-      // the first card cut off at the left edge) and when the window list
-      // changes under the view.
-      function centreOn(index) {
-        if (count === 0) return
-        var i = Math.max(0, Math.min(count - 1, index))
-        currentIndex = i
-        positionViewAtIndex(i, ListView.Center)
-        keep()
-      }
-
-      // The card the user is on, by its window and by its place.
-      // root.windows is a new array whenever a window opens or closes, and a
-      // new model puts currentIndex back to 0: closing a card jumped back to
-      // the newest one. Come back to the same window, or, when that window
-      // is the one that closed, to the card that took its place.
-      property var keptWindow: null
-      property int keptIndex: 0
-      function keep() {
-        keptIndex = currentIndex
-        keptWindow = root.windows[currentIndex] || null
-      }
-      function restore() {
-        var i = keptWindow ? root.windows.indexOf(keptWindow) : -1
-        centreOn(i >= 0 ? i : keptIndex)
-      }
-      onMovementEnded: keep()
-      onWidthChanged: Qt.callLater(cards.restore)
-      onCountChanged: Qt.callLater(cards.restore)
-      onModelChanged: Qt.callLater(cards.restore)
-
-      // 72% of the width upright; on its side, no wider than the screen's
-      // shape gives the card's height (the title sits above the card).
-      readonly property real previewAspect: overlay.height > 0 ? overlay.width / overlay.height : 1
-      readonly property int cardWidth: overlay.width > overlay.height
-        ? Math.round(Math.min(width * 0.72, (height - Style.font.body * 1.4 - Style.space(8)) * previewAspect))
-        : Math.round(width * 0.72)
-
-      delegate: Item {
-        id: slot
-        required property var modelData
-        required property int index
-
-        width: cards.cardWidth
-        height: cards.height
-
-        // The app's name, one line, centred over the card.
-        Text {
-          id: title
-          objectName: "cardTitle"
-          anchors.left: card.left
-          anchors.right: card.right
-          anchors.bottom: card.top
-          anchors.bottomMargin: Style.space(8)
-          opacity: card.opacity
-          textFormat: Text.PlainText
-          text: root.appName(slot.modelData)
-          horizontalAlignment: Text.AlignHCenter
-          maximumLineCount: 1
-          wrapMode: Text.NoWrap
-          elide: Text.ElideRight
-          color: root.foreground
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-        }
-
-        Rectangle {
-          id: card
-
-          width: parent.width
-          height: parent.height - title.height - Style.space(8)
-          y: title.height + Style.space(8) + drag.lift
-          radius: Style.cornerRadius
-          clip: true
-          color: Commons.Color.background
-          border.width: 2
-          border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.25)
-          opacity: 1 - Math.min(0.8, Math.abs(drag.lift) / height)
-
-          ScreencopyView {
-            anchors.fill: parent
-            anchors.margins: card.border.width
-            // No live copy of a window that is about to be closed: with the copy
-            // still running, the compositor ended it with the window and the
-            // shell's next request was a protocol error, which took the whole
-            // shell down (it restarted, home screen and all).
-            captureSource: root.opened && !root.closingAll && !card.closing ? slot.modelData : null
-            live: true
-          }
-
-          // Tap to switch; hold for "Show with…" and "Move to its own screen".
-          TapHandler {
-            onTapped: root.switchTo(slot.modelData)
-            onLongPressed: root.openActions(slot.modelData)
-          }
-
-          // Flick up to close; anything shorter springs back.
-          DragHandler {
-            id: drag
-            target: null
-            xAxis.enabled: false
-            property real lift: 0
-            onActiveTranslationChanged: lift = Math.min(0, activeTranslation.y)
-            onActiveChanged: {
-              if (active) return
-              if (lift < -card.height * 0.25) {
-                closeOut.start()
-              } else {
-                springBack.start()
-              }
-            }
-          }
-
-          NumberAnimation {
-            id: springBack
-            target: drag; property: "lift"; to: 0
-            duration: Style.duration(160); easing.type: Easing.OutCubic
-          }
-
-          // The card's copy stops first and the window is asked to close after
-          // the card has flown off, 160 ms later. A window that stays (an app
-          // asking about unsaved work) gets its copy back.
-          property bool closing: false
-          SequentialAnimation {
-            id: closeOut
-            ScriptAction { script: card.closing = true }
-            NumberAnimation { target: drag; property: "lift"; to: -card.height * 1.2; duration: Style.duration(160); easing.type: Easing.InCubic }
-            ScriptAction { script: { slot.modelData.close(); drag.lift = 0; stillThere.restart() } }
-          }
-          Timer {
-            id: stillThere
-            interval: 1500
-            onTriggered: card.closing = false
-          }
-        }
-      }
-    }
-
-    // Bottom actions: clear everything (urgent colour, two taps), or go
-    // home. Set well apart, so a near miss on Home doesn't arm Clear all.
-    //
-    // The band they sit in is the switcher's own: it swallows touches, so a
-    // tap on or between the buttons never reaches the tap-to-dismiss area
-    // underneath. That area is a MouseArea filling the window, and a touch
-    // tap reached it as well as the button's TapHandler (a DragThreshold
-    // TapHandler only grabs passively, so the press went on down; with a
-    // mouse it doesn't). The MouseArea fired first: dismiss() closed the
-    // switcher and disarmed Clear all, and the TapHandler then armed it
-    // again instead of closing anything. Hyprland saw the switcher close and
-    // the app take the focus back, and no window close.
-    Item {
-      id: actionBand
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.bottom: parent.bottom
-      height: actionRow.height + Style.space(28) * 2
-      z: 1
-
-      MouseArea { anchors.fill: parent }
-    }
-
-    Row {
-      id: actionRow
-      z: 2
-      anchors.horizontalCenter: parent.horizontalCenter
-      anchors.bottom: parent.bottom
-      anchors.bottomMargin: Style.space(28)
-      spacing: Style.space(40)
-
-      Repeater {
-        // A fixed model: one that read root.windows rebuilt both buttons
-        // whenever a window opened or closed, under a finger too.
-        model: [
-          { label: "Clear all", action: "clear" },
-          { label: "Home", action: "home" }
-        ]
-
-        delegate: BorderSurface {
-          id: bottomButton
-          required property var modelData
-          readonly property bool danger: modelData.action === "clear"
-          readonly property bool armed: danger && root.confirmClear
-          // Opaque over the cards, so the pressed fill is tinted onto it.
-          readonly property color base: armed ? Commons.Color.urgent
-            : danger ? Qt.tint(Commons.Color.background, Util.alpha(Commons.Color.urgent, 0.18))
-            : Commons.Color.background
-          visible: !danger || root.windows.length > 0
-          width: Math.max(root.touch * 2.6, label.implicitWidth + Style.space(32))
-          height: root.touch
-          radius: Style.cornerRadius
-          color: tap.pressed ? Qt.tint(base, Style.pressedFillFor(root.foreground, Commons.Color.accent)) : base
-
-          Text {
-            id: label
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: !bottomButton.armed ? bottomButton.modelData.label
-              : root.windows.length === 1 ? "Close 1 app?" : "Close " + root.windows.length + " apps?"
-            color: bottomButton.armed ? Commons.Color.background
-              : bottomButton.danger ? Commons.Color.urgent : root.foreground
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            font.bold: bottomButton.armed
-          }
-
-          // Exclusive: the press stops here, so nothing under the button
-          // sees the tap (a release off the button is no tap).
-          TapHandler {
-            id: tap
-            gesturePolicy: TapHandler.ReleaseWithinBounds
-            onTapped: bottomButton.modelData.action === "home" ? root.goHome() : root.clearAll()
-          }
-        }
-      }
-    }
-
-    // Hold actions: a sheet over the cards. Tapping outside it closes it.
-    Item {
-      id: actionLayer
-      anchors.fill: parent
-      visible: root.actionsOpen
-      z: 3
+      onVisibleChanged: if (visible) cards.centreOn(0)
 
       Rectangle {
         anchors.fill: parent
         color: Commons.Color.menu.background
-        opacity: 0.6
+        opacity: 0.94
       }
 
+      // Tapping empty space goes back to whatever was on screen.
       MouseArea {
         anchors.fill: parent
-        onClicked: root.closeActions()
+        onClicked: root.dismiss()
       }
 
-      BorderSurface {
-        id: actionCard
+      Item {
+        anchors.fill: parent
+        focus: root.opened
+        Keys.onEscapePressed: {
+          // One level: "Show with…" back to the window's menu, as its Back row.
+          if (root.actionsOpen && root.actionPage === "pick") root.actionPage = "menu"
+          else if (root.actionsOpen) root.closeActions()
+          else root.dismiss()
+        }
+      }
+
+      Text {
+        anchors.centerIn: parent
+        visible: root.windows.length === 0
+        textFormat: Text.PlainText
+        text: "No recent apps"
+        color: Qt.darker(root.foreground, 1.4)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.subtitle
+      }
+
+      ListView {
+        id: cards
+
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: -Style.space(24)
+        height: Math.round(parent.height * 0.68)
+
+        orientation: ListView.Horizontal
+        spacing: Style.space(18)
+        snapMode: ListView.SnapToItem
+        highlightRangeMode: ListView.StrictlyEnforceRange
+        preferredHighlightBegin: (width - cardWidth) / 2
+        preferredHighlightEnd: (width + cardWidth) / 2
+        boundsBehavior: Flickable.StopAtBounds
+        highlightMoveDuration: 180
+        model: root.windows
+
+        // A card is always centred, its neighbours peeking in at the sides: a
+        // swipe ends on the nearest card (SnapToItem in the strictly enforced
+        // centre range), and the newest card is centred when recent apps open.
+        // Centring runs again once the window has its size (a layer surface is
+        // sized after it is shown, and a range worked out from width 0 left
+        // the first card cut off at the left edge) and when the window list
+        // changes under the view.
+        function centreOn(index) {
+          if (count === 0) return
+          var i = Math.max(0, Math.min(count - 1, index))
+          currentIndex = i
+          positionViewAtIndex(i, ListView.Center)
+          keep()
+        }
+
+        // The card the user is on, by its window and by its place.
+        // root.windows is a new array whenever a window opens or closes, and a
+        // new model puts currentIndex back to 0: closing a card jumped back to
+        // the newest one. Come back to the same window, or, when that window
+        // is the one that closed, to the card that took its place.
+        property var keptWindow: null
+        property int keptIndex: 0
+        function keep() {
+          keptIndex = currentIndex
+          keptWindow = root.windows[currentIndex] || null
+        }
+        function restore() {
+          var i = keptWindow ? root.windows.indexOf(keptWindow) : -1
+          centreOn(i >= 0 ? i : keptIndex)
+        }
+        onMovementEnded: keep()
+        onWidthChanged: Qt.callLater(cards.restore)
+        onCountChanged: Qt.callLater(cards.restore)
+        onModelChanged: Qt.callLater(cards.restore)
+
+        // 72% of the width upright; on its side, no wider than the screen's
+        // shape gives the card's height (the title sits above the card).
+        readonly property real previewAspect: overlay.height > 0 ? overlay.width / overlay.height : 1
+        readonly property int cardWidth: overlay.width > overlay.height
+          ? Math.round(Math.min(width * 0.72, (height - Style.font.body * 1.4 - Style.space(8)) * previewAspect))
+          : Math.round(width * 0.72)
+
+        delegate: Item {
+          id: slot
+          required property var modelData
+          required property int index
+
+          width: cards.cardWidth
+          height: cards.height
+
+          // The app's name, one line, centred over the card.
+          Text {
+            id: title
+            objectName: "cardTitle"
+            anchors.left: card.left
+            anchors.right: card.right
+            anchors.bottom: card.top
+            anchors.bottomMargin: Style.space(8)
+            opacity: card.opacity
+            textFormat: Text.PlainText
+            text: root.appName(slot.modelData)
+            horizontalAlignment: Text.AlignHCenter
+            maximumLineCount: 1
+            wrapMode: Text.NoWrap
+            elide: Text.ElideRight
+            color: root.foreground
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+          }
+
+          Rectangle {
+            id: card
+
+            width: parent.width
+            height: parent.height - title.height - Style.space(8)
+            y: title.height + Style.space(8) + drag.lift
+            radius: Style.cornerRadius
+            clip: true
+            color: Commons.Color.background
+            border.width: 2
+            border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.25)
+            opacity: 1 - Math.min(0.8, Math.abs(drag.lift) / height)
+
+            ScreencopyView {
+              anchors.fill: parent
+              anchors.margins: card.border.width
+              // No live copy of a window that is about to be closed: with the copy
+              // still running, the compositor ended it with the window and the
+              // shell's next request was a protocol error, which took the whole
+              // shell down (it restarted, home screen and all).
+              captureSource: root.opened && !root.closingAll && !card.closing ? slot.modelData : null
+              live: true
+            }
+
+            // Tap to switch; hold for "Show with…" and "Move to its own screen".
+            TapHandler {
+              onTapped: root.switchTo(slot.modelData)
+              onLongPressed: root.openActions(slot.modelData)
+            }
+
+            // Flick up to close; anything shorter springs back.
+            DragHandler {
+              id: drag
+              target: null
+              xAxis.enabled: false
+              property real lift: 0
+              onActiveTranslationChanged: lift = Math.min(0, activeTranslation.y)
+              onActiveChanged: {
+                if (active) return
+                if (lift < -card.height * 0.25) {
+                  closeOut.start()
+                } else {
+                  springBack.start()
+                }
+              }
+            }
+
+            NumberAnimation {
+              id: springBack
+              target: drag; property: "lift"; to: 0
+              duration: Style.duration(160); easing.type: Easing.OutCubic
+            }
+
+            // The card's copy stops first and the window is asked to close after
+            // the card has flown off, 160 ms later. A window that stays (an app
+            // asking about unsaved work) gets its copy back.
+            property bool closing: false
+            SequentialAnimation {
+              id: closeOut
+              ScriptAction { script: card.closing = true }
+              NumberAnimation { target: drag; property: "lift"; to: -card.height * 1.2; duration: Style.duration(160); easing.type: Easing.InCubic }
+              ScriptAction { script: { slot.modelData.close(); drag.lift = 0; stillThere.restart() } }
+            }
+            Timer {
+              id: stillThere
+              interval: 1500
+              onTriggered: card.closing = false
+            }
+          }
+        }
+      }
+
+      // Bottom actions: clear everything (urgent colour, two taps), or go
+      // home. Set well apart, so a near miss on Home doesn't arm Clear all.
+      //
+      // The band they sit in is the switcher's own: it swallows touches, so a
+      // tap on or between the buttons never reaches the tap-to-dismiss area
+      // underneath. That area is a MouseArea filling the window, and a touch
+      // tap reached it as well as the button's TapHandler (a DragThreshold
+      // TapHandler only grabs passively, so the press went on down; with a
+      // mouse it doesn't). The MouseArea fired first: dismiss() closed the
+      // switcher and disarmed Clear all, and the TapHandler then armed it
+      // again instead of closing anything. Hyprland saw the switcher close and
+      // the app take the focus back, and no window close.
+      Item {
+        id: actionBand
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.margins: Style.space(16)
-        anchors.bottomMargin: Style.space(28)
-        height: actionColumn.implicitHeight + Style.space(24)
-        radius: Style.cornerRadius
-        color: Commons.Color.background
+        height: actionRow.height + Style.space(28) * 2
+        z: 1
 
-        // Swallows taps between the rows, so they don't close the sheet.
         MouseArea { anchors.fill: parent }
+      }
 
-        Column {
-          id: actionColumn
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
-          anchors.margins: Style.space(12)
-          spacing: Style.space(6)
+      Row {
+        id: actionRow
+        z: 2
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Style.space(28)
+        spacing: Style.space(40)
 
-          Text {
-            width: parent.width
-            textFormat: Text.PlainText
-            text: root.actionPage === "pick" ? "Show with…" : root.windowLabel(root.actionTarget)
-            elide: Text.ElideRight
-            color: Qt.darker(root.foreground, 1.3)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            bottomPadding: Style.space(6)
-          }
+        Repeater {
+          // A fixed model: one that read root.windows rebuilt both buttons
+          // whenever a window opened or closed, under a finger too.
+          model: [
+            { label: "Clear all", action: "clear" },
+            { label: "Home", action: "home" }
+          ]
 
-          // The menu.
-          SheetRow {
-            visible: root.actionPage === "menu"
-            enabled: root.actionsOpen && root.partners(root.actionTarget).length > 0
-            text: "Show with…"
-            hint: enabled ? "Share the screen with another open app" : "No other app is open"
-            onActivated: root.actionPage = "pick"
-          }
+          delegate: BorderSurface {
+            id: bottomButton
+            required property var modelData
+            readonly property bool danger: modelData.action === "clear"
+            readonly property bool armed: danger && root.confirmClear
+            // Opaque over the cards, so the pressed fill is tinted onto it.
+            readonly property color base: armed ? Commons.Color.urgent
+              : danger ? Qt.tint(Commons.Color.background, Util.alpha(Commons.Color.urgent, 0.18))
+              : Commons.Color.background
+            visible: !danger || root.windows.length > 0
+            width: Math.max(root.touch * 2.6, label.implicitWidth + Style.space(32))
+            height: root.touch
+            radius: Style.cornerRadius
+            color: tap.pressed ? Qt.tint(base, Style.pressedFillFor(root.foreground, Commons.Color.accent)) : base
 
-          SheetRow {
-            visible: root.actionPage === "menu" && root.actionsOpen && root.screenMates(root.actionTarget).length > 0
-            text: "Move to its own screen"
-            hint: "Stop sharing the screen"
-            onActivated: root.moveToOwnScreen(root.actionTarget)
-          }
+            Text {
+              id: label
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: !bottomButton.armed ? bottomButton.modelData.label
+                : root.windows.length === 1 ? "Close 1 app?" : "Close " + root.windows.length + " apps?"
+              color: bottomButton.armed ? Commons.Color.background
+                : bottomButton.danger ? Commons.Color.urgent : root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: bottomButton.armed
+            }
 
-          // The apps to share a screen with.
-          Repeater {
-            model: root.actionPage === "pick" && root.actionsOpen ? root.partners(root.actionTarget) : []
-
-            delegate: SheetRow {
-              required property var modelData
-              text: root.appName(modelData)
-              hint: modelData.title || ""
-              onActivated: root.showWith(root.actionTarget, modelData)
+            // Exclusive: the press stops here, so nothing under the button
+            // sees the tap (a release off the button is no tap).
+            TapHandler {
+              id: tap
+              gesturePolicy: TapHandler.ReleaseWithinBounds
+              onTapped: bottomButton.modelData.action === "home" ? root.goHome() : root.clearAll()
             }
           }
+        }
+      }
 
-          SheetRow {
-            text: root.actionPage === "pick" ? "Back" : "Cancel"
-            onActivated: {
-              if (root.actionPage === "pick") root.actionPage = "menu"
-              else root.closeActions()
+      // Hold actions: a sheet over the cards. Tapping outside it closes it.
+      Item {
+        id: actionLayer
+        anchors.fill: parent
+        visible: root.actionsOpen
+        z: 3
+
+        Rectangle {
+          anchors.fill: parent
+          color: Commons.Color.menu.background
+          opacity: 0.6
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          onClicked: root.closeActions()
+        }
+
+        BorderSurface {
+          id: actionCard
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          anchors.margins: Style.space(16)
+          anchors.bottomMargin: Style.space(28)
+          height: actionColumn.implicitHeight + Style.space(24)
+          radius: Style.cornerRadius
+          color: Commons.Color.background
+
+          // Swallows taps between the rows, so they don't close the sheet.
+          MouseArea { anchors.fill: parent }
+
+          Column {
+            id: actionColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Style.space(12)
+            spacing: Style.space(6)
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.actionPage === "pick" ? "Show with…" : root.windowLabel(root.actionTarget)
+              elide: Text.ElideRight
+              color: Qt.darker(root.foreground, 1.3)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              bottomPadding: Style.space(6)
+            }
+
+            // The menu.
+            SheetRow {
+              visible: root.actionPage === "menu"
+              enabled: root.actionsOpen && root.partners(root.actionTarget).length > 0
+              text: "Show with…"
+              hint: enabled ? "Share the screen with another open app" : "No other app is open"
+              onActivated: root.actionPage = "pick"
+            }
+
+            SheetRow {
+              visible: root.actionPage === "menu" && root.actionsOpen && root.screenMates(root.actionTarget).length > 0
+              text: "Move to its own screen"
+              hint: "Stop sharing the screen"
+              onActivated: root.moveToOwnScreen(root.actionTarget)
+            }
+
+            // The apps to share a screen with.
+            Repeater {
+              model: root.actionPage === "pick" && root.actionsOpen ? root.partners(root.actionTarget) : []
+
+              delegate: SheetRow {
+                required property var modelData
+                text: root.appName(modelData)
+                hint: modelData.title || ""
+                onActivated: root.showWith(root.actionTarget, modelData)
+              }
+            }
+
+            SheetRow {
+              text: root.actionPage === "pick" ? "Back" : "Cancel"
+              onActivated: {
+                if (root.actionPage === "pick") root.actionPage = "menu"
+                else root.closeActions()
+              }
             }
           }
         }

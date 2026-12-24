@@ -414,3 +414,48 @@ keys power-down; keys volume-down; sleep 0.7
 grep -q "screenshot" "$log" && fail "screenshot chord skips while panel is going off"
 
 echo "ok - screenshot chord: captures when lit, skips when dpms off, bl_power off, or going-off"
+
+# Foldable dual-DSI panel_dark: one active panel On and the inactive panel Off
+# reads as LIT, while all non-disabled panels Off (or disabled with stale
+# dpms=On) reads as DARK and wakes via wake_locked.
+cat >"$t/bin/omarchy-hw-display" <<STUB
+#!/bin/bash
+exit 1
+STUB
+cat >"$t/bin/hyprctl" <<STUB
+#!/bin/bash
+if [[ \$1 == monitors ]]; then
+  printf '[{"dpmsStatus": %s, "disabled": false}]\n' "\$(cat "$t/dpms")"
+  exit 0
+fi
+printf '{"class": "%s"}\n' "\$(cat "$t/class")"
+STUB
+rm -rf "$t/sys/class/backlight"
+mkdir -p "$t/sys/class/drm/card0-DSI-1" "$t/sys/class/drm/card0-DSI-2"
+echo connected >"$t/sys/class/drm/card0-DSI-1/status"
+echo connected >"$t/sys/class/drm/card0-DSI-2/status"
+echo On >"$t/sys/class/drm/card0-DSI-1/dpms"
+echo Off >"$t/sys/class/drm/card0-DSI-2/dpms"
+
+echo true >"$t/dpms"; echo false >"$t/locked"; echo true >"$t/secure"
+OMAMOBILE_POWER_KEY_ANDROID=1 press
+grep -q "omarchy-system-lock" "$log" || fail "foldable lit (one DSI On, one Off): locks instead of waking"
+grep -q "omarchy-shell lock wake" "$log" && fail "foldable lit (one DSI On, one Off): does not wake on press"
+
+# Inactive DRM connector disabled in CRTC with stale dpms=On must still read DARK.
+echo disabled >"$t/sys/class/drm/card0-DSI-1/enabled"
+echo disabled >"$t/sys/class/drm/card0-DSI-2/enabled"
+echo false >"$t/dpms"; echo false >"$t/locked"
+OMAMOBILE_POWER_KEY_ANDROID=1 press
+grep -q "omarchy-shell lock wake" "$log" || fail "foldable dark (disabled DSI with stale On): wakes via wake_locked"
+rm -f "$t/sys/class/drm/card0-DSI-1/enabled" "$t/sys/class/drm/card0-DSI-2/enabled"
+
+echo Off >"$t/sys/class/drm/card0-DSI-1/dpms"
+echo false >"$t/dpms"; echo false >"$t/locked"
+OMAMOBILE_POWER_KEY_ANDROID=1 press
+grep -q "omarchy-shell lock wake" "$log" || fail "foldable dark (both DSI Off): wakes via wake_locked"
+
+echo false >"$t/locked"; echo false >"$t/dpms"
+reset; keys dark-unlocked
+grep -q "omarchy-system-lock" "$log" || fail "dark-unlocked: locks without opt-out"
+echo "ok - foldable panel_dark: one active DSI On stays lit, disabled/all-Off wakes locked"

@@ -220,7 +220,7 @@ Item {
   // A closing drawer never holds a focused text field: the field gives the
   // focus back first, so nothing asks for the keyboard as the drawer goes.
   function close() {
-    if (input.activeFocus) sheet.forceActiveFocus()
+    if (activeDrawer && activeDrawer.inputRef && activeDrawer.inputRef.activeFocus && activeDrawer.sheetRef) activeDrawer.sheetRef.forceActiveFocus()
     opened = false
     query = ""
     homeSwipe = false
@@ -344,7 +344,8 @@ Item {
   property bool focusInputOnShow: true
   // The sheet's travel: the drawer window's height once it has one, the
   // screen's before the compositor's first configure.
-  readonly property real travel: Math.max(1, drawer.height > 0 ? drawer.height
+  property var activeDrawer: null
+  readonly property real travel: Math.max(1, activeDrawer && activeDrawer.height > 0 ? activeDrawer.height
     : screenInfo && screenInfo.height > 0 ? screenInfo.height : 1000)
 
   NumberAnimation {
@@ -381,8 +382,8 @@ Item {
   }
 
   function focusDrawer() {
-    if (focusInputOnShow) input.forceActiveFocus()
-    else sheet.forceActiveFocus()
+    if (focusInputOnShow) { if (activeDrawer && activeDrawer.inputRef) activeDrawer.inputRef.forceActiveFocus() }
+    else if (activeDrawer && activeDrawer.sheetRef) activeDrawer.sheetRef.forceActiveFocus()
   }
 
   // The home screen's swipe up (omamobile.home, through DrawerLink.js):
@@ -739,386 +740,412 @@ Item {
 
   // ---------------------------------------------------------------- drawer
 
-  PanelWindow {
-    id: drawer
-
-    // Mapped for the life of the shell. Mapped on each open, a new layer
-    // surface's first frames drew before the output's scale and the slide
-    // applied (the grid at 3x, or faded at its final place, then a jump):
-    // now opening, closing and dragging only move the sheet (no visible,
-    // anchor or size changes anywhere). Closed, the sheet sits just below
-    // the window and the scrim is at opacity 0, so nothing is drawn and,
-    // with nothing changing, Qt renders no frames; the window takes no
-    // touch (an empty input region) and no keyboard.
-    //
-    // Unmapped while it is closed and nothing moves it under software
-    // rendering (QT_QUICK_BACKEND=software): a mapped full-screen transparent
-    // Top layer is one more full-output layer the compositor blends on every
-    // repaint, and with a software renderer (llvmpipe on a 1344x2992 panel,
-    // about 330 ms a frame) that alone kept an idle home screen near 90 % CPU.
-    // It maps again as soon as a finger lands on the home screen (warm,
-    // gesturePrepare), before the swipe moves it, so the first frames still
-    // come before the slide. On GPU backends it stays mapped for the life of
-    // the shell.
-    readonly property bool needed: root.opened || root.progress > 0 || root.fingerOnDrawer || root.warm || settle.running
-    visible: !root.softwareRender || needed
-    mask: Region { item: root.opened ? sheet : null }
-    anchors { top: true; bottom: true; left: true; right: true }
-    // Normal: fit between the bar and the on-screen keyboard, like Android's
-    // adjustResize.
-    exclusionMode: ExclusionMode.Normal
-    color: "transparent"
-    WlrLayershell.namespace: "omamobile-launcher"
-    WlrLayershell.layer: WlrLayer.Top
-    // OnDemand, not Exclusive: Hyprland sends no touch to other layers while
-    // one holds exclusive focus, and that includes the on-screen keyboard.
-    WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-
-    // The home screen dims under the rising drawer: Omarchy's own menu
-    // scrim (the theme's), as strong as the drawer is open. It shows only
-    // above the sheet while it slides; open, the sheet covers it.
-    Rectangle {
-      objectName: "drawerScrim"
-      anchors.fill: parent
-      color: Commons.Color.menu.scrim
-      opacity: root.progress
+  // Target internal phone/foldable panels (`DSI-*`, `eDP-*`, `LVDS-*`) so
+  // external HDMI/DP monitors never open a phone overlay unless opted in via
+  // OMAMOBILE_ALL_SCREENS=1; offscreen/headless harnesses fall back to [screens[0]].
+  readonly property var panelScreens: {
+    var all = Quickshell.screens
+    if (Quickshell.env("OMAMOBILE_ALL_SCREENS") === "1") return all
+    var internal = []
+    for (var i = 0; i < all.length; i++) {
+      var nm = String(all[i] && all[i].name ? all[i].name : "")
+      if (nm.indexOf("DSI") === 0 || nm.indexOf("eDP") === 0 || nm.indexOf("LVDS") === 0)
+        internal.push(all[i])
     }
+    if (internal.length > 0) return internal
+    return all.length > 0 ? [all[0]] : []
+  }
 
-    // Keeps this window's render loop ticking every vsync while a finger is
-    // on the home screen or the drawer, or the drawer slides, so a new
-    // position is drawn on the next frame, never after an idle wake-up.
-    FrameAnimation {
-      id: drawerTicker
-      running: root.warm || root.fingerOnDrawer || settle.running
-      property real since: 0
-      onRunningChanged: {
-        if (running) { since = root.clock(); return }
-        if (root.fpsLog) console.log("omamobile-launcher: drawer", currentFrame, "frames in", Math.round(root.clock() - since), "ms")
-      }
-    }
+  Variants {
+    model: root.panelScreens
 
-    Rectangle {
-      id: sheet
-      objectName: "drawer"
-      width: parent.width
-      height: parent.height
-      // Moved, never re-laid out: only y changes with the finger. Opaque,
-      // and clipped to itself, so nothing of it shows above its top edge
-      // while it slides; the scrim does the dimming.
-      y: Math.round((1 - root.progress) * height)
-      clip: true
-      color: Commons.Color.menu.background
+    PanelWindow {
+      id: drawer
+      required property var modelData
+      screen: modelData
+      readonly property alias sheetRef: sheet
+      readonly property alias inputRef: input
+      Component.onCompleted: root.activeDrawer = drawer
+      Component.onDestruction: if (root.activeDrawer === drawer) root.activeDrawer = null
 
-      // After a swipe the sheet has the keyboard focus, not the field (no
-      // on-screen keyboard until the field is tapped); typing on a real
-      // keyboard still searches, and Escape closes.
-      Keys.onEscapePressed: root.dismiss(0)
-      Keys.onPressed: function(event) {
-        if (!event.text || event.text < " " || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return
-        input.forceActiveFocus()
-        root.query = root.query + event.text
-        event.accepted = true
-      }
+      // Mapped for the life of the shell. Mapped on each open, a new layer
+      // surface's first frames drew before the output's scale and the slide
+      // applied (the grid at 3x, or faded at its final place, then a jump):
+      // now opening, closing and dragging only move the sheet (no visible,
+      // anchor or size changes anywhere). Closed, the sheet sits just below
+      // the window and the scrim is at opacity 0, so nothing is drawn and,
+      // with nothing changing, Qt renders no frames; the window takes no
+      // touch (an empty input region) and no keyboard.
+      //
+      // Unmapped while it is closed and nothing moves it under software
+      // rendering (QT_QUICK_BACKEND=software): a mapped full-screen transparent
+      // Top layer is one more full-output layer the compositor blends on every
+      // repaint, and with a software renderer (llvmpipe on a 1344x2992 panel,
+      // about 330 ms a frame) that alone kept an idle home screen near 90 % CPU.
+      // It maps again as soon as a finger lands on the home screen (warm,
+      // gesturePrepare), before the swipe moves it, so the first frames still
+      // come before the slide. On GPU backends it stays mapped for the life of
+      // the shell.
+      readonly property bool needed: root.opened || root.progress > 0 || root.fingerOnDrawer || root.warm || settle.running
+      visible: !root.softwareRender || needed
+      mask: Region { item: root.opened ? sheet : null }
+      anchors { top: true; bottom: true; left: true; right: true }
+      // Normal: fit between the bar and the on-screen keyboard, like Android's
+      // adjustResize.
+      exclusionMode: ExclusionMode.Normal
+      color: "transparent"
+      WlrLayershell.namespace: "omamobile-launcher"
+      WlrLayershell.layer: WlrLayer.Top
+      // OnDemand, not Exclusive: Hyprland sends no touch to other layers while
+      // one holds exclusive focus, and that includes the on-screen keyboard.
+      WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
-      // Pull down to close (TOUCH-PLAN 1.8), as on Android: a drag down that
-      // starts anywhere above the search rows (the handle, the header, empty
-      // space, or the grid while it is scrolled to its top) moves the drawer
-      // with the finger; a grid scrolled down scrolls first, and the pull
-      // takes over where it reaches its top. Letting go closes it on a
-      // downward flick or past a tenth of the way
-      // (LauncherModel.drawerEndsOpen); otherwise it springs back. A
-      // PointHandler only watches (a passive grab), so the grid still
-      // scrolls and the app cells still take taps; while the drawer follows
-      // the finger the grid holds still.
-      Item {
-        // Over everything in the sheet, so the press reaches it before the
-        // grid and its cells take it (a handler on the sheet itself never
-        // saw a press on the grid).
+      // The home screen dims under the rising drawer: Omarchy's own menu
+      // scrim (the theme's), as strong as the drawer is open. It shows only
+      // above the sheet while it slides; open, the sheet covers it.
+      Rectangle {
+        objectName: "drawerScrim"
         anchors.fill: parent
-        z: 10
+        color: Commons.Color.menu.scrim
+        opacity: root.progress
+      }
 
-        PointHandler {
-          id: pullPoint
-          // This touch may become a pull, it started on the grid, and the dy
-          // (scene px, down positive) the pull counts from.
-          property bool candidate: false
-          property bool onGrid: false
-          property real base: 0
-          onActiveChanged: {
-            if (active) {
-              var at = point.pressPosition
-              var onHeader = at.y < header.y + header.height
-              var searchTop = askRow.visible ? askRow.y : inputRow.y
-              onGrid = !onHeader && at.y >= grid.y && at.y < grid.y + grid.height
-              base = 0
-              root.pullMoved = false
-              candidate = root.opened && !root.homeSwipe && at.y < searchTop && (!onGrid || !root.hasQuery)
-              return
-            }
-            candidate = false
-            if (!root.pulling) return
-            root.pulling = false
-            var speed = LauncherModel.speedOf(root.pullSamples, root.clock())
-            if (LauncherModel.drawerEndsOpen(root.progress, speed, true)) root.settleTo(true, speed)
-            else root.dismiss(speed)
-          }
-          onPointChanged: {
-            if (!active || !candidate) return
-            var dx = point.scenePosition.x - point.scenePressPosition.x
-            var dy = point.scenePosition.y - point.scenePressPosition.y
-            if (!root.pulling) {
-              // Sideways first: never a pull.
-              if (Math.abs(dx) > root.pullSlop && Math.abs(dx) > Math.abs(dy - base)) { candidate = false; return }
-              // While the grid scrolls, the pull counts from where it is.
-              if (onGrid && !grid.atYBeginning) { base = dy; return }
-              if (dy - base <= root.pullSlop || Math.abs(dy - base) < Math.abs(dx)) return
-              settle.stop()
-              base = dy
-              root.pullSamples = []
-              root.pulling = true
-              root.pullMoved = true
-              // Nothing else changes here: no focus (the keyboard folding
-              // would resize the window under the finger), no dock, no
-              // layout; only the sheet's y follows.
-            }
-            root.progress = Math.max(0, Math.min(1, 1 - (dy - base) / root.travel))
-            root.pullSamples = LauncherModel.addSample(root.pullSamples, root.clock(), point.scenePosition.y)
-          }
+      // Keeps this window's render loop ticking every vsync while a finger is
+      // on the home screen or the drawer, or the drawer slides, so a new
+      // position is drawn on the next frame, never after an idle wake-up.
+      FrameAnimation {
+        id: drawerTicker
+        running: root.warm || root.fingerOnDrawer || settle.running
+        property real since: 0
+        onRunningChanged: {
+          if (running) { since = root.clock(); return }
+          if (root.fpsLog) console.log("omamobile-launcher: drawer", currentFrame, "frames in", Math.round(root.clock() - since), "ms")
         }
       }
 
-      // ---------- Header: the count
-      Item {
-        id: header
-        objectName: "drawerHeader"
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.leftMargin: Style.spacing.panelPadding
-        anchors.rightMargin: Style.spacing.panelPadding
-        height: root.touch + Style.spacing.sm
-
-        Text {
-          anchors.left: parent.left
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: root.hasQuery ? (root.apps.length === 1 ? "1 app" : root.apps.length + " apps") : "Apps"
-          color: Qt.darker(root.foreground, 1.4)
-          font.family: Style.font.family
-          font.pixelSize: Style.font.subtitle
-          font.bold: true
-        }
-      }
-
-      // ---------- The handle: a pill centred at the top, as the home pill
-      // is at the bottom over an app. A tap closes the drawer; a drag moves
-      // it down and back up with the finger (the pull above), and letting go
-      // closes it or springs back. The pill is small; its touch target is
-      // the header's full height (at least 44 px) and three targets wide.
-      Item {
-        id: handle
-        objectName: "drawerHandle"
-        anchors.top: parent.top
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: root.touch * 3
-        height: header.height
-
-        Rectangle {
-          anchors.centerIn: parent
-          width: Math.max(36, Style.space(40))
-          height: Math.max(4, Style.space(5))
-          radius: height / 2
-          color: handleTap.pressed || root.pulling ? Commons.Color.accent : Util.alpha(root.foreground, 0.45)
-        }
-
-        TapHandler {
-          id: handleTap
-          onTapped: root.dismiss(0)
-        }
-      }
-
-      // ---------- App grid
-      GridView {
-        id: grid
-        objectName: "drawerGrid"
-        anchors.top: header.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: askRow.visible ? askRow.top : inputRow.top
-        anchors.leftMargin: Style.spacing.lg
-        anchors.rightMargin: Style.spacing.lg
-        anchors.bottomMargin: Style.spacing.lg
+      Rectangle {
+        id: sheet
+        objectName: "drawer"
+        width: parent.width
+        height: parent.height
+        // Moved, never re-laid out: only y changes with the finger. Opaque,
+        // and clipped to itself, so nothing of it shows above its top edge
+        // while it slides; the scrim does the dimming.
+        y: Math.round((1 - root.progress) * height)
         clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        // Still while a finger pulls the drawer.
-        interactive: !root.pulling
-        // While searching, results stack up from the input so the best match
-        // sits nearest the thumb; the full list reads top-down.
-        verticalLayoutDirection: root.hasQuery ? GridView.BottomToTop : GridView.TopToBottom
-        cellWidth: Math.floor(width / root.drawerColumns(width))
-        cellHeight: Math.max(96, Style.space(100))
-        model: root.apps
-        opacity: root.promptMode ? 0.5 : 1
+        color: Commons.Color.menu.background
 
-        delegate: AppCell {
-          required property var modelData
-          required property int index
-          width: grid.cellWidth
-          height: grid.cellHeight
-          entry: modelData
-          highlighted: index === 0 && root.hasQuery && !root.promptMode
-          onTapped: root.launchApp(modelData)
-          onHeld: root.addToHome(modelData)
+        // After a swipe the sheet has the keyboard focus, not the field (no
+        // on-screen keyboard until the field is tapped); typing on a real
+        // keyboard still searches, and Escape closes.
+        Keys.onEscapePressed: root.dismiss(0)
+        Keys.onPressed: function(event) {
+          if (!event.text || event.text < " " || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return
+          input.forceActiveFocus()
+          root.query = root.query + event.text
+          event.accepted = true
         }
-      }
 
-      Text {
-        anchors.centerIn: grid
-        visible: root.hasQuery && root.apps.length === 0
-        textFormat: Text.PlainText
-        text: "No apps match"
-        color: Qt.darker(root.foreground, 1.6)
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-      }
-
-      // ---------- Ask the agent
-      BorderSurface {
-        id: askRow
-        objectName: "askRow"
-        visible: root.hasQuery
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: inputRow.top
-        anchors.leftMargin: Style.spacing.xxl
-        anchors.rightMargin: Style.spacing.xxl
-        anchors.bottomMargin: Style.spacing.lg
-        height: Math.max(root.touch, Style.space(52))
-        radius: Style.cornerRadius
-        color: askTouch.pressed ? Style.pressedFillFor(root.foreground, Commons.Color.accent)
-          : root.promptMode ? Commons.Color.menu.selectedBackground : "transparent"
-        borderSpec: root.promptMode
-          ? Border.flat(Commons.Color.accent, Math.max(1, Style.normalBorderWidth))
-          : Border.controlSpec("normal", root.foreground, Commons.Color.accent)
-
+        // Pull down to close (TOUCH-PLAN 1.8), as on Android: a drag down that
+        // starts anywhere above the search rows (the handle, the header, empty
+        // space, or the grid while it is scrolled to its top) moves the drawer
+        // with the finger; a grid scrolled down scrolls first, and the pull
+        // takes over where it reaches its top. Letting go closes it on a
+        // downward flick or past a tenth of the way
+        // (LauncherModel.drawerEndsOpen); otherwise it springs back. A
+        // PointHandler only watches (a passive grab), so the grid still
+        // scrolls and the app cells still take taps; while the drawer follows
+        // the finger the grid holds still.
         Item {
-          id: askIcon
+          // Over everything in the sheet, so the press reaches it before the
+          // grid and its cells take it (a handler on the sheet itself never
+          // saw a press on the grid).
+          anchors.fill: parent
+          z: 10
+
+          PointHandler {
+            id: pullPoint
+            // This touch may become a pull, it started on the grid, and the dy
+            // (scene px, down positive) the pull counts from.
+            property bool candidate: false
+            property bool onGrid: false
+            property real base: 0
+            onActiveChanged: {
+              if (active) {
+                var at = point.pressPosition
+                var onHeader = at.y < header.y + header.height
+                var searchTop = askRow.visible ? askRow.y : inputRow.y
+                onGrid = !onHeader && at.y >= grid.y && at.y < grid.y + grid.height
+                base = 0
+                root.pullMoved = false
+                candidate = root.opened && !root.homeSwipe && at.y < searchTop && (!onGrid || !root.hasQuery)
+                return
+              }
+              candidate = false
+              if (!root.pulling) return
+              root.pulling = false
+              var speed = LauncherModel.speedOf(root.pullSamples, root.clock())
+              if (LauncherModel.drawerEndsOpen(root.progress, speed, true)) root.settleTo(true, speed)
+              else root.dismiss(speed)
+            }
+            onPointChanged: {
+              if (!active || !candidate) return
+              var dx = point.scenePosition.x - point.scenePressPosition.x
+              var dy = point.scenePosition.y - point.scenePressPosition.y
+              if (!root.pulling) {
+                // Sideways first: never a pull.
+                if (Math.abs(dx) > root.pullSlop && Math.abs(dx) > Math.abs(dy - base)) { candidate = false; return }
+                // While the grid scrolls, the pull counts from where it is.
+                if (onGrid && !grid.atYBeginning) { base = dy; return }
+                if (dy - base <= root.pullSlop || Math.abs(dy - base) < Math.abs(dx)) return
+                settle.stop()
+                base = dy
+                root.pullSamples = []
+                root.pulling = true
+                root.pullMoved = true
+                // Nothing else changes here: no focus (the keyboard folding
+                // would resize the window under the finger), no dock, no
+                // layout; only the sheet's y follows.
+              }
+              root.progress = Math.max(0, Math.min(1, 1 - (dy - base) / root.travel))
+              root.pullSamples = LauncherModel.addSample(root.pullSamples, root.clock(), point.scenePosition.y)
+            }
+          }
+        }
+
+        // ---------- Header: the count
+        Item {
+          id: header
+          objectName: "drawerHeader"
+          anchors.top: parent.top
           anchors.left: parent.left
-          anchors.leftMargin: Style.spacing.xl
-          anchors.verticalCenter: parent.verticalCenter
-          width: Style.font.display
-          height: Style.font.display
-
-          Image {
-            id: askImage
-            anchors.fill: parent
-            source: root.agentIcon
-            visible: status === Image.Ready
-            fillMode: Image.PreserveAspectFit
-            sourceSize.width: width * Screen.devicePixelRatio
-            sourceSize.height: height * Screen.devicePixelRatio
-          }
-
-          Text {
-            anchors.centerIn: parent
-            visible: askImage.status !== Image.Ready
-            textFormat: Text.PlainText
-            text: "󰚩"
-            color: Commons.Color.accent
-            font.family: Style.font.family
-            font.pixelSize: Style.font.display
-          }
-        }
-
-        Column {
-          anchors.left: askIcon.right
-          anchors.leftMargin: Style.spacing.xl
-          anchors.right: askEnter.left
-          anchors.rightMargin: Style.spacing.lg
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.spacing.xxs
-
-          Text {
-            width: parent.width
-            textFormat: Text.PlainText
-            text: root.hasAgent ? "Ask " + root.agentName : "Choose your agent"
-            color: root.promptMode ? Commons.Color.menu.selectedText : root.foreground
-            font.family: Style.font.family
-            font.pixelSize: Style.font.subtitle
-            font.bold: true
-            elide: Text.ElideRight
-          }
-
-          Text {
-            width: parent.width
-            textFormat: Text.PlainText
-            text: root.query.trim()
-            color: Qt.darker(root.foreground, 1.4)
-            font.family: Style.font.family
-            font.pixelSize: Readable.px(Style.font.caption)
-            elide: Text.ElideRight
-          }
-        }
-
-        Text {
-          id: askEnter
           anchors.right: parent.right
-          anchors.rightMargin: Style.spacing.xl
-          anchors.verticalCenter: parent.verticalCenter
-          visible: root.promptMode
-          textFormat: Text.PlainText
-          text: "󰌑"
-          color: Commons.Color.menu.selectedText
-          font.family: Style.font.family
-          font.pixelSize: Style.font.iconLarge
-        }
-
-        MouseArea {
-          id: askTouch
-          anchors.fill: parent
-          onClicked: root.askAgent(root.query)
-        }
-      }
-
-      // ---------- The one input
-      Item {
-        id: inputRow
-        objectName: "inputRow"
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        // Always the dock's height, always shown: it rides up with the
-        // sheet over the dock's own pill and comes to rest exactly on it.
-        height: root.dockHeight
-
-        TextField {
-          id: input
-          anchors.fill: parent
-          anchors.margins: Style.spacing.xxl
-          anchors.bottomMargin: root.dockBottomMargin
-          verticalAlignment: TextInput.AlignVCenter
-          font.pixelSize: Style.font.title
-          leftPadding: Style.spacing.controlPaddingX + Style.font.iconLarge + Style.spacing.xl
-          placeholderText: (root.hasAgent ? "Search apps or ask " + root.agentName + "…" : "Search apps…")
-          foreground: root.foreground
-          text: root.query
-          onTextEdited: root.query = text
-          Keys.onReturnPressed: root.activate()
-          Keys.onEnterPressed: root.activate()
-          Keys.onEscapePressed: {
-            if (root.query) root.query = ""
-            else root.dismiss()
-          }
+          anchors.leftMargin: Style.spacing.panelPadding
+          anchors.rightMargin: Style.spacing.panelPadding
+          height: root.touch + Style.spacing.sm
 
           Text {
             anchors.left: parent.left
-            anchors.leftMargin: Style.spacing.controlPaddingX + Border.left(input._borderSpec)
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: root.promptMode ? "󰚩" : "󰍉"
-            color: root.promptMode ? Commons.Color.accent : Qt.darker(root.foreground, 1.3)
+            text: root.hasQuery ? (root.apps.length === 1 ? "1 app" : root.apps.length + " apps") : "Apps"
+            color: Qt.darker(root.foreground, 1.4)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+          }
+        }
+
+        // ---------- The handle: a pill centred at the top, as the home pill
+        // is at the bottom over an app. A tap closes the drawer; a drag moves
+        // it down and back up with the finger (the pull above), and letting go
+        // closes it or springs back. The pill is small; its touch target is
+        // the header's full height (at least 44 px) and three targets wide.
+        Item {
+          id: handle
+          objectName: "drawerHandle"
+          anchors.top: parent.top
+          anchors.horizontalCenter: parent.horizontalCenter
+          width: root.touch * 3
+          height: header.height
+
+          Rectangle {
+            anchors.centerIn: parent
+            width: Math.max(36, Style.space(40))
+            height: Math.max(4, Style.space(5))
+            radius: height / 2
+            color: handleTap.pressed || root.pulling ? Commons.Color.accent : Util.alpha(root.foreground, 0.45)
+          }
+
+          TapHandler {
+            id: handleTap
+            onTapped: root.dismiss(0)
+          }
+        }
+
+        // ---------- App grid
+        GridView {
+          id: grid
+          objectName: "drawerGrid"
+          anchors.top: header.bottom
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: askRow.visible ? askRow.top : inputRow.top
+          anchors.leftMargin: Style.spacing.lg
+          anchors.rightMargin: Style.spacing.lg
+          anchors.bottomMargin: Style.spacing.lg
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          // Still while a finger pulls the drawer.
+          interactive: !root.pulling
+          // While searching, results stack up from the input so the best match
+          // sits nearest the thumb; the full list reads top-down.
+          verticalLayoutDirection: root.hasQuery ? GridView.BottomToTop : GridView.TopToBottom
+          cellWidth: Math.floor(width / root.drawerColumns(width))
+          cellHeight: Math.max(96, Style.space(100))
+          model: root.apps
+          opacity: root.promptMode ? 0.5 : 1
+
+          delegate: AppCell {
+            required property var modelData
+            required property int index
+            width: grid.cellWidth
+            height: grid.cellHeight
+            entry: modelData
+            highlighted: index === 0 && root.hasQuery && !root.promptMode
+            onTapped: root.launchApp(modelData)
+            onHeld: root.addToHome(modelData)
+          }
+        }
+
+        Text {
+          anchors.centerIn: grid
+          visible: root.hasQuery && root.apps.length === 0
+          textFormat: Text.PlainText
+          text: "No apps match"
+          color: Qt.darker(root.foreground, 1.6)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+
+        // ---------- Ask the agent
+        BorderSurface {
+          id: askRow
+          objectName: "askRow"
+          visible: root.hasQuery
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: inputRow.top
+          anchors.leftMargin: Style.spacing.xxl
+          anchors.rightMargin: Style.spacing.xxl
+          anchors.bottomMargin: Style.spacing.lg
+          height: Math.max(root.touch, Style.space(52))
+          radius: Style.cornerRadius
+          color: askTouch.pressed ? Style.pressedFillFor(root.foreground, Commons.Color.accent)
+            : root.promptMode ? Commons.Color.menu.selectedBackground : "transparent"
+          borderSpec: root.promptMode
+            ? Border.flat(Commons.Color.accent, Math.max(1, Style.normalBorderWidth))
+            : Border.controlSpec("normal", root.foreground, Commons.Color.accent)
+
+          Item {
+            id: askIcon
+            anchors.left: parent.left
+            anchors.leftMargin: Style.spacing.xl
+            anchors.verticalCenter: parent.verticalCenter
+            width: Style.font.display
+            height: Style.font.display
+
+            Image {
+              id: askImage
+              anchors.fill: parent
+              source: root.agentIcon
+              visible: status === Image.Ready
+              fillMode: Image.PreserveAspectFit
+              sourceSize.width: width * Screen.devicePixelRatio
+              sourceSize.height: height * Screen.devicePixelRatio
+            }
+
+            Text {
+              anchors.centerIn: parent
+              visible: askImage.status !== Image.Ready
+              textFormat: Text.PlainText
+              text: "󰚩"
+              color: Commons.Color.accent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.display
+            }
+          }
+
+          Column {
+            anchors.left: askIcon.right
+            anchors.leftMargin: Style.spacing.xl
+            anchors.right: askEnter.left
+            anchors.rightMargin: Style.spacing.lg
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.spacing.xxs
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.hasAgent ? "Ask " + root.agentName : "Choose your agent"
+              color: root.promptMode ? Commons.Color.menu.selectedText : root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+              elide: Text.ElideRight
+            }
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.query.trim()
+              color: Qt.darker(root.foreground, 1.4)
+              font.family: Style.font.family
+              font.pixelSize: Readable.px(Style.font.caption)
+              elide: Text.ElideRight
+            }
+          }
+
+          Text {
+            id: askEnter
+            anchors.right: parent.right
+            anchors.rightMargin: Style.spacing.xl
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.promptMode
+            textFormat: Text.PlainText
+            text: "󰌑"
+            color: Commons.Color.menu.selectedText
             font.family: Style.font.family
             font.pixelSize: Style.font.iconLarge
+          }
+
+          MouseArea {
+            id: askTouch
+            anchors.fill: parent
+            onClicked: root.askAgent(root.query)
+          }
+        }
+
+        // ---------- The one input
+        Item {
+          id: inputRow
+          objectName: "inputRow"
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          // Always the dock's height, always shown: it rides up with the
+          // sheet over the dock's own pill and comes to rest exactly on it.
+          height: root.dockHeight
+
+          TextField {
+            id: input
+            anchors.fill: parent
+            anchors.margins: Style.spacing.xxl
+            anchors.bottomMargin: root.dockBottomMargin
+            verticalAlignment: TextInput.AlignVCenter
+            font.pixelSize: Style.font.title
+            leftPadding: Style.spacing.controlPaddingX + Style.font.iconLarge + Style.spacing.xl
+            placeholderText: (root.hasAgent ? "Search apps or ask " + root.agentName + "…" : "Search apps…")
+            foreground: root.foreground
+            text: root.query
+            onTextEdited: root.query = text
+            Keys.onReturnPressed: root.activate()
+            Keys.onEnterPressed: root.activate()
+            Keys.onEscapePressed: {
+              if (root.query) root.query = ""
+              else root.dismiss()
+            }
+
+            Text {
+              anchors.left: parent.left
+              anchors.leftMargin: Style.spacing.controlPaddingX + Border.left(input._borderSpec)
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.promptMode ? "󰚩" : "󰍉"
+              color: root.promptMode ? Commons.Color.accent : Qt.darker(root.foreground, 1.3)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.iconLarge
+            }
           }
         }
       }

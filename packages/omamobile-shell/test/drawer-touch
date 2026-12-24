@@ -41,11 +41,11 @@ def function(name):
 
 position = src[src.index("  // ---------------------------------------------------------------- drawer position"):
                src.index("  Component.onCompleted: DrawerLink.publish(root)")]
-window = block(src.index("  PanelWindow {\n    id: drawer"))
+window = block(src.index("    PanelWindow {\n      id: drawer"))
 # The layer-shell window becomes an Item over the harness.
-window = window.replace("  PanelWindow {", "  Item {\n    anchors.fill: parent", 1)
+window = window.replace("    PanelWindow {", "  Item {\n    anchors.fill: parent", 1)
 window = "\n".join(l for l in window.split("\n")
-                   if not re.match(r"^    (anchors \{ top|exclusionMode:|WlrLayershell\.|color: \"transparent\"|mask: Region)", l))
+                   if not re.match(r"^      (required property var modelData|screen: modelData|anchors \{ top|exclusionMode:|WlrLayershell\.|color: \"transparent\"|mask: Region)", l))
 cell = block(src.index("  component AppCell: Item {"))
 
 out = """import QtQuick
@@ -83,7 +83,8 @@ Item {
   readonly property color foreground: Commons.Color.menu.text
   readonly property int touch: 44
   readonly property int inputHeight: 48
-  readonly property int dockHeight: inputHeight + Style.spacing.xxl * 2
+  readonly property int dockBottomMargin: Style.spacing.xxl
+  readonly property int dockHeight: inputHeight + Style.spacing.xxl + dockBottomMargin
   property var screenInfo: ({ width: 412, height: 892 })
   function drawerColumns(width) { return 4 }
   readonly property bool hasAgent: false

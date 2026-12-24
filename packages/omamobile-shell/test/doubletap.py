@@ -84,6 +84,8 @@ with tempfile.TemporaryDirectory() as root:
     device(root, 11, "second_screen", "2", keys_with(dt.BTN_TOUCH), mt)
     check("the first direct multi-touch device, by number, whatever its name",
           dt.find_touchscreen(root) == "/dev/input/event10", dt.find_touchscreen(root))
+    check("all direct multi-touch devices on a foldable, ordered by event number",
+          dt.find_touchscreens(root) == ["/dev/input/event10", "/dev/input/event11"], dt.find_touchscreens(root))
 
 with tempfile.TemporaryDirectory() as root:
     device(root, 3, "pen", "2", keys_with(dt.BTN_TOUCH), keys_with(0, 1))
@@ -149,6 +151,14 @@ with tempfile.TemporaryDirectory() as sysfs:
     check("its DPMS On reads lit", not dt.screen_dark(sysfs))
     open(sysfs + "/class/drm/card0-DSI-1/dpms", "w").write("Off\n")
     check("its DPMS Off reads dark", dt.screen_dark(sysfs))
+    os.makedirs(sysfs + "/class/drm/card0-DSI-2")
+    open(sysfs + "/class/drm/card0-DSI-2/dpms", "w").write("On\n")
+    check("foldable with DSI-1 Off and DSI-2 On reads lit", dt.screen_dark(sysfs) is False)
+    open(sysfs + "/class/drm/card0-DSI-1/dpms", "w").write("On\n")
+    open(sysfs + "/class/drm/card0-DSI-2/dpms", "w").write("Off\n")
+    check("foldable with DSI-1 On and DSI-2 Off reads lit", dt.screen_dark(sysfs) is False)
+    open(sysfs + "/class/drm/card0-DSI-1/dpms", "w").write("Off\n")
+    check("foldable with both DSI-1 and DSI-2 Off reads dark", dt.screen_dark(sysfs) is True)
     paths = dt.dsi_dpms_paths(sysfs)
     check("cached paths: DPMS Off reads dark", dt.screen_dark(paths=paths) is True)
     open(sysfs + "/class/drm/card0-DSI-1/dpms", "w").write("On\n")

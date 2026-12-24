@@ -99,6 +99,6 @@ ListView {
     contentX = pageX(page)
     currentIndex = page
   }
-  onWidthChanged: Qt.callLater(realign)
+  onWidthChanged: { realign(); Qt.callLater(realign) }
   onCountChanged: Qt.callLater(realign)
 }

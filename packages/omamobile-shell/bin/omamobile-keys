@@ -139,7 +139,7 @@ screen_off() {
      [[ $(<"$sys/class/backlight/$device/bl_power") != 0 ]]; then
     return 0
   fi
-  hyprctl monitors -j 2>/dev/null | jq -e 'any(.[]; .dpmsStatus == false)' >/dev/null
+  hyprctl monitors -j 2>/dev/null | jq -e '[.[] | select(.disabled != true)] | length > 0 and all(.[]; .dpmsStatus == false)' >/dev/null
 }
 
 # The chord marker is cleared on power's release, but Hyprland drops that
@@ -219,7 +219,7 @@ serially() {
 # internal connector's dpms; Hyprland's answer only on a machine with neither.
 # panel_dark takes the backlight device name (may be empty).
 panel_dark() {
-  local sys=${OMAMOBILE_KEYS_SYSFS:-/sys} device=$1 f source=
+  local sys=${OMAMOBILE_KEYS_SYSFS:-/sys} device=$1 f source= any_on=0
   if [[ -n $device && -r $sys/class/backlight/$device/bl_power ]]; then
     source=1
     [[ $(<"$sys/class/backlight/$device/bl_power") != 0 ]] && return 0
@@ -227,9 +227,14 @@ panel_dark() {
   for f in "$sys"/class/drm/card*-{DSI,eDP,LVDS}-*; do
     [[ -r $f/dpms && -r $f/status && $(<"$f/status") == connected ]] || continue
     source=1
-    [[ $(<"$f/dpms") == Off ]] && return 0
+    [[ -r $f/enabled && $(<"$f/enabled") == disabled ]] && continue
+    [[ $(<"$f/dpms") == Off ]] || any_on=1
   done
-  [[ -z $source ]] && screen_off
+  if [[ -n $source ]]; then
+    (( any_on == 0 ))
+    return
+  fi
+  screen_off
 }
 
 # At most 1 s by the clock (the panel took 0.35 s on the Pixel 8 Pro), so a
