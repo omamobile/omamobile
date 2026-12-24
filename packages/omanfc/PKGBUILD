@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+pkgname=omanfc
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="NFC Tags: see what an NFC tag holds, and write a link or text to one"
+arch=(any)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+depends=(neard python python-gobject gtk4 'libadwaita>=1.6' hicolor-icon-theme)
+# Older ones open a tag's link in the browser while the app reads or writes it.
+conflicts=('omamobile-shell<0.2.186')
+checkdepends=(dbus)
+
+check() { "$startdir/test/all"; }
+package() { "$startdir/install" "$pkgdir"; }

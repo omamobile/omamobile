@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+dest=${1:?Usage: install ABSOLUTE_DESTDIR}
+case "$dest" in /*) ;; *) echo 'Use an absolute staging directory.' >&2; exit 2 ;; esac
+[ "$(realpath -m -- "$dest")" != / ] || { echo 'Refusing to stage into the running system.' >&2; exit 1; }
+install -Dm755 "$here/app/omanfc.py" "$dest/usr/lib/omanfc/omanfc.py"
+install -Dm644 "$here/app/tags.py" "$dest/usr/lib/omanfc/tags.py"
+install -d "$dest/usr/bin"
+ln -sf ../lib/omanfc/omanfc.py "$dest/usr/bin/omanfc"
+install -Dm644 "$here/org.omamobile.NfcTags.desktop" "$dest/usr/share/applications/org.omamobile.NfcTags.desktop"
+install -Dm644 "$here/org.omamobile.NfcTags.svg" "$dest/usr/share/icons/hicolor/scalable/apps/org.omamobile.NfcTags.svg"
+install -Dm644 "$here/LICENSE" "$dest/usr/share/licenses/omanfc/LICENSE"
+install -Dm644 "$here/README.md" "$dest/usr/share/doc/omanfc/README.md"

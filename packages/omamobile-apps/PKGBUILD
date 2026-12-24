@@ -26,6 +26,7 @@ depends=(
   omamobile-settings  # "Settings": About and Display so far. As a dependency here it reaches phones at their next update, not only new images
 )
 optdepends=(
+  'omanfc: "NFC Tags", to see what a tag holds and write a link or text to one'
   'snapshot: a second camera app (GNOME Snapshot, shown as "Snapshot"), with video, until omacam records video'
   'omamobile-mmd: calls, SMS and mobile data on the Pixel 7 Pro (the modem comes in a later release; MODEM-PLAN M4)'
   'gnome-calls: another calls app, for the same ModemManager API as Phone'

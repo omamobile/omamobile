@@ -9,6 +9,7 @@ in the active graphical session through that user's systemd manager (which
 has the session's WAYLAND_DISPLAY), with omamobile-launch: on the browser's
 own screen, as every launch on the phone. A tag that stays on the phone is read
 once; neard reads it again only after it is lifted and tapped again.
+While the NFC Tags app (omanfc) is in front, its links are left to the app.
 
 It also follows NFC's rfkill switch (the quick-settings tile). neard isn't
 told when the kernel blocks the radio, so on a block the adapter is powered
@@ -21,7 +22,11 @@ display connector off (DPMS) for SCREEN_OFF_SECONDS, the poll loop stops,
 and it starts again when the screen comes on. A poll loop is the radio
 searching for cards, which costs the Pixel 9a about 60 mA.
 """
+import fcntl
 import glob
+import os
+import pwd
+import stat
 import subprocess
 import sys
 import time
@@ -60,6 +65,28 @@ def session_user():
     return None
 
 
+def app_has_tags(user, run="/run/user"):
+    """True while the user's NFC Tags app is in front: it then holds a lock on
+    omanfc.lock in the user's runtime directory. That file is the user's, so
+    this follows no symlink, never waits (a FIFO), and only tries the lock."""
+    try:
+        path = f"{run}/{pwd.getpwnam(user).pw_uid}/omanfc.lock"
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except (KeyError, OSError):
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def open_uri(uri):
     if not (uri.startswith("https://") or uri.startswith("http://")):
         log(f"ignoring a non-web URI ({uri.split(':', 1)[0]})")
@@ -71,6 +98,9 @@ def open_uri(uri):
     user = session_user()
     if not user:
         log("no active graphical session; not opening")
+        return
+    if app_has_tags(user):
+        log("the NFC Tags app is in front: leaving the link to it")
         return
     log(f"opening a tag's link for {user}")
     subprocess.run(["systemd-run", "--quiet", "--collect", f"--machine={user}@.host",
