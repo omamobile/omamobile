@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+cd "$(dirname "$0")/.."
+cmp reboot-to.c ../../device/ingot/initramfs/reboot-to.c
+cmp reboot ../../device/ingot/reboot
+sh -n reboot
+echo ok wrapper
+echo ok sources
