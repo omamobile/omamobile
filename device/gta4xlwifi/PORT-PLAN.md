@@ -22,12 +22,13 @@ device until a single-slot policy and storage guard path are agreed.
      restore path.
    - Acknowledge that unlocking the bootloader wipes `userdata` and permanently
      trips Knox (`ro.boot.warranty_bit` `0` -> `1`).
-   - Once unlocked and booted into a temporary recovery/rooted environment,
-     take a full read-only off-device backup (with `sha256sum` verification) of
-     `efs`, `sec_efs`, `cpefs`, `param`, `up_param`, `steady`, `persistent`,
-     `keystorage`, `keydata`, `keyrefuge`, `boot`, `recovery`, `dtbo`, `vbmeta`
-     and `vbmeta_samsung` into `~/android/reference/gta4xlwifi-nv-backup/`
-     (never committed).
+   - Agree with the maintainer how the first backup is taken, before unlocking:
+     a temporary recovery is itself a flash, and it needs this tablet's entry
+     in `CONTRIBUTING.md` §3.1 first.
+   - Then take a full read-only off-device backup of every partition except
+     `userdata` and `super` (the raw LUNs `sdb`, `sdc` and `sde` included),
+     checked against `sha256sum` taken on the tablet, into
+     `~/android/reference/gta4xlwifi-nv-backup/` (never committed).
 2. **Never-touch partitions:**
    - Never write `efs`, `sec_efs`, `cpefs`, `param`, `up_param` (signature-checked
      by S-BOOT), `steady`, `persistent`, `bota`, `uh`, `uhcfg`, `sdb`, `sdc`,
@@ -59,7 +60,10 @@ device until a single-slot policy and storage guard path are agreed.
 
 ---
 
-## Reference Sources (properly licensed)
+## Reference sources
+
+Check the licence of each file before taking code from one of these.
+
 - Upstream Linux (`exynos9610` `chipid`, `pinctrl`)
 - Samsung GPL kernel source for `SM-P610` (`4.14.113`)
 - [`uniLoader`](https://github.com/ivoszbg/uniLoader) (Samsung `boot.img` chainloader)
