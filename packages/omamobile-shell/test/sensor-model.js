@@ -98,11 +98,36 @@ test("failures prefer the HAL's reason from this enrollment", () => {
   assert.strictEqual(M.failureText("enroll-failed", "", err, 5), "Time's up. Try again")
   assert.strictEqual(M.failureText("enroll-failed", "", err, 9), M.errorText(0))   // an older error
   assert.strictEqual(M.failureText("enroll-duplicate", "", null, 0), "This fingerprint is already added")
+  assert.ok(M.failureText("", "no-space", null, 0).indexOf("Remove one") >= 0)
+  assert.ok(M.failureText("enroll-data-full", "", null, 0).indexOf("delete all") >= 0)
   assert.ok(/busy/.test(M.failureText("", "busy", null, 0)))
   assert.ok(/permission/.test(M.failureText("", "denied", null, 0)))
   assert.strictEqual(M.errorText(5), "Fingerprint setup was canceled")
-  assert.strictEqual(M.fingerLabel("right-index-finger"), "right index finger")
-  assert.strictEqual(M.fingerLabel("left-thumb"), "left thumb")
+})
+
+test("finger rows: named, in enroll order, never an anatomical name, never one left out", () => {
+  // the phone on 12-06: fprintd's order, and the helper's entries in enroll order
+  const fingers = ["right-thumb", "left-index-finger", "right-index-finger", "left-thumb"]
+  const entries = [
+    { finger: "right-index-finger", name: "Finger 1", enrolled_at: 0 },
+    { finger: "left-index-finger", name: "Finger 2", enrolled_at: 0 },
+    { finger: "right-thumb", name: "Work", enrolled_at: 10 },
+    { finger: "left-thumb", name: "Finger 4", enrolled_at: 20 },
+  ]
+  const rows = M.fingerRows(fingers, entries)
+  assert.deepStrictEqual(rows.map(r => r.name), ["Finger 1", "Finger 2", "Work", "Finger 4"])
+  assert.deepStrictEqual(rows.map(r => r.finger), ["right-index-finger", "left-index-finger", "right-thumb", "left-thumb"])
+  // the newest finger counted before the helper's list named it: still listed, last
+  const early = M.fingerRows(fingers, entries.slice(0, 3))
+  assert.strictEqual(early.length, 4)
+  assert.deepStrictEqual(early[3], { finger: "left-thumb", name: "Finger 3" })
+  // an older helper without entries: Finger 1..N, nothing anatomical
+  assert.deepStrictEqual(M.fingerRows(["left-thumb", "right-thumb"], undefined).map(r => r.name), ["Finger 1", "Finger 2"])
+  // entries for fingers fprintd no longer has are ignored, duplicates too
+  assert.deepStrictEqual(M.fingerRows(["left-thumb"], [entries[0], entries[3], entries[3]]), [{ finger: "left-thumb", name: "Finger 4" }])
+  for (const r of M.fingerRows(fingers, [])) assert.ok(/^Finger \d$/.test(r.name), r.name)
+  assert.strictEqual(M.rowName(rows, "right-thumb"), "Work")
+  assert.strictEqual(M.rowName(rows, "left-little-finger"), "this fingerprint")
 })
 
 let failed = 0

@@ -520,6 +520,11 @@ pass "passwords and PINs are never logged"
 # match the window's namespace, and stay render-only there (above_lock 1).
 grep -c 'WlrLayershell.namespace: "omamobile-fingerprint"' plugins/omamobile.fingerprint/Fingerprint.qml >/dev/null \
   || fail "fingerprint target namespace"
+# A lock with the setup screen open closes it, or the lock's target stays hidden.
+grep -A3 'interval: 1000' plugins/omamobile.fingerprint/Fingerprint.qml | grep -c 'running: root.screenOpen' >/dev/null && grep -c 'root.closeForLock()' plugins/omamobile.fingerprint/Fingerprint.qml >/dev/null \
+  || fail "the session lock is polled while the fingerprint screen is open"
+awk "/^  function closeForLock\\(\\) {/,/^  }/" plugins/omamobile.fingerprint/Fingerprint.qml | tr -d '\n' | grep -c 'if (!screenOpen) return.*if (page === "done") saveName(addedFinger, nameField.text).*closeScreen()' >/dev/null \
+  || fail "a lock closes the fingerprint screen (done page keeps its name, enroll is cancelled)"
 grep -c 'namespace = "^omamobile-fingerprint\$" }, above_lock = 1' hypr/phone.lua >/dev/null \
   || fail "fingerprint target is drawn above the lock, without input"
 python3 -c 'import json; assert {"id": "omamobile.fingerprint"} in json.load(open("profile/shell.json"))["plugins"]' \
@@ -533,6 +538,25 @@ if sed -n '/if (ev\.event === "claimed")/,/} else if/p' plugins/omamobile.finger
     | grep -c 'authPending = false' >/dev/null; then
   fail "fingerprint overlay must stay hidden across claimed until polkit finishes"
 fi
+# up to five fingers: each enrolled finger has its own Remove (the helper's delete FINGER), and Add stops at the cap
+grep -c 'deleteOneProc.command = \["omamobile-fp-enroll", "delete", finger\]' plugins/omamobile.fingerprint/Fingerprint.qml >/dev/null \
+  || fail "the fingerprint screen removes one finger through omamobile-fp-enroll delete"
+grep -c 'root.sensorAvailable && !root.fingersFull' plugins/omamobile.fingerprint/Fingerprint.qml >/dev/null \
+  || fail "the fingerprint screen stops adding at the most fingers"
+# a remove waits for polkit as long as an enroll does, and a canceled remove stays on the list
+grep -c 'DeleteEnrolledFinger(target, reply_handler=deleted_one, error_handler=failed, timeout=300)' bin/omamobile-fp-enroll >/dev/null \
+  || fail "omamobile-fp-enroll delete waits 300 s for polkit"
+grep -c '} else if (removingFinger !== "" || deleting) {' plugins/omamobile.fingerprint/Fingerprint.qml >/dev/null \
+  || fail "a canceled remove keeps the fingerprint list"
+# fingers by name (Finger N or the user's), never fprintd's slot ids; a remove asks first and names the finger;
+# the keyboard only while a name is typed; the list sits between the words and the buttons, so none hides
+f=plugins/omamobile.fingerprint/Fingerprint.qml
+grep -c 'SensorModel.fingerLabel\|text: modelData$' "$f" >/dev/null && fail "the fingerprint list shows names, not fprintd's finger ids"
+grep -c 'onTapped: root.confirmRemove = modelData.finger' "$f" >/dev/null || fail "a row's Remove asks first"
+grep -c '"Remove \\u201c" + SensorModel.rowName(root.fingerRows, root.confirmRemove)' "$f" >/dev/null || fail "the remove confirm names the finger"
+grep -c 'keyboardFocus: root.editingName ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None' "$f" >/dev/null || fail "the fingerprint screen takes the keyboard only while naming"
+grep -c 'buttons.y - Style.spacing.xxl - (words.y + words.height + Style.spacing.xxl))' "$f" >/dev/null && grep -c 'anchors.bottom: buttons.top' "$f" >/dev/null || fail "the finger list sits between the words and the buttons"
+grep -c 'if (root.gotDone && root.page === "done") root.refreshFingers()' "$f" >/dev/null || fail "the list is read again once the enroll helper has gone"
 pass "fingerprint target wiring"
 
 # The on-screen keyboard watcher (squeekboard's sm.puri.OSK0 Visible).

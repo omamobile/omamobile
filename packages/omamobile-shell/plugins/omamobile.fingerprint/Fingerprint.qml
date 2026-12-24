@@ -6,6 +6,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 import "SensorModel.js" as SensorModel
 
 // The under-display fingerprint sensor in the shell, after Android.
@@ -80,10 +81,13 @@ Item {
       enroll: screenOpen ? page : "closed",
       authPending: authPending,
       enrollWindow: enrollWindow.visible,
-      helper: enrollProc.running || deleteProc.running,
+      helper: helperBusy,
       progress: progress,
       hint: hint,
-      fingers: enrolledFingers
+      fingers: enrolledFingers,
+      rows: fingerRows,
+      confirm: confirmRemove,
+      renaming: renamingFinger
     })
   }
 
@@ -385,6 +389,26 @@ Item {
   property string failure: ""
   property bool userCanceled: false
   property bool deleting: false
+  // up to maxFingers (omamobile-fp-enroll's MAX_FINGERS, sent with the list)
+  property int maxFingers: 5
+  readonly property bool fingersFull: fingersKnown && enrolledFingers.length >= maxFingers
+  property string removingFinger: ""
+  // the helper's names, [{finger, name, enrolled_at}] in enroll order, and
+  // the rows they give: fprintd's own ids (left-thumb...) only say which
+  // slot a print is in, so the screen shows these names, never those ids
+  property var fingerEntries: []
+  readonly property var fingerRows: SensorModel.fingerRows(enrolledFingers, fingerEntries)
+  // the name the helper gave the finger just added
+  property string addedName: ""
+  // a Remove waiting for its confirm: a finger id, "*" for all of them
+  property string confirmRemove: ""
+  // the finger whose name is being typed ("" none); on the done page the
+  // added finger's name field is always there
+  property string renamingFinger: ""
+  readonly property bool editingName: screenOpen && (renamingFinger !== "" || page === "done")
+  // why the last remove didn't happen, shown on the intro
+  property string removeNotice: ""
+  readonly property bool helperBusy: enrollProc.running || deleteProc.running || deleteOneProc.running
   // fprintd's Claim is waiting on polkit: Omarchy's password prompt and the
   // on-screen keyboard are up, and the keyboard is drawn under an overlay
   // layer, so the enrollment screen steps aside until the helper says the
@@ -414,12 +438,20 @@ Item {
     screenOpen = true
     page = "intro"
     failure = ""
+    removeNotice = ""
+    userCanceled = false
+    confirmRemove = ""
+    renamingFinger = ""
     refreshFingers()
     Hyprland.refreshMonitors()
   }
 
+  // a refresh asked while a list runs is run again when it ends, so a list
+  // that read before a delete landed doesn't stay on screen
+  property bool listAgain: false
   function refreshFingers() {
-    if (!listProc.running) listProc.running = true
+    if (listProc.running) listAgain = true
+    else listProc.running = true
   }
 
   property bool startPending: false
@@ -436,6 +468,9 @@ Item {
     userCanceled = false
     gotDone = false
     addedFinger = ""
+    addedName = ""
+    confirmRemove = ""
+    renamingFinger = ""
     baseSeq = sensor ? sensor.seq : 0
     hintSeq = baseSeq
     firstRemaining = -1
@@ -462,6 +497,7 @@ Item {
     onTriggered: {
       if (enrollProc.running) enrollProc.running = false
       if (deleteProc.running) deleteProc.running = false
+      if (deleteOneProc.running) deleteOneProc.running = false
     }
   }
 
@@ -471,7 +507,8 @@ Item {
   // is running).
   function back() {
     if (!screenOpen) return false
-    if (page === "done") closeScreen()
+    if (page === "intro" && renamingFinger !== "") { renamingFinger = ""; return true }
+    if (page === "done") { saveName(addedFinger, nameField.text); closeScreen() }
     else cancelEnroll()
     return true
   }
@@ -496,6 +533,34 @@ Item {
     authPending = false
     screenOpen = false
     page = "intro"
+    confirmRemove = ""
+    renamingFinger = ""
+  }
+
+  // A lock with the screen open (locked from Settings > Fingerprint): the
+  // open screen hides the lock's fingerprint target, so no ring showed and
+  // the finger was never asked for. Close it on every page: a name typed on
+  // "done" is kept, as Back does; a running enrollment is cancelled, and a
+  // remove still waiting on its PIN prompt is stopped (closeScreen clears
+  // authPending, so a reopened screen would cover that prompt).
+  function closeForLock() {
+    if (!screenOpen) return
+    if (page === "done") saveName(addedFinger, nameField.text)
+    if (deleteProc.running || deleteOneProc.running) killTimer.restart()
+    closeScreen()
+  }
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.screenOpen
+    onTriggered: if (!screenLockCheck.running) screenLockCheck.running = true
+  }
+  Process {
+    id: screenLockCheck
+    command: ["omarchy-shell", "lock", "isLocked"]
+    stdout: SplitParser {
+      onRead: function(line) { if (String(line).trim() === "true") root.closeForLock() }
+    }
   }
 
   function fail(text) {
@@ -514,9 +579,15 @@ Item {
       // overlay early covers squeekboard.
     } else if (ev.event === "fingers") {
       enrolledFingers = Array.isArray(ev.fingers) ? ev.fingers : []
+      fingerEntries = Array.isArray(ev.entries) ? ev.entries : []
       fingersKnown = true
+      // a confirm or a name being typed for a finger that has gone ends
+      if (confirmRemove !== "" && confirmRemove !== "*" && enrolledFingers.indexOf(confirmRemove) < 0) confirmRemove = ""
+      if (confirmRemove === "*" && enrolledFingers.length === 0) confirmRemove = ""
+      if (renamingFinger !== "" && enrolledFingers.indexOf(renamingFinger) < 0) renamingFinger = ""
       sensorAvailable = true
       if (ev.stages > 0) stagesTotal = ev.stages
+      if (ev.max > 0) maxFingers = ev.max
     } else if (ev.event === "started") {
       authPending = false
       addedFinger = String(ev.finger || "")
@@ -533,8 +604,18 @@ Item {
       gotDone = true
       authPending = false
       if (ev.ok) {
+        if (ev.finger) addedFinger = String(ev.finger)
+        addedName = String(ev.name || "") || SensorModel.rowName(fingerRows, addedFinger)
+        nameDraft = addedName
         page = "done"
-        refreshFingers()
+        // count the new finger now, so "Add another" stops at the cap; the
+        // helper sent the list as fprintd has it just before this, and the
+        // list is read again once the helper has gone (enrollProc's exit)
+        if (addedFinger !== "" && enrolledFingers.indexOf(addedFinger) < 0)
+          enrolledFingers = enrolledFingers.concat([addedFinger])
+      } else if (removingFinger !== "" || deleting) {
+        // a remove that was canceled: stay on the list
+        if (!userCanceled) removeNotice = "Couldn't remove that fingerprint. Try again"
       } else if (userCanceled) {
         screenOpen = false
         page = "intro"
@@ -545,11 +626,25 @@ Item {
       gotDone = true
       authPending = false
       if (ev.kind === "no-device") sensorAvailable = false
+      // a remove that failed or whose prompt was refused: stay on the list
+      if (removingFinger !== "" || deleting) {
+        removeNotice = "Couldn't remove: " + SensorModel.failureText("", ev.kind, null, 0)
+        return
+      }
       if (userCanceled) { screenOpen = false; page = "intro" }
       else fail(SensorModel.failureText("", ev.kind, sensor, baseSeq))
     } else if (ev.event === "deleted") {
       authPending = false
-      enrolledFingers = []
+      // fprintd confirmed it: drop that finger now (deleteOneProc's exit
+      // reads the list again), so its Remove can't be tapped twice; all: none left
+      if (ev.finger) enrolledFingers = enrolledFingers.filter(function (f) { return f !== ev.finger })
+      else enrolledFingers = []
+    } else if (ev.event === "renamed") {
+      var named = String(ev.name || "")
+      fingerEntries = fingerEntries.map(function (e) {
+        return e && e.finger === ev.finger ? { finger: e.finger, name: named, enrolled_at: e.enrolled_at } : e
+      })
+      if (ev.finger === addedFinger) addedName = named
     }
   }
 
@@ -578,6 +673,8 @@ Item {
     stdout: SplitParser { onRead: function(line) { root.helperEvent(line) } }
     onExited: function(exitCode) {
       root.authPending = false
+      // the device is released now: read the list as fprintd has it
+      if (root.gotDone && root.page === "done") root.refreshFingers()
       if (root.startPending) { Qt.callLater(root.startEnroll); return }
       if (root.gotDone) return
       if (root.userCanceled) { root.screenOpen = false; root.page = "intro"; return }
@@ -592,6 +689,7 @@ Item {
     stdout: SplitParser { onRead: function(line) { root.helperEvent(line) } }
     onExited: function(exitCode) {
       if (exitCode !== 0) { root.fingersKnown = false; root.sensorAvailable = false }
+      if (root.listAgain) { root.listAgain = false; Qt.callLater(root.refreshFingers) }
     }
   }
 
@@ -600,6 +698,83 @@ Item {
     command: ["omamobile-fp-enroll", "delete-all"]
     stdout: SplitParser { onRead: function(line) { root.helperEvent(line) } }
     onExited: { root.deleting = false; root.authPending = false; root.refreshFingers() }
+  }
+
+  // One finger, by its fprintd name (the helper checks it against its list
+  // before asking fprintd).
+  function removeFinger(finger) {
+    confirmRemove = ""
+    if (helperBusy || enrolledFingers.indexOf(finger) < 0) return
+    removingFinger = finger
+    removeNotice = ""
+    userCanceled = false
+    gotDone = false
+    authPending = true
+    deleteOneProc.command = ["omamobile-fp-enroll", "delete", finger]
+    deleteOneProc.running = true
+  }
+
+  function removeAll() {
+    confirmRemove = ""
+    if (helperBusy) return
+    removeNotice = ""; userCanceled = false; deleting = true; authPending = true; deleteProc.running = true
+  }
+
+  // Names: the helper keeps them (no fprintd, no polkit).
+  property string nameDraft: ""
+  function startRename(finger) {
+    confirmRemove = ""
+    nameDraft = SensorModel.rowName(fingerRows, finger)
+    renamingFinger = finger
+  }
+  function saveName(finger, text) {
+    if (finger === "") return
+    var current = SensorModel.rowName(fingerRows, finger)
+    if (String(text).trim() !== "" && String(text).trim() !== current) {
+      // shown at once; the helper's answer (renamed) has the cleaned name
+      var typed = String(text).trim()
+      // (the rows are in enroll order already, so their order is kept)
+      fingerEntries = fingerRows.map(function (r) {
+        var at = 0
+        for (var i = 0; i < fingerEntries.length; i++)
+          if (fingerEntries[i] && fingerEntries[i].finger === r.finger) at = fingerEntries[i].enrolled_at
+        return { finger: r.finger, name: r.finger === finger ? typed : r.name, enrolled_at: at }
+      })
+      if (finger === addedFinger) addedName = typed
+      renameQueue = renameQueue.concat([[finger, typed]])
+      runRename()
+    }
+    if (renamingFinger === finger) renamingFinger = ""
+  }
+  property var renameQueue: []
+  function runRename() {
+    if (renameProc.running || renameQueue.length === 0) return
+    var next = renameQueue[0]
+    renameQueue = renameQueue.slice(1)
+    renameProc.command = ["omamobile-fp-enroll", "rename", next[0], next[1]]
+    renameProc.running = true
+  }
+  Process {
+    id: renameProc
+    // only its own answer: a rename that failed is not an enroll that failed
+    stdout: SplitParser {
+      onRead: function(line) {
+        var ev = null
+        try { ev = JSON.parse(line) } catch (e) { return }
+        if (ev && ev.event === "renamed") root.helperEvent(line)
+        else if (ev && ev.event === "error") root.removeNotice = "Couldn't save that name"
+      }
+    }
+    onExited: Qt.callLater(root.runRename)
+  }
+
+  Process {
+    id: deleteOneProc
+    stdout: SplitParser { onRead: function(line) { root.helperEvent(line) } }
+    onExited: function(exitCode) {
+      if (exitCode !== 0 && root.removeNotice === "") root.removeNotice = "Couldn't remove that fingerprint. Try again"
+      root.removingFinger = ""; root.authPending = false; root.refreshFingers()
+    }
   }
 
   // ---------------------------------------------------------------- enrollment: screen
@@ -616,7 +791,9 @@ Item {
     // Top, not Overlay: Omarchy's polkit prompt (patched to Top) and
     // squeekboard (Top) map after this page, so they stack above it.
     WlrLayershell.layer: WlrLayer.Top
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    // OnDemand only while a name is typed (not Exclusive, or the on-screen
+    // keyboard gets no touches); None otherwise, so keys stay with the app.
+    WlrLayershell.keyboardFocus: root.editingName ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
     // The whole screen takes touches, the sensor circle included: the
     // bridge reads the touchscreen itself, so nothing below needs them.
@@ -662,7 +839,8 @@ Item {
           font.family: Style.font.family
           font.pixelSize: Style.font.displayLarge
           font.bold: true
-          text: root.page === "intro" ? "Fingerprint unlock"
+          text: root.page === "intro" && root.renamingFinger !== "" ? "Rename fingerprint"
+            : root.page === "intro" ? "Fingerprint unlock"
             : root.page === "waiting" ? "Getting ready"
             : root.page === "enrolling" ? root.stageText.title
             : root.page === "done" ? "Fingerprint added"
@@ -677,17 +855,20 @@ Item {
           font.family: Style.font.family
           font.pixelSize: Style.font.subtitle
           lineHeight: 1.15
-          text: root.page === "intro"
+          text: root.page === "intro" && root.renamingFinger !== ""
+            ? "Give \u201c" + SensorModel.rowName(root.fingerRows, root.renamingFinger) + "\u201d a name you'll recognise, like the finger it is."
+            : root.page === "intro"
             ? "Unlock the phone, and approve sudo and other prompts, with a touch. The sensor is under the screen, inside the circle below.\n\n"
               + (!root.sensorAvailable ? "No fingerprint sensor is available. Is omamobile-fp running?"
                  : !root.fingersKnown ? ""
-                 : root.enrolledFingers.length === 0 ? "No fingerprints added yet."
-                 : root.enrolledFingers.length === 1 ? "1 fingerprint added."
-                 : root.enrolledFingers.length + " fingerprints added.")
+                 : root.enrolledFingers.length === 0 ? "No fingerprints added yet. You can add up to " + root.maxFingers + "."
+                 : root.enrolledFingers.length + " of " + root.maxFingers + " fingerprints added."
+                   + (root.fingersFull ? " Remove one to add another." : ""))
+              + (root.removeNotice !== "" ? "\n\n" + root.removeNotice + "." : "")
             : root.page === "waiting" ? "If asked, confirm with your password first."
             : root.page === "enrolling" ? root.stageText.body
             : root.page === "done"
-              ? "Your " + SensorModel.fingerLabel(root.addedFinger) + " can now unlock the phone. Touch the sensor when you see the fingerprint icon."
+              ? "\u201c" + root.addedName + "\u201d can now unlock the phone. Touch the sensor when you see the fingerprint icon."
             : root.failure
         }
 
@@ -702,6 +883,144 @@ Item {
           font.pixelSize: Style.font.subtitle
           font.bold: true
           text: root.hint
+        }
+
+        // The name: offered after an enrollment, and by a row's Rename.
+        // Up here, not by the buttons: the on-screen keyboard covers the
+        // bottom of the screen.
+        Column {
+          id: nameEditor
+          width: parent.width
+          spacing: Style.spacing.lg
+          visible: root.page === "done" || (root.page === "intro" && root.renamingFinger !== "")
+          readonly property string finger: root.page === "done" ? root.addedFinger : root.renamingFinger
+          onVisibleChanged: if (visible) nameField.text = root.nameDraft
+
+          Text {
+            visible: root.page === "done"
+            textFormat: Text.PlainText
+            color: root.ink
+            font.family: Style.font.family
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+            text: "Name this finger"
+          }
+
+          Item {
+            width: parent.width
+            height: nameSave.touchSize
+            TextField {
+              id: nameField
+              objectName: "name-field"
+              anchors.left: parent.left
+              anchors.right: nameSave.left
+              anchors.rightMargin: Style.spacing.lg
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              verticalAlignment: TextInput.AlignVCenter
+              font.pixelSize: Style.font.subtitle
+              foreground: root.ink
+              maximumLength: 32
+              placeholderText: "Finger name"
+              inputMethodHints: Qt.ImhNoPredictiveText
+              onAccepted: root.saveName(nameEditor.finger, text)
+            }
+            FpButton {
+              id: nameSave
+              objectName: "name-save"
+              anchors.right: parent.right
+              width: parent.width * 0.3
+              primary: true
+              label: "Save"
+              onTapped: root.saveName(nameEditor.finger, nameField.text)
+            }
+          }
+
+          FpButton {
+            width: parent.width
+            visible: root.page === "intro"
+            label: "Cancel"
+            onTapped: root.renamingFinger = ""
+          }
+        }
+
+        Connections {
+          target: root
+          function onRenamingFingerChanged() {
+            if (root.renamingFinger !== "") { nameField.text = root.nameDraft; nameField.forceActiveFocus() }
+          }
+        }
+      }
+
+      // ---------- The fingers, by name, in enroll order: between the words
+      // and the buttons, scrolling if they don't fit, so none is ever hidden
+      // under the buttons or the words.
+      Flickable {
+        id: fingerList
+        objectName: "finger-list"
+        // from under the words to the buttons, but never squeezed shut: at
+        // least one row shows (over the words' end), scrolling for the rest
+        height: Math.max(Math.max(44, Style.space(48)),
+                         buttons.y - Style.spacing.xxl - (words.y + words.height + Style.spacing.xxl))
+        anchors.bottom: buttons.top
+        anchors.bottomMargin: Style.spacing.xxl
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: screenBody.pad
+        anchors.rightMargin: screenBody.pad
+        visible: root.page === "intro" && root.renamingFinger === "" && root.fingersKnown
+        clip: true
+        contentHeight: fingerColumn.height
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+
+        Column {
+          id: fingerColumn
+          width: fingerList.width
+          // the list sits by the buttons when it fits
+          y: Math.max(0, fingerList.height - height)
+          spacing: Style.spacing.lg
+
+          Repeater {
+            model: fingerList.visible ? root.fingerRows : []
+            delegate: Item {
+              required property var modelData
+              width: fingerColumn.width
+              height: removeButton.touchSize
+              Text {
+                anchors.left: parent.left
+                anchors.right: renameButton.left
+                anchors.rightMargin: Style.spacing.lg
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: root.ink
+                font.family: Style.font.family
+                font.pixelSize: Style.font.subtitle
+                text: modelData.name
+              }
+              FpButton {
+                id: renameButton
+                objectName: "rename-" + modelData.finger
+                anchors.right: removeButton.left
+                anchors.rightMargin: Style.spacing.lg
+                width: parent.width * 0.27
+                enabled: !root.helperBusy
+                label: "Rename"
+                onTapped: root.startRename(modelData.finger)
+              }
+              FpButton {
+                id: removeButton
+                objectName: "remove-" + modelData.finger
+                anchors.right: parent.right
+                width: parent.width * 0.27
+                enabled: !root.helperBusy
+                danger: true
+                label: root.removingFinger === modelData.finger ? "Removing…" : "Remove"
+                onTapped: root.confirmRemove = modelData.finger
+              }
+            }
+          }
         }
       }
 
@@ -755,7 +1074,7 @@ Item {
           color: "transparent"
           border.width: Math.max(1, Math.round(width / 40))
           border.color: root.ink
-          opacity: root.page === "intro" || root.page === "waiting" ? 0.35 : 0
+          opacity: (root.page === "intro" && root.enrolledFingers.length === 0) || root.page === "waiting" ? 0.35 : 0
         }
 
         Text {
@@ -768,8 +1087,9 @@ Item {
           font.family: Style.font.family
           font.pixelSize: Math.round(screenBody.sr * 1.3)
           // The panel lights the circle under a finger: step aside then.
+          // on the intro the list of fingers takes the room once there is one
           opacity: root.fingerDown && root.page === "enrolling" ? 0
-            : root.page === "intro" ? 0.55 : 0.9
+            : root.page === "intro" ? (root.enrolledFingers.length > 0 ? 0 : 0.55) : 0.9
           Behavior on opacity { NumberAnimation { duration: 120 } }
 
           // Breathes until the first touch, to say "here".
@@ -785,6 +1105,7 @@ Item {
 
       // ---------- Buttons
       Column {
+        id: buttons
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -793,33 +1114,80 @@ Item {
         anchors.bottomMargin: screenBody.pad
         spacing: Style.spacing.xxl
 
-        FpButton {
+        // a Remove asks first, and names what it removes
+        Text {
+          objectName: "remove-confirm"
           width: parent.width
-          visible: root.page === "intro" && root.enrolledFingers.length > 0
-          enabled: !root.deleting
-          danger: true
-          label: root.deleting ? "Deleting…" : "Delete all fingerprints"
-          onTapped: { root.deleting = true; root.authPending = true; deleteProc.running = true }
+          visible: root.page === "intro" && root.confirmRemove !== ""
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          color: root.ink
+          font.family: Style.font.family
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+          text: root.confirmRemove === "*"
+            ? "Delete all " + root.enrolledFingers.length + " fingerprints?"
+            : "Remove \u201c" + SensorModel.rowName(root.fingerRows, root.confirmRemove) + "\u201d?"
         }
 
         Row {
           width: parent.width
           spacing: Style.spacing.xxl
+          visible: root.page === "intro" && root.confirmRemove !== ""
+          readonly property real half: (width - spacing) / 2
+          FpButton {
+            width: parent.half
+            label: "Cancel"
+            onTapped: root.confirmRemove = ""
+          }
+          FpButton {
+            objectName: "remove-confirm-yes"
+            width: parent.half
+            enabled: !root.helperBusy
+            danger: true
+            label: root.confirmRemove === "*" ? "Delete all" : "Remove"
+            onTapped: root.confirmRemove === "*" ? root.removeAll() : root.removeFinger(root.confirmRemove)
+          }
+        }
+
+        FpButton {
+          width: parent.width
+          visible: root.page === "intro" && root.enrolledFingers.length > 0 && root.confirmRemove === "" && root.renamingFinger === ""
+          enabled: !root.helperBusy
+          danger: true
+          label: root.deleting ? "Deleting…" : "Delete all fingerprints"
+          onTapped: root.confirmRemove = "*"
+        }
+
+        Row {
+          width: parent.width
+          visible: root.confirmRemove === "" && root.renamingFinger === ""
+          spacing: Style.spacing.xxl
           readonly property real half: (width - spacing) / 2
 
           FpButton {
             width: root.page === "waiting" || root.page === "enrolling" ? parent.width : parent.half
+            enabled: root.page !== "done" || !root.fingersFull
             label: root.page === "done" ? "Add another" : "Cancel"
-            onTapped: root.page === "done" ? root.startEnroll() : root.cancelEnroll()
+            onTapped: {
+              if (root.page === "done") { root.saveName(root.addedFinger, nameField.text); root.startEnroll() }
+              else root.cancelEnroll()
+            }
           }
 
           FpButton {
             width: parent.half
             visible: root.page === "intro" || root.page === "done" || root.page === "error"
-            enabled: root.page !== "intro" || root.sensorAvailable
+            enabled: root.page === "done" || (root.page === "error" && !root.fingersFull)
+              || (root.sensorAvailable && !root.fingersFull && !root.helperBusy)
             primary: true
-            label: root.page === "intro" ? "Start" : root.page === "done" ? "Done" : "Try again"
-            onTapped: root.page === "done" ? root.closeScreen() : root.startEnroll()
+            label: root.page === "intro" ? (root.enrolledFingers.length > 0 ? "Add" : "Start")
+              : root.page === "done" ? "Done" : "Try again"
+            // Done keeps a name typed but not saved
+            onTapped: {
+              if (root.page === "done") { root.saveName(root.addedFinger, nameField.text); root.closeScreen() }
+              else root.startEnroll()
+            }
           }
         }
       }

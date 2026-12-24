@@ -7,17 +7,33 @@ time; the lock screen and sudo reach it through fprintd too). fprintd asks
 polkit before it lets a user enroll.
 
     omamobile-fp-enroll list          one "fingers" event, then exit
-    omamobile-fp-enroll enroll        enroll the next free finger
+    omamobile-fp-enroll enroll        enroll the next free finger (at most MAX_FINGERS)
+    omamobile-fp-enroll delete FINGER delete one of this user's fingerprints
     omamobile-fp-enroll delete-all    delete this user's fingerprints
+    omamobile-fp-enroll rename FINGER NAME
+                                      name one of this user's fingerprints (no fprintd)
+
+fprintd's own finger ids (right-index-finger, left-thumb...) only say which
+slot a print sits in: enroll takes the next free one, whatever finger is on
+the sensor. So every print also gets a name ("Finger 1", or the user's own)
+and the time it was enrolled, kept per user in
+$XDG_STATE_HOME/omamobile/fingerprint-names.json:
+{"right-index-finger": {"name": "Finger 1", "enrolled_at": 1796565759}, ...}.
+Prints enrolled before that file existed get the next free "Finger N" in
+FINGERS order (the order enroll fills slots in) and enrolled_at 0.
 
 JSON lines:
 
-  stdout  {"event": "fingers", "fingers": [...], "stages": N, "device": name}
+  stdout  {"event": "fingers", "fingers": [...], "stages": N, "device": name,
+           "max": MAX_FINGERS,
+           "entries": [{"finger": f, "name": "Finger 1", "enrolled_at": t}, ...]}
+                                    (entries: the same fingers, in enroll order)
           {"event": "claimed"}      (device claimed; enroll/delete still ask polkit)
           {"event": "started", "finger": "right-index-finger"}
           {"event": "status", "result": "enroll-stage-passed", "done": false}
           {"event": "done", "ok": true|false, "result": "enroll-completed"}
-          {"event": "deleted"}
+          {"event": "deleted"}      ({"event": "deleted", "finger": f} for delete)
+          {"event": "renamed", "finger": f, "name": "..."}
           {"event": "error", "kind": "busy|denied|no-device|no-space|failed",
            "message": "..."}
   stdin   {"cmd": "cancel"}       (closing stdin cancels too)
@@ -27,10 +43,14 @@ is not in fprintd's vocabulary: the plugin reads it from the bridge's state
 file, /run/omamobile-fp-ui/state.json.
 """
 
+import fcntl
 import json
+import math
 import os
 import signal
 import sys
+import time
+import unicodedata
 
 FPRINTD = "net.reactivated.Fprint"
 MANAGER_PATH = "/net/reactivated/Fprint/Manager"
@@ -46,6 +66,11 @@ FINGERS = (
     "left-ring-finger", "right-little-finger", "left-little-finger",
 )
 
+# How many fingers a user may enroll here: Android's own per-user limit. The
+# HAL's real template limit isn't known from here; when it is lower, its
+# NO_SPACE comes back as enroll-data-full.
+MAX_FINGERS = 5
+
 # fprintd's EnrollStatus results that end the enrollment.
 FINAL = {
     "enroll-completed": True,
@@ -60,12 +85,153 @@ FINAL = {
 # ---------------------------------------------------------------- pure helpers
 
 def next_finger(enrolled):
-    """The first finger in FINGERS that is not enrolled yet, or None."""
+    """The first finger in FINGERS that is not enrolled yet, or None once
+    MAX_FINGERS are enrolled."""
     taken = set(enrolled or ())
+    if len(taken) >= MAX_FINGERS:
+        return None
     for finger in FINGERS:
         if finger not in taken:
             return finger
     return None
+
+
+# ---------------------------------------------------------------- names
+
+NAME_MAX = 32
+
+
+def names_path():
+    """Where this user's fingerprint names live."""
+    if os.environ.get("OMAMOBILE_FP_NAMES"):
+        return os.environ["OMAMOBILE_FP_NAMES"]
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(state, "omamobile", "fingerprint-names.json")
+
+
+def clean_name(text):
+    """A typed name -> one line of at most NAME_MAX characters, without
+    control characters; "" when nothing is left."""
+    text = "".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in str(text or ""))
+    return " ".join(text.split())[:NAME_MAX].strip()
+
+
+def default_name(store, skip=None):
+    """The lowest "Finger N" no other entry is called."""
+    used = {e.get("name") for f, e in store.items() if f != skip}
+    n = 1
+    while "Finger %d" % n in used:
+        n += 1
+    return "Finger %d" % n
+
+
+def valid_store(value):
+    """Only well-formed entries for known finger ids survive a load."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for finger, entry in value.items():
+        if finger not in FINGERS or not isinstance(entry, dict):
+            continue
+        name = clean_name(entry.get("name"))
+        at = entry.get("enrolled_at")
+        if not name:
+            continue
+        good = isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and at >= 0
+        out[finger] = {"name": name, "enrolled_at": int(at) if good else 0}
+    return out
+
+
+def reconcile(store, fingers):
+    """STORE matched to fprintd's FINGERS: names of prints fprintd no longer
+    has are dropped, prints without one get the next free "Finger N" (in
+    FINGERS order, enrolled_at 0). Returns a new dict."""
+    have = set(fingers or ())
+    out = {f: dict(e) for f, e in store.items() if f in have}
+    for finger in FINGERS:
+        if finger in have and finger not in out:
+            out[finger] = {"name": default_name(out), "enrolled_at": 0}
+    return out
+
+
+def entries(store, fingers):
+    """The enrolled fingers as rows, in enroll order (enrolled_at, then
+    FINGERS order for equal times)."""
+    store = reconcile(store, fingers)
+    rows = [{"finger": f, "name": e["name"], "enrolled_at": e["enrolled_at"]} for f, e in store.items()]
+    rows.sort(key=lambda r: (r["enrolled_at"], FINGERS.index(r["finger"])))
+    return rows
+
+
+def record_enroll(store, finger, now):
+    """A new print in FINGER's slot: a fresh entry, never the name a print
+    removed from that slot had."""
+    out = {f: dict(e) for f, e in store.items() if f != finger}
+    out[finger] = {"name": default_name(out), "enrolled_at": now}
+    return out
+
+
+def load_names(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return valid_store(json.load(f))
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def update_names(path, change):
+    """Read, CHANGE (store -> store) and write the names file atomically,
+    under a lock, so an enroll and a rename can't lose each other's write.
+    Returns the new store, or None when the file can't be written (names
+    stay as they were; the fingerprints themselves are fprintd's)."""
+    tmp = None
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            old = load_names(path)
+            new = change(old)
+            if new != old:
+                tmp = "%s.%d.tmp" % (path, os.getpid())
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(new, f, indent=1, sort_keys=True, allow_nan=False)
+                    f.write("\n")
+                os.replace(tmp, path)
+                tmp = None
+            return new
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def rename(path, finger, name):
+    """Name FINGER; an empty name gives it back its "Finger N". Returns the
+    name it now has, or None when FINGER has no entry."""
+    result = {}
+
+    def change(store):
+        if finger not in store:
+            return store
+        out = {f: dict(e) for f, e in store.items()}
+        wanted = clean_name(name) or default_name(out, skip=finger)
+        # names stay unique, so "Remove 'Thumb'?" is never two fingers
+        others = {e["name"] for f, e in out.items() if f != finger}
+        unique, n = wanted, 2
+        while unique in others:
+            suffix = " (%d)" % n
+            unique = wanted[:NAME_MAX - len(suffix)] + suffix
+            n += 1
+        out[finger]["name"] = unique
+        result["name"] = out[finger]["name"]
+        return out
+    if update_names(path, change) is None:
+        return None
+    return result.get("name")
 
 
 def parse_command(line):
@@ -107,7 +273,22 @@ def emit(event):
 
 def main(argv):
     mode = argv[0] if argv else "enroll"
-    if mode not in ("list", "enroll", "delete-all"):
+    if mode == "rename":
+        if len(argv) != 3 or argv[1] not in FINGERS:
+            sys.stderr.write(__doc__)
+            return 2
+        name = rename(names_path(), argv[1], argv[2])
+        if name is None:
+            emit({"event": "error", "kind": "failed", "message": "No such fingerprint"})
+            return 1
+        emit({"event": "renamed", "finger": argv[1], "name": name})
+        return 0
+    if mode not in ("list", "enroll", "delete", "delete-all") or len(argv) > 2:
+        sys.stderr.write(__doc__)
+        return 2
+    # checked before anything reaches fprintd, so a bad name never asks polkit
+    target = argv[1] if len(argv) == 2 else None
+    if (mode == "delete") != (target is not None) or (target is not None and target not in FINGERS):
         sys.stderr.write(__doc__)
         return 2
 
@@ -155,7 +336,19 @@ def main(argv):
             name = str(props.Get(DEVICE_IFACE, "name"))
         except dbus.DBusException:
             stages, name = 0, ""
-        return {"event": "fingers", "fingers": enrolled(), "stages": stages, "device": name}
+        # fprintd read under the names lock, so a list racing an enroll
+        # can't drop the entry the enroll just wrote
+        seen = {}
+
+        def change(old):
+            seen["fingers"] = enrolled()
+            return reconcile(old, seen["fingers"])
+        store = update_names(names_path(), change)
+        fingers = seen["fingers"] if "fingers" in seen else enrolled()
+        if store is None:
+            store = reconcile(load_names(names_path()), fingers)
+        return {"event": "fingers", "fingers": fingers, "stages": stages, "device": name,
+                "max": MAX_FINGERS, "entries": entries(store, fingers)}
 
     if mode == "list":
         try:
@@ -208,11 +401,25 @@ def main(argv):
         if final or done:
             state["enrolling"] = False
             state["finished"] = True
-            emit({"event": "done", "ok": ok, "result": result})
+            name = ""
+            if ok and state.get("finger"):
+                # fprintd has saved the print when it says enroll-completed:
+                # name it, and send the list as it is now. Naming never
+                # stands in the way of the done event.
+                try:
+                    store = update_names(names_path(),
+                                         lambda old: record_enroll(old, state["finger"], int(time.time())))
+                    if store:
+                        name = store[state["finger"]]["name"]
+                    emit(fingers_event())
+                except Exception:   # noqa: BLE001 - done must still go out
+                    pass
+            emit({"event": "done", "ok": ok, "result": result, "finger": state.get("finger", ""), "name": name})
             finish(0 if ok else 1)
 
     def started(finger):
         state["enrolling"] = True
+        state["finger"] = finger
         emit({"event": "started", "finger": finger})
 
     def claimed():
@@ -224,9 +431,18 @@ def main(argv):
         if mode == "delete-all":
             def deleted():
                 state["finished"] = True
+                update_names(names_path(), lambda old: {})
                 emit({"event": "deleted"})
                 finish(0)
-            device.DeleteEnrolledFingers2(reply_handler=deleted, error_handler=failed, timeout=60)
+            device.DeleteEnrolledFingers2(reply_handler=deleted, error_handler=failed, timeout=300)
+            return
+        if mode == "delete":
+            def deleted_one():
+                state["finished"] = True
+                update_names(names_path(), lambda old: {f: e for f, e in old.items() if f != target})
+                emit({"event": "deleted", "finger": target})
+                finish(0)
+            device.DeleteEnrolledFinger(target, reply_handler=deleted_one, error_handler=failed, timeout=300)
             return
         try:
             listing = fingers_event()
@@ -240,6 +456,7 @@ def main(argv):
             emit({"event": "error", "kind": "no-space", "message": "Every finger is enrolled"})
             finish(1)
             return
+        state["finger"] = finger
         bus.add_signal_receiver(on_status, signal_name="EnrollStatus",
                                 dbus_interface=DEVICE_IFACE, path=path)
         device.EnrollStart(finger, reply_handler=lambda: started(finger),

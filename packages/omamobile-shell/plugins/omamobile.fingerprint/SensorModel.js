@@ -139,10 +139,10 @@ function failureText(result, kind, state, baseSeq) {
   case "busy": return "The fingerprint sensor is busy. Try again in a moment"
   case "denied": return "Fingerprint setup needs your permission"
   case "no-device": return "No fingerprint sensor found. Is omamobile-fp running?"
-  case "no-space": return "Every finger is already added"
+  case "no-space": return "You've added the most fingerprints. Remove one to add another"
   }
   switch (String(result || "")) {
-  case "enroll-data-full": return "There's no room for more fingerprints"
+  case "enroll-data-full": return "There's no room for more fingerprints. Remove one, or delete all to clear the sensor"
   case "enroll-duplicate": return "This fingerprint is already added"
   case "enroll-disconnected": return "The fingerprint sensor stopped responding"
   case "canceled": return errorText(5)
@@ -150,15 +150,48 @@ function failureText(result, kind, state, baseSeq) {
   return errorText(0)
 }
 
-// fprintd's finger names ("right-index-finger", "left-thumb") -> words.
-function fingerLabel(name) {
-  var text = String(name || "").split("-").filter(function(w) { return w.length > 0 }).join(" ")
-  return text.length > 0 ? text : "finger"
+// The rows the screen lists: every finger fprintd has (FINGERS), never
+// another, named and ordered by the helper's ENTRIES ([{finger, name,
+// enrolled_at}], enroll order). A finger without an entry (one counted
+// before the helper's list came back, or an older helper) goes last as the
+// lowest free "Finger N", so it is never left out.
+function fingerRows(fingers, entries) {
+  var have = Array.isArray(fingers) ? fingers.map(String) : []
+  var rows = [], seen = {}, used = {}
+  var list = Array.isArray(entries) ? entries : []
+  for (var i = 0; i < list.length; i++) {
+    var e = list[i]
+    if (!e || typeof e.finger !== "string" || have.indexOf(e.finger) < 0 || seen[e.finger]) continue
+    var name = typeof e.name === "string" && e.name.trim().length > 0 ? e.name : ""
+    seen[e.finger] = true
+    rows.push({ finger: e.finger, name: name })
+    if (name) used[name] = true
+  }
+  var next = function() {
+    var n = 1
+    while (used["Finger " + n]) n++
+    used["Finger " + n] = true
+    return "Finger " + n
+  }
+  for (var j = 0; j < rows.length; j++) if (!rows[j].name) rows[j].name = next()
+  for (var k = 0; k < have.length; k++) {
+    if (seen[have[k]]) continue
+    seen[have[k]] = true
+    rows.push({ finger: have[k], name: next() })
+  }
+  return rows
+}
+
+// A row's name, for the finger's fprintd id.
+function rowName(rows, finger) {
+  for (var i = 0; i < (rows || []).length; i++) if (rows[i].finger === finger) return rows[i].name
+  return "this fingerprint"
 }
 
 if (typeof module !== "undefined") {
   module.exports = { parse: parse, active: active, place: place,
                      enrollProgress: enrollProgress, enrollStage: enrollStage,
                      acquiredHint: acquiredHint, retryHint: retryHint, enrollText: enrollText,
-                     errorText: errorText, failureText: failureText, fingerLabel: fingerLabel }
+                     errorText: errorText, failureText: failureText,
+                     fingerRows: fingerRows, rowName: rowName }
 }
