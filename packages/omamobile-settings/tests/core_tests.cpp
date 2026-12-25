@@ -36,6 +36,11 @@ private slots:
                 ? "printf '%s\\n' '{\"text\":{\"available\":true,\"size\":14,\"sizes\":[12,14,16,18]},\"animations\":{\"available\":true,\"on\":false}}'\n"
                 : "printf '%s\\n' '{\"text\":{\"available\":false},\"animations\":{\"available\":false}}'\n");
         }
+        // "all": every section of the Accessibility page
+        QVERIFY(QDir(m_stubs.path()).mkpath("all"));
+        QFile all(stubs("all") + "/accessibility.sh");
+        QVERIFY(all.open(QIODevice::WriteOnly));
+        all.write("printf '%s\\n' '{\"text\":{\"available\":true,\"size\":14,\"sizes\":[12,14,16,18]},\"animations\":{\"available\":true,\"on\":false},\"longpress\":{\"available\":true,\"on\":true}}'\n");
         // "rec": a charger that starts with no limit, takes every set, and logs each call's arguments
         QVERIFY(QDir(m_stubs.path()).mkpath("rec"));
         QFile rec(stubs("rec") + "/charge.sh");
@@ -131,6 +136,47 @@ private slots:
             QCOMPARE(page->property("textSize").toInt(), 14);
             QCOMPARE(page->property("anim").toString(), QString("off"));
         }
+    }
+    void accessibilityPageScrollsToItsLastButtons() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("all"));
+        Backend backend; // outlives the engine: the style singleton reads it until the engine goes
+        backend.setBackendDir(stubs("all"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        QQmlComponent component(&engine, QUrl("qrc:/AccessibilityPage.qml"));
+        QQuickWindow window;
+        window.resize(900, 236); // about what a phone in landscape leaves for a page
+        std::unique_ptr<QObject> object(component.create());
+        auto *page = qobject_cast<QQuickItem *>(object.get());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        page->setParentItem(window.contentItem());
+        page->setSize(window.size());
+        window.show();
+        QTRY_VERIFY(page->property("lpAvailable").toBool());
+        // the lower edge of the lowest button, in the page's coordinates
+        std::function<qreal(QQuickItem *)> lowest = [&](QQuickItem *at) {
+            qreal edge = at->isVisible() && at->property("visualState").isValid() ? at->mapRectToItem(page, at->boundingRect()).bottom() : 0;
+            for (auto *child : at->childItems())
+                edge = qMax(edge, lowest(child));
+            return edge;
+        };
+        QTRY_VERIFY(lowest(page) > page->height()); // too high for the screen, or this shows nothing
+        auto *flick = page->property("contentItem").value<QQuickItem *>();
+        QVERIFY2(flick, "the page has nothing that scrolls");
+        QTRY_VERIFY(flick->property("contentHeight").toReal() > page->height());
+        flick->setProperty("contentY", flick->property("contentHeight").toReal() - page->height());
+        QTRY_VERIFY(lowest(page) <= page->height());
+        QCOMPARE(flick->property("contentWidth").toReal(), page->property("availableWidth").toReal());
+        // a change that fails says so at the top: the page goes there; a failed refresh doesn't move it
+        const auto answer = [&](bool set) {
+            page->setProperty("setting", set);
+            QMetaObject::invokeMethod(page, "apply", Q_ARG(QVariant, QVariant(QVariantMap{{"error", "no"}})));
+            return flick->property("contentY").toReal();
+        };
+        QVERIFY(answer(false) > 0);
+        QCOMPARE(answer(true), 0.0);
     }
     void runnerKnowsChargeAndRejectsOthers() {
         ActionRunner runner;
