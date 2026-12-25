@@ -100,7 +100,7 @@ pass "tile-action.sh refuses unknown tiles and states"
 # network code never reaches the status; an operator name does.
 ln -sf "$(command -v python3)" "$basic/python3"
 sit_state() { printf '%s\n' "$1" >"$tmp/state/sit.json"; env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" \
-  OMAMOBILE_SIT_STATE="$tmp/state/sit.json" PATH="$fake:$basic" sh "$dir/tile-state.sh"; }
+  OMAMOBILE_SIT_STATE="$tmp/state/sit.json" OMAMOBILE_SIT_CONFIG="$tmp/state/sit.conf" PATH="$fake:$basic" sh "$dir/tile-state.sh"; }
 expect() { # output line description
   grep -cxF "$2" <<<"$1" >/dev/null || fail "$3 (got: $(tr '\n' ' ' <<<"$1"))"
 }
@@ -149,8 +149,33 @@ for unit in inactive failed; do
   expect "$out" "data=off" "mobile data is off while the bearer unit is $unit"
   expect "$out" "data_status=Example LTE" "data off ($unit) keeps the operator"
 done
-rm "$fake/systemctl"
 pass "tile-state.sh says Connecting or No APN while mobile data is on without a connection"
+
+# Roaming with data roaming off: the bearer may be up, but it has no default
+# route. The Mobile network page says paused too.
+roam="$reg"',"registration":"roaming"'
+home="$reg"',"registration":"home"'
+roaming() { # unit, [data] roaming line, expected status, description
+  echo "$1" >"$tmp/state/data-unit"; printf '[network]\napn = auto\n[data]\n%s\n' "$2" >"$tmp/state/sit.conf"
+  out=$(sit_state '{"modem":{'"${5:-$roam}"',"data":'"${6:-true}"'}}'); expect "$out" "data_status=$3" "$4"
+}
+roaming active "roaming = no" "Roaming, paused" "roaming with data roaming off says paused"
+roaming active "roaming = no" "Roaming, paused" "also before the bearer is up" "$roam" false
+roaming activating "roaming = off" "Roaming, paused" "also while the unit is started again"
+roaming active "roaming = yes" "Example LTE" "data roaming on keeps the operator"
+roaming active "" "Example LTE" "data roaming is on when the file doesn't say"
+roaming active "roaming = maybe" "Example LTE" "a value the service can't read counts as on"
+roaming active "roaming = no" "Example LTE" "at home the setting changes nothing" "$home"
+roaming inactive "roaming = no" "Example LTE" "with data off there is nothing to pause"
+rm "$tmp/state/sit.conf"
+echo active >"$tmp/state/data-unit"
+out=$(sit_state '{"modem":{'"$roam"',"data":true}}')
+expect "$out" "data_status=Example LTE" "no settings file counts as on"
+printf '[data\nroaming = no\n' >"$tmp/state/sit.conf"
+out=$(sit_state '{"modem":{'"$roam"',"data":true}}')
+expect "$out" "data_status=Example LTE" "a broken settings file doesn't lose the status"
+rm "$tmp/state/sit.conf" "$fake/systemctl"
+pass "tile-state.sh says Roaming, paused when roaming with data roaming off"
 
 # No modem: with no state file the tile has no backend (data=none), and the
 # one line omamobile-modem-start leaves when it refuses to start the modem
