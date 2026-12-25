@@ -44,6 +44,17 @@ context is run once per rate and its PHY transaction recorded, with the
 receive equaliser at the HAL's defaults for a camera without a preset
 (see ZumaproPhy). For the PHY file alone, give --sensor none.
 
+The Pixel 10a (stallion) carries the same three cameras as the 9a (an
+S5KGN8 main camera, an IMX712 ultrawide and an IMX712 front camera) and a
+zumapro HAL of its own. Checked against the 10a's CP4A.261105.040.A1
+(liblyric_hwl.so sha256 06f1f194...): its mode records grew to 1432 bytes
+(see IMX712_REC_LAYOUTS and the s5kgn8 part), and its PHY context and PHY
+transaction are the Pixel 9 Pro XL HAL's (see zp_fields and ZumaproPhy);
+the tool finds each layout from the code. Run it once per sensor
+(--sensor s5kgn8 --no-phy, --sensor imx712 --no-phy) and once with
+--sensor none for zumapro-dcphy.bin: the default list includes the 7
+Pro's IMX386, which this HAL doesn't have.
+
 Usage:
   tools/extract-camera-data --apex PATH/com.google.pixel.camera.hal.apex [-d DIR]
   tools/extract-camera-data --hal PATH/liblyric_hwl.so [-d DIR]
@@ -531,10 +542,20 @@ GN1_DROP = (0x0100, 0x6010)  # the driver writes streaming and the soft reset
 
 
 def _section(emu, name):
+    """A section's address and size. ".text" includes a ".text_pinned" laid
+    out right before it: the CP4A.261105.040.A1 HAL puts part of its code,
+    the GN8's init selector among it, there."""
     sec = emu.elf.get_section_by_name(name)
     if sec is None:
         die(f"no {name} section")
-    return sec["sh_addr"], sec["sh_size"]
+    addr, size = sec["sh_addr"], sec["sh_size"]
+    pinned = emu.elf.get_section_by_name(".text_pinned") if name == ".text" else None
+    if pinned is not None:
+        p_addr, p_end = pinned["sh_addr"], pinned["sh_addr"] + pinned["sh_size"]
+        if p_addr < addr and addr - p_end < 0x1000:
+            size += addr - p_addr
+            addr = p_addr
+    return addr, size
 
 
 def read_regs16(emu, b, e):
@@ -710,12 +731,26 @@ SAMSUNG_PARTS = {
     # init list starts with the soft reset through the direct page (10 ms
     # after it), its mode records have the IMX712's 1264-byte layout, and
     # each record carries the link's raw10 throughput, which gives the C-PHY
-    # rate on its three trios (see samsung_mode_info).
-    # RGGB [V: the colour bars on the Pixel 9a read red at (0,0), blue at (1,1)]
+    # rate on its three trios (see samsung_mode_info). In the 10a's
+    # CP4A.261105.040.A1 HAL the records grew to the IMX712's 1432 bytes,
+    # the pixel rate and the throughput 8 bytes further on ("layouts":
+    # record size to its pixel rate and throughput offsets), and the
+    # 'operator new' search finds only the IMX712's settings object (its
+    # driver shares the constructor) while the GN8's is built away from it
+    # ("built": both searches; the part's own checks pick its lists).
+    # RGGB [V: the colour bars on the Pixel 9a read red at (0,0), blue at
+    # (1,1)]. The sensor draws its bars after binning, though, so they show
+    # the pipeline, not where the binned pixels of a real picture start.
+    # The 10a's modes read out GRBG [V: in raw frames of every mode the two
+    # equal, correlated sites are (0,0) and (1,1), and only GRBG gives a
+    # known orange and purple picture its colours; the picture isn't
+    # mirrored]: "bayers" maps a record size to its HAL's order.
     "s5kgn8": dict(chip=0x08E8, bayer=0, again=(0x20, 0x200), margin=16,
                    out="s5kgn8-main.bin",
                    reset=[(0xFCFC, 0x4000), (0x6010, 0x0001)],
-                   rec=(1264, 0x148), link_rec=0x150, trios=3),
+                   rec=(1264, 0x148), link_rec=0x150, trios=3, built=True,
+                   layouts={1264: (0x148, 0x150), 1432: (0x150, 0x158)},
+                   bayers={1432: 1}),
     # The Pixel 9 Pro XL's main camera (stock sensor-boitata), model 0x08EF.
     # Its settings object is built away from the driver, next to those of
     # other cameras that the driver's selectors don't fit ("built"); its
@@ -913,18 +948,20 @@ def samsung_mode_vector(emu, begin):
 
 
 def samsung_mode_layout(size, recs, rec_size):
-    """Select a supported record stride and its register lists."""
-    if rec_size != SAMSUNG_REC_SIZE or size % SAMSUNG_NOVEMBER_REC_SIZE:
-        # The older HAL and parts with their own layout use consecutive lists.
-        if recs and all(b[0] - a[0] == rec_size for a, b in zip(recs, recs[1:])):
-            return rec_size, recs
-        return None
+    """Select a supported record stride and its register lists; rec_size is
+    one size or a collection of the sizes a part's records may have."""
+    sizes = {rec_size} if isinstance(rec_size, int) else set(rec_size)
+    if sizes != {SAMSUNG_REC_SIZE} or size % SAMSUNG_NOVEMBER_REC_SIZE:
+        # The older HAL and parts with their own layouts use consecutive
+        # lists, all one of the part's sizes apart.
+        stride = record_stride([off for off, _ in recs], sizes, min(sizes))
+        return (stride, recs) if recs and stride else None
 
     # November's vector size identifies it even if just one list survives
     # the register checks, or if a partial series looks like July's spacing.
     # When both strides divide the byte size, require a unique complete series.
     complete = []
-    for stride in (SAMSUNG_NOVEMBER_REC_SIZE, rec_size):
+    for stride in (SAMSUNG_NOVEMBER_REC_SIZE, SAMSUNG_REC_SIZE):
         count, remainder = divmod(size, stride)
         if remainder or count < 2:
             continue
@@ -949,8 +986,22 @@ def samsung_ccs(regs, page=SAMSUNG_CCS_PAGE):
     return view, page
 
 
+def record_stride(offs, sizes, single=None):
+    """The distance between a driver's mode records (their offsets in the
+    mode vector, in order) when it is the same for all and one of sizes,
+    else None; single for a lone record."""
+    if len(offs) < 2:
+        return single
+    stride = offs[1] - offs[0]
+    if stride not in sizes or any(b - a != stride for a, b in zip(offs, offs[1:])):
+        return None
+    return stride
+
+
 def samsung_candidates(emu, chip, rec_size=SAMSUNG_REC_SIZE, name=None, built=False):
-    """(init, [(record address, mode list)], stride) per driver variant."""
+    """(init, [(record address, mode list)], record size) per driver
+    variant; rec_size is one size or a collection of the sizes a part's
+    records may have."""
     fn = samsung_model_fn(emu, chip)
     tables = gn1_vtables(emu, fn)
     if not tables:
@@ -1051,11 +1102,26 @@ def samsung_mode_info(emu, init, rec, regs, part=None):
                 pixel_rate=pixel_rate, fps=fps, rate_hz=rate_hz)
 
 
+def samsung_bayer(p, stride):
+    """A part's Bayer order (0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR) for records
+    stride bytes apart: "bayers" overrides "bayer" per record size."""
+    return p.get("bayers", {}).get(stride, p["bayer"])
+
+
+def samsung_layout(p, stride):
+    """A part's parameters for records stride bytes apart: with "layouts",
+    the pixel rate's and the link throughput's offsets for that size."""
+    if "layouts" not in p:
+        return p
+    pr_off, link_off = p["layouts"][stride]
+    return dict(p, rec=(stride, pr_off), link_rec=link_off)
+
+
 def build_samsung(hal, part):
     p = SAMSUNG_PARTS[part]
     emu = Emu(hal)
-    cands = samsung_candidates(emu, p["chip"], p.get("rec", (SAMSUNG_REC_SIZE,))[0],
-                               part.upper(), p.get("built", False))
+    sizes = tuple(p["layouts"]) if "layouts" in p else p.get("rec", (SAMSUNG_REC_SIZE,))[0]
+    cands = samsung_candidates(emu, p["chip"], sizes, part.upper(), p.get("built", False))
     cands = [c for c in cands if len(c[0]) >= 100]
     if not cands:
         die(f"{part}: init and mode lists not found")
@@ -1065,7 +1131,11 @@ def build_samsung(hal, part):
     if len(cands) > 1 and len(cands[0][1]) == len(cands[1][1]):
         die(f"{part}: {len(cands)} drivers with {len(cands[0][1])} modes, can't choose")
     init, recs, stride = cands[0]
-    if stride == SAMSUNG_NOVEMBER_REC_SIZE:
+    if "layouts" in p:
+        p = samsung_layout(p, stride)
+        print(f"{part.upper()} mode records: {stride} bytes, pixel rate at 0x{p['rec'][1]:x}, "
+              f"link throughput at 0x{p['link_rec']:x}")
+    elif stride == SAMSUNG_NOVEMBER_REC_SIZE:
         p = dict(p, rec=(stride, SAMSUNG_REC_PIXEL_RATE))
     n = len(p["reset"])
     if [(r, v) for r, v, _ in init[:n]] != p["reset"]:
@@ -1116,10 +1186,11 @@ def write_fw_v2(path, chip_id, bayer, again, margin, init, modes, link_freq=None
 
 IMX712_CHIP_ID = 0x0712
 IMX712_BAYER = 3                # BGGR, as the modes read out
-# The HAL's mode records [HAL layout]: 1264 bytes apart; the record's own
-# pixel rate (pixels/s) as a 32-bit word at 0x148 agrees with the CCS PLL.
-IMX712_REC_SIZE = 1264
-IMX712_REC_PIXEL_RATE = 0x148
+# The HAL's mode records [HAL layout], by how far apart they are: the
+# record's own pixel rate (pixels/s) is a 32-bit word at the given offset
+# and agrees with the CCS PLL. 1264 bytes with the rate at 0x148 in the 9a's
+# CP3A.261005.002.A1; 1432 with it at 0x150 in the 10a's CP4A.261105.040.A1.
+IMX712_REC_LAYOUTS = {1264: 0x148, 1432: 0x150}
 
 
 def build_imx712(hal):
@@ -1158,9 +1229,13 @@ def build_imx712(hal):
         die(f"IMX712: {len(found)} drivers with lists, expected one: unknown HAL version")
     init, begin, recs = found[0]
     offs = [off for off, _ in recs]
-    if any(b - a != IMX712_REC_SIZE for a, b in zip(offs, offs[1:])):
-        die("IMX712 mode records not 1264 bytes apart: unknown HAL version")
-    first = offs[0] % IMX712_REC_SIZE
+    rec_size = record_stride(offs, IMX712_REC_LAYOUTS)
+    if rec_size is None:
+        die(f"IMX712 mode records {sorted({b - a for a, b in zip(offs, offs[1:])})} "
+            "bytes apart: unknown HAL version")
+    rate_off = IMX712_REC_LAYOUTS[rec_size]
+    print(f"IMX712 mode records: {rec_size} bytes, pixel rate at 0x{rate_off:x}")
+    first = offs[0] % rec_size
     modes = []
     for off, regs in recs:
         if any(v > 0xFF for _, v in regs):
@@ -1171,7 +1246,7 @@ def build_imx712(hal):
         if not info:
             continue
         rec = begin + off - first
-        hal_rate = struct.unpack("<I", emu.read(rec + IMX712_REC_PIXEL_RATE, 4))[0]
+        hal_rate = struct.unpack("<I", emu.read(rec + rate_off, 4))[0]
         if abs(hal_rate - info["pixel_rate"]) > info["pixel_rate"] // 1000:
             die(f"IMX712 mode {info['width']}x{info['height']}: pixel rate "
                 f"{info['pixel_rate']} vs the HAL's {hal_rate}: unknown HAL version")
@@ -1478,7 +1553,7 @@ def write_phy(path, sects):
         f.write(blob)
 
 
-# --- zumapro (Tensor G4, Pixel 9a) DC-PHY receive settings -------------------
+# --- zumapro (Tensor G4, Pixel 9a, 9 Pro XL and 10a) DC-PHY receive settings -
 #
 # The zumapro HAL doesn't write the PHY through a setup function with the
 # rate as an argument, as gs201's does. Its CSIS PHY/link context
@@ -1993,11 +2068,13 @@ def samsung_quad_bayer(modes, width, full):
 
 def run_samsung(hal, args, out, part):
     p = SAMSUNG_PARTS[part]
-    init, modes, _, _ = build_samsung(hal, part)
+    init, modes, _, cand = build_samsung(hal, part)
     modes = samsung_dedupe(modes)
     if "quad_bayer_width" in p:
         modes = samsung_quad_bayer(modes, p["quad_bayer_width"], args.quad_bayer)
-    print(f"{part.upper()} init: {len(init)} register writes")
+    bayer = samsung_bayer(p, cand[2])
+    print(f"{part.upper()} init: {len(init)} register writes, "
+          f"{('RGGB', 'GRBG', 'GBRG', 'BGGR')[bayer]}")
     for info, regs, _ in modes:
         # [I] D-PHY: the output PLL is the lane bit rate; C-PHY: the trio
         # symbol rate. The link frequency is half of it either way.
@@ -2007,7 +2084,7 @@ def run_samsung(hal, args, out, part):
               f"{info['fps']:.1f} fps, link {info['link_freq']} Hz [I], "
               f"binning 0x{info['binning']:02x}")
     if not args.list:
-        write_fw_v2(out, p["chip"], p["bayer"], p["again"], p["margin"], init,
+        write_fw_v2(out, p["chip"], bayer, p["again"], p["margin"], init,
                     [(i, r) for i, r, _ in modes])
         print(f"wrote {out}: install as {FW_DIR}/{p['out']}")
 

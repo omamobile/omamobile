@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+# The session's side of omamobile-stallion-graphics-start, sourced by uwsm from
+# /usr/share/uwsm/env.d (POSIX shell; a user's ~/.config/uwsm/env runs after
+# it and may override). The display controller's DRM node is the one the
+# start wrote to /run/omamobile-stallion-display-card, whichever card number it
+# got (the GPU may take card0); hardware GL only when the start reported the
+# GPU up in /run/omamobile-stallion-gpu-ready.json, otherwise llvmpipe, so a
+# phone whose GPU did not come up still gets a desktop.
+if [ -r /run/omamobile-stallion-display-card ]; then
+  read -r stallion_display_card < /run/omamobile-stallion-display-card
+  case "$stallion_display_card" in
+    /dev/dri/card[0-9]*)
+      if [ -c "$stallion_display_card" ]; then
+        export AQ_DRM_DEVICES="$stallion_display_card"
+      fi
+      ;;
+  esac
+  unset stallion_display_card
+fi
+if [ -c /dev/dri/renderD128 ] && [ -s /run/omamobile-stallion-gpu-ready.json ]; then
+  export LIBGL_ALWAYS_SOFTWARE=0
+  unset GALLIUM_DRIVER QT_QUICK_BACKEND
+  export QSG_RHI_BACKEND=opengl
+else
+  export LIBGL_ALWAYS_SOFTWARE=1
+  export GALLIUM_DRIVER=llvmpipe
+  export QT_QUICK_BACKEND=software
+  unset QSG_RHI_BACKEND
+fi

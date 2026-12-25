@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Derek Ross <derekross@gmail.com>
+pkgname=omamobile-device-stallion
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile support for the Google Pixel 10a (stallion): storage guard, USB networking, hang-safe graphics start"
+arch=(aarch64)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+depends=(bash systemd kmod bluez-utils omamobile-keyring linux-firmware-ti)
+# omamobile-modem-policy: this package decides the modem's start (its own,
+# opt-in omamobile-stallion-modem-boot; the generic unit never, by
+# 10-stallion-no-start.conf) and declares no sleep with the modem up.
+# omamobile-sitd-policy: sitd's drop-in checks that start's unit
+# (device/stallion/MODEM-PLAN.md M5, M6).
+provides=(omamobile-device omamobile-modem-policy omamobile-sitd-policy)
+# modem-sit.conf.d/50-stallion.conf's sim_slot = auto comes with the
+# slot mapping (derekross/omamobile#1207); the floor below becomes the
+# version that lands as. An older sitd ignores the key, stays on the
+# tray's stack and never sees the 10a's eSIM, which the modem maps to the
+# second stack (device/stallion/MODEM-PLAN.md U, M6.1).
+conflicts=(omamobile-device 'omamobile-modem-sit<0.3.51')
+backup=(etc/pacman.d/omamobile-mirrorlist etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf
+        etc/UPower/UPower.conf.d/50-omamobile-critical.conf)
+install=omamobile-device-stallion.install
+makedepends=(gcc)
+checkdepends=(diffutils)
+
+build() {
+  "$startdir/build" "$srcdir/build"
+}
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  "$startdir/install" "$pkgdir" "$srcdir/build"
+}

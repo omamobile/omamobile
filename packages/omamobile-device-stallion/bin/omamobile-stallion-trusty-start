@@ -1,0 +1,76 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Load the Pixel 10a's Trusty drivers at boot, hang-safe, for the
+# fingerprint stack (device/stallion/BRINGUP-M2.md M2.9), under a marker
+# of their own: the AoC start (omamobile-stallion-aoc-start) loads them
+# too, but when it has latched itself off after a hang, fingerprint still
+# gets its /dev/trusty-ipc-dev0; without it omamobile-fp.service is skipped.
+#
+# The four modules stay blacklisted for autoload
+# (modprobe.d/omamobile-stallion-aoc.conf): each calls into the secure
+# world at probe. The order is the 9a's, trusty_ipc before trusty_virtio.
+# It only connects to Trusty: no storage proxy, no trusted app. It does
+# nothing unless the fingerprint package and Google's files are on the
+# phone. A marker is written and synced first and removed at the end: if a
+# boot hangs here, the next boot leaves Trusty alone;
+# "omamobile-stallion-trusty-start --retry" tries again.
+#   omamobile-stallion-trusty-start [--retry]
+# OMAMOBILE_STALLION_ROOT: a scratch root for the package tests (fake /sys, /proc).
+set -uo pipefail
+
+root=${OMAMOBILE_STALLION_ROOT:-}
+if [[ -n $root ]]; then
+  [[ $root == /* && $root != / && -d $root ]] || exit 2
+fi
+marker=$root/var/lib/omamobile/stallion-trusty-started
+node=$root/proc/device-tree/trusty
+fp_root=$root/usr/lib/omamobile-fp/root
+ipc=$root/dev/trusty-ipc-dev0
+log() { echo "omamobile-stallion-trusty: $*"; }
+
+case ${1:-} in
+  '') ;;
+  --retry) rm -f "$marker" ;;
+  *) log "usage: omamobile-stallion-trusty-start [--retry]"; exit 2 ;;
+esac
+if [[ -e $marker ]]; then
+  log "the last start ($(cat "$marker" 2>/dev/null)) never finished; Trusty's drivers stay off this boot, and fingerprint with them."
+  log "after checking the previous boot's log, retry with: omamobile-stallion-trusty-start --retry"
+  exit 0
+fi
+if [[ ! -d $fp_root ]]; then
+  log "no fingerprint files on this phone ($fp_root); nothing needs Trusty"
+  exit 0
+fi
+if [[ ! -d $node ]]; then
+  log "no Trusty node in this DTB; nothing to do"
+  exit 0
+fi
+if [[ -e $ipc ]]; then
+  log "already started this boot"
+  exit 0
+fi
+
+mkdir -p "${marker%/*}"
+phase() { printf '%s %s\n' "$(date -Is)" "$1" > "$marker"; sync -f "$marker" 2>/dev/null || sync; }
+for m in trusty_core trusty_log trusty_ipc trusty_virtio; do
+  phase "$m"
+  if ! modprobe "$m"; then
+    rm -f "$marker"
+    log "modprobe $m failed (see dmesg); fingerprint stays off this boot"
+    exit 1
+  fi
+done
+# The IPC device appears once the virtio transport is online.
+for _ in $(seq 40); do
+  [[ -e $ipc ]] && break
+  sleep 0.25
+done
+rm -f "$marker"
+sync -f "${marker%/*}" 2>/dev/null || sync
+if [[ -e $ipc ]]; then
+  log "Trusty's IPC device is up"
+  exit 0
+fi
+log "the drivers loaded but $ipc never appeared (see dmesg)"
+exit 1

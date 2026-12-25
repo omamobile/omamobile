@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+# The AoC's speaker protection gets stock's tuning, calibration and modes
+# once the AoC is up (stallion-speaker-tuning; device/stallion/BRINGUP-M2.md,
+# 2026-11-28 evening): without them it runs on TI's defaults, uncalibrated
+# and in the earpiece's mode. Only with the owner's tuning file
+# (tools/extract-vendor-firmware -d stallion); a boot without it plays on
+# the defaults. Once per boot, at every boot (the package's wants link).
+# Opt-in, off by default: the calibration it sends is stock's default coil,
+# not this phone's own, and protection with the phone's own calibration
+# isn't verified yet (as on the 7 Pro). It runs only once the owner has
+# created /etc/omamobile/speaker-tuning-enable.
+[Unit]
+Description=Give the Pixel 10a's speaker protection stock's tuning
+After=omamobile-stallion-aoc.service
+Requires=omamobile-stallion-aoc.service
+ConditionPathExists=/etc/omamobile/speaker-tuning-enable
+ConditionPathExists=/usr/lib/firmware/updates/ti_sp_tuning-stallion.bin
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/stallion-speaker-tuning
+RemainAfterExit=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# Google's modem service platform (shared_modem_platform -s) for the Pixel
+# 10a's S5400, in the modem-svc vendor chroot (its private binder and service
+# managers). omamobile-stallion-modem-up starts it after CPIF's drivers load,
+# before the CP boots, as stock starts it at boot. Restarting it leaves the
+# CP alone (stock restarts it after a modem crash); it never powers the modem
+# or writes an NV partition. device/stallion/MODEM-PLAN.md M6.1.
+# Opt-in, off by default (a closed daemon run as root, as on the 7 Pro,
+# derekross/omamobile#1189): it runs only once the owner has created
+# /etc/omamobile/modem-svc-enable.
+[Unit]
+Description=Google's modem service platform (Pixel 10a modem)
+ConditionPathExists=/etc/omamobile/modem-svc-enable
+ConditionPathExists=/usr/lib/omamobile-vendor/modem-svc/root/vendor/bin/shared_modem_platform
+ConditionPathExists=/dev/oem_ipc3
+
+[Service]
+ExecStart=/usr/lib/omamobile-vendor/omamobile-vendor-chroot modem-svc start
+Restart=on-failure
+RestartSec=10

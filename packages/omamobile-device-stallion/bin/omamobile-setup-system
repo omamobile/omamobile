@@ -1,0 +1,32 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Omamobile's system setup for the Pixel 10a: what a platform's
+# "setup-system" step does in Omarchy's lifecycle contract (omamobile-firstboot
+# runs it). Runs as root; safe to rerun. The same as the Pixel 9a's, with
+# the 10a's own list of services.
+#   omamobile-setup-system [timezone]
+set -euo pipefail
+
+# UTF-8 locale (Qt and Omarchy's tools expect one)
+sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+locale-gen >/dev/null
+echo "LANG=en_US.UTF-8" > /etc/locale.conf
+
+# Time: no battery-backed clock is used yet, so keep NTP on
+if [[ -n ${1:-} ]]; then
+  ln -sf "/usr/share/zoneinfo/$1" /etc/localtime
+fi
+systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || true
+
+# The phone's services from the other Omamobile packages: enabled here,
+# once, because packages don't enable units themselves (this package ships
+# its own boot units as .wants links). The sensor proxy (the sensors sit
+# behind the AoC, which omamobile-stallion-aoc-start brings up) and the NFC
+# link opener. Not the fingerprint service, which omamobile-fingerprint
+# enables itself and which stays inert without Google's files; not speaker
+# protection (the 7 Pro's CS35L41s; the TAS2572s need none of it), and not
+# the GNSS socket, whose session starts the modem, which has no support on
+# the 10a's S5400.
+for unit in omamobile-sensor-proxy.service omamobile-nfc-open.service; do
+  systemctl cat "$unit" >/dev/null 2>&1 && systemctl enable "$unit" >/dev/null 2>&1 || true
+done

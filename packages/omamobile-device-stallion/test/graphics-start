@@ -1,0 +1,296 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-stallion-graphics-start in a scratch root: the marker goes down
+# and is synced before the first driver loads, the drivers load in order, a
+# load that returns and fails is logged, skipped and clears the marker (the
+# rest still loads), each step keys on its own device node, the panel's DSI
+# commands are allowed for google-staea only and before gs_decon, and a
+# marker from a previous boot keeps every driver off until --retry. No
+# hardware is touched: modprobe, sync, sleep, systemctl and timeout are
+# fakes on PATH.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+script=$PWD/bin/omamobile-stallion-graphics-start
+fail() { printf 'not ok - graphics-start: %s\n' "$1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export OMAMOBILE_STALLION_ROOT=$tmp/root
+export TEST_LOG=$tmp/calls
+export TEST_ROOT=$OMAMOBILE_STALLION_ROOT
+marker=$OMAMOBILE_STALLION_ROOT/var/lib/omamobile/stallion-graphics-started
+export TEST_MARKER=$marker
+dt=$OMAMOBILE_STALLION_ROOT/proc/device-tree
+devices=$OMAMOBILE_STALLION_ROOT/sys/bus/platform/devices
+allow_tx=$OMAMOBILE_STALLION_ROOT/sys/module/gs_dsim_cmd/parameters/allow_tx
+mkdir -p "$tmp/bin" "$devices/1f000000.gpu" "$devices/19470000.display-controller" \
+  "$OMAMOBILE_STALLION_ROOT/sys/bus/platform/drivers/panthor" "$OMAMOBILE_STALLION_ROOT/sys/bus/platform/drivers/gs-decon" \
+  "$dt/soc/usi@10c900c0/i2c@10c90000/haptic-driver@43" \
+  "$dt/soc/usi@108b00c0/i2c@108b0000/led-controller@63" \
+  "$dt/soc/usi@155d00c0/serial@155d0000/bluetooth"
+printf 'okay\0' > "$dt/soc/usi@10c900c0/i2c@10c90000/haptic-driver@43/status"
+export PATH=$tmp/bin:$PATH
+# modprobe: the marker must already be on disk; a module "binds" by creating
+# what the script waits for; FAIL_MODULE fails that one load. gs_dsim_cmd
+# brings its allow_tx parameter (0, the kernel's default), and gs_decon's
+# line records what allow_tx read when it loaded.
+cat > "$tmp/bin/modprobe" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+test -s "$TEST_MARKER"
+grep -qx synced "$TEST_LOG"
+[[ ${FAIL_MODULE:-} != "$1" ]] || { echo "$*" >> "$TEST_LOG"; exit 1; }
+case $1 in
+  panthor) ln -sfn "$TEST_ROOT/sys/bus/platform/drivers/panthor" "$TEST_ROOT/sys/bus/platform/devices/1f000000.gpu/driver" ;;
+  gs_dsim_cmd) p=$TEST_ROOT/sys/module/gs_dsim_cmd/parameters; [[ -e $p/allow_tx ]] || { mkdir -p "$p"; echo 0 > "$p/allow_tx"; } ;;
+  gs_decon) ln -sfn "$TEST_ROOT/sys/bus/platform/drivers/gs-decon" "$TEST_ROOT/sys/bus/platform/devices/19470000.display-controller/driver"
+            set -- "$@" "allow_tx=$(cat "$TEST_ROOT/sys/module/gs_dsim_cmd/parameters/allow_tx" 2>/dev/null || echo none)" ;;
+  leds_lm3644) mkdir -p "$TEST_ROOT/sys/class/leds/white:torch"; echo "${TORCH_LIT:-0}" > "$TEST_ROOT/sys/class/leds/white:torch/brightness" ;;
+  max77779_battery) mkdir -p "$TEST_ROOT/sys/class/power_supply/max77779-battery"; echo 77 > "$TEST_ROOT/sys/class/power_supply/max77779-battery/capacity" ;;
+  nxp_nci_i2c) mkdir -p "$TEST_ROOT/sys/class/nfc/nfc0" ;;
+  pcie_zumapro|pcie_gs201) mkdir -p "$TEST_ROOT/sys/bus/pci/devices/0000:01:00.0" ;;
+  brcmfmac) mkdir -p "$TEST_ROOT/sys/class/net/wlan0" ;;
+esac
+echo "$*" >> "$TEST_LOG"
+EOF
+# systemctl: never the real one. ActiveState is BACKLIGHT_STATE (the
+# restore's state as the start finds it), a start fails with
+# BACKLIGHT_START_FAILS; every call is logged to its own file.
+export TEST_SYSTEMCTL=$tmp/systemctl
+cat > "$tmp/bin/systemctl" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$TEST_SYSTEMCTL"
+# a start records whether the marker was still down and what had loaded
+[[ $1 != start ]] || { [[ -e $TEST_MARKER ]] && echo "at start: marker down" >> "$TEST_SYSTEMCTL"; echo "at start, loaded: $(tr '\n' ' ' < "$TEST_LOG")" >> "$TEST_SYSTEMCTL"; }
+case $1 in
+  show) echo "${BACKLIGHT_STATE:-inactive}" ;;
+  start) [[ -z ${BACKLIGHT_START_FAILS:-} ]] ;;
+esac
+EOF
+# timeout: records its limit, then runs the command (no real waiting)
+printf '#!/bin/bash\necho "timeout $1" >> "$TEST_SYSTEMCTL"\nshift\nexec "$@"\n' > "$tmp/bin/timeout"
+printf '#!/bin/bash\necho synced >> "$TEST_LOG"\n' > "$tmp/bin/sync"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/sleep"
+chmod +x "$tmp/bin/"*
+# The command line the bootloader built, with its panel name
+cmdline() { mkdir -p "$OMAMOBILE_STALLION_ROOT/proc"; echo "console=null panic=10 ${1:+exynos_drm.panel_name=$1 }mem_sleep_default=s2idle" > "$OMAMOBILE_STALLION_ROOT/proc/cmdline"; }
+reset() {
+  : > "$TEST_LOG"; : > "$TEST_SYSTEMCTL"
+  rm -rf "$marker" "$devices/1f000000.gpu/driver" "$devices/19470000.display-controller/driver" \
+    "$OMAMOBILE_STALLION_ROOT/sys/class" "$OMAMOBILE_STALLION_ROOT/sys/module" "$OMAMOBILE_STALLION_ROOT/run"
+  cmdline google-staea
+}
+loads() { grep -v '^synced$' "$TEST_LOG" | cut -d' ' -f1 | tr '\n' ' ' | sed 's/ $//'; }
+all="panthor gs_dsim_cmd gs_decon cs40l26_vibra leds_lm3644 max77779_battery hci_uart"
+
+# A full start: the order, the gs_decon options, the marker gone, the summary,
+# the session's two files
+reset
+mkdir -p "$OMAMOBILE_STALLION_ROOT/dev/dri/by-path" "$OMAMOBILE_STALLION_ROOT/dev/dri/card1"
+ln -s ../card1 "$OMAMOBILE_STALLION_ROOT/dev/dri/by-path/platform-19470000.display-controller-card"
+out=$("$script")
+[[ ! -e $marker ]] || fail "a finished start leaves the marker"
+[[ $(loads) == "$all" ]] || fail "load order: $(loads)"
+grep -q '^gs_decon stage=2 fbdev=0 ' "$TEST_LOG" || fail "gs_decon gets the full driver stage"
+[[ $out == *"up: GPU, display, haptics, torch, gauge 77 %, Bluetooth"* ]] || fail "summary: $out"
+[[ -s $OMAMOBILE_STALLION_ROOT/run/omamobile-stallion-gpu-ready.json ]] || fail "no gpu-ready file for the session"
+[[ $(cat "$OMAMOBILE_STALLION_ROOT/run/omamobile-stallion-display-card") == /dev/dri/card1 ]] \
+  || fail "the display card file names the display controller's node"
+rm -rf "$OMAMOBILE_STALLION_ROOT/dev"
+
+# google-staea on the command line: allow_tx reads 1 when gs_decon loads
+grep -q '^gs_decon .*allow_tx=1$' "$TEST_LOG" || fail "allow_tx was not 1 before gs_decon loaded: $(grep '^gs_decon' "$TEST_LOG")"
+[[ $(cat "$allow_tx") == 1 ]] || fail "allow_tx was not written"
+[[ $out == *"panel google-staea: DSI commands allowed"* ]] || fail "the allow is not logged: $out"
+
+# The bootloader's form, the name with the panel's id appended (the palmtop's
+# command line): allowed too
+reset; cmdline google-staea.3500a040
+out=$("$script")
+grep -q '^gs_decon .*allow_tx=1$' "$TEST_LOG" || fail "the suffixed panel name was not allowed: $(grep '^gs_decon' "$TEST_LOG")"
+[[ $out == *"panel google-staea.3500a040: DSI commands allowed"* ]] || fail "the suffixed allow is not logged: $out"
+
+# Another panel: allow_tx stays 0, gs_decon still loads
+reset; cmdline google-xyz9
+out=$("$script")
+grep -q '^gs_decon .*allow_tx=0$' "$TEST_LOG" || fail "another panel got allow_tx: $(grep '^gs_decon' "$TEST_LOG")"
+[[ $(cat "$allow_tx") == 0 ]] || fail "allow_tx was touched for another panel"
+[[ $out == *"panel google-xyz9: DSI commands stay off"* ]] || fail "the other panel is not named: $out"
+[[ $(loads) == "$all" ]] || fail "another panel changed the loads: $(loads)"
+
+# No panel name at all: the same, and said so
+reset; cmdline ""
+out=$("$script")
+grep -q '^gs_decon .*allow_tx=0$' "$TEST_LOG" || fail "an unnamed panel got allow_tx"
+[[ $out == *"panel unnamed: DSI commands stay off"* ]] || fail "an unnamed panel is not reported: $out"
+
+# A failed display load: exit 1, logged and skipped, the rest still loads,
+# the marker is cleared (the load returned, no hang)
+reset
+out=$(FAIL_MODULE=gs_decon "$script") && fail "a failed load exits 0"
+[[ ! -e $marker ]] || fail "a failed load kept the marker: $(cat "$marker")"
+[[ $(loads) == "$all" ]] || fail "a failed load stopped the rest: $(loads)"
+[[ $out == *"gs_decon failed"*"skipped"* && $out == *"failed: display"* ]] || fail "the failed step is not named: $out"
+[[ $out == *"up: GPU, haptics, torch, gauge 77 %, Bluetooth"* ]] || fail "summary after a failed display: $out"
+[[ ! -e $OMAMOBILE_STALLION_ROOT/run/omamobile-stallion-display-card ]] || fail "a display that did not come up left a card file"
+
+# gs_decon loads but the display controller never binds (on the 10a it
+# waits for a panel on the DSIM): skipped and named, the rest goes on
+reset
+printf '#!/bin/bash\n[[ ${!#} == */19470000.display-controller/driver ]] && exit 0\nexec %q "$@"\n' "$(command -v ln)" > "$tmp/bin/ln"
+chmod +x "$tmp/bin/ln"
+out=$("$script") && fail "a display that never binds exits 0"
+rm -f "$tmp/bin/ln"
+[[ $out == *"did not bind to gs-decon"* && $out == *"failed: display"* && $(loads) == "$all" && ! -e $marker ]] \
+  || fail "an unbound display controller: $out"
+
+# panthor fails (no mali_csffw.bin yet): the display still comes up, and the
+# session gets no gpu-ready file
+reset
+out=$(FAIL_MODULE=panthor "$script") && fail "a failed GPU exits 0"
+[[ ! -e $marker ]] || fail "a failed GPU kept the marker"
+[[ $(loads) == "$all" ]] || fail "a failed GPU took the display with it: $(loads)"
+[[ $out == *"panthor failed"* && $out == *"up: display, haptics, torch, gauge 77 %, Bluetooth"* ]] || fail "panthor fails: $out"
+[[ ! -e $OMAMOBILE_STALLION_ROOT/run/omamobile-stallion-gpu-ready.json ]] || fail "a GPU that did not come up was reported ready"
+
+# No GPU in the DTB: the display and the rest still come up, the unit's own
+# condition aside
+reset
+mv "$devices/1f000000.gpu" "$tmp/gpu"
+out=$("$script") || fail "no GPU node is not a failure"
+[[ $(loads) == "gs_dsim_cmd gs_decon cs40l26_vibra leds_lm3644 max77779_battery hci_uart" ]] || fail "no GPU node: $(loads)"
+[[ ! -e $marker && $out == *"no GPU in this DTB"* && $out == *"up: display, haptics"* ]] || fail "no GPU node: $out"
+mv "$tmp/gpu" "$devices/1f000000.gpu"
+
+# No display controller in the DTB: the GPU and the rest still come up
+reset
+mv "$devices/19470000.display-controller" "$tmp/decon"
+out=$("$script") || fail "no display node is not a failure"
+[[ $(loads) == "panthor cs40l26_vibra leds_lm3644 max77779_battery hci_uart" ]] || fail "no display node: $(loads)"
+[[ $out == *"no display controller in this DTB"* ]] || fail "no display node: $out"
+mv "$tmp/decon" "$devices/19470000.display-controller"
+
+# Neither: nothing to do
+reset
+mv "$devices/1f000000.gpu" "$tmp/gpu"; mv "$devices/19470000.display-controller" "$tmp/decon"
+out=$("$script")
+[[ -z $(loads) && ! -e $marker && $out == *"nothing to do"* ]] || fail "no GPU and no display were not skipped"
+mv "$tmp/gpu" "$devices/1f000000.gpu"; mv "$tmp/decon" "$devices/19470000.display-controller"
+
+# A marker left by a boot that hung: nothing loads, the hint is printed
+reset
+printf '%s display\n' "$(date -Is)" > "$marker"
+out=$("$script")
+[[ -s $marker && -z $(loads) ]] || fail "a leftover marker did not keep the drivers off"
+[[ $out == *"--retry"* ]] || fail "no retry hint"
+
+# --retry clears it and starts again
+out=$("$script" --retry)
+[[ ! -e $marker && $(loads) == "$all" ]] || fail "--retry did not start again: $(loads)"
+
+# A torch that comes up lit is turned off and counted as failed; the rest
+# still loads
+reset
+out=$(TORCH_LIT=1 "$script") && fail "a lit torch passed"
+[[ $(cat "$OMAMOBILE_STALLION_ROOT/sys/class/leds/white:torch/brightness") == 0 ]] || fail "a lit torch was left lit"
+[[ $out == *"came up lit"* && $out == *"failed: torch"* && $(loads) == "$all" ]] || fail "lit torch: $out"
+[[ ! -e $marker ]] || fail "a lit torch kept the marker"
+
+# A disabled haptics node is skipped, a missing Bluetooth node too
+reset
+printf 'disabled\0' > "$dt/soc/usi@10c900c0/i2c@10c90000/haptic-driver@43/status"
+mv "$dt/soc/usi@155d00c0" "$tmp/bt-node"
+out=$("$script")
+[[ $(loads) == "panthor gs_dsim_cmd gs_decon leds_lm3644 max77779_battery" ]] || fail "disabled nodes were loaded: $(loads)"
+[[ $out == *"no haptics in this DTB"* && $out == *"no Bluetooth in this DTB"* ]] || fail "skips are not reported"
+printf 'okay\0' > "$dt/soc/usi@10c900c0/i2c@10c90000/haptic-driver@43/status"
+mv "$tmp/bt-node" "$dt/soc/usi@155d00c0"
+
+# A driver already loaded this boot is never retried
+reset
+mkdir -p "$OMAMOBILE_STALLION_ROOT/sys/module/panthor"
+out=$("$script")
+[[ -z $(loads) && ! -e $marker && $out == *"already started"* ]] || fail "a loaded driver was retried"
+
+# A bad argument
+"$script" --bogus >/dev/null 2>&1 && fail "a bad argument is accepted"
+# NFC: with its node, nxp_nci_i2c loads last and nfc0 counts as up; without
+# the node it is skipped (the cases above)
+reset
+mkdir -p "$dt/soc/usi@10c900c0/i2c@10c90000/nfc@8"; : > "$dt/soc/usi@10c900c0/i2c@10c90000/nfc@8/clocks"
+out=$("$script")
+[[ $(loads) == "$all nxp_nci_i2c" ]] || fail "NFC load order: $(loads)"
+[[ $out == *", Bluetooth, NFC"* ]] || fail "NFC summary: $out"
+reset; out=$(FAIL_MODULE=nxp_nci_i2c "$script" || true)
+[[ $out == *"nxp_nci_i2c failed"* && ! -e $marker ]] || fail "a failed NFC load is skipped and clears the marker: $out"
+# a node without its clock is left alone
+rm -f "$dt/soc/usi@10c900c0/i2c@10c90000/nfc@8/clocks"; reset; out=$("$script")
+[[ $(loads) == "$all" && $out == *"no NFC with its clock"* ]] || fail "an NFC node without clocks must be skipped: $(loads)"
+rm -rf "$dt/soc/usi@10c900c0/i2c@10c90000/nfc@8"
+# Wi-Fi: with the host node, the DMA pool and the 10a's own firmware,
+# pcie_zumapro then brcmfmac load last and wlan0 counts as up; a missing
+# endpoint skips it
+reset
+fw=$OMAMOBILE_STALLION_ROOT/usr/lib/firmware/updates/brcm
+mkdir -p "$devices/13120000.pcie" "$dt/reserved-memory/wifi-dma-pool" "$fw"
+# the 9a's firmware is not the 10a's (its own calibration): not enough
+: > "$fw/brcmfmac4383-pcie.google,zumapro-tegu.bin"
+out=$("$script")
+[[ $(loads) == "$all" && $out == *"no Wi-Fi host, DMA pool or BCM4383 firmware"* ]] || fail "the 9a's firmware started Wi-Fi: $(loads)"
+reset
+: > "$fw/brcmfmac4383-pcie.google,zumapro-stallion.bin"
+out=$("$script")
+[[ $(loads) == "$all pcie_zumapro brcmfmac" ]] || fail "Wi-Fi load order: $(loads)"
+[[ $out == *", Wi-Fi (wlan0)"* ]] || fail "Wi-Fi summary: $out"
+reset; rm -rf "$OMAMOBILE_STALLION_ROOT/sys/bus/pci"; out=$(FAIL_MODULE=pcie_zumapro "$script" || true)
+[[ $out == *"pcie_zumapro failed"* && $(loads) != *brcmfmac* && ! -e $marker ]] || fail "a failed host load skips brcmfmac: $out"
+# the shared zuma-family host (#178's node, the 10a's board file): the PHY
+# driver, then pcie_gs201
+reset; rm -rf "$OMAMOBILE_STALLION_ROOT/sys/bus/pci"; mkdir -p "$dt/soc/pcie@13120000"
+printf 'google,zumapro-pcie\0google,zuma-pcie\0' > "$dt/soc/pcie@13120000/compatible"
+out=$("$script")
+[[ $(loads) == "$all phy_zuma_pcie pcie_gs201 brcmfmac" && $out == *", Wi-Fi (wlan0)"* ]] || fail "Wi-Fi on the shared host: $(loads)"
+reset; rm -rf "$OMAMOBILE_STALLION_ROOT/sys/bus/pci"; out=$(FAIL_MODULE=phy_zuma_pcie "$script" || true)
+[[ $out == *"phy_zuma_pcie failed"* && $(loads) != *pcie_gs201* && ! -e $marker ]] || fail "a failed PHY load skips the host: $out"
+rm -rf "$dt/soc/pcie@13120000"
+rm -rf "$devices/13120000.pcie" "$dt/reserved-memory" "$OMAMOBILE_STALLION_ROOT/usr/lib/firmware" "$OMAMOBILE_STALLION_ROOT/sys/bus/pci"
+
+# The panel's backlight restore (#512): udev ran systemd-backlight@ before
+# allow_tx and it failed; after allow_tx it is reset and started again
+bl=$OMAMOBILE_STALLION_ROOT/sys/class/backlight/19440000.dsi.0
+unit='systemd-backlight@backlight:19440000.dsi.0.service'
+reset; mkdir -p "$bl"
+out=$(BACKLIGHT_STATE=failed "$script")
+grep -qx "reset-failed $unit" "$TEST_SYSTEMCTL" && grep -qx "start $unit" "$TEST_SYSTEMCTL" \
+  || fail "a failed restore was not run again: $(cat "$TEST_SYSTEMCTL")"
+[[ $(grep -n '^reset-failed' "$TEST_SYSTEMCTL" | cut -d: -f1) -lt $(grep -n '^start' "$TEST_SYSTEMCTL" | cut -d: -f1) ]] \
+  || fail "start before reset-failed (the start limit would refuse it)"
+[[ $out == *"19440000.dsi.0: the saved brightness"*"is restored"* ]] || fail "the restore is not logged: $out"
+[[ $(loads) == "$all" && ! -e $marker ]] || fail "the restore changed the start: $(loads)"
+# the start is bounded, and runs after the last driver step with the marker clear
+grep -qx 'timeout 10' "$TEST_SYSTEMCTL" || fail "the restore's start is not bounded: $(cat "$TEST_SYSTEMCTL")"
+[[ $(grep -n '^timeout 10' "$TEST_SYSTEMCTL" | cut -d: -f1) -lt $(grep -n '^start ' "$TEST_SYSTEMCTL" | cut -d: -f1) ]] \
+  || fail "timeout is not what starts the unit"
+! grep -qx 'at start: marker down' "$TEST_SYSTEMCTL" || fail "the restore ran while the marker was down"
+[[ $(grep '^at start, loaded: ' "$TEST_SYSTEMCTL") == "at start, loaded: $(tr '\n' ' ' < "$TEST_LOG")" ]] \
+  || fail "the restore ran before the last driver step: $(cat "$TEST_SYSTEMCTL")"
+# a display that did not come up: no restore, whether the load or the bind failed
+reset; mkdir -p "$bl"
+BACKLIGHT_STATE=failed FAIL_MODULE=gs_decon "$script" >/dev/null || true
+! grep -qE '^(start|reset-failed)' "$TEST_SYSTEMCTL" || fail "the restore ran after gs_decon failed"
+# a restore that worked, or one udev hasn't started yet, is left alone
+for st in active inactive; do
+  reset; mkdir -p "$bl"
+  BACKLIGHT_STATE=$st "$script" >/dev/null
+  ! grep -qE '^(start|reset-failed)' "$TEST_SYSTEMCTL" || fail "a $st restore was started again"
+done
+# another panel: allow_tx stays off, so a write would still be refused
+reset; cmdline google-xyz9; mkdir -p "$bl"
+BACKLIGHT_STATE=failed "$script" >/dev/null
+! grep -qE '^(start|reset-failed)' "$TEST_SYSTEMCTL" || fail "the restore ran without allow_tx"
+# a second failure is logged and is not one of the start's failures
+reset; mkdir -p "$bl"
+out=$(BACKLIGHT_STATE=failed BACKLIGHT_START_FAILS=1 "$script") || fail "a failed restore failed the start"
+[[ $out == *"restoring the saved brightness failed again"* ]] || fail "the second failure is not logged: $out"
+# no backlight at all: systemctl is not asked
+reset; "$script" >/dev/null
+[[ ! -s $TEST_SYSTEMCTL ]] || fail "systemctl was called without a backlight: $(cat "$TEST_SYSTEMCTL")"
+echo 'ok - graphics-start: marker first, order kept, failures skipped and named, allow_tx for google-staea only, --retry works, a refused backlight restore runs again'

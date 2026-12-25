@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 10a bring-up, cameras step 1: the camera power side on, and
+ * nothing that uses it. The two PMIC GPIO blocks (S2MPG14, S2MPG15), the
+ * two supplies they switch (PP1350 and the main camera's digital supply),
+ * the RT6160 buck-boost and the SLG51002 camera PMIC on hsi2c4, the bus
+ * the torch is on. With no consumer every rail stays off; the boot shows
+ * whether the chips answer and the regulators register.
+ */
+&pmic_main_gpio {
+	status = "okay";
+};
+
+&pmic_sub_gpio {
+	status = "okay";
+};
+
+&cam_1v35 {
+	status = "okay";
+};
+
+&cam_main_vdig {
+	status = "okay";
+};
+
+&cam_bb {
+	status = "okay";
+};
+
+&cam_pmic {
+	status = "okay";
+};

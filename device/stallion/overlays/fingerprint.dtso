@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 10a bring-up: the Goodix fingerprint sensor's node on (the board
+ * file keeps it disabled). goodix-fp then drives only its reset (gpp1-0)
+ * and takes its event line (gpa7-6); the sensor itself is the trusted
+ * app's, over the secure world's SPI. Nothing here starts Trusty's
+ * storage or the fingerprint HAL.
+ */
+&{/fingerprint} {
+	status = "okay";
+};

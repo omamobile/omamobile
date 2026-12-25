@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Stage omamobile-device-stallion into DESTDIR. Never activates anything: the
+# graphics start and the USB rescue are enabled by vendor wants links, as
+# omarchy-mac does (see README.md).
+#   ./install DESTDIR [BUILDDIR]   (BUILDDIR holds the compiled C tools)
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+destination=${1:?Usage: ./install DESTDIR [BUILDDIR]}
+build=${2:-build}
+[[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+for file in bin/*; do install -Dm755 "$file" "$destination/usr/bin/${file##*/}"; done
+for tool in reboot-to stallion-tcpc-switch stallion-speaker-tuning; do install -Dm755 "$build/$tool" "$destination/usr/bin/$tool"; done
+while IFS= read -r -d '' file; do
+  mode=644
+  [[ $file == vendor/systemd/system-sleep/* ]] && mode=755
+  install -Dm$mode "$file" "$destination/usr/lib/${file#vendor/}"
+done < <(find vendor -type f -print0)
+while IFS= read -r -d '' file; do
+  install -d "$destination/usr/lib/$(dirname "${file#vendor/}")"
+  ln -sfn "$(readlink "$file")" "$destination/usr/lib/${file#vendor/}"
+done < <(find vendor -type l -print0)
+# The amplifiers' register profiles, under the names tas2781 asks for: links
+# to linux-firmware's TAS2572 profile (README.md, "Firmware"). Made here and
+# not kept as links in the tree, where a name ending in .bin reads as a
+# vendor file.
+install -d "$destination/usr/lib/firmware"
+ln -sfn ti/audio/tas257x/tas2572-1-1amp-reg.bin "$destination/usr/lib/firmware/Top-tas2572RCA1.bin"
+ln -sfn ti/audio/tas257x/tas2572-2-1amp-reg.bin "$destination/usr/lib/firmware/Bottom-tas2572RCA1.bin"
+# The session's side of the graphics start, sourced by uwsm from the XDG
+# data dirs (uwsm-libexec/prepare-env.sh walks XDG_DATA_DIRS too).
+install -Dm644 uwsm/env.d/omamobile-stallion-graphics "$destination/usr/share/uwsm/env.d/omamobile-stallion-graphics"
+install -Dm644 device.conf "$destination/usr/share/omamobile/device.conf"
+install -Dm644 etc/omamobile-mirrorlist "$destination/etc/pacman.d/omamobile-mirrorlist"
+# At a critical battery, a clean power off rather than upower's suspend.
+install -Dm644 etc/upower-critical.conf "$destination/etc/UPower/UPower.conf.d/50-omamobile-critical.conf"
+install -Dm644 etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf \
+  "$destination/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf"
+install -Dm644 LICENSE "$destination/usr/share/licenses/omamobile-device-stallion/LICENSE"
+install -Dm644 version "$destination/usr/share/omamobile/device-stallion/version"

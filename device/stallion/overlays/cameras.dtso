@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 10a bring-up, cameras step 2 (with camera-power): the three
+ * cameras on. The board file keeps their receivers, the DC-PHY, the ISP
+ * front end's sysreg and the sensors' I2C buses (with their USIs)
+ * disabled. The 9a's cameras, on the 9a's wiring: the GN8 main on CSIS
+ * link 0 (C-PHY), the IMX712 ultrawide on link 1 and the IMX712 front on
+ * link 6. The sensors and the PHY need their data files from the owner's
+ * own factory image (tools/extract-camera-data) in
+ * /usr/lib/firmware/omamobile/camera/.
+ *
+ * The receivers write frames to 32-bit addresses only, and this phone's
+ * RAM below 4 GiB is too fragmented for the kernel's default 384 MiB CMA
+ * area ("cma: Failed to reserve 384 MiB"), so without a pool of their own
+ * the capture buffers come from above 4 GiB and are refused. Four
+ * 4208x3072 RAW10 frames and the scratch frame are about 80 MiB; reusable,
+ * so the pages serve movable allocations while no camera streams. The
+ * range is the largest run of plain RAM below 4 GiB that no stock
+ * reservation and no bootloader range touches (after seclog, before the
+ * debug snapshot's regions). Sizes are one cell and addresses two, as in
+ * the board file's display pool.
+ */
+&{/reserved-memory} {
+	camera_pool: camera-pool {
+		compatible = "shared-dma-pool";
+		reusable;
+		size = <0x08000000>;
+		alignment = <0x0 0x00200000>;
+		alloc-ranges = <0x0 0xc4000000 0x14000000>;
+	};
+};
+
+&csis0 {
+	memory-region = <&camera_pool>;
+	status = "okay";
+};
+
+&csis1 {
+	memory-region = <&camera_pool>;
+	status = "okay";
+};
+
+&csis6 {
+	memory-region = <&camera_pool>;
+	status = "okay";
+};
+
+&csis_dcphy {
+	status = "okay";
+};
+
+&hsi2c2 {
+	status = "okay";
+};
+
+&hsi2c3 {
+	status = "okay";
+};
+
+&hsi2c5 {
+	status = "okay";
+};
+
+&sysreg_ispfe {
+	status = "okay";
+};
+
+&usi2 {
+	status = "okay";
+};
+
+&usi3 {
+	status = "okay";
+};
+
+&usi5 {
+	status = "okay";
+};
+
+/*
+ * The picture's rotation: with 270 the owner sees the main and front
+ * cameras upright in omacam with the phone in portrait (2026-11-27; found
+ * with the app's lens table). The ultrawide came out upside down at 270
+ * and upright at 90 (2026-12-09): it is the same part as the front camera
+ * (an IMX712), mounted the other way round.
+ */
+&cam_front {
+	rotation = <270>;
+};
+
+&cam_main {
+	rotation = <270>;
+};
+
+&cam_uw {
+	rotation = <90>;
+};

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The modem's SPMI bus on two GPIOs (gpa3-2 clock, gpa3-3 data) with its
+ * PMIC and S5910 clock buffer, for the bring-up reads (MODEM-PLAN.md M2.5).
+ * The drivers read at probe; nothing is written without allow_write=1.
+ * The bus, its drivers and the board's node are bring-up commits on a local
+ * kernel branch, not in the 10a's kernel pull requests: the modem reaches
+ * ONLINE without them.
+ */
+/dts-v1/;
+/plugin/;
+
+&{/spmi-cp} {
+	status = "okay";
+};

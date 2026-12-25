@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 # extract-vendor-firmware: stage device-specific firmware from the owner's
 # own image. Pixel factory images support cheetah, panther, lynx, raven,
-# tegu, komodo, husky, akita and kodiak. Dipper takes vendor, modem and Bluetooth
-# partition roots, and enchilada images of those partitions (-d).
+# tegu, stallion, komodo, husky, akita and kodiak. Dipper takes vendor, modem
+# and Bluetooth partition roots, and enchilada images of those partitions (-d).
 #
 # Proprietary firmware is not ours to redistribute, so Omamobile never
 # ships it. This stages files from the user's own image and renames them to
@@ -153,6 +153,16 @@
 # and BCM.hcd belong to other revisions, and the Bluetooth destination
 # carries no revision. Select this set only for an independently identified
 # G6BB V27 module. The image alone cannot identify the installed radio.
+#
+# The Pixel 10a (-d stallion; <board> is "google,zumapro-stallion"): the 9a's
+# files from the 10a's own image, the AoC as aoc-stallion.bin. Its radio is
+# the 9a's BCM4383 A3 (its fw_bcmdhd.bin is fw_bcmdhd.bin_4383_a3 too), with
+# the board's own NVRAM, bcmdhd.cal_4383_a3, so the board suffix keeps a 9a's
+# calibration from ever reaching a 10a (device/stallion/NOTES.md).
+# It also takes stock's speaker protection tuning for the AoC,
+# vendor/firmware/ti_sp_tuning.bin, as ti_sp_tuning-stallion.bin, which
+# omamobile-device-stallion's stallion-speaker-tuning sends to the AoC at
+# every boot (device/stallion/BRINGUP-M2.md, 2026-11-28 evening).
 #
 # The Pixel 8 Pro (-d husky; <board> is "google,zuma-husky"): Wi-Fi, Bluetooth
 # and haptics:
@@ -305,7 +315,7 @@ Usage: extract-vendor-firmware [-d DEV] [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
   -o DIR   staging root to write into (default: ./out/vendor-firmware); a
            successful run replaces this script's earlier outputs there
   -w DIR   scratch directory for the ~1 GB vendor.img (default: a temp dir in \$TMPDIR)
-  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada
+  -d DEV   cheetah (default), panther, lynx, raven, tegu, stallion, komodo, husky, akita, kodiak, dipper or enchilada
   -r RADIO komodo: add Wi-Fi and Bluetooth for G6BB_V27_KM4 (BCM4390 B1)
            only if you have identified this module on your phone. Without -r
            only cs40l26.wmfw is staged, replacing any earlier output
@@ -434,6 +444,28 @@ case $DEVICE_OPT in
         "firmware/brcm/BCM_200.hcd|brcm/BCM.$BOARD.hcd"
       )
     fi ;;
+  stallion)
+    # Pixel 10a: the 9a's set (the header), from the 10a's own image, with
+    # the AoC under the 10a's own name.
+    BOARD="google,zumapro-stallion"
+    DEVICE="stallion"
+    FW_BASE="brcmfmac4383-pcie"
+    WIFI_CHIP="4383a3"
+    BT_CHIP="BCM4383A3"
+    MAP=(
+      "firmware/fw_bcmdhd.bin|brcm/$FW_BASE.$BOARD.bin"
+      "firmware/bcmdhd.cal_4383_a3|brcm/$FW_BASE.$BOARD.txt"
+      "firmware/bcmdhd_clm.blob_4383_a3|brcm/$FW_BASE.$BOARD.clm_blob"
+      "firmware/bcmdhd_txcap.blob_4383_a3|brcm/$FW_BASE.$BOARD.txcap_blob"
+      "firmware/brcm/BCM.hcd|brcm/BCM.$BOARD.hcd"
+      "firmware/aoc.bin|aoc-stallion.bin"
+      "firmware/ti_sp_tuning.bin|ti_sp_tuning-stallion.bin"
+      "firmware/cs40l26.wmfw|cs40l26.wmfw"
+      "firmware/cs40l26.bin|cs40l26.bin"
+      "firmware/cs40l26-svc.bin|cs40l26-svc.bin"
+      "firmware/cs40l26-dvl.bin|cs40l26-dvl.bin"
+      "firmware/cs40l26-calib.wmfw|cs40l26-calib.wmfw"
+    ) ;;
   husky)
     # Pixel 8 Pro: Wi-Fi (BCM4398 D0) with the NVRAM for the SKU's region,
     # Bluetooth and the haptics files (the header). BT_CHIP is the module and
@@ -537,7 +569,7 @@ case $DEVICE_OPT in
       "bluetooth/image/crnv21.bin|qca/OnePlus/enchilada/crnv21.bin"
       "bluetooth/image/crbtfw21.tlv|qca/crbtfw21.tlv"
     ) ;;
-  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada)" ;;
+  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, stallion, komodo, husky, akita, kodiak, dipper or enchilada)" ;;
 esac
 [[ $DEVICE == komodo || -z $RADIO ]] || die "-r is for komodo only"
 [[ $DEVICE == husky || -z $SKU ]] || die "-s is for husky only"
@@ -889,7 +921,7 @@ if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == raven ]]; then
   done
 fi
 # The CS40L26 haptics. Komodo stages only the RAM firmware.
-if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == husky || $DEVICE == akita || $DEVICE == kodiak || $DEVICE == komodo ]]; then
+if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == stallion || $DEVICE == husky || $DEVICE == akita || $DEVICE == kodiak || $DEVICE == komodo ]]; then
   wmfw_halo cs40l26.wmfw
   [[ $DEVICE == komodo ]] || wmfw_halo cs40l26-calib.wmfw
   grep -aq 'FIRMWARE_CS40L26' "$dest/cs40l26.wmfw" ||
@@ -906,7 +938,7 @@ if [[ $DEVICE == cheetah || $DEVICE == panther ]]; then
       "$dest/cirrus/cs35l41-$DEVICE-$f-media-delta.txt" || die "the $f media delta is not a word list"
   done
 fi
-if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == husky || $DEVICE == akita || $DEVICE == kodiak ]]; then
+if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == stallion || $DEVICE == husky || $DEVICE == akita || $DEVICE == kodiak ]]; then
   for f in cs40l26.bin cs40l26-svc.bin cs40l26-dvl.bin; do
     [[ "$(head -c4 "$dest/$f")" == WMDR ]] || die "$f is not a WMDR coefficient file"
   done
@@ -1023,12 +1055,12 @@ if [[ $DEVICE == husky ]]; then
   [[ -n $SKU ]] || say "No -s SKU: stock's default NVRAM; pass the phone's SKU for its region's"
 fi
 [[ -z $BT_CHIP ]] || say "Bluetooth patch: ${bt:-unknown version}"
-[[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == husky || $DEVICE == kodiak ]] &&
+[[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == tegu || $DEVICE == stallion || $DEVICE == husky || $DEVICE == kodiak ]] &&
   say "Haptics firmware: cs40l26.wmfw ($(stat -c %s "$dest/cs40l26.wmfw") bytes) and its wavetable"
 [[ $DEVICE == komodo ]] && say "Haptics firmware: cs40l26.wmfw only"
 [[ $DEVICE == panther ]] &&
   say "Video codec firmware: s5p-mfc-v15.fw (version 0x$mfc_ver)"
-[[ $DEVICE == tegu || $DEVICE == kodiak ]] &&
+[[ $DEVICE == tegu || $DEVICE == stallion || $DEVICE == kodiak ]] &&
   say "AoC firmware: aoc-$DEVICE.bin ($(stat -c %s "$dest/aoc-$DEVICE.bin") bytes)"
 [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == raven ]] &&
   say "Speaker protection: cs35l41-dsp1-spk-prot-$DEVICE.wmfw and the top and bottom tunings"

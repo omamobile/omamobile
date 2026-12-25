@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 10a: the modem's PCIe link by itself, for the link driver's manual
+ * steps (device/stallion/MODEM-PLAN.md M2). The board file keeps the
+ * controller, its PHY and the modem node disabled; this turns all three
+ * on. With the modem node enabled the link driver (pcie-gs201-cp, loaded
+ * by hand with allow_hw=1) owns the modem's control lines and takes
+ * cp_on, cp_off, link_up, id, bus and link_down through debugfs. Nothing
+ * happens at boot: the driver is blacklisted by the device package.
+ *
+ * Never together with modem-cpif.dtso, which gives the lines to CPIF.
+ */
+&{/soc/pcie@12100000} {
+	status = "okay";
+};
+
+&{/soc/phy@12140000} {
+	status = "okay";
+};
+
+&{/soc/pcie@12100000/modem} {
+	status = "okay";
+};

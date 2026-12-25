@@ -1,0 +1,411 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Tests for omamobile-device-stallion: the package stages what it says,
+# enables only the hang-safe guards, and the scripts behave in a scratch root
+# (test/graphics-start and friends, no phone, no hardware). reboot-to and
+# stallion-tcpc-switch are compiled from src/, so a copied package still
+# builds. Do not execute reboot-to.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+for script in build install bin/* vendor/systemd/system-sleep/* test/*; do
+  bash -n "$script" || fail "$script parses"
+done
+# uwsm sources the env.d file with a POSIX shell
+sh -n uwsm/env.d/omamobile-stallion-graphics || fail "the uwsm env.d file parses as POSIX shell"
+pass "scripts parse"
+
+grep -q '\.\./\.\.' build install && fail "build or install reaches outside the package directory"
+pass "build and install stay inside the package directory"
+
+if [[ -f ../omamobile-device-cheetah/src/reboot-to.c ]]; then
+  cmp -s src/reboot-to.c ../omamobile-device-cheetah/src/reboot-to.c \
+    || fail "reboot-to.c drifted from the cheetah package"
+  pass "reboot-to.c matches the cheetah source"
+  cmp -s vendor/udev/rules.d/10-omamobile-storage.rules \
+    ../omamobile-device-cheetah/vendor/udev/rules.d/10-omamobile-storage.rules \
+    || fail "the storage rule drifted from the cheetah package"
+  pass "the storage rule matches the cheetah package"
+  cmp -s etc/omamobile-mirrorlist ../omamobile-device-cheetah/etc/omamobile-mirrorlist \
+    || fail "the mirrorlist drifted from the cheetah package"
+  pass "the mirrorlist matches the cheetah package"
+  cmp -s <(sed -n '/^# --- the \[omamobile\] channel/,$p' omamobile-device-stallion.install) \
+    <(sed -n '/^# --- the \[omamobile\] channel/,$p' ../omamobile-device-cheetah/omamobile-device-cheetah.install) \
+    || fail "the install script's channel handling drifted from the cheetah package"
+  pass "the install script keeps the [omamobile] channel as the cheetah package does"
+  cmp -s omamobile-device-stallion.install \
+    ../omamobile-device-cheetah/omamobile-device-cheetah.install \
+    || fail "the pacman install script drifted from the cheetah package"
+  pass "the pacman install script matches the cheetah package"
+fi
+# The 9a's files the 10a takes unchanged: the same SoC and the same board
+# parts (the comparison runs in the repository; a copied package skips it).
+tegu=../omamobile-device-tegu
+if [[ -d $tegu ]]; then
+  for f in bin/omamobile-bt-addr vendor/systemd/system/omamobile-bt-addr@.service \
+           vendor/udev/rules.d/80-omamobile-bt-addr.rules vendor/udev/rules.d/20-omamobile-torch.rules \
+           vendor/udev/rules.d/70-omamobile-dma-heap.rules vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+           vendor/systemd/network/20-usb-gadget.network vendor/NetworkManager/conf.d/10-omamobile-usb.conf \
+           vendor/systemd/sleep.conf.d/10-omamobile.conf \
+           vendor/systemd/system.conf.d/10-omamobile-reboot-watchdog.conf; do
+    cmp -s "$f" "$tegu/$f" || fail "$f drifted from the 9a's"
+  done
+  # The C helper: the 9a's with the 10a's tool name, machine compatible and
+  # comments; the register reads and the one write are the same code
+  diff <(sed -n '/^static uint8_t read_byte/,/^int main/p' src/stallion-tcpc-switch.c) \
+       <(sed -n '/^static uint8_t read_byte/,/^int main/p' "$tegu/src/tegu-tcpc-switch.c") >/dev/null \
+    || fail "the TCPC helper's reads and write drifted from the 9a's"
+  # The scripts with the 9a's logic: the code lines, with the names changed
+  for pair in "bin/omamobile-stallion-charge-limit bin/omamobile-tegu-charge-limit" \
+              "bin/omamobile-stallion-usb-rescue bin/omamobile-tegu-usb-rescue" \
+              "vendor/systemd/system-sleep/omamobile-stallion-cpuidle vendor/systemd/system-sleep/omamobile-tegu-cpuidle" \
+              "vendor/systemd/system-sleep/omamobile-stallion-nfc vendor/systemd/system-sleep/omamobile-tegu-nfc" \
+              "vendor/systemd/system-sleep/omamobile-stallion-wifi vendor/systemd/system-sleep/omamobile-tegu-wifi"; do
+    set -- $pair
+    diff <(grep -v '^ *#' "$1") \
+         <(grep -v '^ *#' "$tegu/$2" | sed -e 's/OMAMOBILE_TEGU_/OMAMOBILE_STALLION_/g' -e 's/TEGU_TCPC_SWITCH/STALLION_TCPC_SWITCH/g' -e 's/tegu/stallion/g') >/dev/null \
+      || fail "$1's code drifted from the 9a's"
+  done
+  pass "the files the 10a shares with the 9a match the tegu package"
+fi
+# The sleep drop-in: suspend-to-idle only, one state so a refused sleep isn't
+# tried a second time (#619), and nothing that hibernates.
+sleepconf=vendor/systemd/sleep.conf.d/10-omamobile.conf
+[[ $(grep -v '^#' "$sleepconf" | grep -c .) -eq 6 && $(grep -v '^#' "$sleepconf" | sed -n 1p) == "[Sleep]" ]] || fail "the sleep drop-in has other lines than its five settings"
+for line in SuspendState=freeze MemorySleepMode=s2idle AllowHibernation=no AllowHybridSleep=no AllowSuspendThenHibernate=no; do
+  grep -qx "$line" "$sleepconf" || fail "the sleep drop-in lacks $line"
+done
+pass "the sleep drop-in: one sleep state (freeze), s2idle, no hibernation"
+grep -q 'omamobile-keyring' PKGBUILD || fail "pacman needs omamobile-keyring"
+grep -q '^install=omamobile-device-stallion.install$' PKGBUILD \
+  || fail "the pacman install script is not named"
+for dep in kmod bluez-utils; do
+  grep -qE "^depends=.*\b$dep\b" PKGBUILD || fail "the scripts need $dep (depends)"
+done
+grep -qx 'provides=(omamobile-device omamobile-modem-policy omamobile-sitd-policy)' PKGBUILD || fail "the package provides omamobile-device, the modem policy and the sitd policy"
+grep -q '^optdepends=' PKGBUILD && fail "no optional telephony companion for the 10a"
+grep -qx "conflicts=(omamobile-device 'omamobile-modem-sit<0.3.51')" PKGBUILD \
+  || fail "a sitd without the slot mapping ignores sim_slot = auto: the package conflicts with it"
+[[ -f etc/omamobile-mirrorlist && -f omamobile-device-stallion.install ]] \
+  || fail "the pacman mirrorlist or install script is missing"
+pass "pacman gets the keyring, the mirrorlist, the install script and the tools' dependencies"
+# The descriptor is device/stallion's without the M1-only RAM root (its two
+# INITRAMFS_ROOT_ lines and their comment): the phone's boot update builds
+# from this copy, for the Arch root on userdata.
+if [[ -f ../../device/stallion/device.conf ]]; then
+  diff <(sed '/^# M1 stays in RAM and never mounts userdata/,/^INITRAMFS_ROOT_MODE=/d' ../../device/stallion/device.conf) device.conf >/dev/null \
+    || fail "device.conf drifted from the descriptor (less its M1-only root lines)"
+  pass "device.conf matches the descriptor, less its M1-only root lines"
+fi
+! grep -q '^INITRAMFS_ROOT_' device.conf || fail "the package's descriptor keeps the M1 RAM root"
+
+# Nothing that must come from the user's own phone or a kernel build
+# makepkg's pkg/ and src/build/ are not the package (check() runs beside them)
+blobs=$(find . \( -path ./pkg -o -path ./src/build \) -prune -o -type f \( -name '*.ko' -o -name '*.bin' -o -name '*.hcd' -o -name '*.img' -o -name '*.wmfw' \) -print)
+[[ -z $blobs ]] || fail "binaries in the package: $blobs"
+macs=$(grep -rEn '\b([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b' --exclude-dir=build --exclude-dir=pkg . || true)
+[[ -z $macs ]] || fail "a MAC or Bluetooth address in the package: $macs"
+pass "no blobs, no addresses"
+
+./build "$tmp/build" || fail "the C tools compile"
+[[ -x $tmp/build/reboot-to && -x $tmp/build/stallion-tcpc-switch && -x $tmp/build/stallion-speaker-tuning ]] || fail "the C tools are not executable"
+grep -c '"google,zumapro-stallion"' src/stallion-tcpc-switch.c >/dev/null || fail "the TCPC helper runs on the 10a's compatible"
+grep -c 'zumapro-tegu' src/stallion-tcpc-switch.c >/dev/null && fail "the TCPC helper still names the 9a"
+pass "the C tools compile"
+
+./install "$tmp/root" "$tmp/build"
+staged=(usr/lib/omamobile/shell-env.d/40-stallion-screen.conf usr/bin/reboot-to usr/bin/stallion-tcpc-switch usr/bin/stallion-speaker-tuning
+        usr/lib/systemd/system/omamobile-stallion-speaker-tuning.service
+        usr/bin/omamobile-stallion-graphics-start usr/lib/systemd/system/omamobile-stallion-graphics.service
+        usr/lib/systemd/system/display-manager.service.d/10-omamobile-stallion.conf
+        usr/bin/omamobile-stallion-usb-rescue usr/lib/systemd/system/omamobile-stallion-usb-rescue.service
+        usr/bin/omamobile-bt-addr usr/lib/systemd/system/omamobile-bt-addr@.service
+        usr/lib/udev/rules.d/80-omamobile-bt-addr.rules
+        usr/bin/omamobile-stallion-charge-limit usr/bin/omamobile-setup-system usr/lib/udev/rules.d/75-omamobile-stallion-charger.rules
+        usr/lib/modprobe.d/omamobile-stallion-guards.conf usr/lib/modprobe.d/omamobile-stallion-aoc.conf
+        usr/lib/modprobe.d/omamobile-stallion-display.conf usr/lib/modprobe.d/omamobile-stallion-clk-acpm.conf
+        usr/lib/modprobe.d/omamobile-stallion-camera.conf usr/lib/modprobe.d/omamobile-stallion-fingerprint.conf
+        usr/lib/modprobe.d/omamobile-stallion-charger.conf
+        usr/bin/omamobile-stallion-camera-start usr/lib/systemd/system/omamobile-stallion-camera.service
+        usr/lib/systemd/system/omamobile-stallion-camera.timer
+        usr/bin/omamobile-stallion-trusty-start usr/lib/systemd/system/omamobile-stallion-trusty.service
+        usr/bin/omamobile-stallion-aoc-start usr/lib/systemd/system/omamobile-stallion-aoc.service
+        usr/lib/systemd/system-sleep/omamobile-stallion-wifi usr/lib/systemd/system-sleep/omamobile-stallion-nfc
+        usr/lib/systemd/system-sleep/omamobile-stallion-cpuidle
+        usr/lib/systemd/system/linux-modules-cleanup.service.d/10-omamobile-stallion.conf
+        usr/lib/systemd/system/omamobile-modem.service.d/10-stallion-no-start.conf
+        usr/bin/omamobile-stallion-modem-up usr/lib/systemd/system/omamobile-stallion-modem-boot.service
+        usr/lib/systemd/system/omamobile-sitd.service.d/10-device-modem.conf
+        usr/lib/omamobile/modem-sit.conf.d/50-stallion.conf
+        usr/lib/systemd/system/omamobile-stallion-modem-svc.service
+        usr/lib/omamobile-vendor/profiles/modem-svc.conf
+        usr/lib/systemd/system.conf.d/10-omamobile-reboot-watchdog.conf
+        usr/lib/systemd/system/service.d/10-omamobile-stallion-sleep-watchdog.conf
+        usr/lib/systemd/sleep.conf.d/10-omamobile.conf
+        usr/lib/udev/rules.d/10-omamobile-storage.rules usr/lib/udev/rules.d/20-omamobile-torch.rules
+        usr/lib/udev/rules.d/70-omamobile-dma-heap.rules usr/lib/udev/rules.d/72-omamobile-feedbackd.rules
+        usr/lib/udev/rules.d/70-omamobile-stallion-gpu-floor.rules
+        usr/lib/systemd/network/20-usb-gadget.network
+        usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf
+        usr/share/uwsm/env.d/omamobile-stallion-graphics
+        usr/share/omamobile/device.conf
+        usr/share/omamobile/device-stallion/version
+        usr/share/licenses/omamobile-device-stallion/LICENSE
+        etc/pacman.d/omamobile-mirrorlist etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf
+        etc/UPower/UPower.conf.d/50-omamobile-critical.conf)
+for f in "${staged[@]}"; do
+  [[ -f $tmp/root/$f ]] || fail "install stages $f"
+done
+# Those files, the six wants links (the graphics start, the USB rescue,
+# the Trusty start, the AoC start, the speaker tuning and the camera timer),
+# the AoC unit's other name and the amplifiers' two profile links, nothing else
+n=$(find "$tmp/root" -type f -o -type l | wc -l)
+[[ $n == $((${#staged[@]} + 9)) ]] \
+  || fail "install stages $n files, not ${#staged[@]}, six wants links, omamobile-aoc.service and two profile links: $(cd "$tmp/root" && find . -type f -o -type l | sort | tr '\n' ' ')"
+[[ $(cat version) =~ ^0\.1\.[0-9]+$ ]] || fail "the version is 0.1.x"
+# The sleep runs with the kernel's clock ticking, so no service watchdog may
+# outlast it: one drop-in for every service, and nothing else in it.
+wd=$tmp/root/usr/lib/systemd/system/service.d/10-omamobile-stallion-sleep-watchdog.conf
+[[ $(grep -v '^#' "$wd" | grep -c .) == 2 && $(grep -v '^#' "$wd" | paste -sd' ') == "[Service] WatchdogSec=0" ]] \
+  || fail "the service drop-in turns the watchdogs off and does nothing else"
+[[ $(find "$tmp/root/usr/lib/systemd/system/service.d" -type f | wc -l) == 1 ]] || fail "one drop-in for all services, no more"
+! grep -rl '^WatchdogSec=' vendor/systemd/system --include='*.service' || fail "a unit of this package sets a watchdog the sleep would trip"
+# No touch wake: the 9a's rule is for synaptics-tcm, and the 10a's FocalTech
+# driver (focaltech_ft3658) has no wakeup support
+[[ ! -e $tmp/root/usr/lib/udev/rules.d/70-omamobile-touch-wake.rules ]] || fail "no touch-wake rule on the 10a"
+! grep -rq 'power/wakeup' vendor || fail "nothing turns on a wakeup the touch driver doesn't have"
+# The touch driver autoloads: it is not blacklisted
+! grep -rqE '^blacklist focaltech' vendor/modprobe.d || fail "the FocalTech touch driver must autoload"
+# Wi-Fi power save on, over Omarchy's laptop setting: in /etc, after "omarchy-wifi-powersave.conf" by name
+wp=$tmp/root/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf
+[[ $(grep -v '^#' "$wp" | grep -c .) == 2 && $(grep -v '^#' "$wp" | paste -sd' ') == "[connection] wifi.powersave=3" ]] \
+  || fail "the Wi-Fi power save file turns power save on and does nothing else"
+[[ ${wp##*/} > omarchy-wifi-powersave.conf ]] || fail "the Wi-Fi power save file sorts after Omarchy's"
+grep -c '^backup=(.*etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf' PKGBUILD >/dev/null || fail "the Wi-Fi power save file is a backup file"
+# At a critical battery the phone powers off, at 3 %, as the 7 Pro does.
+u=$tmp/root/etc/UPower/UPower.conf.d/50-omamobile-critical.conf
+[[ $(grep -vE '^[[:space:]]*(#|$)' "$u") == $'[UPower]\nPercentageAction=3\nCriticalPowerAction=PowerOff' ]] \
+  || fail "the upower drop-in powers off at 3 %"
+grep -c 'etc/UPower/UPower.conf.d/50-omamobile-critical.conf)' PKGBUILD >/dev/null || fail "the upower drop-in is a backup file"
+pass "at a critical battery the phone powers off cleanly (upower drop-in)"
+e=vendor/omamobile/shell-env.d/40-stallion-screen.conf
+[[ $(grep -cx 'OMAMOBILE_SCREEN_CORNER_RADIUS=145' $e) == 1 && $(grep -cx 'OMAMOBILE_LOCK_AROUND_SENSOR=1' $e) == 1 ]] \
+  || fail "the shell's environment: the glass's corners and the lock around the sensor"
+pass "the shell's environment gives the glass's corners and lays the lock out around the sensor"
+# The GPU's floor: one rule line, the 9a's value on the same GPU, when its
+# devfreq device appears (panthor's probe, from the graphics start).
+gf=vendor/udev/rules.d/70-omamobile-stallion-gpu-floor.rules
+[[ $(grep -v '^#' "$gf") == 'ACTION=="add", SUBSYSTEM=="devfreq", KERNEL=="1f000000.gpu", ATTR{min_freq}="419000000"' ]] \
+  || fail "the GPU floor rule sets the GPU's lowest level to 419 MHz and nothing else"
+[[ -x $tmp/root/usr/lib/systemd/system-sleep/omamobile-stallion-wifi && -x $tmp/root/usr/lib/systemd/system-sleep/omamobile-stallion-nfc &&
+   -x $tmp/root/usr/lib/systemd/system-sleep/omamobile-stallion-cpuidle ]] \
+  || fail "the sleep hooks are not executable"
+for unit in omamobile-stallion-graphics omamobile-stallion-usb-rescue; do
+  [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/$unit.service") == ../$unit.service ]] \
+    || fail "$unit is enabled by a vendor wants link"
+done
+grep -q 'KERNEL=="sda", MODE="0000"' "$tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules" \
+  || fail "the whole-disk node is made inaccessible"
+grep -q 'ID_PART_ENTRY_NAME}!="userdata"' "$tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules" \
+  || fail "userdata is the only partition desktop tools may see"
+grep -q 'Address=172.16.42.1/24' "$tmp/root/usr/lib/systemd/network/20-usb-gadget.network" \
+  || fail "usb0 keeps the initramfs address"
+grep -q 'Gateway=172.16.42.2' "$tmp/root/usr/lib/systemd/network/20-usb-gadget.network" \
+  || fail "the host stays the fallback gateway"
+grep -q '^PACKAGE=omamobile-device-stallion$' "$tmp/root/usr/share/omamobile/device.conf" \
+  || fail "the installed descriptor is stallion"
+grep -qx 'ConditionPathExists=!/usr/share/omamobile/device-stallion/version' \
+  "$tmp/root/usr/lib/systemd/system/linux-modules-cleanup.service.d/10-omamobile-stallion.conf" \
+  || fail "the module cleanup is held off by the package's version file"
+grep -qx 'ConditionPathExists=!/usr/share/omamobile/device-stallion/version' \
+  "$tmp/root/usr/lib/systemd/system/omamobile-modem.service.d/10-stallion-no-start.conf" \
+  || fail "the generic modem profile never starts on the 10a"
+grep -qx 'RebootWatchdogSec=1min' "$tmp/root/usr/lib/systemd/system.conf.d/10-omamobile-reboot-watchdog.conf" \
+  || fail "a hung shutdown resets the phone after a minute"
+grep -q 'RuntimeWatchdogSec' "$tmp/root/usr/lib/systemd/system.conf.d/10-omamobile-reboot-watchdog.conf" \
+  && fail "no runtime watchdog from the package"
+grep -q 'Before=display-manager.service' "$tmp/root/usr/lib/systemd/system/omamobile-stallion-graphics.service" \
+  || fail "the graphics start runs before the display manager"
+for node in 1f000000.gpu 19470000.display-controller; do
+  grep -qx "ConditionPathExists=|/sys/bus/platform/devices/$node" "$tmp/root/usr/lib/systemd/system/omamobile-stallion-graphics.service" \
+    || fail "the graphics start runs when $node exists (ORed condition)"
+done
+grep -q 'omamobile-stallion-display-card' "$tmp/root/usr/share/uwsm/env.d/omamobile-stallion-graphics" \
+  && grep -q 'omamobile-stallion-gpu-ready.json' "$tmp/root/usr/share/uwsm/env.d/omamobile-stallion-graphics" \
+  || fail "the session reads the graphics start's two files"
+grep -q 'After=omamobile-stallion-graphics.service' "$tmp/root/usr/lib/systemd/system/display-manager.service.d/10-omamobile-stallion.conf" \
+  || fail "the display manager waits for the graphics start"
+for absent in usr/bin/omamobile-boot-success usr/bin/omamobile-bootctl \
+              usr/lib/systemd/system/omamobile-boot-success.service \
+              usr/bin/omamobile-wifi-start usr/bin/omamobile-charge-guard \
+              usr/bin/omamobile-camera-start usr/bin/omamobile-aoc-start \
+              usr/lib/udev/rules.d/20-omamobile-gpu-always-on.rules; do
+  [[ ! -e $tmp/root/$absent ]] || fail "install includes $absent"
+done
+# The modem's boot start is staged but never enabled: the owner opts in
+[[ -z $(find "$tmp/root" -path '*.wants/*modem*') ]] || fail "the modem's boot start must not be enabled by the package"
+grep -q 'omamobile-stallion-modem-boot' omamobile-device-stallion.install && fail "the install scriptlet must not enable the modem's boot start"
+for c in /usr/lib/omamobile-vendor/omamobile-vendor-chroot /usr/lib/omamobile-vendor/modem/root \
+         /etc/omamobile/modem-nv.sha256 /var/lib/omamobile-vendor/modem/props.conf /proc/device-tree/cpif; do
+  grep -qx "ConditionPathExists=$c" vendor/systemd/system/omamobile-stallion-modem-boot.service || fail "the boot start is skipped without $c"
+done
+grep -qx 'ExecStart=/usr/bin/omamobile-stallion-modem-up --phone --gnss' vendor/systemd/system/omamobile-stallion-modem-boot.service \
+  || fail "the boot start runs the start script with the phone service and GNSS"
+d=$tmp/root/usr/lib/systemd/system/omamobile-sitd.service.d/10-device-modem.conf
+grep -qx 'Requisite=omamobile-stallion-modem.service' "$d" && ! grep -q '^Requires=' "$d" \
+  || fail "sitd checks the 10a's modem unit and never pulls a modem start"
+grep -qx 'ExecStartPre=/usr/lib/omamobile-vendor/omamobile-modem-cp state' "$d" || fail "sitd starts only on a CP that reads ONLINE"
+grep -qx 'sim_slot = auto' "$tmp/root/usr/lib/omamobile/modem-sit.conf.d/50-stallion.conf" \
+  && grep -qx 'card = none' "$tmp/root/usr/lib/omamobile/modem-sit.conf.d/50-stallion.conf" \
+  || fail "the RIL takes the SIM that is present (the eSIM too) and routes no call audio"
+[[ -z $(find "$tmp/root" -path '*omamobile-modem/suspend-verified*') ]] \
+  || fail "no sleep with the modem up is declared"
+pass "install stages the package, enables only its own starts, nothing that marks a slot, and the modem's start only opt-in"
+
+for m in cpif shm_ipc pcie_gs201_cp gnss_spi gnssif spmi_bitbang google_cp_spmi; do
+  grep -qx "blacklist $m" "$tmp/root/usr/lib/modprobe.d/omamobile-stallion-guards.conf" \
+    || fail "the modem's drivers must not autoload: $m"
+done
+pass "the modem drivers stay off"
+
+# Every driver the graphics guard loads is kept from autoloading (gs_dsim_cmd
+# aside: it autoloads from its node and sends nothing until allow_tx is on,
+# which only the guard sets), and nothing in modprobe.d would break the
+# guard's own modprobe.
+for m in $(grep -v '^ *#' bin/omamobile-stallion-graphics-start | grep -oE '\bmodprobe [a-z0-9_]+' | cut -d' ' -f2 | sort -u); do
+  [[ $m == gs_dsim_cmd ]] && continue
+  grep -qx "blacklist $m" vendor/modprobe.d/omamobile-stallion-guards.conf \
+    || fail "$m is loaded by the graphics guard but not blacklisted"
+done
+for m in panthor gs_decon cs40l26_vibra leds_lm3644 max77779_battery hci_uart; do
+  grep -qE "modprobe $m\b" bin/omamobile-stallion-graphics-start || fail "the graphics guard no longer loads $m"
+done
+for m in trusty_core trusty_log trusty_ipc trusty_virtio gsa gs201_aoc_sysmmu mailbox_wc aoc_core aoc_channel_dev aoc_alsa_dev aoc_char_dev snd_soc_tas2781_i2c; do
+  grep -qx "blacklist $m" vendor/modprobe.d/omamobile-stallion-aoc.conf \
+    || fail "$m must not autoload: only the AoC start loads it, in order"
+done
+# The AoC start runs at every boot (a wants link; nothing without the AoC
+# node), and answers to omamobile-aoc.service for the sensor, audio and
+# fingerprint units. It comes after the fingerprint stack's Trusty start.
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-stallion-aoc.service") == ../omamobile-stallion-aoc.service ]] \
+  || fail "the AoC start's wants link"
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/omamobile-aoc.service") == omamobile-stallion-aoc.service ]] \
+  || fail "omamobile-aoc.service names the 10a's AoC start"
+grep -qx 'ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc' vendor/systemd/system/omamobile-stallion-aoc.service \
+  || fail "the AoC unit is skipped without the AoC node"
+grep -q '^After=.*omamobile-stallion-trusty.service' vendor/systemd/system/omamobile-stallion-aoc.service \
+  || fail "the AoC start comes after the Trusty start"
+# The speaker tuning: after the AoC start, at every boot, only with the
+# owner's file and the owner's switch; the loader parses stock's layout and refuses another, and
+# sends nothing off a 10a.
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-stallion-speaker-tuning.service") == ../omamobile-stallion-speaker-tuning.service ]] \
+  || fail "the speaker tuning's wants link"
+grep -qx 'ConditionPathExists=/usr/lib/firmware/updates/ti_sp_tuning-stallion.bin' vendor/systemd/system/omamobile-stallion-speaker-tuning.service \
+  || fail "the speaker tuning is skipped without the owner's file"
+grep -qx 'After=omamobile-stallion-aoc.service' vendor/systemd/system/omamobile-stallion-speaker-tuning.service \
+  || fail "the speaker tuning comes after the AoC start"
+grep -qx 'ConditionPathExists=/etc/omamobile/speaker-tuning-enable' vendor/systemd/system/omamobile-stallion-speaker-tuning.service \
+  || fail "the speaker tuning is opt-in: off without the owner's switch"
+grep -qx 'ConditionPathExists=/etc/omamobile/modem-svc-enable' vendor/systemd/system/omamobile-stallion-modem-svc.service \
+  || fail "the modem service platform is opt-in: off without the owner's switch"
+grep -c '"google,zumapro-stallion"' src/stallion-speaker-tuning.c >/dev/null || fail "the speaker tuning runs on the 10a's compatible only"
+# stock's layout: two channels of 2412 bytes (0x020012d8 at offset 76), data from 88
+head -c $((88 + 2 * 2412)) /dev/zero > "$tmp/tuning.bin"
+printf '\xd8\x12\x00\x02' | dd of="$tmp/tuning.bin" bs=1 seek=76 conv=notrunc status=none
+[[ $("$tmp/build/stallion-speaker-tuning" --check "$tmp/tuning.bin" | sed -n '1,2p' | paste -sd'|') == "tuning channel 0: key 18, 2412 bytes|tuning channel 1: key 19, 2412 bytes" ]] \
+  || fail "the speaker tuning splits stock's layout into its two channels"
+head -c 100 /dev/zero > "$tmp/short.bin"
+"$tmp/build/stallion-speaker-tuning" --check "$tmp/short.bin" 2>/dev/null && fail "the speaker tuning takes a file of another layout"
+pass "the speaker tuning: after the AoC, the owner's file only, stock's layout"
+# The amplifiers' register profiles are linux-firmware's, under the names
+# tas2781 asks for (each node's prefix): links, never a copy of TI's files.
+# TI's pair: the first profile plays the left channel and the second the
+# right, and stock has the top speaker as left. With the first profile on
+# both, both speakers played the left channel and the right was lost.
+[[ $(readlink "$tmp/root/usr/lib/firmware/Top-tas2572RCA1.bin") == ti/audio/tas257x/tas2572-1-1amp-reg.bin ]] \
+  || fail "Top-tas2572RCA1.bin links to linux-firmware's left-channel TAS2572 profile"
+[[ $(readlink "$tmp/root/usr/lib/firmware/Bottom-tas2572RCA1.bin") == ti/audio/tas257x/tas2572-2-1amp-reg.bin ]] \
+  || fail "Bottom-tas2572RCA1.bin links to linux-firmware's right-channel TAS2572 profile"
+grep -qE '^depends=\(.*\blinux-firmware-ti\b' PKGBUILD || fail "the package depends on linux-firmware-ti for the amplifiers' profile"
+# The camera drivers load by hand (BRINGUP-M2 M2.8): none autoloads from a
+# bring-up overlay's nodes.
+for m in gpio_s2mpg13 rt6160_regulator slg51002_regulator phy_gs201_mipi_dcphy_rx gs201_csis imx386 s5kgn1 lc898129; do
+  grep -qx "blacklist $m" vendor/modprobe.d/omamobile-stallion-camera.conf \
+    || fail "$m must not autoload while the cameras are in bring-up"
+done
+# Fingerprint: the runner loads these (BRINGUP-M2 M2.9); sg would give every
+# LUN a raw node past the read-only guard.
+for m in sg goodix_fp; do
+  grep -qx "blacklist $m" vendor/modprobe.d/omamobile-stallion-fingerprint.conf \
+    || fail "$m must not autoload"
+done
+grep -qE '^install ' vendor/modprobe.d/*.conf && fail "an install line in modprobe.d would break a guard's modprobe"
+# The panel's DSI commands: only the graphics start allows them, and only
+# for google-staea (test/graphics-start); modprobe.d never does
+grep -hv '^ *#' vendor/modprobe.d/*.conf | grep -cE 'gs_dsim_cmd|allow_tx' >/dev/null && fail "modprobe.d must not touch gs_dsim_cmd or allow_tx"
+grep -q 'google-staea' bin/omamobile-stallion-graphics-start || fail "the graphics start allows DSI commands for google-staea"
+# The display options: 120 Hz at most, and the panel really off (a sleep)
+disp=vendor/modprobe.d/omamobile-stallion-display.conf
+[[ $(grep -v '^#' "$disp" | grep -c .) == 1 ]] || fail "one options line for gs_decon"
+grep -qx 'options gs_decon max_refresh=120 screen_off=2' "$disp" \
+  || fail "gs_decon at up to 120 Hz with screen_off=2 (the panel asleep)"
+grep -qE '^options clk_acpm zumapro_gpu_max_khz=[0-9]+' vendor/modprobe.d/omamobile-stallion-clk-acpm.conf \
+  || fail "the GPU DVFS ceiling is set"
+(( $(sed -n 's/^options clk_acpm zumapro_gpu_max_khz=//p' vendor/modprobe.d/omamobile-stallion-clk-acpm.conf) <= 890000 )) \
+  || fail "the GPU's ceiling stays at or below the 9a's 890 MHz"
+chgconf=vendor/modprobe.d/omamobile-stallion-charger.conf
+[[ $(grep -v '^#' "$chgconf" | grep -c .) == 1 ]] || fail "one options line for max77779_charger"
+grep -qx 'options max77779_charger temp_guard=1 follow_source=1' "$chgconf" \
+  || fail "the charger runs under the temperature guard and follows the source"
+pass "modprobe.d keeps the guarded drivers from autoloading and sets the display, GPU and charger options"
+
+grep -q 'chosen/config/bt_addr' bin/omamobile-bt-addr || fail "the Bluetooth address comes from the bootloader's DT"
+grep -q 'HandlePowerKey' -r vendor && fail "no power-key policy from this package (omamobile-shell owns it)"
+pass "the Bluetooth address is read at run time"
+
+grep -c '^for unit in omamobile-sensor-proxy.service omamobile-nfc-open.service; do$' bin/omamobile-setup-system >/dev/null || fail "setup-system enables the sensor proxy and the NFC opener"
+grep -qE 'omamobile-(fp|gnss-nmea|speaker-protection)' <(grep '^for unit' bin/omamobile-setup-system) \
+  && fail "setup-system must not enable fingerprint, GNSS or speaker protection on the 10a"
+for t in test/graphics-start test/aoc-start test/usb-rescue test/sleep-hooks test/charge-limit test/modem-up; do
+  "$t" || fail "$t"
+done
+pass "the scripts behave in a scratch root"
+# The camera and Trusty starts: nothing without their nodes or files, the
+# marker of a start that never finished keeps the next one off, and --retry
+# clears it. modprobe is a stub that records its calls.
+cs=$tmp/camroot; mkdir -p "$cs/var/lib/omamobile" "$cs/stub"
+printf '#!/bin/sh\necho "$@" >> "%s/modprobe.log"\n' "$cs" > "$cs/stub/modprobe"; chmod +x "$cs/stub/modprobe"
+cam() { PATH="$cs/stub:$PATH" OMAMOBILE_STALLION_ROOT=$cs bin/omamobile-stallion-camera-start "$@"; }
+tru() { PATH="$cs/stub:$PATH" OMAMOBILE_STALLION_ROOT=$cs bin/omamobile-stallion-trusty-start "$@"; }
+cam | grep -c 'not enabled in this DTB' >/dev/null || fail "camera start without the receiver must do nothing"
+[[ ! -e $cs/modprobe.log ]] || fail "camera start loaded something without the receiver"
+mkdir -p "$cs/sys/bus/platform/devices/1c040000.csis"
+cam >/dev/null || fail "camera start failed in the scratch root"
+[[ $(tr '\n' ' ' < "$cs/modprobe.log") == "gpio_s2mpg13 rt6160_regulator slg51002_regulator phy_gs201_mipi_dcphy_rx gs201_csis imx386 s5kgn1 " ]] \
+  || fail "camera start order (no lens node): $(tr '\n' ' ' < "$cs/modprobe.log")"
+[[ ! -e $cs/var/lib/omamobile/stallion-camera-started ]] || fail "camera start left its marker after a good start"
+rm -f "$cs/modprobe.log"; mkdir -p "$cs/proc/device-tree/soc/usi@108c00c0/i2c@108c0000/lens@24"
+cam >/dev/null; tail -1 "$cs/modprobe.log" | grep -cx lc898129 >/dev/null || fail "camera start must load the lens driver last where the DTB has its node"
+rm -f "$cs/modprobe.log"; echo "then gs201_csis" > "$cs/var/lib/omamobile/stallion-camera-started"
+cam | grep -c 'never finished' >/dev/null || fail "camera start must stay off after a start that never finished"
+[[ ! -e $cs/modprobe.log ]] || fail "camera start loaded drivers over its marker"
+cam --retry >/dev/null; [[ -s $cs/modprobe.log ]] || fail "camera start --retry must try again"
+rm -f "$cs/modprobe.log"
+tru | grep -c 'no fingerprint files' >/dev/null || fail "Trusty start without the fingerprint files must do nothing"
+mkdir -p "$cs/usr/lib/omamobile-fp/root"
+tru | grep -c 'no Trusty node' >/dev/null || fail "Trusty start without the node must do nothing"
+[[ ! -e $cs/modprobe.log ]] || fail "Trusty start loaded something it shouldn't"
+mkdir -p "$cs/proc/device-tree/trusty" "$cs/dev"; echo "then trusty_ipc" > "$cs/var/lib/omamobile/stallion-trusty-started"
+tru | grep -c 'never finished' >/dev/null || fail "Trusty start must stay off after a start that never finished"
+: > "$cs/dev/trusty-ipc-dev0"; rm -f "$cs/var/lib/omamobile/stallion-trusty-started"
+tru | grep -c 'already started' >/dev/null || fail "Trusty start must not run twice in a boot"
+rm -f "$cs/dev/trusty-ipc-dev0"; tru >/dev/null 2>&1 && fail "Trusty start must fail when the IPC device never appears"
+[[ $(tr '\n' ' ' < "$cs/modprobe.log") == "trusty_core trusty_log trusty_ipc trusty_virtio " ]] || fail "Trusty start order: $(tr '\n' ' ' < "$cs/modprobe.log")"
+[[ ! -e $cs/var/lib/omamobile/stallion-trusty-started ]] || fail "Trusty start left its marker after its loads returned"
+grep -q 'Before=omamobile-fp.service' vendor/systemd/system/omamobile-stallion-trusty.service || fail "the Trusty start must come before omamobile-fp"
+[[ $(readlink vendor/systemd/system/timers.target.wants/omamobile-stallion-camera.timer) == ../omamobile-stallion-camera.timer ]] || fail "the camera timer's wants link"
+pass "the camera and Trusty starts: order, markers, nothing without their nodes"
+

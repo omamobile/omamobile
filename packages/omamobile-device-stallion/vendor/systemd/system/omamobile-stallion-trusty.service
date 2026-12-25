@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# Trusty's drivers at boot, for the fingerprint stack (hang-safe script;
+# device/stallion/BRINGUP-M2.md M2.9): omamobile-fp.service is skipped
+# without /dev/trusty-ipc-dev0, also on a boot whose AoC start is latched
+# off. Ordered before both; does nothing unless the fingerprint package's
+# files from Google are on the phone.
+[Unit]
+Description=Load the Pixel 10a Trusty drivers for fingerprint (hang-safe)
+After=local-fs.target systemd-modules-load.service
+Before=omamobile-fp.service omamobile-stallion-aoc.service
+ConditionPathExists=/usr/lib/omamobile-fp/root
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-stallion-trusty-start
+RemainAfterExit=yes
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

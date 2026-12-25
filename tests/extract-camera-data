@@ -483,6 +483,97 @@ check("November PHY write slots", lambda: phy_layout(0x68, 0x78), ops)
 check("mixed PHY write slots are rejected", lambda: phy_layout(0x60, 0x78),
       "error: PHY setup: unexpected call slot 0x78")
 
+
+
+# The Pixel 10a's HAL (CP4A.261105.040.A1) layouts, in synthetic stand-ins:
+# section ranges, mode records and offsets made up here, no HAL bytes.
+
+
+# .text_pinned laid out right before .text belongs to the code the finders
+# search; one after it, or a page or more away, does not.
+def text_range(pinned):
+    img = Image(0x30000, 0x20000, 0x8000)
+    if pinned:
+        img.elf.sections[".text_pinned"] = {"sh_addr": pinned[0], "sh_size": pinned[1]}
+    return tool._section(img, ".text")
+
+
+check(".text alone", lambda: text_range(None), (0x20000, 0x8000))
+check(".text_pinned right before .text: one range from its start",
+      lambda: text_range((0x1F000, 0xF00)), (0x1F000, 0x9000))
+check(".text_pinned ending on .text's first byte",
+      lambda: text_range((0x1E000, 0x2000)), (0x1E000, 0xA000))
+check(".text_pinned a page before .text: left out",
+      lambda: text_range((0x1E000, 0x1000)), (0x20000, 0x8000))
+check(".text_pinned after .text: left out",
+      lambda: text_range((0x28000, 0x100)), (0x20000, 0x8000))
+img = Image(0x30000, 0x20000, 0x8000)
+img.elf.sections[".rodata"] = {"sh_addr": 0x10000, "sh_size": 0x800}
+img.elf.sections[".text_pinned"] = {"sh_addr": 0xF000, "sh_size": 0xF00}
+check("another section's range doesn't take .text_pinned",
+      lambda: tool._section(img, ".rodata"), (0x10000, 0x800))
+
+
+# Mode records: the 9a's 1264 bytes apart, the 10a's 1432, nothing else.
+def offsets(*gaps, start=0x40):
+    out = [start]
+    for gap in gaps:
+        out.append(out[-1] + gap)
+    return out
+
+
+SIZES = set(tool.IMX712_REC_LAYOUTS)
+check("the 9a's IMX712 records, 1264 bytes apart",
+      lambda: tool.record_stride(offsets(1264, 1264, 1264), SIZES), 1264)
+check("the 10a's IMX712 records, 1432 bytes apart",
+      lambda: tool.record_stride(offsets(1432, 1432, 1432, 1432), SIZES), 1432)
+check("records of both sizes in one vector: no layout",
+      lambda: tool.record_stride(offsets(1432, 1264), SIZES), None)
+check("records of another size: no layout",
+      lambda: tool.record_stride(offsets(1440, 1440), SIZES), None)
+check("one IMX712 record: no layout",
+      lambda: tool.record_stride(offsets(), SIZES), None)
+check("one Samsung record: the smaller size",
+      lambda: tool.record_stride(offsets(), SIZES, min(SIZES)), 1264)
+check("the IMX712's pixel rate: 0x148 in 1264-byte records, 0x150 in 1432",
+      lambda: tool.IMX712_REC_LAYOUTS, {1264: 0x148, 1432: 0x150})
+
+# Each record's pixel rate where the layout puts it, with the 9a's offset
+# holding something else: what build_imx712 reads for a 1432-byte vector.
+RATES = (1_200_000_000, 840_000_000, 600_000_000)
+vector = bytearray(0x40 + 1432 * len(RATES))
+for i, rate in enumerate(RATES):
+    rec = 0x40 + 1432 * i
+    struct.pack_into("<II", vector, rec + 0x148, 0xDEADBEEF, 0xDEADBEEF)
+    struct.pack_into("<I", vector, rec + 0x150, rate)
+
+
+def rates_read():
+    offs = offsets(*[1432] * (len(RATES) - 1))
+    size = tool.record_stride(offs, SIZES)
+    return tuple(struct.unpack_from("<I", vector, o + tool.IMX712_REC_LAYOUTS[size])[0]
+                 for o in offs)
+
+
+check("1432-byte records: every pixel rate read at 0x150", rates_read, RATES)
+
+GN8 = tool.SAMSUNG_PARTS["s5kgn8"]
+check("the GN8 in 1264-byte records: pixel rate 0x148, throughput 0x150",
+      lambda: (lambda p: (p["rec"], p["link_rec"]))(tool.samsung_layout(GN8, 1264)),
+      ((1264, 0x148), 0x150))
+check("the GN8 in 1432-byte records: pixel rate 0x150, throughput 0x158",
+      lambda: (lambda p: (p["rec"], p["link_rec"]))(tool.samsung_layout(GN8, 1432)),
+      ((1432, 0x150), 0x158))
+check("the GN8 in the 9a's 1264-byte records: RGGB",
+      lambda: tool.samsung_bayer(GN8, 1264), 0)
+check("the GN8 in the 10a's 1432-byte records: GRBG",
+      lambda: tool.samsung_bayer(GN8, 1432), 1)
+check("a part without bayers keeps its own order",
+      lambda: tool.samsung_bayer(tool.SAMSUNG_PARTS["s5k3j1"], 1432), 1)
+check("a part without layouts keeps its own record size",
+      lambda: tool.samsung_layout(tool.SAMSUNG_PARTS["s5k3j1"], 1432) is tool.SAMSUNG_PARTS["s5k3j1"],
+      True)
+
 if failures:
     sys.exit(f"not ok - {len(failures)} camera extractor check(s) failed")
 print("ok - camera extractor checks passed")

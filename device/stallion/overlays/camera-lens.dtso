@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 10a bring-up, cameras step 3 (with camera-power and cameras): the
+ * main camera's focus controller, an onsemi LC898129 at 0x24 on the
+ * sensor's bus, as on the 9a. Read on this phone while the main camera
+ * streamed (2026-11-27): 0xf010 = 7 (servo on), 0xf01a = 0x00000bff, and
+ * no answer once the sensor is off. It shares the module's supplies and
+ * reset with the sensor, which powers it while streaming (lens-focus).
+ * With this node the media graph waits for the lens: lc898129 must be
+ * loaded with the other camera drivers, or the main camera doesn't appear.
+ */
+&hsi2c5 {
+	main_lens: lens@24 {
+		compatible = "onnn,lc898129";
+		reg = <0x24>;
+		vio-supply = <&cam_1v8>;
+	};
+};
+
+&cam_main {
+	lens-focus = <&main_lens>;
+};
