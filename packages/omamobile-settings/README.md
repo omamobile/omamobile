@@ -47,6 +47,14 @@ Omarchy's own command: `omarchy-display-text-size` (the shell's font base-size, 
 terminals' font size) and `omarchy-hyprland-toggle no-animations` (also blur and shadows; Hyprland reloads). The page
 runs `backends/accessibility.sh`, which reads the size back from `~/.config/omarchy/shell.toml` and the animations from
 the running Hyprland, and puts the flag back when Hyprland didn't take it (with no running Hyprland it keeps the flag for the next start and says so). A control whose command is missing isn't shown.
+
+A Notifications page has two parts, each shown only when it works on the phone. Hide notification text on the
+lock screen sets Omarchy's `lock-hide-notification-text` flag through `omarchy-toggle` and reads it back with
+`omarchy-toggle-enabled` (offered only when the installed lock screen's `LockGlance.qml` reads that flag; it is shown
+only with the keypad lock on, which the page says). Notification history shows how many notifications are stored and
+clears them, after a confirm, through the notification service's own calls (`omarchy-shell notifications dismissAll`,
+then `forget KEY` for each key in its `live.json` and `history.json`, read only); Settings writes no file itself. The
+page runs `backends/notifications.sh`.
 Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.

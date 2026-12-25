@@ -5,9 +5,11 @@
     <file>AboutPage.qml</file>
     <file>DisplayPage.qml</file>
     <file>BatteryPage.qml</file>
+    <file>NotificationsPage.qml</file>
     <file>AccessibilityPage.qml</file>
     <file>icons/battery.svg</file>
     <file>icons/display.svg</file>
+    <file>icons/notifications.svg</file>
     <file>catalog.json</file>
     <file>credits.json</file>
     <file>CreditsPage.qml</file>
