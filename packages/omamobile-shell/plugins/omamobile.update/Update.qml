@@ -88,6 +88,27 @@ Item {
     else root.close()
   }
 
+  // Back and the swipe home (omamobile.back's BackLink.js), whoever has the
+  // keyboard. One level: the PIN's page goes back to the overview. The swipe
+  // leaves the PIN's page open, as a tap outside it does; a running update
+  // goes on without the sheet, which comes back with the result.
+  function backOneLevel() {
+    if (page === "auth") page = "overview"
+    else dismiss()
+  }
+  Loader {
+    source: Qt.resolvedUrl("../omamobile.back/BackLinkClient.qml")
+    // qmllint disable missing-property
+    onLoaded: {
+      item.name = "update"
+      item.takesKeyboard = true
+      item.handler = function() { root.backOneLevel() }
+      item.homeHandler = function() { if (root.page === "auth") return false; root.dismiss() }
+      item.active = Qt.binding(function() { return root.opened })
+    }
+    // qmllint enable missing-property
+  }
+
   // `shell call omamobile.update snapshot ''`: page and progress, never the PIN.
   function snapshot() {
     return JSON.stringify({ opened: opened, page: page, step: stepText, progress: progressText,
@@ -333,7 +354,7 @@ Item {
       padding: root.pad
 
       focus: root.opened
-      Keys.onEscapePressed: root.dismiss()
+      Keys.onEscapePressed: root.backOneLevel()
 
       MouseArea { anchors.fill: parent }
 
@@ -545,7 +566,7 @@ Item {
                 : (Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhPreferLowercase)
               onAccepted: root.submitPin()
               onTextEdited: root.authError = ""
-              Keys.onEscapePressed: root.page = "overview"
+              Keys.onEscapePressed: root.backOneLevel()
             }
 
             SheetAction {

@@ -480,6 +480,8 @@ Item {
     source: Qt.resolvedUrl("../omamobile.back/BackLinkClient.qml")
     onLoaded: {
       item.name = "fingerprint setup"
+      // A swipe home would stop a running enrollment.
+      item.homeHandler = false
       item.handler = function() { return root.back() }
       // Not while polkit asks: its prompt has the keyboard and takes Escape.
       item.active = Qt.binding(function() { return root.screenOpen && !root.authPending })

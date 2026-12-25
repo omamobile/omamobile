@@ -235,6 +235,23 @@ Item {
     else close()
   }
 
+  // Back (omamobile.back's BackLink.js), whoever has the keyboard: a search
+  // being typed is cleared first. The drawer's own pull down closes it by
+  // touch, so it is no page of the home swipe.
+  function backOneLevel() {
+    if (input.focus && query) query = ""
+    else dismiss(0)
+  }
+  Loader {
+    source: Qt.resolvedUrl("../omamobile.back/BackLinkClient.qml")
+    onLoaded: {
+      item.name = "app drawer"
+      item.takesKeyboard = true
+      item.handler = function() { root.backOneLevel() }
+      item.active = Qt.binding(function() { return root.opened })
+    }
+  }
+
   function expand() {
     if (shell && typeof shell.summon === "function") shell.summon(pluginId, "{}")
     else open("{}")
@@ -591,6 +608,30 @@ Item {
     Quickshell.execDetached(["qs", "ipc", "-p", Quickshell.shellDir, "call", "shell", "call", "omamobile.home", "goHome", ""])
   }
 
+  // The shell's open pages (omamobile.back's BackLink.js): quick settings and
+  // its pages, recent apps, the update sheet, Mobile network, voice settings.
+  Loader {
+    id: pagesLink
+    source: Qt.resolvedUrl("../omamobile.back/BackPagesClient.qml")
+    onLoaded: item.homeStripReach = Qt.binding(function() { return root.homeStripReach })
+  }
+  readonly property int pagesOpen: pagesLink.item ? pagesLink.item.pages : 0
+  readonly property bool pageUp: pagesLink.item ? pagesLink.item.pageUp : false
+
+  // A swipe up with a page open: every page closes, whatever level it is on,
+  // and the home screen shows. True when the swipe was theirs, also when a
+  // page has to stay (a PIN, a pairing): then only the keyboard goes.
+  function closePages() {
+    var was = pagesLink.item ? pagesLink.item.home() : ""
+    if (was === "") return false
+    console.log("omamobile-home-indicator: pages", was)
+    if (oskOpen) keyboardCall("hideKeyboard")
+    if (was === "held") return true
+    if (opened) dismiss(0)
+    if (appOnScreen) goHome()
+    return true
+  }
+
   // The on-screen keyboard's calls are omamobile.keyboard's (squeekboard's
   // sm.puri.OSK0 SetVisible): through IPC, as goHome reaches the home
   // screen, since a plugin only calls into its own panels. method:
@@ -692,6 +733,16 @@ Item {
   // there, and with it the swipe up to the drawer.
   readonly property bool stripShown: (appOnScreen || oskOpen) && (!opened || oskOpen) && !fullscreenOnScreen && !(oskOpen && sessionLocked)
   readonly property bool keyboardStripShown: stripShown && oskOpen
+  // A page is open where that strip isn't (the home screen, a fullscreen
+  // window): the page covers the dock, so the swipe gets a strip of its own.
+  // Never under the keyboard, whose bottom keys it would lie over.
+  readonly property bool pageStripShown: pagesOpen > 0 && !stripShown && !oskOpen
+  // Quick settings and recent apps cover the home strip and leave it this
+  // much of the bottom edge: up to the pill's top, so a swipe that starts on
+  // the pill is a swipe home. Not the whole strip, whose upper part is under
+  // recent apps' buttons (Style.space(28) up). The + 6 is HomePill's halo.
+  readonly property int pillHeight: 6
+  readonly property int homeStripReach: stripShown ? Math.ceil((stripHeight + pillHeight + 6) / 2) : 0
 
   Process {
     id: lockCheck
@@ -732,6 +783,39 @@ Item {
         HomeSwipe {
           anchors.fill: parent
           strip: root.oskOpen ? "keyboard" : "pill"
+        }
+      }
+    }
+  }
+
+  // The open page's strip. Over the page and reserving nothing: the home
+  // strip in its place would resize the page, the home screen and the
+  // drawer's window at each open and close. Only as tall as the padding under
+  // a page's content, so it takes no button's touch.
+  Variants {
+    model: Quickshell.screens
+
+    PanelWindow {
+      required property var modelData
+      screen: modelData
+
+      visible: root.pageStripShown
+      anchors { bottom: true; left: true; right: true }
+      implicitHeight: pagesLink.item ? pagesLink.item.band : 0
+      exclusionMode: ExclusionMode.Ignore
+      color: "transparent"
+      WlrLayershell.namespace: "omamobile-page-strip"
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+      Item {
+        anchors.fill: parent
+
+        HomePill { anchors.centerIn: parent }
+
+        HomeSwipe {
+          anchors.fill: parent
+          strip: "page"
         }
       }
     }
@@ -1192,7 +1276,7 @@ Item {
       id: pillBar
       anchors.centerIn: parent
       width: 120
-      height: 6
+      height: root.pillHeight
       radius: height / 2
       color: Qt.rgba(1, 1, 1, 0.9)
       border.width: 1
@@ -1240,10 +1324,14 @@ Item {
       property bool lastOwn: false
       longPressThreshold: 0.45
       onLongPressed: {
+        // The page's own strip is only for the swipe home: it lies on the
+        // page's bottom padding, where nobody expects the pill's hold.
+        if (swipeArea.strip === "page") return
         if (swipeArea.onOwnKey(doubleTap.point.position.x, doubleTap.point.position.y)) return
         root.voiceHold()
       }
       onTapped: function(eventPoint) {
+        if (swipeArea.strip === "page") return
         var onOwn = swipeArea.onOwnKey(eventPoint.position.x, eventPoint.position.y)
         var wasOwn = doubleTap.lastOwn
         doubleTap.lastOwn = onOwn
@@ -1262,6 +1350,10 @@ Item {
         // Over the open drawer a swipe only closes it: recent apps from
         // there left the drawer half open over the next app.
         if (recents || root.opened) return
+        // With a page open a swipe of any length goes home: recent apps
+        // would open under a page that is still there, or over the prompt
+        // the page waits on.
+        if (root.pageUp) return
         if (swipeY < -120) {
           recents = true
           hold.stop()
@@ -1274,7 +1366,9 @@ Item {
         if (active) { swipeY = 0; recents = false; return }
         hold.stop()
         console.log("omamobile-home-indicator: swipe", Math.round(swipeY), recents ? "recents" : "", "(" + swipeArea.strip + ")")
-        if (!recents && swipeY < -24 && root.opened) {
+        if (!recents && swipeY < -24 && root.closePages()) {
+          // Done: the pages come before the drawer and the app under them.
+        } else if (!recents && swipeY < -24 && root.opened) {
           // Over the drawer (searching): the keyboard goes and the drawer
           // closes, back to the home screen.
           root.keyboardCall("hideKeyboard")
@@ -1292,7 +1386,7 @@ Item {
       id: hold
       interval: 350
       onTriggered: {
-        if (!swipe.active || swipe.recents || root.opened) return
+        if (!swipe.active || swipe.recents || root.opened || root.pageUp) return
         swipe.recents = true
         root.showRecents()
       }

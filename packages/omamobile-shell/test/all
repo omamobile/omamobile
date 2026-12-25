@@ -27,6 +27,10 @@ for manifest in plugins/*/manifest.json; do
 done
 pass "plugin manifests are valid"
 
+# No test loads a whole plugin file, so a type without its import showed only
+# as a plugin that didn't load on the phone.
+python3 -B test/qml-imports.py || fail "every plugin file imports the Quickshell types it uses"
+
 python3 -c 'import json; json.load(open("profile/shell.json"))' || fail "profile/shell.json is valid JSON"
 pass "phone profile is valid"
 
@@ -209,6 +213,13 @@ for need in ("(root.appOnScreen || root.oskOpen)", "(!root.opened || root.oskOpe
 assert "!root.oskOpen" not in v, "the keyboard doesn't unmap the strip: " + v
 assert "!root.appOnScreen" in vis(dock), "the dock and the strip never reserve together"
 assert strip.count("HomeSwipe {") == 1 and "HomePill" in strip, "one swipe logic"
+# An open page's strip, where this one isn't: over the page, reserving
+# nothing, so no window resizes as pages open and close.
+page = window("omamobile-page-strip")
+assert "WlrLayershell.layer: WlrLayer.Overlay" in page, "over the page"
+assert "exclusionMode: ExclusionMode.Ignore" in page, "and reserves nothing"
+assert "visible: root.pageStripShown" in page and page.count("HomeSwipe {") == 1
+assert re.search(r"readonly property bool pageStripShown: pagesOpen > 0 && !stripShown && !oskOpen$", src, re.M), "never both strips, nor over the keyboard"
 assert "HideKeyboardKey" not in strip and "VoiceKey" not in strip and "KeyboardKey" not in strip, "the strip is just the pill, as on Android"
 assert re.search(r"readonly property bool keyboardStripShown: stripShown && oskOpen$", src, re.M)
 PY
@@ -225,13 +236,28 @@ if grep -n 'gesturePolicy' "$l" | grep -v '^[0-9]*: *//' ; then fail "the pill's
 grep -c 'omarchy-done ensure omamobile-pill-hint && exec omarchy-notification-send' "$l" >/dev/null || fail "the pill's hint shows once"
 grep -c 'pillHintText: "Hold the pill to talk · double-tap for the keyboard"' "$l" >/dev/null || fail "the pill's hint's text"
 grep -c 'onStripShownChanged: stripShown ? hintDelay.restart() : hintDelay.stop()' "$l" >/dev/null || fail "the hint waits for the strip to stay"
+# Escape and Back are the same one level on every page on Back's list.
+for want in "omamobile.quicksettings/QuickSettings.qml 1" "omamobile.switcher/Switcher.qml 1" "omamobile.update/Update.qml 2"; do
+  read -r qml n <<<"$want"
+  [[ $(grep -c 'Keys.onEscapePressed: root.backOneLevel()' "plugins/$qml") == "$n" && $(grep -c 'Keys.onEscapePressed' "plugins/$qml") == "$n" ]] ||
+    fail "$qml: Escape goes back one level, as Back does"
+done
+# Quick settings and recent apps cover both strips, so they leave the bottom
+# edge out of their input region.
+for qml in plugins/omamobile.quicksettings/QuickSettings.qml plugins/omamobile.switcher/Switcher.qml; do
+  # How tall that edge is: test/pill-touch.
+  grep -c 'anchors.bottomMargin: backLink.item ? backLink.item.homeBand : 0' "$qml" >/dev/null &&
+    grep -c 'anchors.leftMargin: backLink.item ? backLink.item.leftBand : 0' "$qml" >/dev/null &&
+    grep -c 'anchors.rightMargin: backLink.item ? backLink.item.rightBand : 0' "$qml" >/dev/null &&
+    grep -c 'mask: Region { item: touchArea }' "$qml" >/dev/null || fail "$qml leaves the bottom edge to the swipe home and the sides to Back"
+done
 rc=0; out=$(bash test/pill-touch 2>&1) || rc=$?
 if [[ $rc == 77 ]]; then
   pass "the home pill under touch # SKIP no qmltestrunner"
 elif [[ $rc != 0 ]]; then
   printf '%s\n' "$out" | grep -vE '^(PASS|QDEBUG)' >&2; fail "the home pill under touch (test/pill-touch)"
 else
-  pass "the home pill under touch: a double tap toggles the keyboard, a tap does nothing, swipes go home, the hide key, the reserved strip, the search pill, the hold for voice"
+  pass "the home pill under touch: a double tap toggles the keyboard, a tap does nothing, swipes go home and close an open page, the hide key, the reserved strip, the search pill, the hold for voice"
 fi
 grep -c '} else if (!recents && swipeY < -24) root.goHome()' "$l" >/dev/null || fail "a short swipe goes home"
 grep -c 'if (recents || root.opened) return' "$l" >/dev/null || fail "over the drawer a swipe opens no recent apps"

@@ -7,6 +7,8 @@ import QtTest
 import Quickshell
 import qs.Commons
 import "launcher"
+import "omamobile.back"
+import "omamobile.back/BackLink.js" as BackLink
 
 Item {
   id: top
@@ -14,6 +16,14 @@ Item {
   height: 300
 
   PillHarness { id: harness }
+
+  // A page over the whole screen (quick settings, recent apps) above the
+  // strip: it takes every touch but the band it leaves out.
+  BackLinkClient { id: cover; name: "cover"; tier: "overlay"; takesKeyboard: true }
+  Component {
+    id: coverArea
+    MouseArea { anchors.fill: parent; anchors.bottomMargin: cover.homeBand; z: 10 }
+  }
 
   TestCase {
     id: test
@@ -27,6 +37,26 @@ Item {
         if (hit) return hit
       }
       return null
+    }
+
+    // A page open on Back's list: counts its closes; hold keeps it open.
+    function openPage(name, hold) {
+      var p = { name: name, closed: 0, hold: hold === true }
+      BackLink.register(p, function() {}, "surface", name, function() {
+        if (p.hold) return false
+        p.closed++
+        BackLink.unregister(p)
+      }, true)
+      tryCompare(harness, "pagesOpen", 1)
+      return p
+    }
+
+    function cleanup() {
+      cover.active = false
+      BackLink.clear()
+      tryCompare(harness, "pagesOpen", 0)
+      // Most cases are over an app.
+      zones({ app: true })
     }
 
     function init() {
@@ -53,14 +83,16 @@ Item {
       wait(30)
     }
 
-    function swipeUp(item, x, y) {
+    function swipeUp(item, x, y, far, still) {
+      far = far || 72
       var t = touchEvent(item)
       t.press(0, item, x, y).commit()
-      for (var dy = 6; dy <= 72; dy += 6) {
+      for (var dy = 6; dy <= far; dy += 6) {
         t.move(0, item, x, y - dy).commit()
         wait(5)
       }
-      t.release(0, item, x, y - 72).commit()
+      if (still) wait(still)
+      t.release(0, item, x, y - far).commit()
       wait(30)
     }
 
@@ -74,8 +106,8 @@ Item {
       harness.fullscreenOnScreen = !!state.fullscreen
       harness.sessionLocked = !!state.locked
       return { dock: harness.dockZone, strip: harness.stripZone,
-               total: harness.dockZone + harness.stripZone,
-               reserving: (harness.dockZone > 0 ? 1 : 0) + (harness.stripZone > 0 ? 1 : 0) }
+               total: harness.dockZone + harness.stripZone + harness.pageZone,
+               reserving: (harness.dockZone > 0 ? 1 : 0) + (harness.stripZone > 0 ? 1 : 0) + (harness.pageZone > 0 ? 1 : 0) }
     }
 
     function voiceCalls(method) {
@@ -322,6 +354,171 @@ Item {
       compare(keyboardCalls("hideKeyboard"), 1, "the keyboard goes")
       compare(calls("omamobile.switcher"), 0, "no recent apps over the drawer")
       zones({ app: true, osk: true })
+    }
+
+    function test_a_page_over_the_home_screen_closes_on_a_swipe() {
+      zones({})
+      verify(!harness.pageStripShown, "no page, no strip")
+      var page = openPage("quick settings page")
+      verify(harness.pageStripShown, "the page covers the dock: its own strip")
+      compare(zones({}).total, 0, "which reserves nothing, so nothing resizes")
+      var strip = find(harness, "pageStrip")
+      verify(strip.height > 0)
+      swipeUp(strip, strip.width / 2, strip.height / 2)
+      compare(page.closed, 1)
+      compare(JSON.stringify(Quickshell.executed), "[]", "already home: no workspace, no drawer, no recent apps")
+      tryCompare(harness, "pageStripShown", false)
+    }
+
+    function test_a_page_over_an_app_closes_and_goes_home() {
+      zones({ app: true })
+      var page = openPage("update")
+      verify(harness.stripShown && !harness.pageStripShown, "the home strip is there already")
+      var strip = find(harness, "pillStrip")
+      swipeUp(strip, strip.width / 2, strip.height / 2)
+      compare(page.closed, 1)
+      compare(calls("hl.dsp.focus"), 1, JSON.stringify(Quickshell.executed))
+      compare(calls("goHome"), 1)
+    }
+
+    // The y of the pill's top edge in a strip: the pill is centred in it.
+    function pillTop(strip) { return (strip.height - (harness.pillHeight + 6)) / 2 }
+
+    function test_a_swipe_from_the_pill_under_a_full_screen_page_goes_home() {
+      var states = [{ state: { app: true }, strip: "pillStrip" }, { state: { osk: true, app: true }, strip: "keyboardStrip" },
+                    { state: {}, strip: "pageStrip" }]
+      for (var i = 0; i < states.length; i++) {
+        zones(states[i].state)
+        Quickshell.executed = []
+        var closed = 0
+        cover.handler = function() {}
+        cover.homeHandler = function() { closed++; cover.active = false }
+        cover.active = true
+        tryCompare(harness, "pagesOpen", 1)
+        var strip = find(harness, states[i].strip)
+        // The page strip is over the page, so nothing covers it.
+        var area = states[i].strip === "pageStrip" ? null : createTemporaryObject(coverArea, strip)
+        verify(harness.pageStripShown === !area, states[i].strip)
+        compare(cover.homeBand, area ? harness.homeStripReach : BackLink.HOME_BAND)
+        // The pill's top edge, its middle and the very bottom.
+        var ys = [pillTop(strip) + 1, strip.height / 2, strip.height - 2]
+        for (var k = 0; k < ys.length; k++) {
+          cover.active = true
+          tryCompare(harness, "pagesOpen", 1)
+          swipeUp(strip, strip.width / 2, ys[k])
+          compare(closed, k + 1, states[i].strip + " from y " + ys[k])
+          tryCompare(harness, "pagesOpen", 0)
+        }
+        if (area) area.visible = false
+      }
+    }
+
+    function test_the_band_covers_the_pill_and_no_button_of_recent_apps() {
+      zones({ app: true })
+      var strip = find(harness, "pillStrip")
+      verify(harness.homeStripReach >= strip.height - pillTop(strip), "the whole pill")
+      verify(harness.homeStripReach <= harness.recentsButtons, harness.homeStripReach + " under " + harness.recentsButtons)
+      zones({})
+      compare(harness.homeStripReach, 0, "no home strip on the home screen")
+    }
+
+    function test_a_long_or_held_swipe_with_a_page_open_goes_home_too() {
+      zones({ app: true })
+      var strip = find(harness, "pillStrip")
+      var page = openPage("recent apps")
+      swipeUp(strip, strip.width / 2, strip.height / 2, 180)
+      compare(page.closed, 1)
+      page = openPage("recent apps")
+      swipeUp(strip, strip.width / 2, strip.height / 2, 72, 500)
+      compare(page.closed, 1)
+      compare(calls("omamobile.switcher"), 0, JSON.stringify(Quickshell.executed))
+      compare(calls("hl.dsp.focus"), 2)
+      // Without a page, recent apps as before.
+      tryCompare(harness, "pagesOpen", 0)
+      swipeUp(strip, strip.width / 2, strip.height / 2, 180)
+      compare(calls("omamobile.switcher"), 1)
+      compare(calls("hl.dsp.focus"), 2)
+    }
+
+    function test_no_recent_apps_over_a_page_that_waits_on_a_prompt() {
+      zones({ app: true })
+      var strip = find(harness, "pillStrip")
+      var page = openPage("quick settings")
+      BackLink.layerEvent("openlayer", "omarchy-polkit")
+      tryCompare(harness, "pagesOpen", 0)
+      verify(harness.pageUp)
+      swipeUp(strip, strip.width / 2, strip.height / 2, 180)
+      swipeUp(strip, strip.width / 2, strip.height / 2, 72, 500)
+      compare(page.closed, 0, "the page stays for the prompt")
+      compare(Quickshell.executed.length, 0, JSON.stringify(Quickshell.executed))
+      BackLink.layerEvent("closelayer", "omarchy-polkit")
+      tryCompare(harness, "pagesOpen", 1)
+      swipeUp(strip, strip.width / 2, strip.height / 2, 180)
+      compare(page.closed, 1)
+    }
+
+    function test_a_page_with_the_keyboard_up_on_home_opens_no_drawer() {
+      zones({ osk: true })
+      var page = openPage("quick settings page")
+      verify(!harness.pageStripShown, "the keyboard's strip is there")
+      var strip = find(harness, "keyboardStrip")
+      swipeUp(strip, 60, strip.height / 2)
+      compare(page.closed, 1)
+      compare(keyboardCalls("hideKeyboard"), 1, JSON.stringify(Quickshell.executed))
+      compare(calls("expand"), 0)
+      compare(calls("hl.dsp.focus"), 0)
+    }
+
+    function test_a_page_over_the_drawer_closes_both() {
+      zones({ drawer: true })
+      var page = openPage("quick settings")
+      verify(harness.pageStripShown)
+      var strip = find(harness, "pageStrip")
+      swipeUp(strip, strip.width / 2, strip.height / 2)
+      compare(page.closed, 1)
+      compare(calls("dismiss"), 1, JSON.stringify(Quickshell.executed))
+    }
+
+    function test_a_page_that_must_stay_keeps_the_app_under_it_too() {
+      zones({ app: true, osk: true })
+      var page = openPage("update", true)
+      var strip = find(harness, "keyboardStrip")
+      swipeUp(strip, 60, strip.height / 2)
+      compare(page.closed, 0)
+      compare(keyboardCalls("hideKeyboard"), 1, "only the keyboard goes")
+      compare(Quickshell.executed.length, 1, JSON.stringify(Quickshell.executed))
+    }
+
+    function test_a_tap_on_the_page_strip_closes_nothing() {
+      var page = openPage("update")
+      var strip = find(harness, "pageStrip")
+      tap(strip, strip.width / 2, strip.height / 2)
+      compare(page.closed, 0)
+      compare(Quickshell.executed.length, 0)
+    }
+
+    function test_the_page_strip_has_no_hold_or_double_tap() {
+      var page = openPage("update")
+      var strip = find(harness, "pageStrip")
+      tap(strip, strip.width / 2, strip.height / 2)
+      wait(60)
+      tap(strip, strip.width / 2, strip.height / 2)
+      wait(60)
+      compare(keyboardCalls("toggleKeyboard"), 0, "no keyboard: " + JSON.stringify(Quickshell.executed))
+      wait(600)
+      hold(strip, strip.width / 2, strip.height / 2, 700)
+      compare(voiceCalls("start"), 0, "no voice bar: " + JSON.stringify(Quickshell.executed))
+      compare(page.closed, 0)
+    }
+
+    function test_a_fullscreen_app_gets_the_strip_only_for_a_page() {
+      zones({ app: true, fullscreen: true })
+      verify(!harness.pageStripShown)
+      openPage("quick settings")
+      verify(harness.pageStripShown)
+      compare(harness.pageZone, 0)
+      zones({ app: true, fullscreen: true, osk: true })
+      verify(!harness.pageStripShown, "not over the keyboard's bottom keys")
     }
 
     function test_swipe_in_the_keyboard_strip_goes_home() {

@@ -308,6 +308,7 @@ Item {
     onLoaded: {
       item.name = "voice settings"
       item.handler = function() { root.dismissSettings() }
+      item.homeHandler = function() { root.dismissSettings() }
       item.active = Qt.binding(function() { return root.opened })
     }
   }

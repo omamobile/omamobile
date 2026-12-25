@@ -73,6 +73,13 @@ Item {
 
   // The touchable strip at each edge, and the width its window draws in.
   readonly property int edge: 14
+  // What the pages that cover the strips leave to them (BackLink.js).
+  readonly property int leftStrip: fullscreenOnScreen ? 0 : edge
+  readonly property int rightStrip: fullscreenOnScreen ? 0 : edge
+  onLeftStripChanged: BackLink.setSides(leftStrip, rightStrip)
+  onRightStripChanged: BackLink.setSides(leftStrip, rightStrip)
+  Component.onCompleted: BackLink.setSides(leftStrip, rightStrip)
+  Component.onDestruction: BackLink.setSides(0, 0)
   readonly property int arrowSize: Math.max(40, Style.space(40))
   readonly property int reach: arrowSize + 24
 
@@ -95,6 +102,7 @@ Item {
   Connections {
     target: Hyprland
     function onRawEvent(event) {
+      BackLink.layerEvent(event.name, event.data)
       switch (event.name) {
       case "fullscreen": case "openwindow": case "closewindow": case "movewindowv2":
       case "activewindowv2": case "workspacev2": case "focusedmonv2": case "changefloatingmode":

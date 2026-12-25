@@ -382,6 +382,21 @@ The home surface, after Omalauncher: one bar along the bottom of the screen.
   go home; swipe up and hold, or further, for recent apps; double-tap it for
   the keyboard.
 
+  With a page open (quick settings and its Wi-Fi, Bluetooth and Record pages,
+  recent apps, the update sheet, Mobile network, voice settings) a swipe of any
+  length closes it, whatever level it is on, and shows the home screen. Where
+  this strip isn't up (the home screen, a fullscreen window) an open page gets
+  one of its own, `omamobile-page-strip`: on the overlay layer, over the
+  page's bottom padding (18 px), reserving nothing. Quick settings and recent
+  apps cover the whole screen, so they leave the bottom edge out of their
+  input region: those 18 px, or up to the pill's top over this strip.
+  A page that would lose something stays, and so does what is under it: the
+  update sheet while it asks for the PIN, the Wi-Fi page with a password
+  typed, the Bluetooth page while it pairs or with a new name typed, a
+  permission request, fingerprint setup and the page under a polkit prompt.
+  The keyboard still goes, and Back or the page's own Cancel leaves it. An APN
+  typed on Mobile network is still there when the page opens again.
+
   The strip reserves its height (an exclusive zone), as Android's gesture-nav
   inset does, so windows end above it and nothing of the app is under the
   pill. Before 0.2.42 it reserved nothing and covered whatever an app keeps at
@@ -903,7 +918,7 @@ Back is Escape, sent through Hyprland's own dispatcher
 clipboard bindings send keys) to whatever has the keyboard focus: an app's
 dialog, menu or popover, a terminal app, or a shell sheet or the drawer.
 Before that it puts the on-screen keyboard away, or closes the topmost shell
-surface that doesn't take the keyboard (below).
+surface (below).
 
 Each edge is a 14 px strip on the overlay layer, masked like the home pill,
 in a window wide enough to draw the arrow that follows the finger. Normal
@@ -921,10 +936,11 @@ back instead; start it further in.
    setting, which turns the keyboard off) and sends nothing else. The next
    Back does what it would have done. The keyboard's language sheet sits on
    the keyboard and goes first: "Add a language" back to the list, then closed.
-2. **The topmost shell surface on Back's list**, the one that opened last. A
-   surface that doesn't take the keyboard never saw Escape: the key went to
-   the app under it. These register while they are open and take themselves
-   off the list as they close:
+2. **The topmost shell surface on Back's list**: the overlay layer's first,
+   then the one that opened last. A surface that doesn't take the keyboard
+   never saw Escape (the key went to the app under it), and one that takes it
+   on demand can lose it. These register while they are open and take
+   themselves off the list as they close:
 
    | Surface | Back |
    | --- | --- |
@@ -933,14 +949,21 @@ back instead; start it further in.
    | Voice settings; the voice bar's check before Ask, and its error (`omamobile.voice`) | Closes; the check's text is discarded, as its Discard |
    | Home screen (`omamobile.home`), only while it shows with nothing open over it | A sheet goes back one sheet or closes (a widget's unsaved settings are asked about first: Save, or Discard changes), then edit mode ends, then the pages go to the home page |
    | A widget's opened screen (`OwlCell.qml`) | Closes, as a tap on its title |
+   | Quick settings (`omamobile.quicksettings`) | Edit mode ends, then it closes |
+   | Its Wi-Fi, Bluetooth and Record pages | The page's own sheet closes, then back to quick settings |
+   | Mobile network (`omamobile.mobilenetwork`) | Back to quick settings |
+   | Update sheet (`omamobile.update`) | The PIN's page goes back to the overview, everything else closes; a running update goes on |
+   | Recent apps (`omamobile.switcher`) | "Show with…" back to the window's menu, the menu closes, then recent apps |
+   | App drawer (`omamobile.launcher`) | A search being typed is cleared, then it closes |
 
-3. **Escape, to whatever has the keyboard focus**: an app, or a shell sheet
-   that takes the keyboard (quick settings and its panels, the drawer,
-   recent apps, the update sheet, Mobile network). Those go one level on it:
-   a Wi-Fi, Bluetooth or Record panel back to quick settings, "Show with…"
-   back to the window's menu.
+   The last six take the keyboard, so their own Escape does the same. While
+   something that isn't ours is open over them (a polkit prompt, Omarchy's
+   menu, a bar card, the clipboard) they aren't asked: Back is that surface's
+   Escape.
+3. **Escape, to whatever has the keyboard focus**: an app, or a surface that
+   isn't on the list.
 
-A new surface that doesn't take the keyboard joins the list with a `Loader`
+A new surface joins the list with a `Loader`
 of `../omamobile.back/BackLinkClient.qml` (the file's header shows how), as
 the home screen reaches the drawer through `DrawerLink.js`: both are one
 `.pragma library` script shared by every plugin in the shell's one engine.

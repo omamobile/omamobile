@@ -141,6 +141,52 @@ Item {
     else close()
   }
 
+  // Back and the swipe home (omamobile.back's BackLink.js), whoever has the
+  // keyboard. The Wi-Fi, Bluetooth and record pages are registered here, not
+  // in their files: the host doesn't know them, this plugin opens and closes
+  // them.
+  function backOneLevel() {
+    if (editing) finishEditing()
+    else dismiss()
+  }
+  Loader {
+    id: backLink
+    source: Qt.resolvedUrl("../omamobile.back/BackLinkClient.qml")
+    onLoaded: {
+      item.name = "quick settings"
+      item.tier = "overlay"
+      item.takesKeyboard = true
+      item.handler = function() { root.backOneLevel() }
+      item.homeHandler = function() { root.dismiss() }
+      item.active = Qt.binding(function() { return root.opened })
+    }
+  }
+
+  // As each page's own Escape: its sheet first, then back to quick settings.
+  function pageBack() {
+    if (wifiPicker.opened) wifiPicker.sheet ? wifiPicker.cancelSheet() : backToSheet(wifiPicker)
+    else if (bluetoothPanelItem.opened) bluetoothPanelItem.activeSheet ? bluetoothPanelItem.cancelSheet() : backToSheet(bluetoothPanelItem)
+    else backToSheet(recordPanelItem)
+  }
+  // Closing the Bluetooth page ends a pairing, so one that is under way, or
+  // asks something, keeps it open; so does a Wi-Fi password or a device's
+  // new name being typed.
+  function pageHome() {
+    if (wifiPicker.typing || bluetoothPanelItem.typing) return false
+    if (bluetoothPanelItem.opened && (bluetoothPanelItem.activeSheet === "agent" || bluetoothPanelItem.actionKind === "pair")) return false
+    openPage("")
+  }
+  Loader {
+    source: Qt.resolvedUrl("../omamobile.back/BackLinkClient.qml")
+    onLoaded: {
+      item.name = "quick settings page"
+      item.takesKeyboard = true
+      item.handler = function() { root.pageBack() }
+      item.homeHandler = function() { return root.pageHome() }
+      item.active = Qt.binding(function() { return wifiPicker.opened || bluetoothPanelItem.opened || recordPanelItem.opened })
+    }
+  }
+
   // `shell call omamobile.quicksettings state` for scripts and tests.
   function state() {
     return JSON.stringify({
@@ -1459,6 +1505,16 @@ Item {
     WlrLayershell.namespace: "omamobile-quicksettings"
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+    // It covers the launcher's strips: the bottom edge is left to them.
+    mask: Region { item: touchArea }
+
+    Item {
+      id: touchArea
+      anchors.fill: parent
+      anchors.bottomMargin: backLink.item ? backLink.item.homeBand : 0
+      anchors.leftMargin: backLink.item ? backLink.item.leftBand : 0
+      anchors.rightMargin: backLink.item ? backLink.item.rightBand : 0
+    }
 
     Rectangle {
       anchors.fill: parent
@@ -1488,7 +1544,7 @@ Item {
       padding: root.pad
 
       focus: root.opened
-      Keys.onEscapePressed: root.editing ? root.finishEditing() : root.dismiss()
+      Keys.onEscapePressed: root.backOneLevel()
 
       // Swallow taps inside the sheet so they don't reach the scrim, and turn
       // an upward swipe anywhere on it into a dismiss. Tiles take their taps

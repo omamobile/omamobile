@@ -152,6 +152,8 @@ Item {
   property bool sheetConnected: false
   property bool sheetPaired: false
   property string sheetError: ""
+  // A new name is being typed: the swipe home would lose it.
+  readonly property bool typing: sheet === "rename" && renameField.text !== sheetLabel
   readonly property string activeSheet: agentSheet ? "agent" : sheet
 
   property bool madeVisible: false

@@ -29,6 +29,11 @@ EXPECT = {
     "omamobile.access/Access.qml": ["permission sheet"],
     "omamobile.fingerprint/Fingerprint.qml": ["fingerprint setup"],
     "omamobile.voice/Voice.qml": ["voice settings", "voice result"],
+    "omamobile.quicksettings/QuickSettings.qml": ["quick settings", "quick settings page"],
+    "omamobile.mobilenetwork/MobileNetwork.qml": ["mobile network"],
+    "omamobile.update/Update.qml": ["update"],
+    "omamobile.switcher/Switcher.qml": ["recent apps"],
+    "omamobile.launcher/Launcher.qml": ["app drawer"],
     "omamobile.home/Home.qml": ["home screen"],
     "omamobile.home/OwlCell.qml": ["widget screen"],
 }
@@ -76,6 +81,13 @@ for path in plugins.glob("*/*.qml"):
     if rel not in EXPECT and rel != "omamobile.back/BackLinkClient.qml":
         assert MARK not in path.read_text(), "%s registers with Back but isn't tested here" % rel
 
+# What keeps a page from the swipe home. No test loads the panels, so their
+# expressions are read here; the stand-ins below only have the name.
+for name, wanted in (
+        ("WifiPanel.qml", 'typing: sheet === "password" && passwordField.text.length > 0'),
+        ("BluetoothPanel.qml", 'typing: sheet === "rename" && renameField.text !== sheetLabel')):
+    assert "  readonly property bool " + wanted + "\n" in (plugins / "omamobile.quicksettings" / name).read_text(), name
+
 FAKES = '''
   property alias fake: root
   property alias languages: languageWindow
@@ -118,8 +130,75 @@ FAKES = '''
   }
 '''
 
+# The pages that take the keyboard: their own Back and home functions as
+# written, over stand-ins for what those call.
+PAGE_FUNCTIONS = {
+    "quick settings": ("omamobile.quicksettings/QuickSettings.qml", ["backOneLevel"]),
+    "quick settings page": ("omamobile.quicksettings/QuickSettings.qml", ["pageBack", "pageHome"]),
+    "mobile network": ("omamobile.mobilenetwork/MobileNetwork.qml", []),
+    "update": ("omamobile.update/Update.qml", ["backOneLevel"]),
+    "recent apps": ("omamobile.switcher/Switcher.qml", ["backOneLevel"]),
+    "app drawer": ("omamobile.launcher/Launcher.qml", ["backOneLevel"]),
+}
+PAGE_FAKES = '''
+  property alias fake: root
+  property alias wifi: wifiPicker
+  property alias bluetooth: bluetoothPanelItem
+  property alias record: recordPanelItem
+  property alias field: input
+  QtObject {
+    id: root
+    property bool opened: false
+    property bool editing: false
+    property string page: "overview"
+    property bool actionsOpen: false
+    property string actionPage: "menu"
+    property string query: ""
+    property var calls: []
+    function note(n) { calls = calls.concat([n]) }
+    function dismiss() { note("dismiss"); opened = false }
+    function goBack() { note("goBack"); opened = false }
+    function finishEditing() { note("finishEditing"); editing = false }
+    function closeActions() { note("closeActions"); actionsOpen = false }
+    function backToSheet(p) { note("backToSheet"); p.opened = false }
+    function openPage(p) {
+      note("openPage " + p)
+      wifiPicker.opened = false; bluetoothPanelItem.opened = false; recordPanelItem.opened = false
+    }
+FUNCTIONS
+  }
+  QtObject {
+    id: wifiPicker
+    property bool opened: false
+    property string sheet: ""
+    property bool typing: false
+    function cancelSheet() { root.note("cancelSheet"); sheet = "" }
+  }
+  QtObject {
+    id: bluetoothPanelItem
+    property bool opened: false
+    property string activeSheet: ""
+    property string actionKind: ""
+    property bool typing: false
+    function cancelSheet() { root.note("cancelSheet"); activeSheet = "" }
+  }
+  QtObject { id: recordPanelItem; property bool opened: false }
+  QtObject { id: input; property bool focus: false }
+'''
+
+
+def fakes(label):
+    if label not in PAGE_FUNCTIONS:
+        return FAKES
+    name, functions = PAGE_FUNCTIONS[label]
+    source = (plugins / name).read_text()
+    return PAGE_FAKES.replace("FUNCTIONS", "\n".join(
+        "function %s() " % f + body_of(source, "  function %s() {" % f) for f in functions))
+
+
 back_source = (plugins / "omamobile.back/Back.qml").read_text()
 back_fn = body_of(back_source, "  function back() {")
+event_fn = body_of(back_source, "    function onRawEvent(event) {")
 
 TEST = r'''import QtQuick
 import QtTest
@@ -134,6 +213,10 @@ TestCase {
 
   // Back.qml's own back(), as written.
   function back() BACK_FN
+  // And its handler of Hyprland's events.
+  function onRawEvent(event) EVENT_FN
+  QtObject { id: hyprRefresh; function restart() {} }
+  function hyprEvent(event, namespace) { onRawEvent({ name: event, data: namespace }) }
 
   function names() { return BackLink.names().join(",") }
   function sent() { return Quickshell.executed.length }
@@ -146,6 +229,12 @@ TestCase {
   Component { id: vres; SurfVoiceResult {} }
   Component { id: home; SurfHomeScreen {} }
   Component { id: wscreen; SurfWidgetScreen {} }
+  Component { id: qs; SurfQuickSettings {} }
+  Component { id: qspage; SurfQuickSettingsPage {} }
+  Component { id: mobile; SurfMobileNetwork {} }
+  Component { id: update; SurfUpdate {} }
+  Component { id: recents; SurfRecentApps {} }
+  Component { id: drawer; SurfAppDrawer {} }
   Component { id: plain; BackLinkClient {} }
 
   function init() { BackLink.clear(); Quickshell.executed = [] }
@@ -285,6 +374,148 @@ TestCase {
     compare(back(), "keyboard")
   }
 
+  // The pages that take the keyboard: closed by Back without an Escape,
+  // whoever has the focus.
+  function test_quickSettings() { alone(make(qs), "quick settings", function(o) { o.fake.opened = true }, "dismiss") }
+  function test_mobileNetwork() { alone(make(mobile), "mobile network", function(o) { o.fake.opened = true }, "goBack") }
+  function test_update() { alone(make(update), "update", function(o) { o.fake.opened = true }, "dismiss") }
+  function test_recentApps() { alone(make(recents), "recent apps", function(o) { o.fake.opened = true }, "dismiss") }
+  function test_appDrawer() { alone(make(drawer), "app drawer", function(o) { o.fake.opened = true }, "dismiss") }
+  function test_wifiPage() { alone(make(qspage), "quick settings page", function(o) { o.wifi.opened = true }, "backToSheet") }
+  function test_bluetoothPage() { alone(make(qspage), "quick settings page", function(o) { o.bluetooth.opened = true }, "backToSheet") }
+  function test_recordPage() { alone(make(qspage), "quick settings page", function(o) { o.record.opened = true }, "backToSheet") }
+
+  // One level at a time, as each one's Escape. inner puts it a level in.
+  function levels(o, label, inner, calls) {
+    inner(o)
+    for (var i = 0; i < calls.length; i++) {
+      compare(names(), label)
+      compare(back(), label)
+      compare(o.fake.calls.join(","), calls.slice(0, i + 1).filter(function(c) { return c !== "" }).join(","))
+    }
+    compare(names(), "")
+    compare(sent(), 0)
+  }
+  function test_quickSettingsLeavesEditModeFirst() {
+    levels(make(qs), "quick settings", function(o) { o.fake.opened = true; o.fake.editing = true }, ["finishEditing", "dismiss"])
+  }
+  function test_wifiSheetFirst() {
+    levels(make(qspage), "quick settings page", function(o) { o.wifi.opened = true; o.wifi.sheet = "password" }, ["cancelSheet", "backToSheet"])
+  }
+  function test_bluetoothSheetFirst() {
+    levels(make(qspage), "quick settings page", function(o) { o.bluetooth.opened = true; o.bluetooth.activeSheet = "rename" }, ["cancelSheet", "backToSheet"])
+  }
+  function test_updatePinPageFirst() {
+    var o = make(update)
+    levels(o, "update", function(o) { o.fake.opened = true; o.fake.page = "auth" }, ["", "dismiss"])
+    compare(o.fake.page, "overview")
+  }
+  function test_recentAppsMenusFirst() {
+    levels(make(recents), "recent apps", function(o) { o.fake.opened = true; o.fake.actionsOpen = true; o.fake.actionPage = "pick" }, ["", "closeActions", "dismiss"])
+  }
+  function test_drawerSearchFirst() {
+    var o = make(drawer)
+    levels(o, "app drawer", function(o) { o.fake.opened = true; o.fake.query = "fire"; o.field.focus = true }, ["", "dismiss"])
+    compare(o.fake.query, "")
+  }
+
+  function test_aPolkitPromptOverAPageGetsTheEscape() {
+    var o = make(mobile)
+    o.fake.opened = true
+    hyprEvent("openlayer", "omarchy-polkit")
+    compare(BackLink.home(), "held", "nor does a swipe home close the page under it")
+    compare(back(), "ok")
+    compare(sent(), 1)
+    compare(o.fake.calls.length, 0)
+    hyprEvent("closelayer", "omarchy-polkit")
+    compare(back(), "mobile network")
+    compare(sent(), 1)
+  }
+
+  // The swipe home: a page closes fully from whatever level it is on.
+  function test_homeClosesEachPageFully() {
+    var o = make(qs), p = make(qspage), m = make(mobile), u = make(update), r = make(recents), v = make(vset)
+    o.fake.opened = true; o.fake.editing = true
+    p.wifi.opened = true; p.wifi.sheet = "password"
+    m.fake.opened = true
+    u.fake.opened = true; u.fake.page = "progress"
+    r.fake.opened = true; r.fake.actionsOpen = true
+    v.fake.opened = true
+    compare(BackLink.pages(), 6)
+    compare(BackLink.home(), "closed")
+    compare(names(), "")
+    compare(p.fake.calls.join(","), "openPage ", "not back to quick settings")
+    compare(m.fake.calls.join(","), "dismiss", "nor from Mobile network")
+  }
+  function test_homeLeavesTheDrawerAndTheHomeScreenToTheLauncher() {
+    var d = make(drawer), h = make(home)
+    d.fake.opened = true
+    h.fake.homeShown = true; h.fake.backLevel = "page"
+    compare(BackLink.home(), "")
+    compare(d.fake.calls.length + h.fake.calls.length, 0)
+  }
+  function test_homeHoldsForAPinAndAPairing() {
+    var u = make(update)
+    u.fake.opened = true; u.fake.page = "auth"
+    compare(BackLink.home(), "held")
+    u.fake.page = "overview"
+    compare(BackLink.home(), "closed")
+    var p = make(qspage)
+    p.bluetooth.opened = true; p.bluetooth.activeSheet = "agent"
+    compare(BackLink.home(), "held")
+    p.bluetooth.activeSheet = ""; p.bluetooth.actionKind = "pair"
+    compare(BackLink.home(), "held")
+    p.bluetooth.actionKind = "connect"
+    compare(BackLink.home(), "closed")
+  }
+  function test_homeHoldsForTypedText() {
+    var p = make(qspage)
+    p.wifi.opened = true; p.wifi.sheet = "password"; p.wifi.typing = true
+    compare(BackLink.home(), "held")
+    p.wifi.typing = false
+    compare(BackLink.home(), "closed", "nothing typed, nothing to lose")
+    p.bluetooth.opened = true; p.bluetooth.activeSheet = "rename"; p.bluetooth.typing = true
+    compare(BackLink.home(), "held")
+    compare(p.fake.calls.join(","), "openPage ")
+    p.bluetooth.typing = false
+    compare(BackLink.home(), "closed")
+  }
+  function test_homeLeavesThePermissionSheetAndAnEnrollment() {
+    var m = make(mobile), sheet = make(perm), setup = make(finger)
+    m.fake.opened = true
+    sheet.fake.opened = true
+    compare(BackLink.home(), "held")
+    sheet.fake.opened = false
+    setup.fake.screenOpen = true
+    compare(BackLink.home(), "held")
+    compare(sheet.fake.calls.length + setup.fake.calls.length + m.fake.calls.length, 0)
+  }
+
+  function test_theBandIsLeftOutOnlyWhileAPageIsOpen() {
+    var c = make(plain)
+    c.handler = function() {}
+    c.active = true
+    compare(c.homeBand, 0, "no page")
+    BackLink.setSides(24, 0)
+    compare(c.leftBand, 24, "a surface on the list leaves the sides")
+    c.homeHandler = function() {}
+    compare(c.homeBand, BackLink.HOME_BAND)
+    BackLink.setBand(28)
+    compare(c.homeBand, 28, "it follows the launcher's strip")
+    BackLink.setBand(0)
+    BackLink.setSides(14, 24)
+    compare(c.leftBand, 14, "the back gesture's strips")
+    compare(c.rightBand, 24)
+    BackLink.setSides(0, 0)
+    compare(c.leftBand + c.rightBand, 0, "none while they are hidden")
+    compare(c.homeBand, BackLink.HOME_BAND)
+    BackLink.setSides(14, 14)
+    c.active = false
+    compare(c.homeBand, 0)
+    compare(c.leftBand + c.rightBand, 0)
+    BackLink.setSides(0, 0)
+  }
+
   // The client itself.
   function test_clientNeedsAHandlerAndFollowsActive() {
     var c = make(plain)
@@ -323,8 +554,8 @@ with tempfile.TemporaryDirectory(prefix="back-surfaces-") as temporary:
     shutil.copy(plugins / "omamobile.home/HomeModel.js", work / "HomeModel.js")
     for label, block in blocks.items():
         (work / (component(label) + ".qml")).write_text(
-            'import QtQuick\nimport "HomeModel.js" as HomeModel\n\nItem {\n' + FAKES + "\n  " + block + "\n}\n")
-    (work / "tst_back_surfaces.qml").write_text(TEST.replace("BACK_FN", back_fn))
+            'import QtQuick\nimport "HomeModel.js" as HomeModel\n\nItem {\n' + fakes(label) + "\n  " + block + "\n}\n")
+    (work / "tst_back_surfaces.qml").write_text(TEST.replace("BACK_FN", back_fn).replace("EVENT_FN", event_fn))
     env = os.environ.copy()
     env.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_QPA_PLATFORMTHEME="generic",
                QML_DISABLE_DISK_CACHE="1", XDG_RUNTIME_DIR=str(work / "runtime"))
@@ -337,4 +568,4 @@ with tempfile.TemporaryDirectory(prefix="back-surfaces-") as temporary:
         sys.stderr.write(result.stderr)
         raise SystemExit(1)
     passed = [line for line in result.stdout.splitlines() if line.startswith("PASS")]
-    print("ok - back surfaces: %d checks in Qt (each surface on and off the list, the order, Back.qml's back)" % len(passed))
+    print("ok - back surfaces: %d checks in Qt (each surface on and off the list, the order, Back.qml's back and its events)" % len(passed))

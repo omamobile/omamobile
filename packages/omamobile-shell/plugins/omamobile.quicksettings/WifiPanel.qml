@@ -111,6 +111,8 @@ Item {
   property bool sheetConnected: false
   property bool sheetKnown: false
   property string sheetError: ""
+  // A password is being typed: the swipe home would lose it.
+  readonly property bool typing: sheet === "password" && passwordField.text.length > 0
   property bool showPassword: false
 
   property bool scanning: false
