@@ -205,8 +205,31 @@ GLib.MainLoop().run()
         stop(watcher)
 
 
+def pipe_close_test():
+    w = subprocess.Popen(
+        [sys.executable, "-B", TOOL, "--session"],
+        stdout=subprocess.PIPE, text=True,
+        env=dict(os.environ, OMAMOBILE_CELL_WATCH_INTERVAL="600"),
+    )
+    try:
+        r, _, _ = select.select([w.stdout], [], [], 5)
+        first = w.stdout.readline() if r else ""
+        check("pipe close: reports initial state", first.startswith("{"), first)
+        w.stdout.close()
+        try:
+            rc = w.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            rc = None
+        check("pipe close: exits cleanly when stdout closes", rc == 0, rc)
+    finally:
+        if w.poll() is None:
+            w.kill()
+            w.wait(timeout=5)
+
+
 if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
     bus_tests()
+    pipe_close_test()
 else:
     print("ok - cell watch: on a bus # SKIP no session bus (run under dbus-run-session)")
 sys.exit(1 if failures else 0)

@@ -23,6 +23,8 @@ It names no operator, number, IMEI or SIM. It exits when stdout closes.
 
 import json
 import os
+import signal
+import stat
 import sys
 
 MM = "org.freedesktop.ModemManager1"
@@ -88,6 +90,28 @@ def describe(modem, gpp):
         "tech": tech_label(modem.get("AccessTechnologies", 0)) if registered else "",
         "roaming": registered and int((gpp or {}).get("RegistrationState", 0)) in ROAMING,
     }
+
+
+def watch_lifecycle(loop, GLib):
+    """Stop the watcher on SIGTERM/SIGINT or when its stdout pipe closes (#990)."""
+    try:
+        from gi.repository import GLibUnix
+        signal_add = GLibUnix.signal_add
+    except (ImportError, AttributeError, ValueError):
+        signal_add = GLib.unix_signal_add
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal_add(GLib.PRIORITY_DEFAULT, sig, lambda: (loop.quit(), False)[1])
+    try:
+        fd = sys.stdout.fileno()
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+            GLib.io_add_watch(
+                fd, GLib.PRIORITY_DEFAULT,
+                GLib.IOCondition.ERR | GLib.IOCondition.HUP | GLib.IOCondition.NVAL,
+                lambda *_args: (loop.quit(), False)[1],
+            )
+    except (OSError, ValueError):
+        pass
 
 
 def main(argv):
@@ -187,6 +211,7 @@ def main(argv):
     # The safety net: signal quality can change without a signal on some
     # modems, and a missed signal must not last. One local D-Bus call.
     GLib.timeout_add_seconds(interval(), lambda: (reread(), True)[1])
+    watch_lifecycle(loop, GLib)
     emit()
     loop.run()
     return 0
