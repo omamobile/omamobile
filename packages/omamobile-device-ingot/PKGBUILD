@@ -3,11 +3,11 @@
 pkgname=omamobile-device-ingot
 pkgver=$(cat "${startdir:-.}/version")
 pkgrel=1
-pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot and USB networking"
+pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking and A/B boot success"
 arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT)
-depends=(bash systemd)
+depends=(bash python systemd)
 
 build() {
   # Same syscall as device/ingot/initramfs/reboot-to.c. No libc.
@@ -19,6 +19,12 @@ build() {
 package() {
   install -Dm755 "$srcdir/reboot-to" "$pkgdir/usr/local/bin/reboot-to"
   install -Dm755 "$startdir/reboot" "$pkgdir/usr/local/bin/reboot"
+  # ABL decrements boot_X retry count on every boot of a slot not marked
+  # successful, then gives up on it; QTI bootctrl marks it in Android.
+  install -Dm755 "$startdir/omamobile-qcom-boot-success" \
+    "$pkgdir/usr/bin/omamobile-qcom-boot-success"
+  install -Dm644 "$startdir/omamobile-qcom-boot-success.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-qcom-boot-success.service"
   install -Dm644 "$startdir/20-usb-gadget.network" \
     "$pkgdir/usr/lib/systemd/network/20-usb-gadget.network"
   install -Dm644 "$startdir/10-omamobile-usb.conf" \
@@ -35,9 +41,10 @@ package() {
     "$pkgdir/etc/pacman.d/omamobile-mirrorlist"
   install -Dm644 "$startdir/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  # Enable sshd and networkd. Nothing else starts.
+  # Enable sshd, networkd and the boot-success mark.
   local wants="$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
   install -d "$wants"
   ln -s ../systemd-networkd.service "$wants/systemd-networkd.service"
   ln -s ../sshd.service "$wants/sshd.service"
+  ln -s ../omamobile-qcom-boot-success.service "$wants/omamobile-qcom-boot-success.service"
 }

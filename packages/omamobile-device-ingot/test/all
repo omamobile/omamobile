@@ -6,4 +6,8 @@ cmp reboot-to.c ../../device/ingot/initramfs/reboot-to.c
 cmp reboot ../../device/ingot/reboot
 sh -n reboot
 echo ok wrapper
+python3 -m py_compile omamobile-qcom-boot-success
+grep -q "^ExecStart=/usr/bin/omamobile-qcom-boot-success\$" omamobile-qcom-boot-success.service
+grep -q omamobile-qcom-boot-success.service PKGBUILD
+echo ok boot-success
 echo ok sources

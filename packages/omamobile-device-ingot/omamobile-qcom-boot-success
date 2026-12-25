@@ -1,0 +1,119 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+# Mark the active A/B slot successful on a Qualcomm ABL phone, as Android's
+# boot-control HAL (QTI bootctrl) does: bit 54 (successful) in the GPT
+# attributes of the active slot's boot_X entry, in the primary and the
+# backup GPT, with both CRCs recomputed. Nothing else changes: no slot
+# switch, no retry count, no GUIDs (on the Solana Saga, set_active swaps
+# per-slot type GUIDs; never touch those).
+#
+# Qualcomm slot attributes (bits of the 64-bit GPT attribute field):
+#   48-49 priority, 50 active, 51-53 retry count, 54 successful,
+#   55 unbootable.
+#
+#   omamobile-qcom-boot-success [--dry-run] [--disk sde]
+#
+# Without an active boot_X, with more than one, or with a CRC that does not
+# match, it writes nothing and exits 1.
+import argparse, os, struct, sys, zlib
+
+ACTIVE, SUCCESSFUL, UNBOOTABLE = 1 << 50, 1 << 54, 1 << 55
+RETRY_SHIFT = 51
+
+def fields(a):
+    return dict(prio=(a >> 48) & 3, active=(a >> 50) & 1,
+                retry=(a >> RETRY_SHIFT) & 7, successful=(a >> 54) & 1,
+                unbootable=(a >> 55) & 1)
+
+def die(msg):
+    print("omamobile-qcom-boot-success: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+def node_for(disk):
+    mm = open(f"/sys/block/{disk}/dev").read().strip()
+    major, minor = map(int, mm.split(":"))
+    path = f"/dev/.omamobile-{disk}"
+    if os.path.exists(path):
+        os.unlink(path)
+    os.mknod(path, 0o600 | 0o060000, os.makedev(major, minor))
+    return path
+
+class Gpt:
+    def __init__(self, fd, lba, ss):
+        self.fd, self.lba, self.ss = fd, lba, ss
+        os.lseek(fd, lba * ss, 0)
+        self.hdr = bytearray(os.read(fd, ss))
+        (sig, _rev, self.hsz, crc, _r, cur, self.alt, _f, _l, _g,
+         self.pe_lba, self.n, self.esz, pecrc) = struct.unpack_from("<8sIIIIQQQQ16sQIII", self.hdr)
+        if sig != b"EFI PART" or cur != lba:
+            die(f"no GPT header at LBA {lba}")
+        h = bytearray(self.hdr[:self.hsz]); h[16:20] = b"\0" * 4
+        if zlib.crc32(h) != crc:
+            die(f"header CRC mismatch at LBA {lba}")
+        size = self.n * self.esz
+        os.lseek(fd, self.pe_lba * ss, 0)
+        self.ents = bytearray(os.read(fd, (size + ss - 1) // ss * ss))
+        if zlib.crc32(self.ents[:size]) != pecrc:
+            die(f"entry array CRC mismatch for the header at LBA {lba}")
+
+    def entry(self, i):
+        o = i * self.esz
+        name = self.ents[o + 56:o + 128].decode("utf-16le").rstrip("\0")
+        attr = struct.unpack_from("<Q", self.ents, o + 48)[0]
+        return name, attr
+
+    def set_attr(self, i, attr):
+        struct.pack_into("<Q", self.ents, i * self.esz + 48, attr)
+
+    def write(self):
+        size = self.n * self.esz
+        struct.pack_into("<I", self.hdr, 88, zlib.crc32(self.ents[:size]))
+        self.hdr[16:20] = b"\0" * 4
+        struct.pack_into("<I", self.hdr, 16, zlib.crc32(bytes(self.hdr[:self.hsz])))
+        os.lseek(self.fd, self.pe_lba * self.ss, 0)
+        os.write(self.fd, bytes(self.ents))
+        os.lseek(self.fd, self.lba * self.ss, 0)
+        os.write(self.fd, bytes(self.hdr))
+        os.fsync(self.fd)
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--disk", default="sde", help="the LUN holding boot_a/boot_b (sde on the Saga)")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+
+    ss = int(open(f"/sys/block/{a.disk}/queue/logical_block_size").read())
+    path = node_for(a.disk)
+    try:
+        fd = os.open(path, os.O_RDONLY if a.dry_run else os.O_RDWR | os.O_SYNC)
+        p = Gpt(fd, 1, ss)
+        b = Gpt(fd, p.alt, ss)
+        if (p.n, p.esz) != (b.n, b.esz) or p.ents[:p.n * p.esz] != b.ents[:b.n * b.esz]:
+            die("the primary and backup entry arrays differ; refusing")
+        boots = [(i,) + p.entry(i) for i in range(p.n) if p.entry(i)[0] in ("boot_a", "boot_b")]
+        active = [x for x in boots if x[2] & ACTIVE]
+        for i, name, attr in boots:
+            print(f"{name}: " + " ".join(f"{k}={v}" for k, v in fields(attr).items()))
+        if len(active) != 1:
+            die(f"{len(active)} active boot_X entries; refusing")
+        i, name, attr = active[0]
+        if attr & UNBOOTABLE:
+            die(f"{name} is marked unbootable; refusing")
+        if attr & SUCCESSFUL:
+            print(f"{name} already successful")
+            return
+        new = attr | SUCCESSFUL
+        print(f"{name}: attr {attr:016x} -> {new:016x}" + (" (dry run)" if a.dry_run else ""))
+        if a.dry_run:
+            return
+        for g in (b, p):          # backup first: the primary stays valid until the end
+            g.set_attr(i, new)
+            g.write()
+        p2, b2 = Gpt(fd, 1, ss), Gpt(fd, p.alt, ss)
+        if p2.entry(i)[1] != new or b2.entry(i)[1] != new:
+            die("read-back does not show the new attributes")
+        print(f"{name} marked successful (primary and backup GPT)")
+    finally:
+        os.unlink(path)
+
+main()
