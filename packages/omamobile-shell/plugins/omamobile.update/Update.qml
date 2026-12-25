@@ -226,6 +226,9 @@ Item {
         root.refreshStatus()
       } else if (how === "auth-failed") {
         root.authError = root.digits ? "Wrong PIN. Try again." : "Wrong password. Try again."
+        // Shown here, so the next open doesn't show it again as a result.
+        // If the sheet was closed while the PIN was checked, it still does.
+        if (root.opened && root.page === "auth") Quickshell.execDetached(UpdateModel.ACK_ARGV)
         Qt.callLater(function() { pinField.forceActiveFocus() })
       } else {
         root.refreshStatus()

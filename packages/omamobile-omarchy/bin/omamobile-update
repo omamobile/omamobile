@@ -869,8 +869,9 @@ def inner(args):
 
 def start(args):
     """Read the password from stdin, start the run as a user unit, and return
-    once sudo has taken or refused it. Exit 0 started, 3 wrong password,
-    4 already running, 5 refused, 1 otherwise."""
+    once sudo has taken or refused it. Exit 0 started, 3 wrong password (once
+    the run's result is written, or 10 s later), 4 already running, 5 refused,
+    1 otherwise."""
     extra = [a for a in args if a in ("--ignore-battery", "--allow-boot-packages")]
     if running():
         print("running")
@@ -909,6 +910,12 @@ def start(args):
                 print("started")
                 return 0
             if "\nauth\tfailed" in "\n" + text:
+                # The sheet marks this result as seen: wait until it's there.
+                deadline = min(deadline, time.monotonic() + 10)
+                while "\nresult\t" not in "\n" + text and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    with open(events) as f:
+                        text = f.read()
                 print("auth-failed")
                 return 3
             if "\nresult\t" in "\n" + text:

@@ -1118,6 +1118,18 @@ for line in bad:
     print("  " + line)
 sys.exit(1 if bad else 0)
 PY
+# A wrong PIN the update sheet showed isn't shown again at its next open.
+rc=0
+out=$(python3 -B test/update-pin.py plugins/omamobile.update/Update.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "update sheet's wrong PIN # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "update sheet's wrong PIN (test/update-pin.py)"
+else
+  pass "the update sheet marks a wrong PIN as seen only when it showed it"
+fi
+
 # On its side (TOUCH-PLAN 2.4) the sheet fits as it is: the card fills the
 # screen, the overview and the result scroll, the PIN sits above the
 # keyboard. test/update-render draws every page in the OWL container.

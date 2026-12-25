@@ -419,8 +419,11 @@ ok "a failing update: result failed with the log path" 'python3 -c "import json;
 
 # Wrong PIN
 rm -f "$t/sudo-ok"; : >"$calls"
-rc=0; out=$(printf '9999\n' | python3 -I "$U" start) || rc=$?
+printf '#!/bin/bash\nsleep 0.5\nexec "%s" "$@"\n' "$fake/pacman" >"$t/slow-pacman"; chmod +x "$t/slow-pacman"
+rc=0; out=$(printf '9999\n' | OMAMOBILE_PACMAN=$t/slow-pacman python3 -I "$U" start) || rc=$?
+cp "$last" "$t/last-at-return.json"
 ok "wrong PIN: start exits 3" '[[ $rc == 3 && $out == auth-failed ]]'
+ok "wrong PIN: the result is written when start returns" 'python3 -c "import json; d=json.load(open(\"$t/last-at-return.json\")); assert d[\"result\"] == \"auth-failed\""'
 wait_done
 ok "wrong PIN: Omarchy's update never ran" '! grep -c "^omarchy-update" "$calls" >/dev/null'
 ok "wrong PIN: result auth-failed" 'python3 -c "import json; d=json.load(open(\"$last\")); assert d[\"result\"] == \"auth-failed\""'
