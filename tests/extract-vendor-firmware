@@ -32,7 +32,17 @@
 # that isn't FAT, Bluetooth files that aren't the TLVs btqca reads, an mba
 # that isn't ELF, another SoC's modem build and another device's vendor
 # (both taken with -f); and with mtools, mkfs.fat and mkfs.ext4 -d on the
-# host, the same from real FAT16 images cut to fit, as stock's are. EVF=path
+# host, the same from real FAT16 images cut to fit, as stock's are. ingot,
+# from made-up NON-HLOS.bin and BTFM.bin stand-ins with no vendor image:
+# the split ADSP and zap shader, the GF chip's Bluetooth files under the
+# names btqca asks for first and its older ones, and a
+# board-2.bin under ath11k's board name whose board data is stock's but for
+# the serial's MAC (the same on every run) and its checksum word; a
+# modem_a.img taken before NON-HLOS.bin; refusals of no or a malformed -n
+# (and -n for another device), a missing or short segment, board data that
+# is missing, not ELF or fails its checksum, Bluetooth files that aren't
+# btqca's TLVs, another SoC's modem build (taken with -f) and a missing
+# image. EVF=path
 # runs another copy of the tool (a negative control), so every check runs
 # and the failures are counted rather than stopping at the first.
 set -euo pipefail
@@ -561,6 +571,165 @@ if command -v mcopy >/dev/null && command -v mkfs.fat >/dev/null && command -v d
   fi
 else
   echo "ok - # skip: no mtools, mkfs.fat or mkfs.ext4 -d for the real enchilada images"
+fi
+
+# --- ingot: modem and Bluetooth images ----------------------------------------
+# OSOM's factory names (NON-HLOS.bin, BTFM.bin) as FAT stand-ins; no vendor
+# image. The Wi-Fi board data is a made-up ELF32 with one loadable segment
+# whose 16-bit words XOR to 0xffff, as stock's do.
+# make_bdf FILE GEN [bad]: "bad" breaks the segment's checksum
+make_bdf() {
+  python3 -I - "$@" <<'PY'
+import struct, sys
+path, gen = sys.argv[1:3]
+bad = sys.argv[3:] == ["bad"]
+seg = bytearray((f"board data {gen} ".encode() * 64)[:0x200])
+seg[0x0e:0x14] = bytes(6)   # no MAC address, as stock's
+seg[0x0a:0x0c] = bytes(2)
+x = 0
+for (w,) in struct.iter_unpack("<H", seg):
+    x ^= w
+struct.pack_into("<H", seg, 0x0a, x ^ 0xffff ^ (1 if bad else 0))
+ehdr = b"\x7fELF\x01\x01\x01" + bytes(9) + struct.pack("<HHIIIIIHHHHHH", 2, 164, 1, 0, 52, 0, 0, 52, 32, 1, 0, 0, 0)
+ph = struct.pack("<8I", 1, 0x100, 0x1000, 0x1000, len(seg), len(seg), 6, 0x100)
+data = ehdr + ph
+open(path, "wb").write(data + bytes(0x100 - len(data)) + seg)
+PY
+}
+# make_ingot SRC GEN: SRC holds NON-HLOS.bin and BTFM.bin (with their trees)
+make_ingot() {
+  local s=$1 g=$2 n
+  rm -rf "${s:?}"
+  mkdir -p "$s/NON-HLOS.bin.d/image/qca6490" "$s/NON-HLOS.bin.d/verinfo" "$s/BTFM.bin.d/image"
+  fat_img "$s/NON-HLOS.bin"; fat_img "$s/BTFM.bin"
+  for n in adsp a730_zap; do make_mdt "$s/NON-HLOS.bin.d/image" "$n" "$g"; done
+  make_bdf "$s/NON-HLOS.bin.d/image/qca6490/bdwlang.elf" "$g"
+  make_bdf "$s/NON-HLOS.bin.d/image/qca6490/bdwlan.elf" "other $g"   # not copied
+  echo "amss20 $g" > "$s/NON-HLOS.bin.d/image/qca6490/amss20.bin"    # not copied
+  echo "pd map $g" > "$s/NON-HLOS.bin.d/image/adspr.jsn"             # not copied
+  printf '{"Metabuild_Info": {"Meta_Build_ID": "Palima.LA.2.0.r1-fictional-%s",\r\n "Time_Stamp": "2024"}}\r\n' "$g" \
+    > "$s/NON-HLOS.bin.d/verinfo/ver_info.txt"
+  tlv "$s/BTFM.bin.d/image/hpbtfw21.tlv" 1 "rampatch $g"
+  tlv "$s/BTFM.bin.d/image/hpnv21g.bin" 4 "nvm gf $g"
+  tlv "$s/BTFM.bin.d/image/hpnv21.bin" 4 "nvm $g"   # not copied: not the GF chip's
+}
+ING=qcom/sm8475/osom/ingot
+INGOT_FILES=$( {
+  printf '%s\n' qca/hpbtfw21.tlv qca/hpnv21g.bin qca/wcnhpbtfw21.tlv qca/wcnhpnv21g.bin ath11k/WCN6855/hw2.1/board-2.bin
+  for x in adsp a730_zap; do
+    printf '%s\n' "$ING/$x.mbn" "$ING/$x.b00" "$ING/$x.b01" "$ING/$x.b02" "$ING/$x.b03"
+  done
+} | LC_ALL=C sort)
+SERIAL=FAKESN1
+# The MAC the header promises: 02, then sha256("SERIAL-wlan0")'s first five bytes
+want_mac=$(printf '%s-wlan0' "$SERIAL" | sha256sum | sed 's/^\(..\)\(..\)\(..\)\(..\)\(..\).*/02:\1:\2:\3:\4:\5/')
+# board2 FILE: prints "NAME MAC XOR" for a board-2.bin with one board
+# element (or fails), the board data's MAC and its words' XOR
+board2() {
+  python3 -I - "$1" <<'PY'
+import struct, sys
+b = open(sys.argv[1], "rb").read()
+assert b[:20] == b"QCA-ATH11K-BOARD\0\0\0\0"
+kind, size = struct.unpack_from("<II", b, 20)
+assert kind == 0 and 28 + size + (-size % 4) == len(b)
+d, o, sub = b[28:28 + size], 0, {}
+while o < len(d):
+    k, n = struct.unpack_from("<II", d, o)
+    sub[k] = d[o + 8:o + 8 + n]
+    o += 8 + n + (-n % 4)
+elf = sub[1]
+off, filesz = struct.unpack_from("<I", elf, 52 + 4)[0], struct.unpack_from("<I", elf, 52 + 16)[0]
+seg = elf[off:off + filesz]
+x = 0
+for (w,) in struct.iter_unpack("<H", seg):
+    x ^= w
+print(sub[0].decode(), ":".join("%02x" % c for c in seg[0x0e:0x14]), "%04x" % x)
+PY
+}
+is=$t/ingot-src
+make_ingot "$is" gen7
+
+o=$t/ingot n=$failed
+if run "$t/none" "$is" -d ingot -n "$SERIAL" -o "$o"; then
+  [[ $(listed "$o") == "$INGOT_FILES" ]] ||
+    { diff <(echo "$INGOT_FILES") <(listed "$o") || true; fail "ingot: the checksum list names the device tree's files and every segment"; }
+  (cd "$o/$FW" && sha256sum --quiet -c "$o/vendor-firmware.sha256") || fail "ingot: the checksums match"
+  for x in adsp a730_zap; do
+    cmp -s "$o/$FW/$ING/$x.mbn" "$is/NON-HLOS.bin.d/image/$x.mdt" &&
+      cmp -s "$o/$FW/$ING/$x.b03" "$is/NON-HLOS.bin.d/image/$x.b03" || fail "ingot: $x's .mdt and segments are copied as they are"
+  done
+  for x in "" wcn; do
+    cmp -s "$o/$FW/qca/${x}hpbtfw21.tlv" "$is/BTFM.bin.d/image/hpbtfw21.tlv" &&
+      cmp -s "$o/$FW/qca/${x}hpnv21g.bin" "$is/BTFM.bin.d/image/hpnv21g.bin" || fail "ingot: the Bluetooth files are copied under the ${x:-hp} names"
+  done
+  got=$(board2 "$o/$FW/ath11k/WCN6855/hw2.1/board-2.bin") || got=""
+  [[ $got == "bus=pci,vendor=17cb,device=1103,subsystem-vendor=17cb,subsystem-device=0108,qmi-chip-id=18,qmi-board-id=255,variant=OSOM_ingot $want_mac ffff" ]] ||
+    fail "ingot: board-2.bin holds the board data under ath11k's name, with the serial's MAC and its checksum kept (got: ${got:-unreadable})"
+  # Only the MAC and the checksum word differ from stock's board data
+  python3 -I -c 'import sys; a = open(sys.argv[1], "rb").read(); b = open(sys.argv[2], "rb").read(); i = b.find(b"\x7fELF"); b = b[i:i + len(a)]; sys.exit(sorted({k for k in range(len(a)) if a[k] != b[k]} - set(range(0x10a, 0x10c)) - set(range(0x10e, 0x114))) != [])' \
+    "$is/NON-HLOS.bin.d/image/qca6490/bdwlang.elf" "$o/$FW/ath11k/WCN6855/hw2.1/board-2.bin" ||
+    fail "ingot: the board data is stock's but for the MAC and checksum"
+  grep -qxF '==> Modem image: Palima.LA.2.0.r1-fictional-gen7' "$t/log" || fail "ingot: the modem image's build is reported"
+  grep -qxF "==> Wi-Fi MAC address: $want_mac (from serial $SERIAL)" "$t/log" || fail "ingot: the MAC address is reported"
+  grep -qF 'Images: modem NON-HLOS.bin, bluetooth BTFM.bin (in' "$t/log" || fail "ingot: OSOM's factory names are read, with no vendor image"
+  [[ ! -e $o/usr/share/omamobile/sensors ]] || fail "ingot: no sensor registry"
+  pass_since "$n" "ingot: the factory images' firmware, every segment beside its .mbn, and a board-2.bin with the serial's MAC"
+else
+  cat "$t/log"; fail "ingot: a run on the factory images succeeds"
+fi
+# The same serial gives the same board-2.bin; another serial another MAC
+if run "$t/none" "$is" -d ingot -n "$SERIAL" -o "$t/ingot-again" &&
+   cmp -s "$o/$FW/ath11k/WCN6855/hw2.1/board-2.bin" "$t/ingot-again/$FW/ath11k/WCN6855/hw2.1/board-2.bin" &&
+   run "$t/none" "$is" -d ingot -n OTHER456 -o "$t/ingot-other" &&
+   ! cmp -s "$o/$FW/ath11k/WCN6855/hw2.1/board-2.bin" "$t/ingot-other/$FW/ath11k/WCN6855/hw2.1/board-2.bin"; then
+  pass "ingot: the MAC is the serial's, the same on every run"
+else
+  cat "$t/log"; fail "ingot: the MAC is the serial's, the same on every run"
+fi
+# tools/nv-backup's names are taken before the factory ones: with
+# NON-HLOS.bin no file system, a run that read it would stop
+cp "$is/NON-HLOS.bin" "$is/modem_a.img"; cp -r "$is/NON-HLOS.bin.d" "$is/modem_a.img.d"
+head -c 512 /dev/zero > "$is/NON-HLOS.bin"
+if run "$t/none" "$is" -d ingot -n "$SERIAL" -o "$t/ingot-backup" && grep -qF 'modem modem_a.img, bluetooth BTFM.bin' "$t/log"; then
+  pass "ingot: a modem_a.img is read before NON-HLOS.bin"
+else
+  cat "$t/log"; fail "ingot: a modem_a.img is read before NON-HLOS.bin"
+fi
+
+ingot_refuses() { # NAME ERROR CHANGE [ARGS...]: CHANGE is run on fresh images first
+  local name=$1 err=$2 change=$3; shift 3
+  make_ingot "$is" gen8
+  eval "$change"
+  refuses "ingot: $name" "$err" "$t/none" "$is" -d ingot "$@"
+}
+ingot_refuses "no serial" "ingot needs -n SERIAL" ':'
+ingot_refuses "a serial that isn't one" "-n: 'a b' is not a serial number" ':' -n "a b"
+ingot_refuses "a missing ADSP segment" "adsp.mbn segment 2: adsp.b02 is missing or not" \
+  'rm "$is/NON-HLOS.bin.d/image/adsp.b02"' -n "$SERIAL"
+ingot_refuses "a zap shader cut short" "a730_zap.mbn segment 3: a730_zap.b03 is missing or not" \
+  'truncate -s -1 "$is/NON-HLOS.bin.d/image/a730_zap.b03"' -n "$SERIAL"
+ingot_refuses "no Wi-Fi board data" "NON-HLOS.bin has no /image/qca6490/bdwlang.elf, or it could not be read" \
+  'rm "$is/NON-HLOS.bin.d/image/qca6490/bdwlang.elf"' -n "$SERIAL"
+ingot_refuses "board data that fails its checksum" "bdwlang.elf board data fails its checksum" \
+  'make_bdf "$is/NON-HLOS.bin.d/image/qca6490/bdwlang.elf" gen8 bad' -n "$SERIAL"
+ingot_refuses "board data that isn't ELF" "bdwlang.elf is not a 32-bit little-endian ELF file" \
+  'echo "not an elf" > "$is/NON-HLOS.bin.d/image/qca6490/bdwlang.elf"' -n "$SERIAL"
+ingot_refuses "an NVM cut short" "hpnv21g.bin is not a Qualcomm Bluetooth NVM" \
+  'truncate -s -2 "$is/BTFM.bin.d/image/hpnv21g.bin"' -n "$SERIAL"
+ingot_refuses "a rampatch that isn't a TLV of type 1" "hpbtfw21.tlv is not a Qualcomm Bluetooth rampatch" \
+  'tlv "$is/BTFM.bin.d/image/hpbtfw21.tlv" 2 "nvm in the wrong place"' -n "$SERIAL"
+ingot_refuses "another SoC's modem image" "NON-HLOS.bin is not a Palima (SM8475) modem image (verinfo/ver_info.txt: SDM845.LA.0.0)" \
+  'printf "{\"Meta_Build_ID\": \"SDM845.LA.0.0\"}\n" > "$is/NON-HLOS.bin.d/verinfo/ver_info.txt"' -n "$SERIAL"
+ingot_refuses "a partition image missing" "holds no bluetooth.img or bluetooth_a.img or BTFM.bin" \
+  'rm "$is/BTFM.bin"' -n "$SERIAL"
+refuses "-n for another device" "-n is for ingot only" "$t/v1" "$t/ext4.img" -n "$SERIAL"
+# -f takes another SoC's modem image
+make_ingot "$is" gen9
+printf '{"Meta_Build_ID": "SDM845.LA.0.0"}\n' > "$is/NON-HLOS.bin.d/verinfo/ver_info.txt"
+if run "$t/none" "$is" -d ingot -f -n "$SERIAL" -o "$t/ingot-forced" && [[ $(listed "$t/ingot-forced") == "$INGOT_FILES" ]]; then
+  pass "ingot: -f takes another modem build"
+else
+  cat "$t/log"; fail "ingot: -f takes another modem build"
 fi
 
 # --- A reused output directory -------------------------------------------------
