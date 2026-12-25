@@ -16,7 +16,7 @@ Everything below ran from RAM with `fastboot boot`. No partition was written.
 After each session the phone went back to stock Android on slot A. Plans:
 [GPU](GPU-PLAN.md), [display](DISPLAY-PLAN.md), [battery](BATTERY-PLAN.md),
 [Wi-Fi](WIFI-PLAN.md), [Bluetooth](BLUETOOTH-PLAN.md),
-[haptics and torch](HAPTICS-TORCH-PLAN.md).
+[haptics and torch](HAPTICS-TORCH-PLAN.md), [power and thermal](THERMAL-PLAN.md).
 
 | Part | State |
 | --- | --- |
@@ -28,12 +28,13 @@ After each session the phone went back to stock Android on slot A. Plans:
 | CPU speed | 691-1804 and 691-2208 MHz from the EPSS factory table |
 | GPU | Adreno 710, 295-600 MHz |
 | Display | 1080x2400 at 120 Hz, brightness, DPMS |
-| Battery | level, voltage, current, temperature and state, read through the ADSP; tested at 100 % only |
+| Battery | level, voltage, current, temperature and state, read through the ADSP, at 94 to 100 % |
 | USB-C | the port reports its partner and role; USB comes back after the cable is unplugged |
 | Wi-Fi | WCN3990 on its own processor, the WPSS, with the modem off: scans, connects, as fast as Android on the same 2.4 GHz network |
 | Bluetooth | the same chip, over a UART: scans, also during a Wi-Fi scan, pairs and plays A2DP audio. Needs the WPSS running and the linux-firmware files |
 | Haptics | the PM7250B motor, capped at the stock 2.9 V; feedbackd drives it |
 | Torch | the tile of the desktop turns it on and off; 300 mA in total, half of stock |
+| Thermal | 18 zones; heat slows the CPU and the GPU down from 85 C, held at 88 C under load |
 | Omamobile | the desktop runs from RAM, drawn by the GPU |
 
 - [V] The panel is the Tianma one, `tm_vtdr6115`.
@@ -57,6 +58,10 @@ After each session the phone went back to stock Android on slot A. Plans:
   does with the one of linux-firmware ([plan](BLUETOOTH-PLAN.md)).
 - [V] The mainline vibrator driver goes over the stock voltage at full strength. Our
   branch adds a limit ([plan](HAPTICS-TORCH-PLAN.md)).
+- [V] Without `CONFIG_NVMEM_QCOM_QFPROM` the kernel silently drops the temperature
+  driver. The images from the last battery one to the haptics one had no
+  thermal protection
+  ([plan](THERMAL-PLAN.md)).
 - No speakers, microphone or modem yet.
 
 The kernel work is in seven stacked branches of dev-jackson/linux-omamobile:
@@ -218,7 +223,8 @@ Following CONTRIBUTING.md §5:
    display.
 4. Done, from RAM: the battery and the Type-C port ([plan](BATTERY-PLAN.md)).
    Wi-Fi ([plan](WIFI-PLAN.md)), Bluetooth ([plan](BLUETOOTH-PLAN.md)), haptics and
-   the torch ([plan](HAPTICS-TORCH-PLAN.md)) too. Next: power and thermal control.
+   the torch ([plan](HAPTICS-TORCH-PLAN.md)), power and thermal control
+   ([plan](THERMAL-PLAN.md)) too. Next: CPU idle and UFS power.
 5. Done: a read-only copy of every partition except `userdata` and `ramdump`,
    checked against checksums taken on the phone. Restoring it is not tested.
    Still to do before any write: the storage guard for `sde` and `sdf`.
