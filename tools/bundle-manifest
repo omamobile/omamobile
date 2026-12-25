@@ -301,6 +301,8 @@ def main():
         die("userdata is not on the storage-guard allowlist (UFS_RW)")
     writes.append({"partition": "userdata", "source": "root_image", "erases_userdata": True})
 
+    # product stays the codename, as omamobile-installer's manifest.rs requires,
+    # even where the bootloader reports FASTBOOT_PRODUCT (a shared SoC name)
     install = {
         "tool": "fastboot",
         "product": codename,
