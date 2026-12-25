@@ -246,6 +246,88 @@ function sameRows(a, b) {
   return JSON.stringify(a || null) === JSON.stringify(b || null)
 }
 
+// Stable identity for a list entry across scans so scroll anchoring survives
+// signal updates, additions, removals, and reordering.
+function entryKey(row) {
+  if (!row) return ""
+  if (row.kind === "network" || row.kind === "saved") return row.kind + ":" + row.ssid
+  return String(row.kind || "") + ":" + String(row.text || "")
+}
+
+function entryHeight(row, heights) {
+  var h = heights || {}
+  if (row && row.kind === "header") return h.header || 36
+  if (row && row.kind === "empty") return h.empty || 48
+  return h.row || 64
+}
+
+// Locate the first visible entry and sub-row offset for a scroll position
+// relative to originY. Used when ListView has not laid out an item at
+// contentY yet and for pure-JS tests.
+function findScrollAnchor(entries, scrollOffset, heights) {
+  var list = entries || []
+  var offset = Number(scrollOffset) || 0
+  if (list.length === 0 || offset <= 0) return { index: -1, subOffset: 0 }
+  var y = 0
+  for (var i = 0; i < list.length; i++) {
+    var h = entryHeight(list[i], heights)
+    if (y + h > offset) return { index: i, subOffset: Math.max(0, offset - y) }
+    y += h
+  }
+  var last = list.length - 1
+  var lastH = entryHeight(list[last], heights)
+  return { index: last, subOffset: Math.max(0, Math.min(lastH, offset - (y - lastH))) }
+}
+
+// Map an anchor from the previous model into the rebuilt model. Keeps the
+// anchored row at the same sub-row offset if it survived, or falls back to
+// the nearest surviving neighbor so removals don't jump back to the top.
+function resolveScrollAnchor(prevEntries, nextEntries, anchorIndex, subOffset) {
+  var prev = prevEntries || []
+  var next = nextEntries || []
+  if (anchorIndex < 0 || anchorIndex >= prev.length || next.length === 0) {
+    return { index: -1, subOffset: 0 }
+  }
+  var nextIndexByKey = {}
+  for (var i = 0; i < next.length; i++) {
+    var key = entryKey(next[i])
+    if (key && nextIndexByKey[key] === undefined) nextIndexByKey[key] = i
+  }
+  var anchorKey = entryKey(prev[anchorIndex])
+  if (anchorKey && nextIndexByKey[anchorKey] !== undefined) {
+    return { index: nextIndexByKey[anchorKey], subOffset: Math.max(0, Number(subOffset) || 0) }
+  }
+  for (var j = anchorIndex + 1; j < prev.length; j++) {
+    var fwdKey = entryKey(prev[j])
+    if (fwdKey && nextIndexByKey[fwdKey] !== undefined) {
+      return { index: nextIndexByKey[fwdKey], subOffset: 0 }
+    }
+  }
+  for (var k = anchorIndex - 1; k >= 0; k--) {
+    var backKey = entryKey(prev[k])
+    if (backKey && nextIndexByKey[backKey] !== undefined) {
+      return { index: nextIndexByKey[backKey], subOffset: 0 }
+    }
+  }
+  return { index: -1, subOffset: 0 }
+}
+
+function preservedScrollOffset(prevEntries, nextEntries, scrollOffset, viewportHeight, heights) {
+  var offset = Number(scrollOffset) || 0
+  if (offset <= 0) return 0
+  var next = nextEntries || []
+  if (next.length === 0) return 0
+  var found = findScrollAnchor(prevEntries, offset, heights)
+  var anchor = resolveScrollAnchor(prevEntries, next, found.index, found.subOffset)
+  if (anchor.index < 0) return 0
+  var y = 0
+  for (var i = 0; i < anchor.index; i++) y += entryHeight(next[i], heights)
+  var total = y
+  for (var j = anchor.index; j < next.length; j++) total += entryHeight(next[j], heights)
+  var maxOffset = viewportHeight > 0 ? Math.max(0, total - viewportHeight) : total
+  return Math.max(0, Math.min(maxOffset, y + anchor.subOffset))
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     findDevice: findDevice,
@@ -267,6 +349,11 @@ if (typeof module !== "undefined") {
     nmcliConnectArgv: nmcliConnectArgv,
     nmcliFailureMessage: nmcliFailureMessage,
     listEntries: listEntries,
-    sameRows: sameRows
+    sameRows: sameRows,
+    entryKey: entryKey,
+    entryHeight: entryHeight,
+    findScrollAnchor: findScrollAnchor,
+    resolveScrollAnchor: resolveScrollAnchor,
+    preservedScrollOffset: preservedScrollOffset
   }
 }

@@ -175,6 +175,37 @@ test("sameRows compares by value", () => {
   assert.strictEqual(M.sameRows(null, undefined), true)
 })
 
+test("scroll anchoring keeps the first visible row across adds, removals, and reorders", () => {
+  const heights = { header: 36, empty: 48, row: 64 }
+  const mk = ssids => M.listEntries(
+    { connected: null, available: ssids.map((s, i) => ({ ssid: s, signal: 90 - i * 5, secured: true, connected: false, known: false, changing: false })) },
+    [{ name: "OldNet", uuid: "u1" }],
+    true
+  )
+  const prev = mk(["A", "B", "C", "D", "E", "F", "G"])
+  // header(36) + A(64) + B(64) + C(64) = 228; offset 248 -> D (index 4) at subOffset 20
+  assert.deepStrictEqual(M.findScrollAnchor(prev, 248, heights), { index: 4, subOffset: 20 })
+  assert.deepStrictEqual(M.findScrollAnchor(prev, 0, heights), { index: -1, subOffset: 0 })
+
+  // Add X and Y above D, reorder B/C
+  const added = mk(["X", "Y", "C", "B", "A", "D", "E", "F", "G"])
+  assert.deepStrictEqual(M.resolveScrollAnchor(prev, added, 4, 20), { index: 6, subOffset: 20 })
+  // D is now at 36 + 5*64 = 356, +20 = 376
+  assert.strictEqual(M.preservedScrollOffset(prev, added, 248, 300, heights), 376)
+
+  // Drop D itself -> falls forward to E at index 4, subOffset 0 (viewport 200 leaves room below)
+  const dropped = mk(["A", "B", "C", "E", "F", "G"])
+  assert.deepStrictEqual(M.resolveScrollAnchor(prev, dropped, 4, 20), { index: 4, subOffset: 0 })
+  assert.strictEqual(M.preservedScrollOffset(prev, dropped, 248, 200, heights), 228)
+
+  // Shrink list so offset clamps to max (total - viewport)
+  const tiny = mk(["A", "D"])
+  // tiny entries: header(36), A(64), D(64), header(36), saved(64) => total 264; viewport 200 => max 64
+  assert.strictEqual(M.preservedScrollOffset(prev, tiny, 248, 200, heights), 64)
+  // Top stays at 0 even if entries change
+  assert.strictEqual(M.preservedScrollOffset(prev, added, 0, 300, heights), 0)
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   try {

@@ -461,6 +461,14 @@ if command -v node >/dev/null; then
   done
   node test/gesture-model.js >/dev/null || { node test/gesture-model.js | grep -v '^ok'; fail "home and drawer gesture rules"; }
   node test/wifi-model.js || fail "Wi-Fi model"
+  rc=0; out=$(python3 -B test/wifi-scroll.py 2>&1) || rc=$?
+  if [[ $rc == 77 ]]; then
+    pass "Wi-Fi scroll preservation # SKIP no qmltestrunner"
+  elif [[ $rc != 0 ]]; then
+    printf '%s\n' "$out" | grep -vE '^(PASS|QDEBUG)' >&2; fail "Wi-Fi scroll preservation (test/wifi-scroll.py)"
+  else
+    pass "Wi-Fi scroll preservation: anchored row survives scan adds, drops, and reorders"
+  fi
   node test/bluetooth-model.js || fail "Bluetooth model"
   node test/sensor-model.js || fail "fingerprint sensor model"
   node test/tiles-model.js || fail "quick-settings tile layout"
