@@ -259,9 +259,9 @@ s_keyring() {
   if ((now < floor)); then
     date -u -s "@$floor" >/dev/null
   fi
-  if [[ ! -f $ROOT/etc/pacman.d/gnupg/trustdb.gpg ]]; then
-    pacman-key --init
-  fi
+  # Always: it only adds what is missing, and a run cut short can leave a
+  # keyring with trustdb.gpg but without the signing key --populate needs.
+  pacman-key --init
   pacman-key --populate
 }
 
