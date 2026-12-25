@@ -65,6 +65,56 @@ class ServiceTests(unittest.TestCase):
             repeated=self.service.send_sms(req)
             self.assertEqual(repeated['state'],result['state'])
             self.assertEqual(self.client.request.call_count,before)
+    def deliver_sms(self, text, second=0, reference=1, part=None, month=9):
+        """One SMS indication with the service centre's time 2026-<month>-29 12:34:<second>."""
+        head=bytes([5,0,3,*part]) if part else b''
+        body=head+text.encode('utf-16-be')
+        swap=lambda n: n%10<<4|n//10
+        data=(bytes.fromhex('07912120550521f3')+bytes([0x40 if part else 0])+bytes.fromhex('0b912120550521f30008')
+              +bytes([0x62,swap(month),0x92,0x21,0x43,swap(second),0,len(body)])+body)
+        with patch.object(paths,'INBOX',self.root/'inbox'):
+            self.service.event(struct.pack('<BBHHHBB',2,0,0x0d1e,10+len(data),0,reference,len(data))+data)
+    def shown_texts(self):
+        return [m['text'] for m in self.service.dispatch(dict(action='sms-list'))]
+    def test_an_sms_delivered_again_is_acknowledged_but_shown_once(self):
+        self.deliver_sms('hello',reference=1)
+        self.deliver_sms('hello',reference=2)
+        self.assertEqual(self.shown_texts(),['hello'])
+        self.assertEqual([c.args for c in self.client.request.call_args_list],
+                         [(0x0d1d,struct.pack('<IBI',1,r,0)) for r in (1,2)])
+        self.service.dispatch(dict(action='sms-delete',id=self.service.dispatch(dict(action='sms-list'))[0]['id']))
+        self.deliver_sms('hello',reference=3)
+        self.assertEqual(self.shown_texts(),[])
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM imported').fetchone()[0],3)
+    def test_the_same_text_sent_twice_is_shown_twice(self):
+        self.deliver_sms('hello',second=1)
+        self.deliver_sms('hello',second=2)
+        self.deliver_sms('other',second=2)
+        self.assertEqual(self.shown_texts(),['hello','hello','other'])
+    def test_an_sms_without_a_readable_time_is_never_taken_for_a_repeat(self):
+        for _ in range(2): self.deliver_sms('hello',month=13)
+        self.assertEqual(self.shown_texts(),['hello','hello'])
+    def test_a_part_delivered_again_does_not_join_a_later_sms(self):
+        self.deliver_sms('one ',1,part=(7,2,1)); self.deliver_sms('two',2,part=(7,2,2))
+        self.deliver_sms('two',2,part=(7,2,2))
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM parts').fetchone()[0],0)
+        # the sender's reference number comes round again
+        self.deliver_sms('three ',8,part=(7,2,1)); self.deliver_sms('four',9,part=(7,2,2))
+        self.assertEqual(self.shown_texts(),['one two','three four'])
+    def test_a_part_delivered_again_days_later_still_completes_its_sms(self):
+        with patch.object(app_service.time,'time',return_value=1e9) as now:
+            self.deliver_sms('one ',1,part=(7,2,1))
+            now.return_value+=2*86400
+            self.deliver_sms('two',2,part=(7,2,2)); self.deliver_sms('one ',1,part=(7,2,1))
+        self.assertEqual(self.shown_texts(),['one two'])
+    def test_shown_sms_are_remembered_after_an_upgrade_and_up_to_a_limit(self):
+        self.db.execute('DROP TABLE shown'); self.db.commit()     # a database from before 0.3.66
+        app_service.database(self.root/'db').close()
+        with patch.object(app_service,'SHOWN_LIMIT',2):
+            for second in range(4): self.deliver_sms('hello',second)
+            self.assertEqual(self.db.execute('SELECT COUNT(*) FROM shown').fetchone()[0],2)
+            for second in (2,3): self.deliver_sms('hello',second)
+        self.assertEqual(self.shown_texts(),['hello']*4)
     def test_wap_push_parts_join_into_data(self):
         inbox=self.root/'inbox'; inbox.mkdir()
         pieces=[bytes(range(0,100)),bytes(range(100,160))]

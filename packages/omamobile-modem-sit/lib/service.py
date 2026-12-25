@@ -61,6 +61,10 @@ from voice_audio import AudioRefused, VoiceAudio, aoc_card
 # down after a bearer drop until a reboot.
 RING_LIMIT = 120
 
+# How many shown texts (each part of a long one counts) are remembered, to spot
+# a repeat from the network. A count, as the clock may be wrong at boot.
+SHOWN_LIMIT = 1000
+
 STATES = {0: 'active', 1: 'held', 2: 'dialing', 3: 'ringing-out', 4: 'ringing-in', 5: 'waiting',
           6: 'terminated', 7: 'held', 8: 'active'}
 RATS = {0: '', 1: 'GPRS', 2: 'EDGE', 3: 'UMTS', 9: 'HSDPA', 10: 'HSUPA', 11: 'HSPA',
@@ -166,6 +170,7 @@ def database(path):
     db.executescript('''
       CREATE TABLE IF NOT EXISTS received (id TEXT PRIMARY KEY, number TEXT, text TEXT, timestamp TEXT, consumed INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS imported (id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS shown (digest TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS parts (id TEXT PRIMARY KEY, sender TEXT, reference INTEGER, total INTEGER, seq INTEGER, text TEXT, timestamp TEXT, received REAL);
       CREATE TABLE IF NOT EXISTS outgoing (id TEXT PRIMARY KEY, digest TEXT, state TEXT, error TEXT, completed INTEGER DEFAULT 0);
     ''')
@@ -177,6 +182,14 @@ def database(path):
     db.execute("UPDATE outgoing SET state='unknown', error='Delivery uncertain after service restart; check with the recipient' WHERE state='sending'")
     db.commit()
     return db
+
+
+def sms_digest(number, timestamp, concat, text, data):
+    """The same for each delivery of one text: the modem's reference and the
+    service-centre prefix can differ, the service centre's timestamp doesn't.
+    An unreadable timestamp became the time of arrival, so it never matches.
+    Two equal texts from one sender in the same second can't be told apart."""
+    return hashlib.sha256(json.dumps([number, timestamp, concat, text, data]).encode()).hexdigest()
 
 
 # IND_REG_FAILED (stock ProtocolRegistrationFailedAdapter): 0x08 PLMN (6
@@ -424,6 +437,10 @@ class Service:
         self.save_calls()
         return call
 
+    def remember_shown(self, digests):
+        self.db.executemany('INSERT OR IGNORE INTO shown VALUES (?)', [(d,) for d in digests])
+        self.db.execute('DELETE FROM shown WHERE rowid <= (SELECT MAX(rowid) FROM shown) - ?', (SHOWN_LIMIT,))
+
     def ingest(self, path):
         key = path.stem
         if self.db.execute('SELECT 1 FROM imported WHERE id=?', (key,)).fetchone():
@@ -439,7 +456,10 @@ class Service:
             concat = sms.pop('concat')
             data = sms.pop('data').hex()
             sms.pop('port')
-            if concat:
+            digest = sms_digest(sms['number'], sms['timestamp'], concat, sms['text'], data)
+            if self.db.execute('SELECT 1 FROM shown WHERE digest=?', (digest,)).fetchone():
+                print('SMS delivered again; already shown', flush=True)
+            elif concat:
                 ref, total, seq = concat
                 self.db.execute('INSERT OR IGNORE INTO parts(id,sender,reference,total,seq,text,timestamp,received,data) VALUES (?,?,?,?,?,?,?,?,?)',
                                 (key, sms['number'], ref, total, seq, sms['text'], sms['timestamp'], time.time(), data))
@@ -453,9 +473,14 @@ class Service:
                     self.db.execute('INSERT OR IGNORE INTO received(id,number,text,timestamp,data) VALUES (?,?,?,?,?)',
                                     (key, sms['number'], sms['text'], sms['timestamp'], data))
                     self.db.execute('DELETE FROM parts WHERE sender=? AND reference=? AND total=?', (sms['number'], ref, total))
+                    # Only now: a part repeated while others are missing must
+                    # still count as fresh for the 24 hours above.
+                    self.remember_shown(sms_digest(p['sender'], p['timestamp'], (ref, total, p['seq']), p['text'], p['data'])
+                                        for p in by_seq.values())
             else:
                 self.db.execute('INSERT OR IGNORE INTO received(id,number,text,timestamp,data) VALUES (?,?,?,?,?)',
                                 (key, sms['number'], sms['text'], sms['timestamp'], data))
+                self.remember_shown([digest])
         self.db.execute('INSERT OR IGNORE INTO imported VALUES (?)', (key,))
         self.db.commit()
 
