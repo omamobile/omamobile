@@ -3,7 +3,7 @@
 pkgname=omamobile-device-ingot
 pkgver=$(cat "${startdir:-.}/version")
 pkgrel=1
-pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking, A/B boot success, loudspeakers, a Bluetooth address and firmware dependencies"
+pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking, A/B boot success, loudspeakers, a Bluetooth address, the modem and firmware dependencies"
 arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT)
@@ -13,7 +13,10 @@ license=(MIT)
 # files (ADSP, GPU zap shader, Bluetooth rampatch and NVM, Wi-Fi board data)
 # come from tools/extract-vendor-firmware -d ingot, into firmware/updates.
 # bluez-utils: btmgmt, for the Bluetooth address (omamobile-bt-addr).
-depends=(alsa-ucm-conf bash bluez-utils python systemd linux-firmware-qcom linux-firmware-atheros)
+# rmtfs, tqftpserv, qrtr, modemmanager: the modem (omamobile-ingot-modem);
+# libqmi: qmicli, which sets it online and activates the SIM session.
+depends=(alsa-ucm-conf bash bluez-utils python systemd linux-firmware-qcom linux-firmware-atheros
+         rmtfs tqftpserv qrtr modemmanager libqmi)
 makedepends=(alsa-utils m4)
 # AudioReach topology macros (BSD-3-Clause) for the loudspeaker topology,
 # which is the SM8450 HDK one: same WSA macro and WSA883x amplifiers.
@@ -76,6 +79,12 @@ package() {
     "$pkgdir/usr/lib/systemd/system/omamobile-bt-addr@.service"
   install -Dm644 "$startdir/80-omamobile-bt-addr.rules" \
     "$pkgdir/usr/lib/udev/rules.d/80-omamobile-bt-addr.rules"
+  # Modem: EFS copies served read-only by rmtfs, then the MPSS started.
+  install -Dm755 "$startdir/omamobile-ingot-modem" "$pkgdir/usr/bin/omamobile-ingot-modem"
+  local u
+  for u in omamobile-ingot-modem-efs omamobile-ingot-rmtfs omamobile-ingot-modem; do
+    install -Dm644 "$startdir/$u.service" "$pkgdir/usr/lib/systemd/system/$u.service"
+  done
   install -Dm644 "$startdir/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   # Enable sshd, networkd and the boot-success mark.
@@ -84,4 +93,6 @@ package() {
   ln -s ../systemd-networkd.service "$wants/systemd-networkd.service"
   ln -s ../sshd.service "$wants/sshd.service"
   ln -s ../omamobile-qcom-boot-success.service "$wants/omamobile-qcom-boot-success.service"
+  ln -s ../omamobile-ingot-modem.service "$wants/omamobile-ingot-modem.service"
+  ln -s ../ModemManager.service "$wants/ModemManager.service"
 }

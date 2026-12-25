@@ -23,4 +23,20 @@ grep -qF 'DRIVERS=="hci_uart_qca"' 80-omamobile-bt-addr.rules
 grep -qF 'ENV{DEVTYPE}=="host"' 80-omamobile-bt-addr.rules
 for f in omamobile-bt-addr omamobile-bt-addr@.service 80-omamobile-bt-addr.rules; do grep -qF "\$startdir/$f" PKGBUILD; done
 echo ok bluetooth
+bash -n omamobile-ingot-modem
+! ./omamobile-ingot-modem bogus 2> /dev/null
+grep -q "^ExecStart=/usr/bin/rmtfs -r -o /var/lib/omamobile/modem-efs -v\$" omamobile-ingot-rmtfs.service
+! grep -E "^ExecStart=.*rmtfs.*( -P| -s)" omamobile-ingot-rmtfs.service
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-modem efs-init\$" omamobile-ingot-modem-efs.service
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-modem start\$" omamobile-ingot-modem.service
+! grep -q "^ExecStop" omamobile-ingot-modem.service
+grep -qF 'dd if="$dev" of="$efs/$file.new"' omamobile-ingot-modem
+for u in omamobile-ingot-modem-efs omamobile-ingot-rmtfs omamobile-ingot-modem; do grep -q "ConditionPathExists=!/etc/omamobile/modem.disable" $u.service; done
+grep -q "^ExecStartPre=/usr/bin/modprobe rmtfs_mem\$" omamobile-ingot-rmtfs.service
+grep -q "^TimeoutStartSec=" omamobile-ingot-modem.service
+grep -q "^present_pins=(133 137)$" omamobile-ingot-modem
+grep -qF -- "--dms-set-operating-mode=online" omamobile-ingot-modem
+grep -qF "session-type=primary-gw-provisioning,activate=yes" omamobile-ingot-modem
+grep -q "libqmi)" PKGBUILD
+echo ok modem
 echo ok sources
