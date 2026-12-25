@@ -1098,6 +1098,20 @@ u=plugins/omamobile.update/Update.qml
 awk '/onPageChanged: \{/,/^  \}/' $u | grep -c '"omamobile.keyboard", "hideKeyboard"' >/dev/null &&
   awk '/onPageChanged: \{/,/^  \}/' $u | grep -c 'if (page === "auth") return' >/dev/null ||
   fail "leaving the PIN page hides the on-screen keyboard"
+# Before the slot's last try (#252) the sheet and the Mobile network page ask
+# on the page itself: one file, the same in both.
+cmp -s plugins/omamobile.update/LastTry.js plugins/omamobile.mobilenetwork/LastTry.js || fail "both pages carry the same LastTry.js"
+if command -v node >/dev/null; then
+  node test/last-try.js || fail "the last-try question"
+fi
+rc=0; out=$(bash test/last-try-touch 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "Restart now on the slot's last try # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^(PASS|QDEBUG)' >&2; fail "Restart now on the slot's last try (test/last-try-touch)"
+else
+  pass "Restart now on the slot's last try: the update sheet and the Mobile network page ask on the page, Not now runs nothing, Restart anyway restarts, no file restarts"
+fi
 grep -c 'AnchorChanges { target: detailsBox; anchors.top: undefined; anchors.bottom: resultButtons.top }' $u >/dev/null &&
   ! grep -c 'anchors.top: root.page === "progress" ? progressColumn.bottom' $u >/dev/null ||
   fail "the result page's Details box sits above the buttons, not over the result"

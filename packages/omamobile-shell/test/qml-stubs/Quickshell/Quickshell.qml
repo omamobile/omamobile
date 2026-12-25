@@ -7,6 +7,8 @@ QtObject {
   property string shellDir: "/stub/shell"
   property var executed: []
   property var envVars: ({})
+  // What Quickshell.Io's FileView reads: path to text. No entry: no file.
+  property var files: ({})
   function execDetached(argv) { executed = executed.concat([argv]) }
   function env(name) { return envVars[name] !== undefined ? String(envVars[name]) : "" }
 }

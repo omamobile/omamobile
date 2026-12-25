@@ -7,6 +7,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "UpdateModel.js" as UpdateModel
+import "LastTry.js" as LastTry
 import "Readable.js" as Readable
 
 // The phone's update sheet, in place of Omarchy's terminal update (gum and
@@ -50,6 +51,8 @@ Item {
   property string eventsPath: ""
   property bool updateAvailable: false
   property string availableText: ""
+  // The result page asks this before it restarts (LastTry.question), or null.
+  property var restartQuestion: null
 
   readonly property var summary: UpdateModel.overview(info)
   readonly property var outcome: UpdateModel.resultView(lastResult)
@@ -128,11 +131,36 @@ Item {
   // away. The sheet covers the home bar's hide key, so nothing else would
   // hide the keyboard (2026-10-31, the first run on the Pixel 7 Pro).
   onPageChanged: {
+    restartQuestion = null
     if (page === "auth") return
     pinField.focus = false
     Quickshell.execDetached(["qs", "ipc", "-p", Quickshell.shellDir, "call", "shell", "call",
                              "omamobile.keyboard", "hideKeyboard", ""])
   }
+
+  // Restart now: on the running slot's last try (#252) the page asks first,
+  // here, because a notification may not come up over it. The file is read at
+  // the tap; without it, or with anything else in it, the phone restarts.
+  Component { id: slotTriesFile; FileView { blockLoading: true; printErrors: false } }
+  function restartNow() {
+    const file = slotTriesFile.createObject(root, { path: Quickshell.env("OMAMOBILE_SLOT_TRIES") || LastTry.FILE })
+    const question = LastTry.question(file.text())
+    file.destroy()
+    if (!question) {
+      restart(UpdateModel.REBOOT_ARGV)
+      return
+    }
+    anywayDelay.restart()
+    restartQuestion = question
+  }
+
+  function restart(argv) {
+    Quickshell.execDetached(UpdateModel.ACK_ARGV)
+    Quickshell.execDetached(argv)
+  }
+
+  // A double tap on Restart now must not land on Restart anyway.
+  Timer { id: anywayDelay; interval: 1000 }
 
   function followEvents(path) {
     eventsPath = path
@@ -657,7 +685,7 @@ Item {
         // ---------- Result
         Flickable {
           id: resultFlick
-          visible: root.page === "result"
+          visible: root.page === "result" && !root.restartQuestion
           anchors.top: headerRow.bottom
           anchors.topMargin: Style.spacing.lg
           anchors.left: parent.left
@@ -742,7 +770,7 @@ Item {
 
         Row {
           id: resultButtons
-          visible: root.page === "result"
+          visible: root.page === "result" && !root.restartQuestion
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: parent.bottom
@@ -762,17 +790,92 @@ Item {
             width: (parent.width - parent.spacing) / 2
             label: "Restart now"
             primary: true
-            onTapped: {
-              Quickshell.execDetached(UpdateModel.ACK_ARGV)
-              Quickshell.execDetached(UpdateModel.REBOOT_ARGV)
+            onTapped: root.restartNow()
+          }
+        }
+
+        // ---------- The question before the slot's last try
+        Flickable {
+          id: questionFlick
+          visible: root.page === "result" && !!root.restartQuestion
+          anchors.top: headerRow.bottom
+          anchors.topMargin: Style.spacing.lg
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: questionButtons.top
+          anchors.bottomMargin: Style.spacing.lg
+          contentHeight: questionColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+
+          Column {
+            id: questionColumn
+            width: questionFlick.width
+            spacing: Style.spacing.xl
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.restartQuestion ? root.restartQuestion.title : ""
+              color: Commons.Color.urgent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.title
+              font.bold: true
+              wrapMode: Text.Wrap
             }
+
+            Text {
+              objectName: "lastTryBody"
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.restartQuestion ? root.restartQuestion.body : ""
+              color: root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              wrapMode: Text.Wrap
+            }
+
+            Text {
+              objectName: "lastTryKeys"
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.restartQuestion ? root.restartQuestion.keys : ""
+              color: root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              wrapMode: Text.Wrap
+            }
+          }
+        }
+
+        Row {
+          id: questionButtons
+          visible: questionFlick.visible
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          height: root.touchSize
+          spacing: Style.spacing.lg
+
+          SheetAction {
+            width: (parent.width - parent.spacing) / 2
+            label: "Not now"
+            primary: true
+            onTapped: root.restartQuestion = null
+          }
+
+          SheetAction {
+            width: (parent.width - parent.spacing) / 2
+            label: "Restart anyway"
+            enabled: !anywayDelay.running
+            onTapped: root.restart(LastTry.ANYWAY_ARGV)
           }
         }
 
         // ---------- Details: the run's output, collapsed (progress and result)
         Item {
           id: detailsBox
-          visible: root.page === "progress" || (root.page === "result" && root.detailLines.length > 0)
+          visible: root.page === "progress" || (root.page === "result" && !root.restartQuestion && root.detailLines.length > 0)
           anchors.left: parent.left
           anchors.right: parent.right
           // Anchors that change with the page go through AnchorChanges: as

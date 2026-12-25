@@ -1,0 +1,55 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-husky-slot-tries: how many boots the running slot has left, read
+# from the bootloader's devinfo partition. It only reads.
+#
+# The bootloader takes one try from a slot at every boot until the slot is
+# marked successful, and nothing in Omamobile marks it. With no tries left it
+# goes back to the other slot (Android), which can wipe userdata (#252).
+# omamobile-slot-tries.service writes this script's output to
+# /run/omamobile-slot-tries once per boot. When it says last-try=yes, the shell
+# asks first: omamobile-reboot, and "Restart now" on the update sheet and the
+# Mobile network page.
+#
+# Don't copy this to the Pixel 9a (tegu) as it is: the question it leads to
+# tells people to run fastboot --set-active, and on the 9a any fastboot write
+# to slot B needs a word with Derek first.
+#
+# Prints "slot=b tries=2 successful=no last-try=no", then a second line,
+# "fastboot-keys=" and the sentence the question shows: how this phone's keys
+# get from Linux to fastboot (device/husky/BRINGUP-M1.md, test 23). The shell
+# takes one sentence of letters, digits, spaces and + , - with a full stop,
+# 160 characters at most, and shows its own neutral one for anything else.
+# When it can't tell, it prints only "unknown: <why>" and still exits 0. Only
+# the devinfo layout checked on this phone, 3.15, is decoded; 3.19 has flag
+# bits nobody has explained yet (#804).
+#
+# OMAMOBILE_SYS_BLOCK, OMAMOBILE_DEV and OMAMOBILE_BOOTCONFIG name other
+# places, for the tests.
+set -uo pipefail
+
+unknown() { echo "unknown: $1"; exit 0; }
+
+slot=$(sed -n 's/^androidboot\.slot_suffix = "_\([ab]\)"$/\1/p' "${OMAMOBILE_BOOTCONFIG:-/proc/bootconfig}" 2>/dev/null)
+[[ $slot == a || $slot == b ]] || unknown "no boot slot in bootconfig"
+
+parts=()
+for u in "${OMAMOBILE_SYS_BLOCK:-/sys/block}"/sd*/sd*/uevent; do
+  grep -qx PARTNAME=devinfo "$u" 2>/dev/null && parts+=("$(basename "$(dirname "$u")")")
+done
+((${#parts[@]} == 1)) || unknown "${#parts[@]} devinfo partitions"
+
+# 56 bytes: magic at 0, version at 4 (two little-endian 16-bit numbers), then
+# from 0x30 four bytes per slot, tries first and flags second.
+read -r -a b < <(od -An -v -tu1 -w56 -N56 "${OMAMOBILE_DEV:-/dev}/${parts[0]}" 2>/dev/null)
+((${#b[@]} == 56)) || unknown "devinfo can't be read"
+[[ "${b[*]:0:4}" == "68 69 86 73" ]] || unknown "devinfo has no DEVI magic"
+version=$((b[4] + 256 * b[5])).$((b[6] + 256 * b[7]))
+[[ $version == 3.15 ]] || unknown "devinfo layout $version"
+
+at=48; [[ $slot == b ]] && at=52
+tries=${b[at]} successful=no last=no
+((b[at + 1] & 2)) && successful=yes
+[[ $successful == no ]] && ((tries <= 1)) && last=yes
+echo "slot=$slot tries=$tries successful=$successful last-try=$last"
+echo "fastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down."

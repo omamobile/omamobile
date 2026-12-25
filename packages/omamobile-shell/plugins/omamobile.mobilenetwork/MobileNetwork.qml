@@ -7,6 +7,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "MobileNetworkModel.js" as Model
+import "LastTry.js" as LastTry
 import "Readable.js" as Readable
 
 // The Mobile network page: the carrier, signal and registration, the
@@ -43,6 +44,8 @@ Item {
   property bool apnSaved: false
   property bool busy: false
   property bool advancedOpen: false
+  // Asked in place of the page before a restart (LastTry.question), or null.
+  property var restartQuestion: null
   // Switches flip at once and settle on the next status read.
   property var optimistic: ({})
 
@@ -60,6 +63,7 @@ Item {
     apnError = false
     apnSaved = false
     advancedOpen = false
+    restartQuestion = null
     optimistic = ({})
     refresh()
   }
@@ -67,6 +71,7 @@ Item {
   function close() {
     if (!opened) return
     opened = false
+    restartQuestion = null
     apnField.focus = false
     attachField.focus = false
     Quickshell.execDetached(["qs", "ipc", "-p", Quickshell.shellDir, "call", "shell", "call",
@@ -79,8 +84,13 @@ Item {
   }
 
   // Back, as on the Wi-Fi and Bluetooth pages: this page closes and quick
-  // settings, which it was opened from, comes back.
+  // settings, which it was opened from, comes back. From the question before a
+  // restart it leads back to the page.
   function goBack() {
+    if (restartQuestion) {
+      restartQuestion = null
+      return
+    }
     dismiss()
     Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.quicksettings", "{}"])
   }
@@ -149,6 +159,29 @@ Item {
     actionProc.command = attach === true ? Model.attachArgv(v) : Model.apnArgv(v)
     actionProc.running = true
   }
+
+  // Restart now: on the running slot's last try (#252) the page asks first,
+  // here, because a notification may not come up over it. The file is read at
+  // the tap; without it, or with anything else in it, the phone restarts.
+  Component { id: slotTriesFile; FileView { blockLoading: true; printErrors: false } }
+  function restartNow() {
+    const file = slotTriesFile.createObject(root, { path: Quickshell.env("OMAMOBILE_SLOT_TRIES") || LastTry.FILE })
+    const question = LastTry.question(file.text())
+    file.destroy()
+    if (!question) {
+      restart(Model.REBOOT_ARGV)
+      return
+    }
+    anywayDelay.restart()
+    restartQuestion = question
+  }
+
+  function restart(argv) {
+    Quickshell.execDetached(argv)
+  }
+
+  // A double tap on Restart now must not land on Restart anyway.
+  Timer { id: anywayDelay; interval: 1000 }
 
   // ---------------------------------------------------------------- processes
 
@@ -278,8 +311,87 @@ Item {
           }
         }
 
+        // ---------- The question before the slot's last try
+        Flickable {
+          id: questionFlick
+          visible: !!root.restartQuestion
+          anchors.top: headerRow.bottom
+          anchors.topMargin: Style.spacing.lg
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: questionButtons.top
+          anchors.bottomMargin: Style.spacing.lg
+          contentHeight: questionColumn.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+
+          Column {
+            id: questionColumn
+            width: questionFlick.width
+            spacing: Style.spacing.xl
+
+            Text {
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.restartQuestion ? root.restartQuestion.title : ""
+              color: Commons.Color.urgent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.title
+              font.bold: true
+              wrapMode: Text.Wrap
+            }
+
+            Text {
+              objectName: "lastTryBody"
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.restartQuestion ? root.restartQuestion.body : ""
+              color: root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              wrapMode: Text.Wrap
+            }
+
+            Text {
+              objectName: "lastTryKeys"
+              width: parent.width
+              textFormat: Text.PlainText
+              text: root.restartQuestion ? root.restartQuestion.keys : ""
+              color: root.foreground
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              wrapMode: Text.Wrap
+            }
+          }
+        }
+
+        Row {
+          id: questionButtons
+          visible: questionFlick.visible
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          height: root.touchSize
+          spacing: Style.spacing.lg
+
+          SheetAction {
+            width: (parent.width - parent.spacing) / 2
+            label: "Not now"
+            primary: true
+            onTapped: root.restartQuestion = null
+          }
+
+          SheetAction {
+            width: (parent.width - parent.spacing) / 2
+            label: "Restart anyway"
+            enabled: !anywayDelay.running
+            onTapped: root.restart(LastTry.ANYWAY_ARGV)
+          }
+        }
+
         Flickable {
           id: flick
+          visible: !root.restartQuestion
           anchors.top: headerRow.bottom
           anchors.topMargin: Style.spacing.lg
           anchors.left: parent.left
@@ -362,7 +474,7 @@ Item {
               width: parent.width
               visible: !!root.page.modem && root.page.modem.restart === true
               label: "Restart now"
-              onTapped: Quickshell.execDetached(Model.REBOOT_ARGV)
+              onTapped: root.restartNow()
             }
 
             SettingRow {
@@ -458,7 +570,7 @@ Item {
               width: parent.width
               visible: root.apnSaved
               label: "Restart now"
-              onTapped: Quickshell.execDetached(Model.REBOOT_ARGV)
+              onTapped: root.restartNow()
             }
 
             // ---------- Advanced: the attach APN

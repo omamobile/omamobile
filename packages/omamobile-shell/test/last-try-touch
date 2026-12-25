@@ -1,0 +1,28 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The question before the slot's last try (#252) on the update sheet and the
+# Mobile network page, under touch, offscreen in qmltestrunner: the real pages
+# with Quickshell and Omarchy's modules stubbed (test/qml-stubs) and their
+# layer-shell lines stripped. Nothing restarts: the stub records the commands.
+# Exits 77 without qmltestrunner. With OMAMOBILE_LAST_TRY_SHOTS=DIR it also
+# saves a picture of each question.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+runner=$(command -v qmltestrunner6 || command -v /usr/lib/qt6/bin/qmltestrunner || command -v /usr/lib64/qt6/bin/qmltestrunner || command -v qmltestrunner || true)
+[[ -n $runner ]] || { echo "last-try-touch: no qmltestrunner" >&2; exit 77; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for page in update/Update.qml mobilenetwork/MobileNetwork.qml; do
+  mkdir -p "$work/${page%/*}"
+  cp "$here/../plugins/omamobile.${page%/*}/"*.js "$work/${page%/*}/"
+  sed -E \
+    -e '/^[[:space:]]*(WlrLayershell\.|exclusionMode:|anchors \{ top: true)/d' \
+    -e 's/^([[:space:]]*)PanelWindow \{$/\1Window { width: 448; height: 900/' \
+    "$here/../plugins/omamobile.$page" >"$work/$page"
+  grep -c 'Window { width: 448' "$work/$page" >/dev/null || { echo "last-try-touch: no PanelWindow to stand in for in $page" >&2; exit 1; }
+done
+sed -e "s|property string shotDir: \"\"|property string shotDir: \"${OMAMOBILE_LAST_TRY_SHOTS:-}\"|" "$here/last-try-touch.qml" >"$work/tst_last_try_touch.qml"
+
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
+"$runner" -import "$here/qml-stubs" -input "$work/tst_last_try_touch.qml"
