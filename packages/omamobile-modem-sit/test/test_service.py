@@ -79,6 +79,34 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(len(listed),1)
         self.assertEqual((listed[0]['number'],listed[0]['text'],listed[0]['data']),('+12025550123','',b''.join(pieces).hex()))
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM parts').fetchone()[0],0)
+    def incoming_sms(self, reference, cut=0):
+        # each message has its own second, as the sender's next one would
+        data=bytes.fromhex(f'07912120550521f3000b912120550521f300006290922143{reference}00005e8329bfd06')
+        return struct.pack('<BBHHHBB',2,0,0x0d1e,10+len(data),0,reference,len(data))+data[:len(data)-cut]
+    def test_a_failed_sms_acknowledgement_keeps_the_text_and_the_service(self):
+        with patch.object(paths,'INBOX',self.root/'inbox'):
+            for i,(error,said) in enumerate(((app_service.ModemError(2,b''),'modem error 2'),(TimeoutError('SIT'),'no reply')),1):
+                self.client.request.side_effect=error
+                with patch('builtins.print') as out: self.service.event(self.incoming_sms(i))
+                self.assertEqual(self.client.request.call_args.args,(0x0d1d,struct.pack('<IBI',1,i,0)))
+                self.assertTrue(any(said in ' '.join(map(str,c.args)) for c in out.call_args_list))
+                listed=self.service.dispatch(dict(action='sms-list'))
+                self.assertEqual([m['text'] for m in listed],['hello']*i)
+    def test_a_lost_modem_channel_during_the_acknowledgement_is_still_fatal(self):
+        with patch.object(paths,'INBOX',self.root/'inbox'):
+            for error in (RuntimeError('invalid SIT framing'),EOFError('SIT channel closed')):
+                self.client.request.side_effect=error
+                with self.assertRaises(type(error)): self.service.event(self.incoming_sms(1))
+    def test_a_malformed_sms_is_never_acknowledged(self):
+        with patch.object(paths,'INBOX',self.root/'inbox'):
+            with self.assertRaises(ValueError): self.service.event(self.incoming_sms(1,cut=3))
+        self.client.request.assert_not_called()
+    def test_a_failed_cs_sms_acknowledgement_is_not_fatal_either(self):
+        packet=bytearray(self.incoming_sms(4)); struct.pack_into('<H',packet,2,0x010c)
+        self.client.request.side_effect=app_service.ModemError(2,b'')
+        with patch.object(paths,'INBOX',self.root/'inbox'): self.service.event(bytes(packet))
+        self.assertEqual(self.client.request.call_args.args,(0x0102,struct.pack('<IBI',1,4,0)))
+        self.assertEqual([m['text'] for m in self.service.dispatch(dict(action='sms-list'))],['hello'])
     def test_restart_does_not_retry_pending_sms(self):
         self.db.execute('INSERT INTO outgoing VALUES (?,?,?,?,?)',('a'*32,'digest','sending','',0)); self.db.commit()
         other=app_service.database(self.root/'db')

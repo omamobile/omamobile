@@ -217,6 +217,19 @@ class SimulatorTests(unittest.TestCase):
         self.assertNotIn('Stopping the modem', log)
         self.assertNotIn('2025550', log)
 
+    def test_a_refused_sms_acknowledgement_does_not_end_the_service(self):
+        self.start('--refuse-sms-ack', '2')
+        self.wait_ready()
+        self.control('sms')
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and self.daemon.poll() is None \
+                and 'hello' not in self.cli('sms', 'list', check=False):
+            time.sleep(.2)
+        self.assertIsNone(self.daemon.poll(), (self.dir / 'daemon.log').read_text())
+        self.assertEqual([m['text'] for m in json.loads(self.cli('sms', 'list', '--json'))], ['hello'])
+        self.assertIn('acknowledgement failed: modem error 2', (self.dir / 'daemon.log').read_text())
+        self.assertTrue(json.loads(self.cli('status', '--json'))['modem']['voice'])
+
     def test_unconfirmed_hangup_turns_radio_off_and_exits_without_stopping_modem(self):
         self.start('--unconfirmed-hangup')
         self.wait_ready()

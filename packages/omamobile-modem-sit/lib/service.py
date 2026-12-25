@@ -465,8 +465,15 @@ class Service:
         self.indication_counts[key] = self.indication_counts.get(key, 0) + 1
         if ident in (0x010c, 0x010d, 0x0d1e, 0x0d20):
             reference = persist_sms(packet)
-            self.client.request(0x0d1d if ident >= 0x0d00 else 0x0102, struct.pack('<IBI', 1, reference, 0))
-            print('SMS stored and acknowledged', flush=True)
+            try:
+                self.client.request(0x0d1d if ident >= 0x0d00 else 0x0102, struct.pack('<IBI', 1, reference, 0))
+                print('SMS stored and acknowledged', flush=True)
+            except (ModemError, TimeoutError) as error:
+                # The message is safe on disk. Without the acknowledgement
+                # the network may send it again; that's no reason to end
+                # calls and SMS for the rest of the boot.
+                print('SMS stored; the acknowledgement failed:',
+                      f'modem error {error.error}' if isinstance(error, ModemError) else 'no reply', flush=True)
             for path in paths.INBOX.glob('*.sit'):
                 self.ingest(path)
             self.publish()
