@@ -54,5 +54,6 @@ grep -qF "losetup -r -f --show" omamobile-ingot-sensors
 grep -qF "ssc-accel ssc-light ssc-proximity ssc-compass" 81-omamobile-ingot-sensors.rules
 grep -qF "hexagonrpcd-sdsp.service" 81-omamobile-ingot-sensors.rules
 for f in omamobile-ingot-sensors omamobile-ingot-sensors.service hexagonrpcd-sdsp-ingot.conf 81-omamobile-ingot-sensors.rules; do grep -qF "\$startdir/$f" PKGBUILD; done
+grep -qF "ENV{ACCEL_MOUNT_MATRIX}=\"-1, 0, 0; 0, -1, 0; 0, 0, 1\"" 81-omamobile-ingot-sensors.rules
 echo ok sensors
 echo ok sources
