@@ -55,6 +55,8 @@ package() {
     "$pkgdir/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
   install -Dm644 "$startdir/70-ingot-libcamera.conf" \
     "$pkgdir/usr/lib/environment.d/70-ingot-libcamera.conf"
+  install -Dm644 "$startdir/ingot-usb-moisture.conf" \
+    "$pkgdir/usr/lib/modprobe.d/ingot-usb-moisture.conf"
   install -Dm644 "$startdir/sshd-omamobile.conf" \
     "$pkgdir/etc/ssh/sshd_config.d/omamobile.conf"
   install -Dm644 "$startdir/sshd.sysusers" \
