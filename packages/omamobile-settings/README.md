@@ -47,6 +47,19 @@ Omarchy's own command: `omarchy-display-text-size` (the shell's font base-size, 
 terminals' font size) and `omarchy-hyprland-toggle no-animations` (also blur and shadows; Hyprland reloads). The page
 runs `backends/accessibility.sh`, which reads the size back from `~/.config/omarchy/shell.toml` and the animations from
 the running Hyprland, and puts the flag back when Hyprland didn't take it (with no running Hyprland it keeps the flag for the next start and says so). A control whose command is missing isn't shown.
+
+A fourth page, Status bar, picks how the bar draws the battery (icon, percentage, icon and percentage, a wide icon, or a
+wide icon with the percentage inside) and shows or hides five icons: Bluetooth, Wi-Fi and Ethernet (one place in the
+bar, so one switch), the mobile signal, Do not disturb and the unread notifications count. They are
+`bar.batteryStyle` and `bar.statusIcons.<name>` (`false` hides) in `~/.config/omarchy/shell.json`, which
+omamobile-shell's bar reads (`packages/omamobile-shell/plugins/README.md`). The charging bolt and the call chip have no
+switch: the bar always shows the bolt while charging, and the chip is the way back to a call. The mobile signal switch
+is there on every phone; the icon needs a modem. `backends/statusbar.sh` keeps the other keys of `shell.json`,
+starts over when the file changed while it was at it, and writes through a temp file and a rename. It never writes a file that doesn't parse or
+isn't `"version": 1`, and starts a missing one from the phone's profile (`omamobile-shell`). Then it runs `omarchy-shell shell reloadConfig`,
+so the bar changes without a restart. When that fails the value stays saved, the page says so, and Try again asks the
+shell once more.
+
 Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.

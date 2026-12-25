@@ -25,6 +25,13 @@
         "page": "accessibility"
       },
       {
+        "id": "statusbar",
+        "title": "Status bar",
+        "detail": "Battery style and which icons show",
+        "icon": "display",
+        "page": "statusbar"
+      },
+      {
         "id": "about",
         "title": "About this device",
         "detail": "System, software and storage",
@@ -70,6 +77,10 @@
   },
   "accessibility": {
     "title": "Accessibility",
+    "rows": []
+  },
+  "statusbar": {
+    "title": "Status bar",
     "rows": []
   }
 }
