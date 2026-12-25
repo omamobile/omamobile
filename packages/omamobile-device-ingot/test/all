@@ -16,4 +16,11 @@ grep -qF SOLANA-SAGA-tplg.bin PKGBUILD
 grep -q "^Syntax 4" ucm/Qualcomm/sm8450/SOLANA-SAGA/SOLANA-SAGA.conf
 grep -qF 'KERNEL=="3250000.soundwire", ATTR{power/control}="on"' 90-ingot-wsa-soundwire-pm.rules
 echo ok audio
+bash -n omamobile-bt-addr
+! ./omamobile-bt-addr foo 2> /dev/null
+grep -q "^ExecStart=/usr/bin/omamobile-bt-addr %i\$" omamobile-bt-addr@.service
+grep -qF 'DRIVERS=="hci_uart_qca"' 80-omamobile-bt-addr.rules
+grep -qF 'ENV{DEVTYPE}=="host"' 80-omamobile-bt-addr.rules
+for f in omamobile-bt-addr omamobile-bt-addr@.service 80-omamobile-bt-addr.rules; do grep -qF "\$startdir/$f" PKGBUILD; done
+echo ok bluetooth
 echo ok sources

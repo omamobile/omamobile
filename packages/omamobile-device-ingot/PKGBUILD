@@ -3,11 +3,17 @@
 pkgname=omamobile-device-ingot
 pkgver=$(cat "${startdir:-.}/version")
 pkgrel=1
-pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking, A/B boot success and loudspeakers"
+pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking, A/B boot success, loudspeakers, a Bluetooth address and firmware dependencies"
 arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT)
-depends=(alsa-ucm-conf bash python systemd)
+# linux-firmware-qcom: the GPU microcode (qcom/a730_sqe.fw, gmu_gen70000.bin).
+# linux-firmware-atheros: the Wi-Fi firmware (ath11k/WCN6855/hw2.1/nfa765/
+# amss.bin, m3.bin; stock amss20.bin crashes under ath11k). The phone's own
+# files (ADSP, GPU zap shader, Bluetooth rampatch and NVM, Wi-Fi board data)
+# come from tools/extract-vendor-firmware -d ingot, into firmware/updates.
+# bluez-utils: btmgmt, for the Bluetooth address (omamobile-bt-addr).
+depends=(alsa-ucm-conf bash bluez-utils python systemd linux-firmware-qcom linux-firmware-atheros)
 makedepends=(alsa-utils m4)
 # AudioReach topology macros (BSD-3-Clause) for the loudspeaker topology,
 # which is the SM8450 HDK one: same WSA macro and WSA883x amplifiers.
@@ -64,6 +70,12 @@ package() {
     "$ucm/conf.d/sm8450/SOLANA-SAGA.conf"
   install -Dm644 "$startdir/90-ingot-wsa-soundwire-pm.rules" \
     "$pkgdir/usr/lib/udev/rules.d/90-ingot-wsa-soundwire-pm.rules"
+  # Bluetooth: the WCN6855 comes up unconfigured, with no address.
+  install -Dm755 "$startdir/omamobile-bt-addr" "$pkgdir/usr/bin/omamobile-bt-addr"
+  install -Dm644 "$startdir/omamobile-bt-addr@.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-bt-addr@.service"
+  install -Dm644 "$startdir/80-omamobile-bt-addr.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/80-omamobile-bt-addr.rules"
   install -Dm644 "$startdir/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   # Enable sshd, networkd and the boot-success mark.
