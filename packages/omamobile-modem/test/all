@@ -425,7 +425,7 @@ pass "the sleep policy: the device's declaration, no owner's opt-out and a kerne
 # The bring-up latch: refused until --retry (a hang in the bring-up never repeats on its own).
 printf '%s boot %s\n' 2026-01-01T00:00:00+00:00 00000000-0000-0000-0000-000000000000 > "$m/latch"
 out=$(start) && fail "a bring-up latch is refused"
-[[ $out == *"never reached ONLINE"* ]] || fail "the latch refusal names the latch: $out"
+[[ $out == *"never reached ONLINE"* && $out == *"until you rm $m/latch and reboot"* ]] || fail "the latch refusal names the latch and how to clear it: $out"
 [[ -e $m/latch && $(cat "$m/run/refused") == "Off: last bring-up hung" ]] || fail "the latch stays, with its reason for the tile"
 out=$(start) && fail "the latch refuses the boot after too"
 rm -f "$m/latch"
@@ -476,7 +476,7 @@ grep -c "0000-000000000000" "$m"/up.refused-* >/dev/null || fail "the kept copy 
 # over: the next stale marker is again refused once.
 stale
 out=$(start) && fail "the second unclean boot in a row is refused"
-[[ $out == *"ended without a clean stop"* && $out == *"no clean stop since the last refusal"* && $out == *"--retry"* ]] ||
+[[ $out == *"ended without a clean stop"* && $out == *"no clean stop since the last refusal"* && $out == *"until you rm $m/up $m/up.refused-* and reboot"* ]] ||
   fail "the second refusal says the retry is used up and how to clear it: $out"
 [[ -e $m/up && $(ls "$m"/up.refused-* | wc -l) -eq 1 ]] || fail "the second refusal keeps the marker and makes no second copy: $(ls "$m")"
 [[ $(cat "$m/run/refused") == "Off after a hang or reset (held)" ]] || fail "the held reason for the tile: $(cat "$m/run/refused")"
@@ -524,7 +524,7 @@ rm -f "$m"/up.refused-*
 # boot refuses until --retry.
 stale; : > "$m/hold"
 out=$(start) && fail "with the hold flag a modem-up marker is refused"
-[[ $out == *"ended without a clean stop"* && $out == *"stays off until omamobile-modem-start --retry"* ]] || fail "the hold refusal says how to clear it: $out"
+[[ $out == *"ended without a clean stop"* && $out == *"stays off until you rm $m/up and reboot"* ]] || fail "the hold refusal says how to clear it: $out"
 [[ -e $m/up && -z $(ls "$m"/up.refused-* 2>/dev/null) ]] || fail "the hold flag keeps the marker in place"
 out=$(start) && fail "with the hold flag the next boot refuses too"
 [[ $(cat "$m/run/refused") == "Off after a hang or reset (held)" ]] || fail "the held reason for the tile: $(cat "$m/run/refused")"
