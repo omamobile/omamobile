@@ -224,6 +224,9 @@ assert r.returncode == 1 and 'timed out' in r.stderr, r
 PY
 pass "hyprctl timeout and OSError"
 
+PYTHONPATH=lib python3 -B test/autorotate_reload.py || fail "autorotate after a config reload"
+pass "autorotate applies the rotation again after a Hyprland config reload"
+
 # D-Bus round trip on a private session bus: test backend -> autorotate (dry run)
 if command -v dbus-run-session >/dev/null; then
   # A private state directory: the user's own rotation lock must not apply
