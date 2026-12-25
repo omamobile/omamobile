@@ -7,7 +7,8 @@
 # phone's paths moved into it. Checked: the refusals (no --factory, an
 # unknown option, another phone, no omamobile-tpu, a kernel without the TPU,
 # an existing chroot without --replace), each before the extraction, and a
-# build that is not validated; that the firmware leaves the tree and the
+# build that is not validated; that the tree is readable by all whatever the
+# umask; that the firmware leaves the tree and the
 # MANIFEST covers the rest; that self-test files whose fetch fails or whose
 # checksum differs are skipped with a note; that a dry run writes nothing on
 # the phone; and real runs: the tree in chroot.new matching the MANIFEST with
@@ -129,6 +130,15 @@ for b in "$CP4A" "$CP2A"; do
     cat "$t/log"; fail "--build-only $name: offline, the self-test's files are skipped with a note"
   else pass "--build-only $name: validated, the firmware apart, MANIFEST, offline note, no phone"; fi
 done
+# The stack reads the tree as omamobile-tpu, so the owner's umask must not
+# reach it
+rm -rf "$t/out"
+if ! (umask 077; run "$t/log" --build-only --factory "$t/factory.zip" -o "$t/out"); then
+  cat "$t/log"; fail "--build-only under umask 077: succeeds"
+elif unreadable=$(find "$t/out/root" \( -type d ! -perm -005 -o -type f ! -perm -004 \) -printf '%m %P\n') &&
+     [[ -n $unreadable ]]; then
+  echo "$unreadable"; fail "--build-only under umask 077: the tree is readable by all"
+else pass "--build-only under umask 077: the tree is readable by all"; fi
 rm -rf "$t/out"
 if CURL_MODE=wrong run "$t/log" --build-only --factory "$t/factory.zip" -o "$t/out" &&
    grep -cF "could not be fetched" "$t/log" >/dev/null && [[ -z $(ls -A "$t/out/selftest") ]]; then

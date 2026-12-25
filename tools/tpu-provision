@@ -122,7 +122,9 @@ fetch_selftest ||
 
 mkdir -p "$OUT/firmware"
 mv "$T/vendor/firmware/google/edgetpu-janeiro.fw" "$OUT/firmware/edgetpu-janeiro.fw"
-chmod -R u+w,go-w "$T"
+# Readable by all whatever the caller's umask: the stack runs as omamobile-tpu,
+# and under umask 077 the extraction's directories come out 0700
+chmod -R u+w,go-w,a+rX "$T"
 (cd "$T" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum) >"$OUT/MANIFEST"
 cp "$X/SOURCE" "$OUT/SOURCE"
 say "$(wc -l <"$OUT/MANIFEST") files, $(du -sh "$T" | cut -f1), firmware $(sha256sum "$OUT/firmware/edgetpu-janeiro.fw" | cut -c1-16), in $OUT"
