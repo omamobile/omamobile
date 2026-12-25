@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Turns the on-screen keyboard back on when it was left off with no
-# screensaver running (TOUCH-PLAN 0.5). Enabled for every user by a vendor
+# screensaver running (TOUCH-PLAN 0.5), and off while a USB or Bluetooth
+# keyboard is attached. Enabled for every user by a vendor
 # wants link; runs for the graphical session.
 [Unit]
 Description=Omamobile on-screen keyboard safety net

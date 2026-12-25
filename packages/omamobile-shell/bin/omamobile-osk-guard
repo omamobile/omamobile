@@ -10,6 +10,20 @@
 # still off. On a phone nothing else turns the keyboard off: squeekboard's
 # hide button only hides it.
 #
+# A keyboard that is not part of the phone (USB or Bluetooth: udev's
+# ID_INPUT_KEYBOARD on an input device under a USB or Bluetooth/uhid path;
+# never the phone's own gpio-keys or touchscreen) turns the setting off for as
+# long as one is attached, and its removal turns it back on. squeekboard reads
+# the setting as "a hardware keyboard is present" (server-context-service.c,
+# 1.43.1): it no longer unfolds for a text field, while the keyboard pill's
+# double tap and Quick Settings (sm.puri.OSK0 SetVisible) still show it.
+# Security keys (udev's ID_SECURITY_TOKEN or ID_FIDO_TOKEN on one of the USB
+# device's hidraw nodes, or any Yubico device) and devices without letter keys (a receiver's mouse or media-key interface)
+# don't count. A receiver's keyboard interface does, even with nothing paired:
+# that can't be told apart from a keyboard. A file
+# ~/.config/omamobile/osk-keep-with-keyboard turns this hiding off (read at
+# every check).
+#
 #   omamobile-osk-guard          watch (omamobile-osk-guard.service)
 #   omamobile-osk-guard --once   check once and exit
 set -u
@@ -19,15 +33,83 @@ key=(org.gnome.desktop.a11y.applications screen-keyboard-enabled)
 # window opens, and the screensaver's restore waits for the lock.
 grace=${OMAMOBILE_OSK_GUARD_GRACE:-10}
 
+sys=${OMAMOBILE_OSK_SYS:-/sys}
+udev=${OMAMOBILE_OSK_UDEV:-/run/udev/data}
+udevadm=${OMAMOBILE_OSK_UDEVADM:-udevadm}
+keep=${XDG_CONFIG_HOME:-$HOME/.config}/omamobile/osk-keep-with-keyboard
+# Set while the setting is off because of an attached keyboard
+ours=0
+
+# The key capability bitmap (hex longs, most significant first) has KEY_ENTER
+# (28), KEY_A (30) and KEY_Z (44), all in the lowest word
+letter_keys() {
+  local caps
+  { caps=$(<"$1/device/capabilities/key"); } 2>/dev/null || return 1
+  caps=${caps##* }
+  [[ $caps =~ ^[0-9a-fA-F]+$ ]] || return 1
+  local v=$((16#$caps)) m=$(((1 << 28) | (1 << 30) | (1 << 44)))
+  (((v & m) == m))
+}
+
+# The USB device above sysfs path $1 is a security key or FIDO token: a
+# Yubico device (OTP-only keys get no udev tag), or one whose hidraw node
+# (usb_device/<interface>/<hid device>/hidraw/hidrawN) 60-fido-id.rules tagged
+token() {
+  local d=$1 h
+  while [[ $d == "$sys"/* ]]; do
+    if [[ -r $d/idVendor ]]; then
+      [[ $(<"$d/idVendor") == 1050 ]] && return 0
+      for h in "$d"/*/*/hidraw/hidraw*/dev; do
+        [[ -e $h ]] && grep -qxE 'E:ID_(SECURITY|FIDO)_TOKEN=1' "$udev/c$(<"$h")" 2>/dev/null && return 0
+      done
+      return 1
+    fi
+    d=${d%/*}
+  done
+  return 1
+}
+
+# An attached keyboard that is not built into the phone
+external_keyboard() {
+  local ev dev path
+  [[ -e $keep ]] && return 1
+  for ev in "$sys"/class/input/event*; do
+    [[ -r $ev/dev ]] || continue
+    dev=$(<"$ev/dev")
+    grep -qx 'E:ID_INPUT_KEYBOARD=1' "$udev/c$dev" 2>/dev/null || continue
+    path=$(readlink -f "$ev/device" 2>/dev/null) || continue
+    [[ $path == */usb[0-9]* || $path == */uhid/* || $path == */bluetooth/* ]] || continue
+    letter_keys "$ev" || continue
+    token "$path" && continue
+    return 0
+  done
+  return 1
+}
+
 osk_off() { [[ $(gsettings get "${key[@]}" 2>/dev/null) == false ]]; }
 screensaver_up() { pgrep -f '[o]rg.omarchy.screensaver' >/dev/null; }
 
 check() {
-  osk_off || return 0
+  if external_keyboard; then
+    if ! osk_off; then
+      gsettings set "${key[@]}" false
+      echo "omamobile-osk-guard: a hardware keyboard is attached; the on-screen keyboard shows only when asked"
+    fi
+    ours=1
+    return 0
+  fi
+  osk_off || { ours=0; return 0; }
+  if ((ours)) && ! screensaver_up; then
+    ours=0
+    gsettings set "${key[@]}" true
+    echo "omamobile-osk-guard: the hardware keyboard is gone; the on-screen keyboard is back"
+    return 0
+  fi
+  ours=0
   sleep "$grace"
   while screensaver_up; do sleep 2; done
   sleep "$grace"
-  if osk_off && ! screensaver_up; then
+  if ! external_keyboard && osk_off && ! screensaver_up; then
     gsettings set "${key[@]}" true
     echo "omamobile-osk-guard: the on-screen keyboard was off with no screensaver running; turned it back on"
   fi
@@ -36,8 +118,25 @@ check() {
 check
 [[ ${1:-} == --once ]] && exit 0
 
+# Any change of the setting (the screensaver's restore can turn it on with a
+# keyboard attached) and any input device coming or going. udevadm's header
+# line ("UDEV - the event which udev sends...") matches UDEV* on purpose: it
+# triggers one check after start, which covers phone.lua setting the key on
+# just after the guard's first check. A plug sends a burst of events: drain
+# them before checking once.
 while IFS= read -r line; do
-  [[ $line == *false ]] && check
-done < <(gsettings monitor "${key[@]}")
-# The monitor ended (the session bus went away): let systemd restart it.
+  if [[ $line == UDEV* ]]; then
+    while IFS= read -t 0.3 -r _; do :; done
+    check
+  elif [[ $line == *screen-keyboard-enabled* ]]; then
+    check
+  fi
+done < <({
+  # Without udevadm (or if it dies) the setting is still watched
+  "$udevadm" monitor --udev --subsystem-match=input 2>/dev/null &
+  u=$!
+  gsettings monitor "${key[@]}"
+  kill "$u" 2>/dev/null
+})
+# The setting's monitor ended (the session bus went away): let systemd restart it.
 exit 1
