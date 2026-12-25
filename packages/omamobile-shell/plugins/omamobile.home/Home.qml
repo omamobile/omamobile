@@ -311,6 +311,11 @@ Item {
     var next = Object.assign({}, guardLoading); next[widgetId] = hash
     guardLoading = next; guardWrite()
   }
+  // The user wants a widget that was held back to run again.
+  function guardRetry(widgetId) {
+    var next = Object.assign({}, guardCrashed); delete next[widgetId]
+    guardCrashed = next; guardWrite()
+  }
   // `ran`: the widget has now run cleanly, so an older crash of it is forgotten.
   function guardEnd(widgetId, ran) {
     var crashed = ran && (widgetId in guardCrashed)
@@ -558,6 +563,7 @@ Item {
     const spec = HomeModel.widgetSpec(type, null)
     if (spec) info.name = spec.name
     info.text = text
+    info.hash = String(Qt.md5(text))
     owlBuiltinCache[type] = info
     return info
   }
@@ -586,10 +592,12 @@ Item {
     if (HomeModel.isOwlType(widgetId)) {
       const bi = owlBuiltinInfo(widgetId)
       const ba = owlApprovals[widgetId] || null
-      const record = { id: widgetId, status: bi.text ? "ok" : "error", errors: bi.text ? [] : [bi.error], hash: "builtin",
+      const record = { id: widgetId, status: bi.text ? "ok" : "error", errors: bi.text ? [] : [bi.error], hash: bi.hash,
                        kind: "owl", owl: { text: bi.text } }
       // Built-ins are always on: they are the home screen's own widgets.
-      const bc = OwlCatalog.cardState(true, true, record, bi, ba, guardCrashed[widgetId] === "builtin" ? "builtin" : "")
+      const bc = OwlCatalog.cardState(true, true, record, bi, ba, guardCrashed[widgetId])
+      // Nothing of the user's to edit, so a tap runs it again.
+      if (bc.crashed) bc.message = "This widget was starting when the shell stopped, so it's off."
       bc.record = record
       bc.info = bi
       bc.approval = ba

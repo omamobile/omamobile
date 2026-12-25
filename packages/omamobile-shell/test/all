@@ -1392,6 +1392,14 @@ elif [[ $rc != 0 ]]; then
 else
   pass "widget crash guard: same-boot death held back, one retry after a system going down, clean run and quit clear"
 fi
+rc=0; out=$(python3 test/home-guard-card.py 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "a built-in widget held back runs again on a tap # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2; fail "a built-in widget held back, the Pages bin (test/home-guard-card.py)"
+else
+  pass "a built-in widget held back runs again on a tap or when its package changes; the Pages bin's confirm stays with its page"
+fi
 bash test/osk-guard.sh || fail "omamobile-osk-guard"
 bash -n bin/omamobile-osk || fail "omamobile-osk parses"
 bash test/osk.sh || fail "omamobile-osk"

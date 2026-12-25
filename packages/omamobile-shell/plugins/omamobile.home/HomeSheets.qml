@@ -996,6 +996,8 @@ Item {
             width: pagesColumn.width
             height: sheets.touch + 8
             property bool confirm: false
+            // The row may now be another page.
+            onLayoutChanged: confirm = false
 
             Rectangle {
               anchors.fill: parent
