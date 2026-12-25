@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT
+// Fingerprint.qml's startup poll and stack/sensor check (the section from
+// "startup poll" to "geometry", spliced in at @STARTUP_POLL@ by
+// test/fp-poll.py) against a stand-in Process and FileView.
+import QtQuick
+import QtTest
+import Quickshell
+
+TestCase {
+    id: test
+    name: "FingerprintPoll"
+    when: windowShown
+    visible: true
+    width: 100
+    height: 100
+
+  Item {
+    id: root
+    property var sensor: null
+    property bool shown: false
+    property bool screenOpen: false
+    property alias pollTimer: statePoll
+    property alias checkProc: stackCheck
+    property alias fakeStateFile: stateFile
+
+    QtObject {
+        id: stateFile
+        property int reloads: 0
+        function reload() { reloads += 1 }
+    }
+
+    component Process: QtObject {
+        property var command: []
+        property bool running: false
+        property int starts: 0
+        signal exited(int exitCode)
+        onRunningChanged: if (running) starts += 1
+        function finish(code) {
+            running = false
+            exited(code)
+        }
+    }
+
+    @STARTUP_POLL@
+  }
+
+    function resetState() {
+        root.shown = false
+        root.screenOpen = false
+        root.sensor = null
+        root.runnerInstalled = false
+        root.stackInstalled = false
+        root.startupPolls = 0
+        root.fakeStateFile.reloads = 0
+        root.checkProc.running = false
+        root.checkProc.starts = 0
+    }
+
+    function init() {
+        resetState()
+    }
+
+    function test_noRunnerNeverPolls() {
+        root.checkProc.running = true
+        root.checkProc.finish(1)
+        compare(root.runnerInstalled, false)
+        compare(root.stackInstalled, false)
+        compare(root.pollTimer.running, false, "no poll when runner is not provisioned")
+        compare(root.fakeStateFile.reloads, 0)
+    }
+
+    function test_lateTrustyDeviceCaughtByStartupPoll() {
+        // Shell starts before AoC loads Trusty (/dev/trusty-ipc-dev0 absent):
+        // stackCheck exits 2 (runner provisioned, hardware device not ready yet).
+        root.checkProc.running = true
+        compare(root.checkProc.starts, 1)
+        root.checkProc.finish(2)
+        compare(root.runnerInstalled, true)
+        compare(root.stackInstalled, false)
+        compare(root.pollTimer.running, true, "bounded poll runs while waiting for late device")
+        compare(root.fakeStateFile.reloads, 0)
+
+        // First poll tick: device still absent -> re-runs stackCheck, no stateFile spam.
+        root.pollTimer.triggered()
+        compare(root.startupPolls, 1)
+        compare(root.checkProc.starts, 2)
+        compare(root.checkProc.running, true)
+        compare(root.fakeStateFile.reloads, 0)
+        root.checkProc.finish(2)
+        compare(root.stackInstalled, false)
+        compare(root.pollTimer.running, true)
+
+        // Second poll tick: /dev/trusty-ipc-dev0 appears -> stackCheck exits 0.
+        root.pollTimer.triggered()
+        compare(root.startupPolls, 2)
+        compare(root.checkProc.starts, 3)
+        root.checkProc.finish(0)
+        compare(root.stackInstalled, true)
+        compare(root.startupPolls, 0, "budget resets once device appears for bridge startup")
+        compare(root.fakeStateFile.reloads, 1, "reloads stateFile immediately once ready")
+        compare(root.pollTimer.running, true)
+
+        // Bridge not ready yet on next tick -> reloads stateFile, does not re-run stackCheck.
+        root.pollTimer.triggered()
+        compare(root.startupPolls, 1)
+        compare(root.checkProc.starts, 3)
+        compare(root.fakeStateFile.reloads, 2)
+
+        // Bridge writes state.json -> sensor loads, polling stops completely.
+        root.sensor = { op: "idle" }
+        compare(root.startupPolls, 0)
+        compare(root.pollTimer.running, false, "stops polling once stateFile loads")
+    }
+
+    function test_missingSensorStopsAtBudget() {
+        root.checkProc.running = true
+        root.checkProc.finish(2)
+        compare(root.pollTimer.running, true)
+        for (var i = 0; i < root.maxStartupPolls; i++) {
+            verify(root.pollTimer.running, "running on poll " + i)
+            root.pollTimer.triggered()
+            if (root.checkProc.running) root.checkProc.finish(2)
+        }
+        compare(root.startupPolls, root.maxStartupPolls)
+        compare(root.pollTimer.running, false, "stops polling after bounded retry budget")
+    }
+
+    function test_missingStateFileStopsAtBudget() {
+        root.checkProc.running = true
+        root.checkProc.finish(0)
+        compare(root.stackInstalled, true)
+        compare(root.fakeStateFile.reloads, 1)
+        for (var i = 0; i < root.maxStartupPolls; i++) {
+            verify(root.pollTimer.running, "running on poll " + i)
+            root.pollTimer.triggered()
+        }
+        compare(root.startupPolls, root.maxStartupPolls)
+        compare(root.pollTimer.running, false, "stops polling if state.json never appears")
+        compare(root.fakeStateFile.reloads, root.maxStartupPolls + 1)
+    }
+
+    function test_lockAndEnrollRecoverAfterBudget() {
+        root.checkProc.running = true
+        root.checkProc.finish(2)
+        for (var i = 0; i < root.maxStartupPolls; i++) {
+            root.pollTimer.triggered()
+            if (root.checkProc.running) root.checkProc.finish(2)
+        }
+        compare(root.pollTimer.running, false)
+
+        // Opening enrollment resets budget, reloads stateFile, and re-checks hardware.
+        root.screenOpen = true
+        compare(root.startupPolls, 0)
+        compare(root.pollTimer.running, true)
+        var startsBefore = root.checkProc.starts
+        root.pollTimer.triggered()
+        compare(root.fakeStateFile.reloads, 1)
+        compare(root.checkProc.starts, startsBefore + 1)
+        root.checkProc.finish(0)
+        compare(root.stackInstalled, true)
+
+        // Closing screen without a sensor resumes bounded polling from 0.
+        root.screenOpen = false
+        compare(root.pollTimer.running, true)
+    }
+}

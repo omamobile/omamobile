@@ -222,6 +222,10 @@ def matchers_read_the_desktop_entry():
     assert "desktop" not in classes and "telegram" in classes and "org.telegram.desktop" in classes, classes
     classes, _ = mod.matchers("x", {"Exec": "flatpak run --branch=stable org.example.App"})
     assert "org.example.app" in classes, classes
+    # Entries that declare StartupWMClass explicitly must not also match the
+    # shared Exec runner binary, or separate apps launched by it collide.
+    classes, _ = mod.matchers("org.example.Mail", {"Exec": "/usr/bin/shared-host org.example.Mail", "StartupWMClass": "org.example.Mail"})
+    assert "org.example.mail" in classes and "shared-host" not in classes, classes
 
 
 @test

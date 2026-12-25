@@ -293,7 +293,10 @@ def matchers(app_id, entry):
             rest = [w for w in words[words.index("run") + 1:] if not w.startswith("-")]
             if rest:
                 classes.add(rest[0])
-        elif program not in WRAPPERS:
+        elif program not in WRAPPERS and not entry.get("StartupWMClass"):
+            # When a desktop entry declares StartupWMClass explicitly, trust it
+            # instead of also matching the Exec binary basename — otherwise
+            # distinct apps sharing a generic host/launcher binary collide.
             classes.add(program)
     return {c.lower() for c in classes if c}, (host.lower() if host else None)
 

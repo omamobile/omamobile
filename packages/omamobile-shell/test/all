@@ -508,6 +508,14 @@ fi
 # The fingerprint enrollment helper likewise (fprintd over D-Bus).
 python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-fp-enroll || fail "omamobile-fp-enroll parses"
 python3 -B test/fp-enroll.py || fail "omamobile-fp-enroll helpers"
+rc=0; out=$(python3 -B test/fp-poll.py 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "fingerprint startup poll # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^PASS' >&2; fail "fingerprint startup poll (test/fp-poll.py)"
+else
+  pass "fingerprint startup poll: late sensor check, bounded retry budget, and zero idle wakeups"
+fi
 
 # The Wi-Fi password and Bluetooth PINs go over D-Bus or a helper's stdin,
 # never argv or the log.

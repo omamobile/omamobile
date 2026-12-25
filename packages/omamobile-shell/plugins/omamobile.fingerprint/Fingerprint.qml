@@ -216,28 +216,62 @@ Item {
     onLoadFailed: root.sensor = null
   }
 
+  // ---------------------------------------------------------------- startup poll
+
   // The file is replaced with rename(2) on every change; a quick re-read
   // while anything shows makes sure a missed change cannot leave it stale.
-  // Without the file (the fingerprint stack starts after the shell, or
-  // stopped) there is nothing to watch, so look for it again until it
-  // appears; each reload() sets the watch up again (FileView::reload runs
-  // updatePath, and so updateWatchedFiles), so it follows the file from
-  // then on. Only where the stack is installed: elsewhere the file never
-  // appears.
-  Timer {
-    interval: root.screenOpen ? 500 : 2000
-    repeat: true
-    running: root.shown || root.screenOpen || (root.sensor === null && root.stackInstalled)
-    onTriggered: stateFile.reload()
+  // Without the file (the fingerprint stack starts after the shell) poll for a
+  // bounded startup window only when the runner is installed; each tick
+  // re-checks for a late-appearing hardware TEE/sensor device (e.g.
+  // /dev/trusty-ipc-dev0 once AoC loads Trusty during boot) or fprintd reader,
+  // then reloads stateFile once ready so FileView re-arms its watch. If no
+  // sensor or state file ever appears, stop waking quickshell once the retry
+  // budget is spent.
+  property int startupPolls: 0
+  readonly property int maxStartupPolls: 30
+
+  Connections {
+    target: root
+    function onSensorChanged() { if (root.sensor !== null) root.startupPolls = 0 }
+    function onShownChanged() { if (root.shown) root.startupPolls = 0 }
+    function onScreenOpenChanged() { if (root.screenOpen) root.startupPolls = 0 }
+    function onStackInstalledChanged() { if (root.stackInstalled) root.startupPolls = 0 }
   }
 
-  // The fingerprint stack's runner, as the Setup menu's Fingerprint entry
-  // tests for it.
+  Timer {
+    id: statePoll
+    interval: root.screenOpen ? 500 : 2000
+    repeat: true
+    running: root.shown || root.screenOpen || (root.sensor === null && root.runnerInstalled && root.startupPolls < root.maxStartupPolls)
+    onTriggered: {
+      if (!root.shown && !root.screenOpen && root.sensor === null) root.startupPolls += 1
+      if (root.stackInstalled || root.shown || root.screenOpen) stateFile.reload()
+      if (!root.stackInstalled && !stackCheck.running) stackCheck.running = true
+    }
+  }
+
+  // runnerInstalled is true when the fingerprint runner is installed (and, for
+  // the default chroot runner, its vendor root is provisioned). stackInstalled
+  // becomes true once a hardware fingerprint/TEE device or fprintd reader is
+  // also present (or when an explicit OMAMOBILE_FP_RUNNER override is executable).
+  property bool runnerInstalled: false
   property bool stackInstalled: false
   Process {
-    command: ["test", "-x", Quickshell.env("OMAMOBILE_FP_RUNNER") || "/usr/lib/omamobile-fp/omamobile-fp-chroot"]
+    id: stackCheck
+    command: [
+      "sh", "-c",
+      "if [ -n \"${1:-}\" ]; then [ -x \"$1\" ] || exit 1; exit 0; fi; " +
+      "[ -x /usr/lib/omamobile-fp/omamobile-fp-chroot ] && [ -d /usr/lib/omamobile-fp/root ] || exit 1; " +
+      "{ [ -c /dev/trusty-ipc-dev0 ] || [ -c /dev/qseecom ] || [ -c /dev/goodix_fp ] || [ -e /dev/fpc ] || " +
+      "{ command -v fprintd-list >/dev/null 2>&1 && timeout 1 fprintd-list \"${USER:-root}\" >/dev/null 2>&1; }; } || exit 2",
+      "sh", Quickshell.env("OMAMOBILE_FP_RUNNER") || ""
+    ]
     running: true
-    onExited: function(exitCode) { root.stackInstalled = exitCode === 0 }
+    onExited: function(exitCode) {
+      root.runnerInstalled = exitCode === 0 || exitCode === 2
+      root.stackInstalled = exitCode === 0
+      if (exitCode === 0 && root.sensor === null) stateFile.reload()
+    }
   }
 
   // ---------------------------------------------------------------- geometry
