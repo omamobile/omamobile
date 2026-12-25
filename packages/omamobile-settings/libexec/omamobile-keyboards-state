@@ -1,0 +1,48 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+# Writes the real keyboards connected now (keyboards.py's rule, the same one the lock page uses) to
+# $XDG_RUNTIME_DIR/omamobile/keyboards.json as {"version":1,"keyboards":["name", ...]}, for the shell's bar
+# to read; Settings is the only writer. Run on every input add and remove by omamobile-keyboards-watch, so a
+# keyboard that goes away is taken out too.
+#   omamobile-keyboards-state write    write the file if its content changed
+#   omamobile-keyboards-state remove   remove it (the unit's stop: no file means no keyboard)
+# The file is written to a temporary name in the same directory, fsynced, renamed over the old one and the
+# directory fsynced, so a reader sees the old file or the new one, never half of one.
+# Test hooks: OMAMOBILE_LOCK_SYSFS and OMAMOBILE_LOCK_UDEVDATA, as in backends/lock.sh.
+import json, os, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from keyboards import keyboards
+
+def main():
+    verb = sys.argv[1] if len(sys.argv) > 1 else ""
+    run = os.environ.get("XDG_RUNTIME_DIR")
+    if not run: print("omamobile-keyboards-state: XDG_RUNTIME_DIR is not set", file=sys.stderr); return 2
+    d = os.path.join(run, "omamobile"); path = os.path.join(d, "keyboards.json")
+    if verb == "remove":
+        try: os.unlink(path)
+        except FileNotFoundError: pass
+        return 0
+    if verb != "write": print("usage: omamobile-keyboards-state write|remove", file=sys.stderr); return 2
+    names = keyboards(os.environ.get("OMAMOBILE_LOCK_SYSFS", "/sys"), os.environ.get("OMAMOBILE_LOCK_UDEVDATA", "/run/udev/data"))
+    text = json.dumps({"version": 1, "keyboards": names}, ensure_ascii=False, separators=(",", ":")) + "\n"
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text: return 0
+    except (OSError, ValueError): pass
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".keyboards.json.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+    dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    try: os.fsync(dfd)
+    finally: os.close(dfd)
+    return 0
+
+sys.exit(main())

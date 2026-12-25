@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Keeps $XDG_RUNTIME_DIR/omamobile/keyboards.json, the real keyboards connected now, for the shell's bar
+# (its layout label). Settings is the one writer; the bar only reads. The file goes when this stops.
+[Unit]
+Description=Omamobile: list the connected keyboards for the bar
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/lib/omamobile-settings/omamobile-keyboards-watch
+ExecStopPost=/usr/lib/omamobile-settings/omamobile-keyboards-state remove
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target
