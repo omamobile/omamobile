@@ -4,7 +4,7 @@
 
   omamobile-sit status [--json]        registration, IMS voice/SMS, data, calls
   omamobile-sit watch                  the public status, one JSON line per change
-  omamobile-sit dial NUMBER            an IMS voice call (international form)
+  omamobile-sit dial NUMBER            an IMS voice call
   omamobile-sit answer [ID]            the ringing call (or call ID)
   omamobile-sit hangup [ID]            the current call (or call ID)
   omamobile-sit dtmf KEYS [ID]         touch tones in the active call

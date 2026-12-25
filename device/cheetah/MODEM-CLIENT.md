@@ -141,7 +141,7 @@ registration indication), unless `ims_required = yes`.
 |---|---|
 | Call audio | On by default on the Pixel 7 Pro from `omamobile-modem-sit` 0.3.30 with `omamobile-device-cheetah` 0.1.44 (its `/usr/lib/omamobile/modem-sit.conf.d/50-cheetah.conf` sets `card = auto`), each call in the protection service's earpiece mode and refused without it (the call goes on silent); `none` on phones whose device package sets nothing (from 0.3.3 to 0.3.29 the default was `none` everywhere) |
 | Speakerphone | Not routed; calls use the stock voice path (EP5 to TDM 0) |
-| Call waiting, conference, emergency and short codes, MMS download | Refused or not implemented (emergency numbers are refused by the dialer check: **this phone cannot call emergency services under Linux**) |
+| Call waiting, conference, emergency calling, USSD, non-NANP/unlisted short codes, CLIR/post-dial extensions, and MMS download | Refused or not implemented (emergency numbers are refused by the dialer check: **this phone cannot call emergency services under Linux**; on a NANP home SIM, `211`–`811`, `988`, and `*86` are allowed) |
 | Signal strength | Reported as 0 |
 | Operator name | GET_OPERATOR decoded with the research note's layout, display only, not yet seen on hardware |
 | IPv6 on rmnet0 | The bearer is IPv4v6 but only IPv4 is configured |
@@ -193,7 +193,7 @@ connect. Replies are `{"ok": true, "result": ...}` or `{"ok": false,
 |---|---|
 | `{"action": "status"}` | `modem` (`stage`, `registration`, `tech`, `operator`, `plmn`, `operator_name`, `voice`, `sms`, `data`; from 0.3.0 also `radio` on/off/unavailable, `sim` (`state` absent/detected/pin/puk/network-locked/ready/error, PIN and PUK retries; never an AID, label, ICCID or IMSI) and `emergency_numbers`), `calls` (id, number, direction, state, reason), `sms` (`received`: the IDs not yet deleted), `audio` (running, mute) |
 | `{"action": "subscribe"}` (0.3.0) | `{"subscribed": true}`, then the connection stays open: `{"event": "status", "status": {...}}` (the status above) at once and after every change. At most 8 subscribers; one that stops reading is dropped and resynchronises by reconnecting. `omamobile-mmd` is its client |
-| `{"action": "dial", "number": "+1..."}` | `{"call": id}`; needs IMS voice registration; international form |
+| `{"action": "dial", "number": "..."}` | `{"call": id}`; needs IMS voice registration |
 | `{"action": "accept"\|"hangup"\|"delete-call", "id": ...}` | `{}` |
 | `{"action": "dtmf", "id": ..., "keys": "12#"}` | `{}` |
 | `{"action": "audio", "what": "mute", "value": "on"\|"off"}` | the audio state |

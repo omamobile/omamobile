@@ -188,12 +188,15 @@ def choose_apn(client, net, sim_payload):
     APN (an APN can tell which carrier a phone uses)."""
     manual = {key: typed(net, key) for key in ('apn', 'attach_apn', 'ims_apn', 'ims_first', 'internet_cid')}
     found = None
+    home_mcc = ''
     if not all(manual.values()):
         aid = usim_aid(sim_payload)
         try:
             if aid is None:
                 raise ValueError('no USIM application')
-            found = carrier_apn.lookup(read_imsi(client, aid))
+            imsi = read_imsi(client, aid)
+            home_mcc = carrier_apn.home_plmn(imsi)[0]
+            found = carrier_apn.lookup(imsi)
         except (ModemError, TimeoutError, ValueError) as error:
             print("Startup: the SIM's home network could not be read (" + type(error).__name__ + ')', flush=True)
     found = found or {}
@@ -229,7 +232,7 @@ def choose_apn(client, net, sim_payload):
               'without mobile data (set [network] apn in /etc/omamobile/modem-sit.conf)', flush=True)
     return dict(apn=apn, attach_apn=attach, ims_apn=manual['ims_apn'] or found.get('ims_apn') or 'ims',
                 ims_first=ims_first, internet_cid=internet_cid, profiles=list(found.get('profiles') or []),
-                source=source, attach_source=attach_source)
+                source=source, attach_source=attach_source, home_mcc=home_mcc)
 
 
 def data_snapshot(client, label):
@@ -384,6 +387,7 @@ def start(service, settings, stopped=lambda: False):
                 2: 'card error'}.get(previous[0] if previous else None, 'unknown card state')
         raise TimeoutError(f'No ready USIM within {timeout} s ({card})') from None
     chosen = choose_apn(client, net, last)
+    service.home_mcc = chosen.get('home_mcc', '')
     apn, ims_apn = chosen['apn'], chosen['ims_apn']
     # The APN the modem registers with: the carrier's attach APN when it has
     # one, else the internet APN; "none" sends no SET_INITIAL_ATTACH_APN at

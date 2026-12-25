@@ -135,6 +135,7 @@ class BringupTests(unittest.TestCase):
         self.assertEqual(bringup.data_call.INTERNET_CID, 3)
         self.assertEqual(service.apn, dict(value='VZWINTERNET', source='override',
                                            attach='none', attach_source='override'))
+        self.assertEqual(service.home_mcc, '311')
         self.assertIn('APN chosen from', log)
         self.assertIn('attach APN chosen from', log)
         self.assertIn('not sent (attach_apn = none)', log)
@@ -151,6 +152,7 @@ class BringupTests(unittest.TestCase):
         self.assertEqual([p.apn for p in profiles.call_args.args[1]], ['internet.example'])
         self.assertEqual([c.args[1] for c in activate.call_args_list], ['internet.example', 'ims'])
         self.assertEqual((service.apn['source'], service.apn['attach_source']), ('manual', 'manual'))
+        self.assertEqual(service.home_mcc, '')
 
     def test_a_typed_apn_still_takes_the_carriers_attach_and_bearer_order(self):
         settings = paths.config('/nonexistent')

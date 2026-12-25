@@ -347,6 +347,81 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.service.live(), [call])
         self.assertTrue(json.loads((self.root/'active.json').read_text()))
 
+    def test_dial_supports_local_numbers_nanp_short_codes_and_sim_home_mcc(self):
+        self.client.request.side_effect = [bytes(4), b'']
+        self.service.home_mcc = '404'
+        self.service.net.update(reg='roaming', plmn='310410')
+        # Roaming on a US network with an Indian SIM keeps 9876543210 unprefixed.
+        call = self.service.dispatch(dict(action='dial', number='9876543210'))
+        self.assertEqual(call['number'], '9876543210')
+        self.service.calls.clear()
+
+        # Non-NANP SIM refuses 3-to-6-digit numbers and star codes (including India 100-102, 108 and NZ 111).
+        for short in ('100', '101', '102', '108', '988', '*86'):
+            with self.assertRaises(ValueError):
+                self.service.dispatch(dict(action='dial', number=short))
+        self.service.home_mcc = '530'
+        with self.assertRaises(ValueError):
+            self.service.dispatch(dict(action='dial', number='111'))
+
+        # NANP home network adds +1 to 10-digit domestic calls and allows the named NANP short codes.
+        self.service.home_mcc = '310'
+        for raw, expected in (('211', '211'), ('711', '711'), ('988', '988'), ('*86', '*86'),
+                              ('(202) 555-0123', '+12025550123')):
+            self.client.request.side_effect = [bytes(4), b'']
+            call = self.service.dispatch(dict(action='dial', number=raw))
+            self.assertEqual(call['number'], expected)
+            self.service.calls.clear()
+
+        # CLIR (#31#) and post-dial extensions (, / ;) are rejected until handled separately.
+        for unsupported in ('#31#(202) 555-0123', '555-123-4567,,1234', '555-123-4567;1234'):
+            with self.assertRaises(ValueError):
+                self.service.dispatch(dict(action='dial', number=unsupported))
+
+        # When bring-up skipped GET_IMSI, sim_home_mcc() falls back to PLMN only on home registration.
+        self.service.home_mcc = ''
+        self.service.net.update(reg='roaming', plmn='310410')
+        self.client.request.side_effect = [bytes(4), b'']
+        call = self.service.dispatch(dict(action='dial', number='9876543210'))
+        self.assertEqual(call['number'], '9876543210')
+        self.service.calls.clear()
+        self.service.net.update(reg='home', plmn='310410')
+        self.client.request.side_effect = [bytes(4), b'']
+        call = self.service.dispatch(dict(action='dial', number='(202) 555-0123'))
+        self.assertEqual(call['number'], '+12025550123')
+        self.service.calls.clear()
+
+        # send_sms uses sim_home_mcc() identically for non-NANP vs NANP networks.
+        self.service.home_mcc = '404'
+        self.client.request.side_effect = [bytes([1]) + bytes(12), bytes(253)]
+        res = self.service.send_sms(dict(request_id='1' * 32, number='9876543210', text='Hi'))
+        self.assertEqual(res['state'], 'sent')
+        self.service.home_mcc = '310'
+        self.client.request.side_effect = [bytes([1]) + bytes(12), bytes(253)]
+        res = self.service.send_sms(dict(request_id='2' * 32, number='(202) 555-0123', text='Hi'))
+        self.assertEqual(res['state'], 'sent')
+
+        # Emergency numbers stay refused, and serve_one surfaces static NumberError text while hiding wire JSON errors.
+        for emc in ('911', '+911', '112'):
+            with self.assertRaises(ValueError):
+                self.service.dispatch(dict(action='dial', number=emc))
+
+        for raw, expected_msg in (
+            (b'{"action":"dial","number":"911"}\n', 'Emergency calling is not supported yet'),
+            (b'{"action":"dial","number":"*123#"}\n', 'USSD codes are not supported yet'),
+            (b'{"action":"dial","number":"555-123-4567,,1234"}\n', 'Enter a valid phone number'),
+            (b'{bad-json\n', 'Invalid or unavailable phone request'),
+        ):
+            mine, theirs = socket.socketpair()
+            try:
+                theirs.sendall(raw)
+                app_service.serve_one(self.service, mine, {os.getuid()})
+                reply = json.loads(theirs.recv(4096))
+                self.assertEqual(reply, dict(ok=False, error=expected_msg))
+            finally:
+                mine.close()
+                theirs.close()
+
 
 class AnswerOnceTests(unittest.TestCase):
     def setUp(self):

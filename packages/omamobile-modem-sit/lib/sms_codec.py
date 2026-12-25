@@ -16,16 +16,40 @@ ENC = {c: [i] for i,c in enumerate(GSM) if i != 27}
 ENC.update({c:[27,i] for i,c in EXT.items()})
 
 
-def number(value, *, voice=False):
+NANP_MCC = frozenset({
+    '302', '310', '311', '312', '313', '314', '315', '316',
+    '330', '332', '338', '342', '344', '346', '348', '350',
+    '352', '354', '356', '358', '360', '364', '365', '366',
+    '370', '374', '376', '534', '535', '544',
+})
+EMERGENCY_NUMBERS = frozenset({'112', '911', '000', '08', '110', '118', '119', '999'})
+NANP_VOICE_SHORT_CODES = frozenset({'211', '311', '411', '511', '611', '711', '811', '988', '*86'})
+
+
+class NumberError(ValueError):
+    """Static, user-facing destination validation failure with no raw input."""
+
+
+def number(value, *, voice=False, home_mcc='', emergency=()):
     value = re.sub(r'[\s().-]', '', value)
-    if re.fullmatch(r'[2-9]\d{9}', value):
-        value = '+1' + value
-    elif re.fullmatch(r'1[2-9]\d{9}', value):
-        value = '+' + value
-    if not re.fullmatch(r'\+?[0-9]{3,15}', value):
-        raise ValueError('Enter a phone number with its country code')
-    if voice and not re.fullmatch(r'\+[1-9][0-9]{6,14}', value):
-        raise ValueError('Short-code and emergency calling are not supported yet')
+    if voice:
+        if value.startswith(('*', '#')) and value.endswith('#'):
+            raise NumberError('USSD codes are not supported yet')
+        if value.lstrip('+') in (EMERGENCY_NUMBERS | frozenset(emergency)):
+            raise NumberError('Emergency calling is not supported yet')
+    if home_mcc in NANP_MCC:
+        if re.fullmatch(r'[2-9][0-9]{9}', value):
+            value = '+1' + value
+        elif re.fullmatch(r'1[2-9][0-9]{9}', value):
+            value = '+' + value
+    if voice:
+        if home_mcc in NANP_MCC and value in NANP_VOICE_SHORT_CODES:
+            return value
+        if not re.fullmatch(r'(?:\+[1-9][0-9]{6,19}|[0-9]{7,20})', value):
+            raise NumberError('Enter a valid phone number')
+        return value
+    if not re.fullmatch(r'(?:\+[1-9][0-9]{6,14}|[0-9]{3,15})', value):
+        raise NumberError('Enter a valid phone number')
     return value
 
 
@@ -55,8 +79,8 @@ def address(value):
     return bytes([len(digits), 0x91 if value.startswith('+') else 0x81])+bytes(int(padded[i+1]+padded[i],16) for i in range(0,len(padded),2))
 
 
-def submit(destination, text):
-    destination=number(destination)
+def submit(destination, text, *, home_mcc=''):
+    destination = number(destination, home_mcc=home_mcc)
     if not isinstance(text,str) or not text.strip() or len(text)>1600:
         raise ValueError('Enter a message of 1 to 1600 characters')
     gsm=all(c in ENC for c in text)

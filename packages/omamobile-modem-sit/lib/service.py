@@ -9,7 +9,7 @@ line, one JSON reply per line. Root and members of [control] group may use
 it. No radio, NV, SIM or raw-request command is exposed.
 
   {"action": "status"}                      modem, calls, audio
-  {"action": "dial", "number": "+1..."}     an IMS voice call
+  {"action": "dial", "number": "..."}       an IMS voice call
   {"action": "accept"|"hangup"|"delete-call", "id": "..."}
   {"action": "dtmf", "id": "...", "keys": "12#"}
   {"action": "audio", "what": "mute", "value": "on"|"off"}
@@ -50,7 +50,7 @@ from data_call import paths as bearer_paths
 from ims import REGISTRATION, record_registration
 from inbox import persist_sms
 from sit import Sit, ModemError
-from sms_codec import submit, received_pdu, number
+from sms_codec import NumberError, submit, received_pdu, number
 import carrier_manifest
 from voice_audio import AudioRefused, VoiceAudio, aoc_card
 
@@ -340,6 +340,7 @@ class Service:
         self.reconnecting = False
         self.reconnect_data = False
         self.sim = dict(state='unknown')
+        self.home_mcc = ''
         self.radio = 'unknown'
         self.current_stage = 'starting'
         # IMS as start-up left it: unknown (no start-up), off, pending, failed, registered.
@@ -733,11 +734,21 @@ class Service:
             self.release_unconfirmed = True
             unconfirmed_release(self.client, 'hangup deadline expired')
 
+    def sim_home_mcc(self):
+        if self.home_mcc:
+            return self.home_mcc
+        if self.net.get('reg') == 'home' and len(self.net.get('plmn', '')) >= 3:
+            return self.net['plmn'][:3]
+        return ''
+
+    def emergency_list(self):
+        return EMERGENCY + (EMERGENCY_NO_SIM if self.sim.get('state') == 'absent' else ())
+
     def send_sms(self, request):
         key = request.get('request_id', '')
         if not isinstance(key, str) or len(key) != 32 or any(c not in '0123456789abcdef' for c in key):
             raise ValueError('Invalid send request identifier')
-        destination = number(request['number'])
+        destination = number(request['number'], home_mcc=self.sim_home_mcc())
         text = request['text']
         pdus = submit(destination, text)
         digest = hashlib.sha256(json.dumps([destination, text]).encode()).hexdigest()
@@ -797,7 +808,7 @@ class Service:
                      radio=self.radio, sim=dict(self.sim),
                      ims='registered' if voice or sms else self.ims_state,
                      apn=dict(self.apn), data_available=self.apn.get('source') != 'none',
-                     emergency_numbers=list(EMERGENCY + (EMERGENCY_NO_SIM if self.sim['state'] == 'absent' else ())),
+                     emergency_numbers=list(self.emergency_list()),
                      network_time=self.network_time)
         calls = [{k: v for k, v in c.items() if k != 'modem_id'} for c in self.calls.values()]
         if public:
@@ -966,7 +977,8 @@ class Service:
             self.ready(1)
             if self.live():
                 raise RuntimeError('End the current call before placing another')
-            destination = number(request['number'], voice=True)
+            destination = number(request['number'], voice=True, home_mcc=self.sim_home_mcc(),
+                                 emergency=self.emergency_list())
             calls = self.client.request(0x0000)
             if calls != bytes(4):
                 raise RuntimeError('The modem already has a call')
@@ -1113,8 +1125,8 @@ def serve_one(service, connection, clients):
         connection.close()
         raise
     except (ValueError, KeyError, TypeError, RuntimeError, OSError) as error:
-        # Errors from wire data must never expose raw values.
-        response = dict(ok=False, error=str(error) if isinstance(error, RuntimeError)
+        # Errors from wire data must never expose raw values; NumberError carries fixed text only.
+        response = dict(ok=False, error=str(error) if isinstance(error, (RuntimeError, NumberError))
                         else 'Invalid or unavailable phone request')
     try:
         connection.sendall(json.dumps(response).encode() + b'\n')
