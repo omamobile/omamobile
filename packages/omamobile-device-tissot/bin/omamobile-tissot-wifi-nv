@@ -30,9 +30,15 @@ fi
 install -d "${out%/*}"
 tmp_dir=$(mktemp -d "${out%/*}/.wifi-nv.XXXXXXXX")
 trap 'rm -rf -- "$tmp_dir"' EXIT
-(cd "$tmp_dir" && debugfs -R 'dump /WCNSS_qcom_wlan_nv.bin nv.bin' "$persist_dev")
-# debugfs can return success even when the requested file is missing.
-if [[ ! -s $tmp_dir/nv.bin ]]; then
+# debugfs can return success for both a missing file and a short write.
+if ! diagnostic=$(cd "$tmp_dir" &&
+    LC_ALL=C debugfs -R 'dump /WCNSS_qcom_wlan_nv.bin nv.bin' "$persist_dev" 2>&1 >/dev/null); then
+  echo "$diagnostic" >&2
+  exit 1
+fi
+diagnostic=$(sed '/^debugfs [0-9]/d' <<<"$diagnostic")
+if [[ -n $diagnostic || ! -s $tmp_dir/nv.bin ]]; then
+  if [[ -n $diagnostic ]]; then echo "$diagnostic" >&2; fi
   echo "omamobile-tissot-wifi-nv: could not extract WCNSS_qcom_wlan_nv.bin from $persist_dev" >&2
   exit 1
 fi

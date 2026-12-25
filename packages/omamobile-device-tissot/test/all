@@ -220,6 +220,16 @@ echo 1 > "$tmp/sys/class/block/mmcblk0p27/ro"
 wifi_nv 2>/dev/null
 cmp "$nv_source" "$nv_out"
 cmp "$persist_file" "$tmp/persist-original"
+cat > "$tmp/boot-tools/debugfs" <<'EOF'
+#!/bin/bash
+printf 'partial' > nv.bin
+printf 'debugfs 1.47.0\ndump: No space left on device while writing file\n' >&2
+EOF
+chmod +x "$tmp/boot-tools/debugfs"
+if PATH="$tmp/boot-tools:$PATH" wifi_nv 2>/dev/null; then
+  echo "not ok - wifi-nv should refuse a partial calibration dump" >&2; exit 1
+fi
+[[ $(cat "$nv_out") == mock-nv ]]
 rm "$nv_source"
 mke2fs -q -t ext4 -F "$persist_file" 8M
 if wifi_nv 2>/dev/null; then
