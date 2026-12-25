@@ -97,6 +97,8 @@ fresh orbit predictions (`omamobile-gnss-lto`).
 
 ## 2026-11-15: hardware video, off by default (overlays/mfc.dtso)
 
+How to turn it on: [docs/VIDEO.md](../../docs/VIDEO.md).
+
 The MFC v15 (hardware H.264, HEVC, VP8 and VP9 decode and H.264, HEVC
 and VP8 encode, linux-omamobile#250 and #256) is described in the
 kernel with its 256 MiB pool but left disabled. Its two System MMUs and
