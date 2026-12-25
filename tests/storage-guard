@@ -22,6 +22,8 @@
 # disk with no such address stays read-only, even named sda. H is the one
 # SCSI host whose proc_name is ufshcd, whatever its number (a UFS host probed
 # again comes back as host 2); with none, or two, every disk is read-only.
+# The guard decides each name once; a disk that comes back under the same
+# name as a new disk (a new diskseq) is decided again.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
@@ -144,6 +146,12 @@ fake_disks() {
   printf 'console=ttynull panic=10\n' > "$B/proc/cmdline"
   echo 0 > "$B/sys/block/$m/ro"; : > "$B/dev/$m"
   ln -s "../../../$h:0:0:0" "$B/sys/block/$m/device"
+  # diskseq: the kernel's number for each disk it creates, never reused in
+  # a boot; DISKSEQ (10) for LUN 0, then 11 and 12, so a test can bring the
+  # same names back as new disks
+  local q=${DISKSEQ:-10}
+  echo "$q" > "$B/sys/block/$m/diskseq"
+  echo "$((q + 1))" > "$B/sys/block/$b/diskseq"
   local i=0 p
   for p in $parts; do
     i=$((i + 1))
@@ -158,6 +166,7 @@ fake_disks() {
   echo 0 > "$B/sys/block/$b/${b}1/ro"; : > "$B/dev/${b}1"
   # A LUN that holds slot B's boot image beside slot A's and vbmeta (enchilada)
   mkdir -p "$B/sys/block/sde"; echo 0 > "$B/sys/block/sde/ro"
+  echo "$((q + 2))" > "$B/sys/block/sde/diskseq"
   ln -s "../../../$h:0:0:${SDE_LUN:-4}" "$B/sys/block/sde/device"
   : > "$B/dev/sde"; i=0
   for p in boot_a boot_b dtbo_b vbmeta_b; do
@@ -457,22 +466,57 @@ for hosts in none two; do
 done
 pass "with no SCSI host named ufshcd, or two, every disk is read-only at the disk level"
 
-# A UFS host probed again after the guard has passed over its disks: they
-# come back on host 2 under the same names. The guard decides each name
-# once, so it doesn't guard the new disks again; the hand-over check reads
-# their real ro flags and finds them writable, so the phone stays in the
-# initramfs. Whatever the guard does with such disks, nothing outside the
-# allowlist may be handed over writable.
+# --- A UFS host probed again after the guard has passed over its disks
+# (kodiak's local driver, 2026-12): the disks go away and come back as new
+# disks on host 2, with new diskseq numbers, under the same names or with
+# LUN 0 and 1 swapped. The guard decides each name once, so it must notice
+# the new disks by their diskseq and guard them again: otherwise they stay
+# writable in the initramfs, and only the hand-over check would refuse ---
+reprobe() { # [MAIN BOOT]: names of LUN 0 and 1 after the host comes back
+  fake_disks
+  cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+  guard
+  disk_checks "before the host comes back"
+  rm -rf "$t/kept" && mkdir "$t/kept" && mv "$B/run" "$B/etc" "$t/kept/"
+  MAIN_DISK=${1:-sda} BOOT_DISK=${2:-sdb} UFS_HOST=2 DISKSEQ=20 fake_disks
+  rm -rf "$B/etc" && mv "$t/kept/run" "$t/kept/etc" "$B/"
+  guard
+}
+reprobe
+[[ $(writable) == "$cheetah_rw" ]] \
+  || { cat "$B/dev/kmsg"; fail "host probed again, same names: LUN 0's six partitions writable again (got: $(writable))"; }
+disk_checks "host probed again, same names"
+grep -q '/dev/sda is a new disk (diskseq 10, now 20): guarding it again' "$B/dev/kmsg" \
+  || { cat "$B/dev/kmsg"; fail "host probed again: the new sda is reported on kmsg"; }
+[[ -z $(unguarded) ]] || fail "host probed again, same names: nothing outside the allowlist is writable (got: $(unguarded))"
+pass "a UFS host probed again after the guard's pass (host 2, same names, new diskseq): the new disks are guarded again"
+
+reprobe sdb sda
+[[ $(writable sdb) == "$cheetah_rw" ]] \
+  || { cat "$B/dev/kmsg"; fail "host probed again, LUN 0 now sdb: its six partitions writable (got: $(writable sdb))"; }
+[[ ! -e $B/dev/sdb && $(cat "$B/sys/block/sdb/ro") == 0 ]] \
+  || fail "host probed again, LUN 0 now sdb: its whole-disk node removed, the disk writable"
+[[ -e $B/dev/sda && $(cat "$B/sys/block/sda/ro") == 1 && $(cat "$B/sys/block/sda/sda1/ro") == 1 ]] \
+  || fail "host probed again, LUN 1 now sda: read-only at the disk level, its node kept"
+[[ -z $(unguarded) ]] || fail "host probed again, LUN 0 now sdb: nothing outside the allowlist is writable (got: $(unguarded))"
+pass "a UFS host probed again with LUN 0 and 1 swapped: LUN 0 is the main disk under sdb, LUN 1 read-only under sda"
+
+# The same disks (same diskseq) are decided once: a second pass logs nothing
+decided() { grep -cE 'set read-only|whole-disk node removed|left writable|is a new disk' "$B/dev/kmsg" || true; }
 fake_disks
 cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
 guard
-disk_checks "before the host comes back"
-rm -rf "$t/kept" && mkdir "$t/kept" && mv "$B/run" "$B/etc" "$t/kept/"
-UFS_HOST=2 fake_disks
-rm -rf "$B/etc" && mv "$t/kept/run" "$t/kept/etc" "$B/"
+n=$(decided)
 guard
-if [[ -z $(unguarded) ]]; then
-  [[ $(writable) == "$cheetah_rw" ]] || fail "host probed again: the hand-over check passes only with the allowlist alone writable (got: $(writable))"
-  disk_checks "host probed again"
-fi
-pass "a UFS host probed again after the guard's pass: nothing outside the allowlist is handed over writable"
+[[ $(decided) == "$n" ]] || { cat "$B/dev/kmsg"; fail "a second pass over the same disks decides nothing again"; }
+pass "the same disks, same diskseq: a second pass decides nothing again"
+
+# A kernel without diskseq (before 5.15): each name is decided once, as before
+fake_disks
+rm "$B"/sys/block/sd?/diskseq
+cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+guard
+[[ $(writable) == "$cheetah_rw" ]] || fail "no diskseq: cheetah's six partitions writable (got: $(writable))"
+disk_checks "no diskseq"
+[[ -z $(find "$B/run/ufs-ro" -name '*.seq') ]] || fail "no diskseq: no diskseq recorded"
+pass "a kernel without diskseq: the disks are guarded as before"

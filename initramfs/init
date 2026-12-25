@@ -219,8 +219,31 @@ ufs_rw_load() {
 ufs_rw_load
 mkdir -p /run/ufs-ro
 ufs_partname() { sed -n 's/^PARTNAME=//p' "$1/uevent" 2>/dev/null; }
+# The guard decides each disk and partition once, by name (/run/ufs-ro). A
+# disk that goes away and comes back under the same name (its UFS host
+# probed again, as on kodiak in 2026-12) is a new disk: a new diskseq, its
+# partitions writable again, maybe another LUN. So forget what was decided
+# for the old one, and the pass decides the new disk and its partitions
+# again. Without a readable diskseq (kernels before 5.15) a disk is decided
+# once, as before.
+ufs_ro_forget_replaced() {
+  local d name seq old
+  for d in /sys/block/sd*; do
+    [ -r "$d/diskseq" ] && read -r seq < "$d/diskseq" || continue
+    name=${d##*/}
+    old=""
+    [ -r "/run/ufs-ro/$name.seq" ] && read -r old < "/run/ufs-ro/$name.seq"
+    [ "$seq" = "$old" ] && continue
+    if [ -n "$old" ]; then
+      rm -f "/run/ufs-ro/$name" "/run/ufs-ro/$name".* "/run/ufs-ro/$name"[0-9]*
+      ufs_ro_log "/dev/$name is a new disk (diskseq $old, now $seq): guarding it again"
+    fi
+    echo "$seq" > "/run/ufs-ro/$name.seq"
+  done
+}
 ufs_ro_pass() {
   local s ro name part disk lun
+  ufs_ro_forget_replaced
   for s in /sys/block/sd* /sys/block/sd*/sd*; do
     [ -r "$s/ro" ] || continue
     name=${s##*/}
