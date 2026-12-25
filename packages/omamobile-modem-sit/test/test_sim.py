@@ -217,6 +217,29 @@ class SimulatorTests(unittest.TestCase):
         self.assertNotIn('Stopping the modem', log)
         self.assertNotIn('2025550', log)
 
+    def test_lte_with_carrier_aggregation_counts_as_lte(self):
+        (self.dir / 'modem-sit.conf').write_text(
+            '[network]\napn = internet.example\nsim_timeout = 20\nregister_timeout = 6\n'
+            '[audio]\ncard = none\n')
+        self.start('--lte-ca')
+        self.wait_ready()
+        modem = json.loads(self.cli('status', '--json'))['modem']
+        self.assertEqual((modem['tech'], modem['voice'], modem['data']), ('LTE-CA', True, True))
+        setups = [e for e in self.transcript_entries() if e.get('event') == 'setup_data_call']
+        self.assertTrue(setups)
+        self.assertEqual({e['rat'] for e in setups}, {20})
+
+    def test_the_status_names_the_operator(self):
+        self.start()
+        self.wait_ready()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            modem = json.loads(self.cli('status', '--json'))['modem']
+            if modem['operator_name']:
+                break
+            time.sleep(.2)
+        self.assertEqual((modem['operator_name'], modem['operator'], modem['plmn']), ('Test', 'Test', '00101'))
+
     def test_unconfirmed_hangup_turns_radio_off_and_exits_without_stopping_modem(self):
         self.start('--unconfirmed-hangup')
         self.wait_ready()

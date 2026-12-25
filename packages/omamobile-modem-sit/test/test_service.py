@@ -234,8 +234,8 @@ class ServiceTests(unittest.TestCase):
 
     def test_operator_name_is_display_only_and_defensive(self):
         payload=bytearray(0x77-12); payload[:6]=b'00101#'; payload[6:10]=b'Test'
-        self.assertEqual(app_service.operator_name(bytes(payload)),dict(plmn='00101',name='Test'))
-        self.assertEqual(app_service.operator_name(bytes(8)),dict(plmn='',name=''))
+        self.assertEqual(app_service.operator_name(bytes(payload)),dict(plmn='00101',operator='Test'))
+        self.assertEqual(app_service.operator_name(bytes(8)),dict(plmn='',operator=''))
 
     def reg_failed(self, domain, cause, additional):
         packet = bytearray(0x11 + 8)

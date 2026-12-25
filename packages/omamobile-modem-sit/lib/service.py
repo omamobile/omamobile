@@ -201,7 +201,7 @@ def operator_name(payload):
     names = [payload[a:b].split(b'\0', 1)[0].decode('utf-8', 'replace').strip()
              for a, b in ((6, 38), (38, 102))]
     good = [n for n in names if n and n.isprintable()]
-    return dict(plmn=plmn if plmn.isdigit() else '', name=good[0] if good else '')
+    return dict(plmn=plmn if plmn.isdigit() else '', operator=good[0] if good else '')
 
 
 def internet_dropped(payload, response=None):

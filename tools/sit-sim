@@ -25,10 +25,12 @@ fictional 555-01xx ones, addresses are from the documentation ranges.
   tools/sit-sim --ipc PATH --router PATH [--transcript FILE] [--search-polls N]
                 [--incoming-sms] [--no-sim] [--reject-setup CAUSE]
                 [--no-ims-registration] [--unconfirmed-hangup] [--control PATH]
-                [--imsi-plmn MCCMNC] [--no-imsi]
+                [--imsi-plmn MCCMNC] [--no-imsi] [--lte-ca]
 
 GET_IMSI answers a home network code (--imsi-plmn, default the test
 network 00101) and a made-up subscriber part; --no-imsi refuses it.
+
+--lte-ca reports LTE as RAT 20 (carrier aggregation) instead of 14.
 
 --no-ims-registration accepts ADD_PDN_INFO but never registers IMS (a
 carrier whose IMS values differ). --unconfirmed-hangup acknowledges hangup
@@ -190,7 +192,7 @@ class Sim:
         if self.radio == 1:
             self.polls += 1
         reg = 1 if self.registered() else (2 if self.radio == 1 else 0)
-        rat = (21 if self.nr_mode else 14) if reg == 1 else 0
+        rat = (21 if self.nr_mode else 20 if self.a.lte_ca else 14) if reg == 1 else 0
         payload = bytearray(0x36 - 12)
         payload[0], payload[3] = reg, rat
         self.respond(mid, token, 0, bytes(payload))
@@ -236,7 +238,7 @@ class Sim:
     def r_0600(self, mid, token, p):            # SETUP_DATA_CALL
         cid, apn = p[0], p[4:0xd9 - 12].split(b'\0')[0].decode()
         # psi: the PDU session ID at 0xf6, 0 when the modem is to pick it.
-        self.log(event='setup_data_call', cid=cid, apn=apn, ip=p[0xda - 12],
+        self.log(event='setup_data_call', cid=cid, rat=p[1], apn=apn, ip=p[0xda - 12],
                  psi=struct.unpack_from('<i', p, 0xf6 - 12)[0])
         if not self.registered():
             return self.respond(mid, token, 9)
@@ -367,6 +369,7 @@ def main():
     p.add_argument('--no-sim', action='store_true')
     p.add_argument('--reject-setup', type=int, default=0)
     p.add_argument('--no-ims-registration', action='store_true')
+    p.add_argument('--lte-ca', action='store_true')
     p.add_argument('--unconfirmed-hangup', action='store_true')
     p.add_argument('--control')
     p.add_argument('--imsi-plmn', default='00101')
