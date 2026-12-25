@@ -29,6 +29,7 @@ logind's announcement NetworkManager takes Wi-Fi down, and a route through
 the bearer would carry everything that had been talking over Wi-Fi, bring
 the modem's link up and make the kernel refuse the sleep.
 """
+import configparser
 import fcntl
 import ipaddress
 import json
@@ -163,6 +164,15 @@ def resolver_for(servers, dev):
     if target.startswith('/run/systemd/resolve/'):
         return ResolvedLink(servers, dev)
     return Resolver(RESOLVER)
+
+
+def switched_off(config=None):
+    """Mobile data is off ([data] enabled = no, which "omamobile-sit data
+    off" stores). A missing or unreadable value means on, as before."""
+    try:
+        return not paths.config(config)['data'].getboolean('enabled', True)
+    except (ValueError, OSError, configparser.Error):
+        return False
 
 
 def roaming_blocked(config=None, state=None):
@@ -401,6 +411,11 @@ def main():
     lock = os.open(paths.RUN / 'data-network.lock', os.O_CREAT | os.O_RDWR, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     clear_stale()
+    # Boot and sitd's reconnect start this service whatever the user chose:
+    # the choice is read here, so a clean exit leaves mobile data off.
+    if switched_off():
+        print('Mobile data is switched off; nothing to set up', flush=True)
+        return
     wait_for_bearer(60)
     data = RESPONSE.read_bytes()
     address, dns = configuration(data)

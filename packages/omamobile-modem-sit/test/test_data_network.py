@@ -204,6 +204,37 @@ class DeviceTests(unittest.TestCase):
                                     ('ip', 'link', 'set', 'dev', 'rmnet2', 'down')])
 
 
+class SwitchedOffTests(unittest.TestCase):
+    """Boot and sitd's reconnect start the service; the stored choice holds."""
+
+    def start(self, config):
+        class Started(Exception):
+            pass
+        commands = []
+        with tempfile.TemporaryDirectory() as temp:
+            conf = Path(temp) / 'modem-sit.conf'
+            conf.write_text(config)
+            with patch.object(data_network.paths, 'CONFIG', conf), \
+                 patch.object(data_network.paths, 'RUN', Path(temp)), \
+                 patch.object(data_network, 'INTERFACE', Path(temp) / 'data-interface'), \
+                 patch.object(data_network, 'run', lambda *a: commands.append(a)), \
+                 patch.object(data_network, 'wait_for_bearer', side_effect=Started):
+                try:
+                    data_network.main()
+                    started = False
+                except Started:
+                    started = True
+        self.assertEqual(commands, [])
+        return started
+
+    def test_off_ends_the_service_before_it_touches_the_network(self):
+        self.assertFalse(self.start('[data]\nenabled = no\n'))
+
+    def test_on_missing_or_unknown_goes_on(self):
+        for config in ('[data]\nenabled = yes\n', '[data]\nroaming = yes\n', '', '[data]\nenabled = maybe\n'):
+            self.assertTrue(self.start(config), config)
+
+
 class RunDirTests(unittest.TestCase):
     def test_clients_keep_sitd_mode_0710(self):
         import paths as p
