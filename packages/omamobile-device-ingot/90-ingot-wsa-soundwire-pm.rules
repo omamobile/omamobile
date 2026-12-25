@@ -1,0 +1,7 @@
+# Solana Saga: keep the WSA SoundWire bus out of runtime suspend. After the
+# LPASS WSA macro and the WSA SoundWire master suspend (clock stop), both
+# WSA883x amplifiers come back unenumerated and the speakers stay silent.
+# Remove once the clock-stop resume of this master is fixed.
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="3240000.codec", ATTR{power/control}="on"
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="3250000.soundwire", ATTR{power/control}="on"
+ACTION=="add", SUBSYSTEM=="soundwire", KERNEL=="sdw:1:0:0217:0202:00:*", ATTR{power/control}="on"

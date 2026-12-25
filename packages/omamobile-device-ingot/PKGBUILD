@@ -3,17 +3,28 @@
 pkgname=omamobile-device-ingot
 pkgver=$(cat "${startdir:-.}/version")
 pkgrel=1
-pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking and A/B boot success"
+pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking, A/B boot success and loudspeakers"
 arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT)
-depends=(bash python systemd)
+depends=(alsa-ucm-conf bash python systemd)
+makedepends=(alsa-utils m4)
+# AudioReach topology macros (BSD-3-Clause) for the loudspeaker topology,
+# which is the SM8450 HDK one: same WSA macro and WSA883x amplifiers.
+_art=592149f12d1606ba905f4a70dfa4d436c3aac160
+source=("audioreach-topology-$_art.tar.gz::https://github.com/linux-msm/audioreach-topology/archive/$_art.tar.gz")
+sha256sums=(75c497d5671adbd55be69602c25dd0727f697352707780100448f50c663180e0)
 
 build() {
   # Same syscall as device/ingot/initramfs/reboot-to.c. No libc.
   gcc -nostdlib -static -ffreestanding -fno-stack-protector \
     -fno-asynchronous-unwind-tables -Oz \
     -o "$srcdir/reboot-to" "$startdir/reboot-to.c"
+
+  # The kernel loads qcom/<card driver>/<card name>-tplg.bin: sm8450, SOLANA-SAGA.
+  cd "$srcdir/audioreach-topology-$_art"
+  m4 -I . sm8450/SM8450-HDK.m4 > "$srcdir/SOLANA-SAGA.conf"
+  alsatplg -c "$srcdir/SOLANA-SAGA.conf" -o "$srcdir/SOLANA-SAGA-tplg.bin"
 }
 
 package() {
@@ -39,6 +50,20 @@ package() {
   ln -s /dev/null "$pkgdir/etc/systemd/system/systemd-firstboot.service"
   install -Dm644 "$startdir/omamobile-mirrorlist" \
     "$pkgdir/etc/pacman.d/omamobile-mirrorlist"
+  # Loudspeakers: AudioReach topology, UCM profile, and the WSA SoundWire
+  # bus kept out of runtime suspend (the amplifiers are lost in clock stop).
+  install -Dm644 "$srcdir/SOLANA-SAGA-tplg.bin" \
+    "$pkgdir/usr/lib/firmware/qcom/sm8450/SOLANA-SAGA-tplg.bin"
+  install -Dm644 "$srcdir/audioreach-topology-$_art/LICENSE.BSD-3-Clause" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE.audioreach-topology"
+  local ucm="$pkgdir/usr/share/alsa/ucm2"
+  install -Dm644 -t "$ucm/Qualcomm/sm8450/SOLANA-SAGA" \
+    "$startdir"/ucm/Qualcomm/sm8450/SOLANA-SAGA/{SOLANA-SAGA,HiFi}.conf
+  install -d "$ucm/conf.d/sm8450"
+  ln -s ../../Qualcomm/sm8450/SOLANA-SAGA/SOLANA-SAGA.conf \
+    "$ucm/conf.d/sm8450/SOLANA-SAGA.conf"
+  install -Dm644 "$startdir/90-ingot-wsa-soundwire-pm.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/90-ingot-wsa-soundwire-pm.rules"
   install -Dm644 "$startdir/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   # Enable sshd, networkd and the boot-success mark.

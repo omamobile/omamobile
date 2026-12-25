@@ -10,4 +10,10 @@ python3 -m py_compile omamobile-qcom-boot-success
 grep -q "^ExecStart=/usr/bin/omamobile-qcom-boot-success\$" omamobile-qcom-boot-success.service
 grep -q omamobile-qcom-boot-success.service PKGBUILD
 echo ok boot-success
+grep -qF "ucm/Qualcomm/sm8450/SOLANA-SAGA/{SOLANA-SAGA,HiFi}.conf" PKGBUILD
+grep -qF 90-ingot-wsa-soundwire-pm.rules PKGBUILD
+grep -qF SOLANA-SAGA-tplg.bin PKGBUILD
+grep -q "^Syntax 4" ucm/Qualcomm/sm8450/SOLANA-SAGA/SOLANA-SAGA.conf
+grep -qF 'KERNEL=="3250000.soundwire", ATTR{power/control}="on"' 90-ingot-wsa-soundwire-pm.rules
+echo ok audio
 echo ok sources
