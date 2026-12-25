@@ -1,0 +1,280 @@
+Subject: [PATCH] idle: disarm cursor ticker and ANR timer when unused
+
+Against Hyprland v0.57.0 (src/managers/ANRManager.cpp,
+src/managers/ANRManager.hpp, src/render/Renderer.cpp,
+src/render/Renderer.hpp).
+
+Two internal compositor timers kept waking the Hyprland event loop even
+on a completely idle desktop or touch-first device:
+
+1. IHyprRenderer::m_cursorTicker unconditionally re-armed every 500 ms
+   (2 Hz) forever, even when cursor:inactive_timeout <= 0,
+   cursor:invisible is enabled, input is captured, or the cursor is
+   already hidden (for example by cursor:hide_on_touch or after timing
+   out). m_cursorTicker only exists to detect cursor:inactive_timeout
+   expiry while the cursor is visible.
+
+   Only arm m_cursorTicker (500 ms) from ensureCursorRenderingMode() when
+   cursor:inactive_timeout > 0 and the cursor is visible; disarm it (0)
+   otherwise. Initialize it on Event::bus()->m_events.ready once all
+   managers exist, refresh on config.reloaded / config.props_refreshed,
+   and wake from hiddenOnTimeout on mouse move/button/axis events so
+   cursor:inactive_timeout behaves identically on desktop pointers while
+   producing zero idle wakeups when unused.
+
+2. CANRManager::m_timer armed unconditionally at startup and ticked
+   every 1500 ms even when no toplevel windows were tracked
+   (m_data.empty()), and every 15000 ms even when
+   misc:enable_anr_dialog was disabled.
+
+   Create m_timer disarmed (std::nullopt) and manage it through
+   updateTimer() on window.open, window.close, window destroy,
+   config.reloaded, config.props_refreshed, and onTick(): disarm
+   completely when !misc:enable_anr_dialog or m_data.empty(), and arm to
+   1500 ms only while ANR is enabled and at least one window is tracked.
+   Store the event listeners as members and remove m_timer in
+   ~CANRManager().
+
+diff --git a/src/managers/ANRManager.cpp b/src/managers/ANRManager.cpp
+index f23e9d6..2ecf95c 100644
+--- a/src/managers/ANRManager.cpp
++++ b/src/managers/ANRManager.cpp
+@@ -22,12 +22,12 @@ CANRManager::CANRManager() {
+         return;
+     }
+ 
+-    m_timer = makeShared<CEventLoopTimer>(TIMER_TIMEOUT, [this](SP<CEventLoopTimer> self, void* data) { onTick(); }, this);
++    m_timer = makeShared<CEventLoopTimer>(std::nullopt, [this](SP<CEventLoopTimer> self, void* data) { onTick(); }, this);
+     g_pEventLoopManager->addTimer(m_timer);
+ 
+     m_active = true;
+ 
+-    static auto P = Event::bus()->m_events.window.open.listen([this](PHLWINDOW window) {
++    m_listeners.windowOpen = Event::bus()->m_events.window.open.listen([this](PHLWINDOW window) {
+         for (const auto& d : m_data) {
+             // Window is ANR dialog
+             if (d->isRunning() && d->dialogBox->getPID() == window->backend().pid())
+@@ -42,18 +42,23 @@ CANRManager::CANRManager() {
+             .window  = window,
+             .pong    = window->backend().m_events.pong.listen([this, clientID = data->clientID] { onResponse(clientID); }),
+             .destroy = window->m_events.destroy.listen([this, clientID = data->clientID] {
+-                const auto DATA = dataFor(clientID);
++                auto* const SELF = this;
++                const auto  DATA = SELF->dataFor(clientID);
+                 if (!DATA)
+                     return;
+ 
+-                std::erase_if(DATA->windows, [](const auto& data) { return !data.window; });
++                std::erase_if(DATA->windows, [](const auto& data) { return data.window.expired(); });
+                 if (DATA->windows.empty())
+-                    std::erase(m_data, DATA);
++                    std::erase(SELF->m_data, DATA);
++
++                SELF->updateTimer();
+             }),
+         });
++
++        updateTimer();
+     });
+ 
+-    static auto P1 = Event::bus()->m_events.window.close.listen([this](PHLWINDOW window) {
++    m_listeners.windowClose = Event::bus()->m_events.window.close.listen([this](PHLWINDOW window) {
+         const auto DATA = dataFor(window);
+         if (!DATA)
+             return;
+@@ -67,17 +72,41 @@ CANRManager::CANRManager() {
+ 
+         if (DATA->windows.empty())
+             std::erase(m_data, DATA);
++
++        updateTimer();
+     });
+ 
+-    m_timer->updateTimeout(TIMER_TIMEOUT);
++    m_listeners.configReloaded       = Event::bus()->m_events.config.reloaded.listen([this] { updateTimer(); });
++    m_listeners.configPropsRefreshed = Event::bus()->m_events.config.props_refreshed.listen([this](const bool) { updateTimer(); });
++}
++
++CANRManager::~CANRManager() {
++    if (m_timer && g_pEventLoopManager)
++        g_pEventLoopManager->removeTimer(m_timer);
++}
++
++void CANRManager::updateTimer() {
++    if (!m_timer)
++        return;
++
++    static auto PENABLEANR = CConfigValue<Config::INTEGER>("misc:enable_anr_dialog");
++
++    if (!*PENABLEANR || m_data.empty()) {
++        if (m_timer->armed())
++            m_timer->updateTimeout(std::nullopt);
++        return;
++    }
++
++    if (!m_timer->armed())
++        m_timer->updateTimeout(TIMER_TIMEOUT);
+ }
+ 
+ void CANRManager::onTick() {
+     static auto PENABLEANR    = CConfigValue<Config::INTEGER>("misc:enable_anr_dialog");
+     static auto PANRTHRESHOLD = CConfigValue<Config::INTEGER>("misc:anr_missed_pings");
+ 
+-    if (!*PENABLEANR) {
+-        m_timer->updateTimeout(TIMER_TIMEOUT * 10);
++    if (!*PENABLEANR || m_data.empty()) {
++        updateTimer();
+         return;
+     }
+ 
+@@ -124,7 +153,7 @@ void CANRManager::onTick() {
+         data->ping();
+     }
+ 
+-    m_timer->updateTimeout(TIMER_TIMEOUT);
++    updateTimer();
+ }
+ 
+ void CANRManager::onResponse(Desktop::View::SBackendClientID clientID) {
+diff --git a/src/managers/ANRManager.hpp b/src/managers/ANRManager.hpp
+index 15beb5c..621d3ba 100644
+--- a/src/managers/ANRManager.hpp
++++ b/src/managers/ANRManager.hpp
+@@ -14,6 +14,7 @@
+ class CANRManager {
+   public:
+     CANRManager();
++    ~CANRManager();
+ 
+     void onResponse(Desktop::View::SBackendClientID clientID);
+     bool isNotResponding(PHLWINDOW pWindow);
+@@ -23,6 +24,14 @@ class CANRManager {
+     SP<CEventLoopTimer> m_timer;
+ 
+     void                onTick();
++    void                updateTimer();
++
++    struct {
++        CHyprSignalListener windowOpen;
++        CHyprSignalListener windowClose;
++        CHyprSignalListener configReloaded;
++        CHyprSignalListener configPropsRefreshed;
++    } m_listeners;
+ 
+     struct SANRData {
+         SANRData(PHLWINDOW pWindow);
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+index 218446f..1dec362 100644
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -92,8 +92,11 @@ extern "C" {
+ }
+ 
+ static int cursorTicker(void* data) {
++    if (!g_pHyprRenderer)
++        return 0;
++
++    g_pHyprRenderer->m_cursorTickerArmed = false;
+     g_pHyprRenderer->ensureCursorRenderingMode();
+-    wl_event_source_timer_update(g_pHyprRenderer->m_cursorTicker, 500);
+     return 0;
+ }
+ 
+@@ -185,7 +188,37 @@ IHyprRenderer::IHyprRenderer() {
+     });
+ 
+     m_cursorTicker = wl_event_loop_add_timer(g_pCompositor->m_wlEventLoop, cursorTicker, nullptr);
+-    wl_event_source_timer_update(m_cursorTicker, 500);
++
++    m_cursorListeners.ready = Event::bus()->m_events.ready.listen([this] { ensureCursorRenderingMode(); });
++
++    m_cursorListeners.configReloaded = Event::bus()->m_events.config.reloaded.listen([this] {
++        if (g_pInputManager)
++            ensureCursorRenderingMode();
++    });
++
++    m_cursorListeners.configPropsRefreshed = Event::bus()->m_events.config.props_refreshed.listen([this](const bool) {
++        if (g_pInputManager)
++            ensureCursorRenderingMode();
++    });
++
++    auto wakeFromTimeout = [this] {
++        if (!m_cursorHiddenConditions.hiddenOnTimeout || !g_pEventLoopManager)
++            return;
++
++        g_pEventLoopManager->doLater([] {
++            if (g_pHyprRenderer)
++                g_pHyprRenderer->ensureCursorRenderingMode();
++        });
++    };
++
++    m_cursorListeners.mouseMove = Event::bus()->m_events.input.mouse.move.listen(
++        [wakeFromTimeout](Vector2D, Event::SCallbackInfo&) { wakeFromTimeout(); });
++
++    m_cursorListeners.mouseButton = Event::bus()->m_events.input.mouse.button.listen(
++        [wakeFromTimeout](IPointer::SButtonEvent, Event::SCallbackInfo&) { wakeFromTimeout(); });
++
++    m_cursorListeners.mouseAxis = Event::bus()->m_events.input.mouse.axis.listen(
++        [wakeFromTimeout](IPointer::SAxisEvent, Event::SCallbackInfo&) { wakeFromTimeout(); });
+ 
+     m_renderUnfocusedTimer = makeShared<CEventLoopTimer>(
+         std::nullopt,
+@@ -3463,13 +3496,28 @@ void IHyprRenderer::ensureCursorRenderingMode() {
+     if (*PHIDEONKEY == 0)
+         m_cursorHiddenConditions.hiddenOnKeyboard = false;
+ 
+-    if (*PCURSORTIMEOUT > 0)
++    if (*PCURSORTIMEOUT > 0 && g_pInputManager)
+         m_cursorHiddenConditions.hiddenOnTimeout = *PCURSORTIMEOUT < g_pInputManager->m_lastCursorMovement.getSeconds();
+ 
+     m_cursorHiddenByCondition =
+         m_cursorHiddenConditions.hiddenOnTimeout || m_cursorHiddenConditions.hiddenOnTouch || m_cursorHiddenConditions.hiddenOnTablet || m_cursorHiddenConditions.hiddenOnKeyboard;
+ 
+-    const bool HIDE = m_cursorHiddenByCondition || (*PINVISIBLE != 0) || PROTO::inputCapture->isCaptured();
++    const bool CAPTURED = PROTO::inputCapture && PROTO::inputCapture->isCaptured();
++    const bool HIDE     = m_cursorHiddenByCondition || (*PINVISIBLE != 0) || CAPTURED;
++
++    // m_cursorTicker only exists to detect cursor:inactive_timeout expiry while
++    // the cursor is visible. Disarm it whenever no timeout can fire so idle
++    // sessions do not wake the compositor at 2 Hz.
++    const bool NEED_TICKER = (*PCURSORTIMEOUT > 0.f) && !HIDE;
++    if (m_cursorTicker) {
++        if (NEED_TICKER && !m_cursorTickerArmed) {
++            wl_event_source_timer_update(m_cursorTicker, 500);
++            m_cursorTickerArmed = true;
++        } else if (!NEED_TICKER && m_cursorTickerArmed) {
++            wl_event_source_timer_update(m_cursorTicker, 0);
++            m_cursorTickerArmed = false;
++        }
++    }
+ 
+     if (HIDE == m_cursorHidden)
+         return;
+diff --git a/src/render/Renderer.hpp b/src/render/Renderer.hpp
+index 1891b33..e6fcc4e 100644
+--- a/src/render/Renderer.hpp
++++ b/src/render/Renderer.hpp
+@@ -144,6 +144,7 @@ namespace Render {
+         float                               m_crashingDistort    = 0.5f;
+         wl_event_source*                    m_crashingLoop       = nullptr;
+         wl_event_source*                    m_cursorTicker       = nullptr;
++        bool                                m_cursorTickerArmed  = false;
+ 
+         struct {
+             int                                          hotspotX      = 0;
+@@ -325,6 +326,15 @@ namespace Render {
+             bool hiddenOnKeyboard = false;
+         } m_cursorHiddenConditions;
+ 
++        struct {
++            CHyprSignalListener ready;
++            CHyprSignalListener configReloaded;
++            CHyprSignalListener configPropsRefreshed;
++            CHyprSignalListener mouseMove;
++            CHyprSignalListener mouseButton;
++            CHyprSignalListener mouseAxis;
++        } m_cursorListeners;
++
+         std::vector<SP<IRenderbuffer>> m_renderbuffers;
+         std::vector<PHLWINDOWREF>      m_renderUnfocused;
+         SP<CEventLoopTimer>            m_renderUnfocusedTimer;

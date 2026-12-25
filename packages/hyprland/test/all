@@ -1,0 +1,80 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline checks for packages/hyprland: the PKGBUILD parses, every local patch
+# exists with a matching sha256sum and a --fuzz=0 apply line in prepare(), and
+# each numbered patch has a valid unified diff header and structure.
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "$(readlink -f "$0")")/.." && pwd)
+cd -- "$here"
+
+fails=0
+fail() { echo "not ok - $*" >&2; fails=$((fails + 1)); }
+pass() { echo "ok - $*"; }
+
+# ---------------------------------------------------------------- PKGBUILD
+if bash -n PKGBUILD; then
+  pass "PKGBUILD parses"
+else
+  fail "PKGBUILD has shell syntax errors"
+fi
+
+if (
+  # shellcheck disable=SC1091
+  source ./PKGBUILD
+  [[ -n ${pkgver:-} ]] || { echo "missing pkgver" >&2; exit 1; }
+  [[ -n ${pkgrel:-} ]] || { echo "missing pkgrel" >&2; exit 2; }
+  [[ ${arch[*]} == aarch64 ]] || { echo "unexpected arch=${arch[*]}" >&2; exit 3; }
+  [[ ${#source[@]} == "${#sha256sums[@]}" ]] || { echo "source/sha256sums length mismatch" >&2; exit 4; }
+  for i in "${!sha256sums[@]}"; do
+    [[ ${sha256sums[$i]} =~ ^[0-9a-f]{64}$ ]] || { echo "invalid sha256 at index $i" >&2; exit 5; }
+    if ((i > 0)); then
+      f=${source[$i]}
+      [[ -f $f ]] || { echo "missing patch file $f" >&2; exit 6; }
+      actual=$(sha256sum "$f" | cut -d' ' -f1)
+      [[ ${sha256sums[$i]} == "$actual" ]] || { echo "checksum mismatch for $f: expected ${sha256sums[$i]}, got $actual" >&2; exit 7; }
+      grep -qF -- "--fuzz=0 -i \"\$srcdir/$f\"" PKGBUILD || { echo "prepare() does not apply $f with --fuzz=0" >&2; exit 8; }
+    fi
+  done
+); then
+  pass "PKGBUILD metadata, patch files, sha256sums, and --fuzz=0 prepare() lines match"
+else
+  fail "PKGBUILD verification failed"
+fi
+
+# ---------------------------------------------------------------- patch headers & structure
+for p in 000*.patch; do
+  if sed -n '1p' "$p" | grep -c '^Subject: \[PATCH\] ' >/dev/null \
+    && grep -q '^diff --git ' "$p" \
+    && grep -q '^@@ ' "$p"; then
+    pass "patch header and unified diff structure valid: $p"
+  else
+    fail "malformed patch header or diff: $p"
+  fi
+done
+
+p4=0004-idle-disarm-cursor-ticker-and-anr-when-unused.patch
+if grep -q '^diff --git a/src/managers/ANRManager\.cpp b/src/managers/ANRManager\.cpp' "$p4" \
+  && grep -q '^diff --git a/src/managers/ANRManager\.hpp b/src/managers/ANRManager\.hpp' "$p4" \
+  && grep -q '^diff --git a/src/render/Renderer\.cpp b/src/render/Renderer\.cpp' "$p4" \
+  && grep -q '^diff --git a/src/render/Renderer\.hpp b/src/render/Renderer\.hpp' "$p4" \
+  && grep -q 'm_cursorTickerArmed' "$p4" \
+  && grep -q 'NEED_TICKER' "$p4" \
+  && grep -q 'm_cursorListeners' "$p4" \
+  && grep -q 'mouseMove' "$p4" \
+  && grep -q 'config\.reloaded' "$p4" \
+  && grep -q 'config\.props_refreshed' "$p4" \
+  && grep -q 'data\.window\.expired()' "$p4" \
+  && grep -q 'updateTimer()' "$p4" \
+  && grep -q 'std::nullopt' "$p4" \
+  && grep -q '~CANRManager()' "$p4"; then
+  pass "0004 patch defines idle cursor-ticker and ANR timer arm/disarm logic and listeners"
+else
+  fail "0004 patch missing expected files or symbols"
+fi
+
+if ((fails)); then
+  echo "hyprland: $fails check(s) failed" >&2
+  exit 1
+fi
+echo "hyprland: all checks passed"
