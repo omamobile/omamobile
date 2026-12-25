@@ -41,8 +41,20 @@ until that blacklist is lifted on a kernel with
 omamobile/linux-omamobile#266. omamobile-device-cheetah declares
 `max77759-charger` too (0.1.63): the Pixel 7 Pro loads the charger at boot,
 so its row appears on the first kernel release with #266.
+A Keyboard page sets the hardware keyboard's layouts (1 to 4) and its switch
+key, through `backends/keyboard.sh`. Layouts go to Omarchy 4.5's own store,
+`~/.config/omarchy/keyboard-layouts` (the two lines Omarchy's picker writes),
+and apply live with one `hyprctl eval`, never a reload. A non-Latin first
+layout gets `us` in front, as Omarchy does, and the page says what was saved.
+The switch key (Alt+Shift, Ctrl+Shift, Caps Lock, or Omarchy default) is one
+marked block in `~/.config/hypr/input.lua` that sets only `kb_options`;
+"Omarchy default" takes it out. A live `kb_layout` or `kb_options` of your own
+in `input.lua` is left alone and the page says so. New layouts are added to the
+on-screen keyboard's list through `omamobile-keyboard-languages add` (needs an
+omamobile-shell with that verb), never removed. Omarchy's picker also updates
+Fcitx's group; this page doesn't (fcitx5 doesn't run in the phone session).
 
-A third page, Accessibility, sets the text size (12, 14, 16 or 18 px) and turns animations on or off, each through
+An Accessibility page sets the text size (12, 14, 16 or 18 px) and turns animations on or off, each through
 Omarchy's own command: `omarchy-display-text-size` (the shell's font base-size, GTK's text-scaling-factor and the
 terminals' font size) and `omarchy-hyprland-toggle no-animations` (also blur and shadows; Hyprland reloads). The page
 runs `backends/accessibility.sh`, which reads the size back from `~/.config/omarchy/shell.toml` and the animations from
@@ -82,7 +94,7 @@ the implemented detail page directly.
 
 The application reads the current theme's colors.toml and observes atomic theme
 replacements. Rounded corners follow Hyprland's read-only decoration:rounding
-option. Apart from the Display page's live refresh rate and the Accessibility page's animations switch (Omarchy's own toggle, which reloads Hyprland) it does not change compositor settings. A session D-Bus service handles
+option. Apart from the Display page's live refresh rate, the Keyboard page's layouts and switch key, and the Accessibility page's animations switch (Omarchy's own toggle, which reloads Hyprland) it does not change compositor settings. A session D-Bus service handles
 repeat launches.
 
 Copyright 2026 Marsel Nenaj, MIT; see LICENSE. Extracted from my own native

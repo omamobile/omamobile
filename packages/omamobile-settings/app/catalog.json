@@ -18,6 +18,13 @@
         "requires": "charge"
       },
       {
+        "id": "keyboard",
+        "title": "Keyboard",
+        "detail": "Layouts and the switch key",
+        "icon": "keyboard",
+        "page": "keyboard"
+      },
+      {
         "id": "accessibility",
         "title": "Accessibility",
         "detail": "Text size and animations",
@@ -66,6 +73,10 @@
   },
   "battery": {
     "title": "Battery",
+    "rows": []
+  },
+  "keyboard": {
+    "title": "Keyboard",
     "rows": []
   },
   "accessibility": {

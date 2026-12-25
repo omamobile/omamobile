@@ -24,6 +24,7 @@ const QHash<QString, ToolLimits> &toolLimits() {
     static const QHash<QString, ToolLimits> table = {
         {"display", {}},
         {"charge", {}},
+        {"keyboard", {3, 32768, 20000, {}}}, // the layout list is long
         {"accessibility", {}},
     };
     return table;
@@ -37,13 +38,16 @@ void ActionRunner::post(const QString &tool, const QVariantMap &result, int id) 
 
 int ActionRunner::run(const QString &tool, const QStringList &args) {
     static const QRegularExpression word("\\A[a-z0-9]{1,16}\\z");
+    // keyboard takes layout lists (us,gr:polytonic), and switch-key names (alt_shift, ctrl_shift, caps, default)
+    static const QRegularExpression kbdWord("\\A[a-z][A-Za-z0-9_:,-]{0,159}\\z");
     const int id = ++m_next;
     auto fail = [this, &tool, id](const QString &why) { post(tool, {{"error", why}}, id); return id; };
     const auto row = toolLimits().constFind(tool);
     if (row == toolLimits().constEnd() || args.size() > row->maxArgs) return fail("unknown action");
     const ToolLimits &lim = *row;
     const int timeoutMs = args.isEmpty() ? lim.timeoutMs : lim.slowVerbs.value(args.first(), lim.timeoutMs);
-    for (const auto &a : args) if (!word.match(a).hasMatch()) return fail("bad argument");
+    const auto &allowed = tool == "keyboard" ? kbdWord : word;
+    for (const auto &a : args) if (!allowed.match(a).hasMatch()) return fail("bad argument");
     auto *p = new QProcess(this);
     // bash would run a startup file named by these
     auto env = QProcessEnvironment::systemEnvironment();
