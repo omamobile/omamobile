@@ -3,7 +3,7 @@
 pkgname=omamobile-device-ingot
 pkgver=$(cat "${startdir:-.}/version")
 pkgrel=1
-pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking, A/B boot success, loudspeakers, a Bluetooth address, the modem, the sensors and firmware dependencies"
+pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking, A/B boot success, loudspeakers, a Bluetooth address, the modem, the sensors, wall time from the RTC and firmware dependencies"
 arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT)
@@ -99,6 +99,13 @@ package() {
     "$pkgdir/usr/lib/systemd/system/hexagonrpcd-sdsp.service.d/ingot.conf"
   install -Dm644 "$startdir/81-omamobile-ingot-sensors.rules" \
     "$pkgdir/usr/lib/udev/rules.d/81-omamobile-ingot-sensors.rules"
+  # Wall time: the PMK8350 RTC is read only; keep an offset to it.
+  install -Dm755 "$startdir/omamobile-ingot-rtc" "$pkgdir/usr/bin/omamobile-ingot-rtc"
+  for u in omamobile-ingot-rtc.service omamobile-ingot-rtc-save.service omamobile-ingot-rtc-save.timer; do
+    install -Dm644 "$startdir/$u" "$pkgdir/usr/lib/systemd/system/$u"
+  done
+  install -Dm644 "$startdir/82-omamobile-ingot-rtc.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/82-omamobile-ingot-rtc.rules"
   install -Dm644 "$startdir/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   # Enable sshd, networkd and the boot-success mark.
@@ -110,4 +117,7 @@ package() {
   ln -s ../omamobile-ingot-modem.service "$wants/omamobile-ingot-modem.service"
   ln -s ../ModemManager.service "$wants/ModemManager.service"
   ln -s ../omamobile-ingot-sensors.service "$wants/omamobile-ingot-sensors.service"
+  install -d "$pkgdir/usr/lib/systemd/system/timers.target.wants"
+  ln -s ../omamobile-ingot-rtc-save.timer \
+    "$pkgdir/usr/lib/systemd/system/timers.target.wants/omamobile-ingot-rtc-save.timer"
 }

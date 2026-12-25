@@ -57,3 +57,13 @@ for f in omamobile-ingot-sensors omamobile-ingot-sensors.service hexagonrpcd-sds
 grep -qF "ENV{ACCEL_MOUNT_MATRIX}=\"-1, 0, 0; 0, -1, 0; 0, 0, 1\"" 81-omamobile-ingot-sensors.rules
 echo ok sensors
 echo ok sources
+bash -n omamobile-ingot-rtc
+! ./omamobile-ingot-rtc bogus 2> /dev/null
+_d=$(mktemp -d); echo 100 > "$_d/since_epoch"
+OMAMOBILE_RTC=$_d OMAMOBILE_RTC_STATE=$_d/off ./omamobile-ingot-rtc save > /dev/null
+test "$(cat "$_d/off")" -gt 1767225600; rm -r "$_d"
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-rtc restore\$" omamobile-ingot-rtc.service
+grep -q "^ExecStop=/usr/bin/omamobile-ingot-rtc save\$" omamobile-ingot-rtc.service
+grep -qF 'ENV{SYSTEMD_WANTS}+="omamobile-ingot-rtc.service"' 82-omamobile-ingot-rtc.rules
+for f in omamobile-ingot-rtc 82-omamobile-ingot-rtc.rules omamobile-ingot-rtc-save.timer; do grep -qF "$f" PKGBUILD; done
+echo ok rtc
