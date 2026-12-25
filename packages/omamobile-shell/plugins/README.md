@@ -931,7 +931,7 @@ back instead; start it further in.
    | Permission sheet (`omamobile.access`) | Closes the request unanswered: nothing is remembered and the app asks again. Only a button allows or refuses for good |
    | Fingerprint setup (`omamobile.fingerprint`) | Its Cancel (stops a running enrollment), or Done after one. Not while polkit asks |
    | Voice settings; the voice bar's check before Ask, and its error (`omamobile.voice`) | Closes; the check's text is discarded, as its Discard |
-   | Home screen (`omamobile.home`), only while it shows with nothing open over it | A sheet goes back one sheet or closes (a widget's unsaved settings are asked about first: Save, or Discard changes), then edit mode ends, then the pages go to the home page |
+   | Home screen (`omamobile.home`), only while it shows with nothing open over it | A sheet goes back one sheet or closes (a widget's unsaved settings are asked about first: Save, or Discard changes; going Home asks as well), then edit mode ends, then the pages go to the home page |
    | A widget's opened screen (`OwlCell.qml`) | Closes, as a tap on its title |
 
 3. **Escape, to whatever has the keyboard focus**: an app, or a shell sheet

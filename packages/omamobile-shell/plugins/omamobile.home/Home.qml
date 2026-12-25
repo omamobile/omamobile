@@ -483,7 +483,7 @@ Item {
   readonly property var viewLayout: landscape
     ? HomeModel.transposeLayout(layout, userCatalog, { portrait: [owlShortSide, owlPortraitPagerHeight], landscape: [owlPageWidth, owlPagerHeight] })
     : layout
-  onLandscapeChanged: if (landscape && editing) setEditing(false)
+  onLandscapeChanged: if (landscape && editing) leaveEditing()
 
   // What each OWL widget compiles to, its sizes and what it may do.
   readonly property var owlInfo: {
@@ -1001,6 +1001,13 @@ Item {
     if (!editing) { sheet = ""; settingsId = "" }
   }
 
+  // Edit mode ended from outside (Home, a turn of the phone, the host): a
+  // widget's settings with unsaved edits stay open.
+  function leaveEditing() {
+    if (homeSheets.settingsUnsaved) editing = false
+    else setEditing(false)
+  }
+
   function requestEdit() {
     if (!longPressAllowed()) return "busy"
     if (landscape) { flash("Turn the phone upright to edit"); return "landscape" }
@@ -1127,12 +1134,17 @@ Item {
     })
   }
 
-  function close() { setEditing(false) }
+  function close() { leaveEditing() }
 
   // `shell call omamobile.home <method> <arg>`:
-  function goHome() { setEditing(false); goToPage(layout.home, true); return String(layout.home) }
+  function goHome() {
+    leaveEditing()
+    if (homeSheets.settingsUnsaved) homeSheets.askDiscard()
+    goToPage(layout.home, true)
+    return String(layout.home)
+  }
   function page(n) { goToPage(Number(n), true); return String(currentPage) }
-  function edit(on) { return String(on) === "off" || String(on) === "false" ? (setEditing(false), "done") : requestEdit() }
+  function edit(on) { return String(on) === "off" || String(on) === "false" ? (leaveEditing(), "done") : requestEdit() }
   function addApp(appId) { return addAppHere(String(appId || "")) }
   function addWidget(type) {
     var t = String(type)

@@ -161,6 +161,16 @@ grep -c 'onPatchChanged: sheets.settingsUnsaved = HomeModel.settingsChanged(patc
 grep -c 'MouseArea { anchors.fill: parent; onClicked: sheets.requestClose() }' "$hs" >/dev/null || fail "a tap outside a sheet asks about unsaved settings"
 grep -c 'if (which === "settings" && settingsUnsaved) askDiscard()' "$hs" >/dev/null || fail "leaving unsaved settings asks first"
 grep -c 'label: "Discard changes"' "$hs" >/dev/null || fail "unsaved settings are dropped only by Discard changes"
+rc=0
+out=$(python3 -B test/home-unsaved.py 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "unsaved widget settings # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^PASS' >&2
+  fail "unsaved widget settings (test/home-unsaved.py)"
+else
+  pass "what is typed into a widget's settings survives Home, a turn and a new layout"
+fi
 grep -c 'Keys.onEscapePressed: root.backOneLevel()' plugins/omamobile.home/Home.qml >/dev/null || fail "the home screen's Escape goes one level, as Back"
 bash -n bin/omamobile-home || fail "omamobile-home parses"
 # Home pill: a 44 px strip and a pill with an outline.
