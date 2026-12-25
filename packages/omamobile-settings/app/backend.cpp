@@ -31,11 +31,13 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     });
     reloadTheme();
     rebuild();
-    QTimer::singleShot(0, this, [this] { probe("charge"); });
+    QTimer::singleShot(0, this, [this] { probe("charge"); probe("haptics"); });
 }
 void Backend::probe(const QString &tool) {
     // The same fixed-argument call the page makes (actionrunner.cpp): bash, no startup file, one `get`.
-    auto *p = &m_chargeProbe;
+    // One process per tool, owned by this object; a row stays hidden until its tool answers "available".
+    auto *p = new QProcess(this);
+    m_probes.insert(tool, p);
     connect(p, &QProcess::finished, this, [this, p, tool](int code, QProcess::ExitStatus status) {
         const auto raw = p->readAllStandardOutput().left(4096);
         p->readAllStandardError();
@@ -60,10 +62,13 @@ bool Backend::shown(const QJsonObject &row) const {
     return tool.isEmpty() || m_availableTools.contains(tool);
 }
 Backend::~Backend() {
-    m_chargeProbe.disconnect(this);
-    if (m_chargeProbe.state() != QProcess::NotRunning) {
-        m_chargeProbe.kill();
-        m_chargeProbe.waitForFinished(1000);
+    // every answer is cut off before any wait, so none reaches a half-destroyed Backend
+    for (auto *p : std::as_const(m_probes)) p->disconnect(this);
+    for (auto *p : std::as_const(m_probes)) {
+        if (p->state() != QProcess::NotRunning) {
+            p->kill();
+            p->waitForFinished(1000);
+        }
     }
     m_roundingQuery.disconnect(this);
     if (m_roundingQuery.state() != QProcess::NotRunning) {

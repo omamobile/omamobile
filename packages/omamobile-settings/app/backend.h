@@ -7,6 +7,7 @@
 #include <QVariantList>
 #include <QFileSystemWatcher>
 #include <QProcess>
+#include <QHash>
 #include <QSet>
 #include "themetokens.h"
 
@@ -52,7 +53,8 @@ public:
     static QVariantList parseCredits(const QByteArray &json, QString *problem = nullptr);
     Q_INVOKABLE QStringList catalogProblems() const;
     // A row with "requires": TOOL is shown only once that backend's `get` has said {"available":true} (the Battery
-    // row: only on a phone whose device package declares a charge limit). The probe calls this; so do the tests.
+    // row: only on a phone whose device package declares a charge limit; the Keyboard haptics row: only where
+    // the device package ships a feedbackd theme with a key tick). The probe calls this; so do the tests.
     void setToolAvailable(const QString &tool, bool available);
     // Where the probe finds the backend scripts; tests point it at stubs so they don't depend on the host's
     // install. The probe starts from the event loop, so set this right after construction.
@@ -76,7 +78,7 @@ private:
     QStringList m_homeCommand{"omamobile-home"};
     QFileSystemWatcher m_watcher;
     QProcess m_roundingQuery;
-    QProcess m_chargeProbe;
+    QHash<QString, QProcess *> m_probes;
     QSet<QString> m_availableTools;
     QString m_backendDir = QStringLiteral("/usr/lib/omamobile-settings/backends");
     quint64 m_roundingGeneration = 0;

@@ -6,8 +6,8 @@ palette and a read-only About page. It shows the model, operating system, kernel
 architecture, memory, root-filesystem capacity and installed package versions.
 Unknown values remain unavailable. It opens from the desktop launcher.
 
-This package contains the read-only foundation and one settings page, Display
-(brightness and, where the monitor lists more than one, the refresh rate; the
+This package contains the read-only foundation and four settings pages. Display
+is brightness and, where the monitor lists more than one, the refresh rate (the
 refresh rate changes the running session only: turning the phone makes
 auto-rotate apply the monitor's preferred mode again, and a session restart or a
 reload of Hyprland's config does too). The page runs
@@ -47,6 +47,17 @@ Omarchy's own command: `omarchy-display-text-size` (the shell's font base-size, 
 terminals' font size) and `omarchy-hyprland-toggle no-animations` (also blur and shadows; Hyprland reloads). The page
 runs `backends/accessibility.sh`, which reads the size back from `~/.config/omarchy/shell.toml` and the animations from
 the running Hyprland, and puts the flag back when Hyprland didn't take it (with no running Hyprland it keeps the flag for the next start and says so). A control whose command is missing isn't shown.
+
+A fourth page, Keyboard haptics, sets the pattern feedbackd plays for key presses (low: one light tick; medium: a tick,
+then a 40 ms gap; high: a stronger tick, then the gap; tried by feel on a Pixel 8 Pro). It runs `backends/haptics.sh`
+through the same runner. The row is hidden unless feedbackd is installed and the phone's device package ships a feedbackd
+device theme (`/usr/share/feedbackd/themes/COMPATIBLE.json`) with a `VibraPattern` for `button-pressed` and
+`key-pressed` in its `quiet` profile. A level is written, never above 0.125 or 60 ms in total, to a theme of its own,
+`~/.config/feedbackd/themes/omamobile-keys.json`, on top of the device theme, and that theme is selected in GSettings.
+With a `default.json` of the user's own in that directory, or if another theme is selected there, the row is hidden and nothing is changed (`gsettings reset org.sigxcpu.feedbackd theme`
+brings it back). It never touches feedbackd's profile, so calls, messages and alarms ring as before. feedbackd reads the
+new level on SIGHUP and is not restarted, so a feedback in progress goes on.
+
 Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.
