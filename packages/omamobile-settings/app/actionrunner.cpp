@@ -25,6 +25,7 @@ const QHash<QString, ToolLimits> &toolLimits() {
         {"display", {}},
         {"charge", {}},
         {"accessibility", {}},
+        {"services", {3, 4096, 50000, {}}}, // eight units to ask, and a start waits for its service
     };
     return table;
 }

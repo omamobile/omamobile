@@ -36,6 +36,15 @@ private slots:
                 ? "printf '%s\\n' '{\"text\":{\"available\":true,\"size\":14,\"sizes\":[12,14,16,18]},\"animations\":{\"available\":true,\"on\":false}}'\n"
                 : "printf '%s\\n' '{\"text\":{\"available\":false},\"animations\":{\"available\":false}}'\n");
         }
+        // a phone whose Bluetooth service crashed; `start` brings it back, except in "off", where it fails again
+        for (const char *dir : {"on", "off"}) {
+            QFile v(stubs(dir) + "/services.sh");
+            QVERIFY(v.open(QIODevice::WriteOnly));
+            const QByteArray down = R"({"id":"network","state":"ok","restarts":0,"fix":""},{"id":"bluetooth","state":"failed","restarts":0,"fix":"start"})";
+            const QByteArray up = R"({"id":"network","state":"ok","restarts":0,"fix":""},{"id":"bluetooth","state":"ok","restarts":0,"fix":""})";
+            v.write("case $1 in start) printf '%s\\n' '{\"services\":[" + (dir == QByteArray("on") ? up + "]}" : down + "],\"error\":\"it did not start\"}")
+                    + "' ;; *) printf '%s\\n' '{\"services\":[" + down + "]}' ;; esac\n");
+        }
         // "rec": a charger that starts with no limit, takes every set, and logs each call's arguments
         QVERIFY(QDir(m_stubs.path()).mkpath("rec"));
         QFile rec(stubs("rec") + "/charge.sh");
@@ -47,22 +56,22 @@ private slots:
     void probeShowsTheBatteryRowOnlyWhenTheBackendSaysAvailable() {
         Backend on;
         on.setBackendDir(stubs("on"));
-        QCOMPARE(on.rows().size(), 3);
-        QTRY_COMPARE(on.rows().size(), 4);
+        QCOMPARE(on.rows().size(), 4);
+        QTRY_COMPARE(on.rows().size(), 5);
         Backend off;
         off.setBackendDir(stubs("off"));
         off.setToolAvailable("charge", true);
-        QTRY_COMPARE(off.rows().size(), 3); // the probe's answer clears it
+        QTRY_COMPARE(off.rows().size(), 4); // the probe's answer clears it
     }
     void navigationRejectsUnknownAndHiddenActions() {
         Backend backend;
         backend.setBackendDir(stubs("off"));
         QVERIFY(backend.catalogProblems().isEmpty());
-        QCOMPARE(backend.rows().size(), 3); // the Battery row waits for the charge backend, absent here
+        QCOMPARE(backend.rows().size(), 4); // the Battery row waits for the charge backend, absent here
         backend.setToolAvailable("charge", true);
-        QCOMPARE(backend.rows().size(), 4);
+        QCOMPARE(backend.rows().size(), 5);
         backend.setToolAvailable("charge", false);
-        QCOMPARE(backend.rows().size(), 3);
+        QCOMPARE(backend.rows().size(), 4);
         QVERIFY(!backend.navigate("recording"));
         backend.activate("arbitrary-command");
         QCOMPARE(backend.page(), QString("root"));
@@ -131,6 +140,35 @@ private slots:
             QCOMPARE(page->property("textSize").toInt(), 14);
             QCOMPARE(page->property("anim").toString(), QString("off"));
         }
+    }
+    void servicesPageStartsACrashedService_data() {
+        QTest::addColumn<QString>("stub");
+        QTest::newRow("comes back") << "on";
+        QTest::newRow("fails again") << "off";
+    }
+    void servicesPageStartsACrashedService() {
+        QFETCH(QString, stub);
+        ActionRunner runner;
+        runner.setBackendDir(stubs(stub));
+        Backend backend; // outlives the engine: the style singleton reads it until the engine goes
+        backend.setBackendDir(stubs(stub));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        QQmlComponent component(&engine, QUrl("qrc:/ServicesPage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        QTRY_VERIFY(!page->property("busy").toBool());
+        QCOMPARE(page->property("status").toString(), QString("Needs attention: Bluetooth"));
+        QVERIFY(QMetaObject::invokeMethod(page.get(), "start", Q_ARG(QVariant, QString("bluetooth"))));
+        QCOMPARE(page->property("starting").toString(), QString("bluetooth"));
+        QTRY_COMPARE(page->property("starting").toString(), QString());
+        const QString after = stub == "on" ? "Everything that is on is running." : "Bluetooth: it did not start.";
+        QCOMPARE(page->property("status").toString(), after);
+        // a refresh keeps the error of a failed start on screen
+        QVERIFY(QMetaObject::invokeMethod(page.get(), "refresh"));
+        QTRY_VERIFY(!page->property("busy").toBool());
+        QCOMPARE(page->property("status").toString(), stub == "on" ? QString("Needs attention: Bluetooth") : after);
     }
     void runnerKnowsChargeAndRejectsOthers() {
         ActionRunner runner;
