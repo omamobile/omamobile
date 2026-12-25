@@ -4,7 +4,7 @@
 #include <QVariantMap>
 #include <QStringList>
 
-// Runs the source-owned backend scripts (display, charge, accessibility; the table at the top of
+// Runs the source-owned backend scripts (display, charge, accessibility, lock; the table at the top of
 // actionrunner.cpp) with a fixed argument list and no shell. Pages call run();
 // the JSON the script prints comes back through finished(), always from the event loop and never before run()
 // has returned its id.
