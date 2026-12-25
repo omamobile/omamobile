@@ -653,14 +653,46 @@ guided "yes\n$REST" || fail "slot B, \"yes\": a reinstall goes through with no o
 says "a reinstall: Omamobile on slot B is replaced" && says "slot b holds Omamobile (--reinstall): it will be replaced" ||
   fail "slot B, \"yes\": --reinstall is handed to install-phone, which says it replaces slot B"
 once "a reinstall"
-# The reinstall rule (decided 2026-11-13): on slot B with the reinstall
-# confirmed, the bootloader version the phone reports is slot B's own, so a
-# phone that reports one version only needs no --bootloader-slots-match
-fresh; SLOTS="" vars yes b
-guided "yes\nyes\n$REST" || fail "a reinstall on slot B with one bootloader version reported goes through"
+# The reinstall rule (decided 2026-11-13, narrowed for #1319 where the package
+# marks a started slot): on slot B with the reinstall confirmed, the bootloader
+# version the phone reports is slot B's own, so a phone that reports one
+# version only needs no --bootloader-slots-match. Without a marker (the
+# default, as the 8 Pro or the 9a), slot B reads no after every boot, so that
+# holds whatever slot-successful:b reads
+for flag in yes no ""; do
+  fresh; SLOTS=${flag:+slot-successful:b:$flag} vars yes b
+  guided "yes\nyes\n$REST" || fail "no marker: a reinstall on slot B with slot-successful:b '${flag:-missing}' goes through"
+  says "slot B's bootloader, which the phone already runs; the install switches no slot" && ! says "only tells the version of the copy" ||
+    fail "no marker: a reinstall with slot-successful:b '${flag:-missing}': slot B's own bootloader passes, said as such"
+  once "a no-marker reinstall with slot-successful:b '${flag:-missing}'"
+done
+# Where the package marks a started slot (BOOT_SUCCESS_MARK=yes), only
+# slot-successful:b yes passes; no or missing is unmeasured and stops before any
+# write, pointing to slot A or to a version already read from both slots, and
+# --bootloader-slots-match is the way through
+{ descriptor; echo BOOT_SUCCESS_MARK=yes; } > "$R/device/testdev/device.conf"
+fresh; SLOTS=$'slot-successful:b:yes\nslot-unbootable:b:no' vars yes b
+guided "yes\nyes\n$REST" || fail "marker: a reinstall on slot B with slot-successful:b:yes and one bootloader version reported goes through"
 says "slot B's bootloader, which the phone already runs; the install switches no slot" && ! says "only tells the version of the copy" ||
-  fail "a reinstall: slot B's own bootloader passes, said as such"
-once "a reinstall with one bootloader version"
+  fail "marker: a reinstall: slot B's own bootloader passes, said as such"
+once "a marker reinstall with one bootloader version"
+fresh; SLOTS=$'slot-successful:b:no\nslot-unbootable:b:no' vars yes b
+if guided "yes\nyes\n$REST"; then fail "marker: a reinstall on slot B with slot-successful:b:no stops"; fi
+says "slot B reads successful 'no'" && says "fastboot --set-active=a" && says "--bootloader-slots-match $BL" &&
+  says "the version confirmed at the first" && ! says "on each slot while it is current" && [[ -z $(writes) ]] ||
+  fail "marker: slot-successful:b:no is unmeasured, points to slot A or a version already read from both slots (no slot switch by hand), nothing written"
+fresh; SLOTS="" vars yes b
+if guided "yes\nyes\n$REST"; then fail "marker: a reinstall on slot B without slot-successful:b stops"; fi
+says "slot B reads successful 'not reported'" && says "--bootloader-slots-match $BL" && [[ -z $(writes) ]] ||
+  fail "marker: a reinstall without slot-successful:b: treated as unmeasured, nothing written"
+fresh; SLOTS=$'slot-successful:b:no\nslot-unbootable:b:no' vars yes b
+guided "yes\nyes\n$REST" --bootloader-slots-match "$BL" || fail "marker: an unmarked slot B reinstall with matching --bootloader-slots-match goes through"
+once "an unmarked slot B reinstall with --bootloader-slots-match"
+{ descriptor; echo BOOT_SUCCESS_MARK=maybe; } > "$R/device/testdev/device.conf"
+fresh; SLOTS=$'slot-successful:b:yes\nslot-unbootable:b:no' vars yes b
+if guided "yes\nyes\n$REST"; then fail "a BOOT_SUCCESS_MARK that is neither yes nor no stops"; fi
+says "BOOT_SUCCESS_MARK is yes or no, not maybe" && [[ -z $(writes) ]] || fail "names the bad BOOT_SUCCESS_MARK, nothing written"
+descriptor > "$R/device/testdev/device.conf"
 # ... but not on slot A, and not when the two slots report different versions
 fresh; SLOTS=$'version-bootloader-a:testloader-1.0-111\nversion-bootloader-b:testloader-0.9-000' vars yes b
 if guided "yes\nyes\n$REST"; then fail "a reinstall with two different bootloaders stops"; fi
@@ -1887,7 +1919,7 @@ bguided "no\n" && says "Nothing was changed" && [[ -n $(record finished) ]] || f
 # only. It needed --start-over, --reinstall and --bootloader-slots-match
 # typed by hand; now it is three questions
 : > "$t/events"; echo FAKE123 > "$t/fb-devices"; touch "$t/ssh-down"; rm -f "$t/firstboot-done"
-SLOTS="" vars yes b
+SLOTS=$'slot-successful:b:yes\nslot-unbootable:b:no' vars yes b
 bguided "yes\nyes\nyes\n${OWNER}testdev\n" || fail "a reinstall from the bundle, answered with yes three times"
 says "The record of the earlier install is forgotten" && says "Is this phone already running Omamobile? (yes/no)" &&
   says "slot B's bootloader, which the phone already runs; the install switches no slot" || fail "the reinstall: start again, slot B and its bootloader, each said"
