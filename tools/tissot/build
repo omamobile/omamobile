@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Build a RAM-only Xiaomi Mi A1 (tissot) probe: an initramfs (in an aarch64
+# Alpine container), then an Android v0 boot.img (PAGESIZE=2048, BASE=0x80000000)
+# with qcom/msm8953-xiaomi-tissot.dtb appended to Image.gz (Image.gz-dtb).
+# This tool does not flash or push anything to a phone.
+#
+# Needs: the kernel already built (Image.gz, qcom/msm8953-xiaomi-tissot.dtb,
+# modules), docker with arm64 support, and SSH_PUBKEY. Supports either host
+# KERNEL_DIR/KERNEL_OUT directories or a named Docker volume KERNEL_VOLUME
+# (default: omamobile-kernel, output at /kernel/out-tissot).
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+
+KERNEL_VOLUME=${KERNEL_VOLUME:-omamobile-kernel}
+KERNEL_DIR=${KERNEL_DIR:-$repo/../linux}
+KERNEL_OUT=${KERNEL_OUT:-/kernel/out-tissot}
+OUT=${OUT:-$repo/out/tissot}
+die() { echo "error: $*" >&2; exit 1; }
+[[ -z ${TISSOT_EMMC_RW:-} && -z ${OMAMOBILE_NFSROOT:-} ]] || die "tissot supports RAM rescue only"
+# Refuse older shared init versions before touching the output directory.
+python3 "$here/patch-init.py" --check "$repo/initramfs/init"
+: "${SSH_PUBKEY:?set SSH_PUBKEY to your authorized public key}"
+ALPINE=${ALPINE:-alpine:3.22}
+[[ -r $SSH_PUBKEY ]] || die "no SSH public key at $SSH_PUBKEY (set SSH_PUBKEY)"
+grep -q '^ssh-' "$SSH_PUBKEY" || die "$SSH_PUBKEY is not an OpenSSH public key"
+command -v docker >/dev/null || die "docker is needed for the aarch64 initramfs"
+
+umask 077
+mkdir -p "$OUT"
+chmod 700 "$OUT"
+mods=$OUT/modules
+rm -rf "$mods"
+mkdir -p "$mods/lib/modules"
+
+if [[ -d $KERNEL_OUT && -f $KERNEL_OUT/arch/arm64/boot/Image.gz ]]; then
+  image=$KERNEL_OUT/arch/arm64/boot/Image.gz
+  dtb=$KERNEL_OUT/arch/arm64/boot/dts/qcom/msm8953-xiaomi-tissot.dtb
+  [[ -f $dtb ]] || die "no $dtb -- build qcom/msm8953-xiaomi-tissot.dtb first"
+  release=$(cat "$KERNEL_OUT/include/config/kernel.release")
+  rm -rf "$KERNEL_OUT/modules-staging"
+  DEVICE=tissot KERNEL_DIR="$KERNEL_DIR" KERNEL_OUT="$KERNEL_OUT" \
+    "$repo/bin/omamobile" modules
+  tar --zstd -xf "$KERNEL_OUT/modules-$release.tar.zst" -C "$mods/lib/modules"
+else
+  docker volume inspect "$KERNEL_VOLUME" >/dev/null 2>&1 ||
+    die "KERNEL_OUT ($KERNEL_OUT) not found on host and Docker volume '$KERNEL_VOLUME' not found"
+  echo "staging kernel artifacts from Docker volume $KERNEL_VOLUME ($KERNEL_OUT)"
+  docker run --rm \
+    -v "$KERNEL_VOLUME:/kernel:ro" \
+    -v "$OUT:/out" \
+    -e "out_dir=$KERNEL_OUT" "$ALPINE" sh -eu -c '
+      [ -f "$out_dir/arch/arm64/boot/Image.gz" ] || { echo "missing Image.gz in $out_dir" >&2; exit 1; }
+      [ -f "$out_dir/arch/arm64/boot/dts/qcom/msm8953-xiaomi-tissot.dtb" ] || { echo "missing msm8953-xiaomi-tissot.dtb in $out_dir" >&2; exit 1; }
+      rel=$(cat "$out_dir/include/config/kernel.release")
+      printf "%s\n" "$rel" > /out/kernel.release
+      cp "$out_dir/arch/arm64/boot/Image.gz" /out/Image.gz
+      cp "$out_dir/arch/arm64/boot/dts/qcom/msm8953-xiaomi-tissot.dtb" /out/msm8953-xiaomi-tissot.dtb
+      [ -d "$out_dir/modules-staging/lib/modules/$rel" ] || { echo "missing $out_dir/modules-staging/lib/modules/$rel" >&2; exit 1; }
+      cp -a "$out_dir/modules-staging/lib/modules/$rel" /out/modules/lib/modules/
+    '
+  release=$(cat "$OUT/kernel.release")
+  image=$OUT/Image.gz
+  dtb=$OUT/msm8953-xiaomi-tissot.dtb
+fi
+
+echo "kernel release: $release"
+echo "building the initramfs in $ALPINE (linux/arm64)"
+docker run --rm --platform linux/arm64 \
+  -v "$repo/initramfs/init:/input/init:ro" \
+  -v "$here/prune-modules.py:/input/prune-modules.py:ro" \
+  -v "$here/patch-init.py:/input/patch-init.py:ro" \
+  -v "$here/initramfs-inside.sh:/input/initramfs-inside.sh:ro" \
+  -v "$repo/packages/omamobile-device-cheetah/src/reboot-to.c:/input/reboot-to.c:ro" \
+  -v "$mods:/modules:ro" -v "$SSH_PUBKEY:/input/key.pub:ro" \
+  -v "$OUT:/out" \
+  -e "KERNEL_RELEASE=$release" -e "OUT_UID=$(id -u)" -e "OUT_GID=$(id -g)" \
+  "$ALPINE" sh /input/initramfs-inside.sh
+
+packdtb=$OUT/msm8953-xiaomi-tissot.dtb
+[[ $dtb == "$packdtb" ]] || cp "$dtb" "$packdtb"
+
+rm -f "$OUT/boot.img" "$OUT/Image.gz-dtb" "$OUT/BOOT-MANIFEST.json"
+python3 "$here/build-boot.py" --kernel "$image" --dtb "$packdtb" \
+  --ramdisk "$OUT/initramfs.cpio.gz" --out "$OUT"
+
+echo
+echo "artefacts in $OUT:"
+ls -lh "$OUT/boot.img" "$OUT/Image.gz-dtb" "$OUT/initramfs.cpio.gz" "$OUT/BOOT-MANIFEST.json"
+echo "RAM rescue only. Follow device/tissot/BRINGUP-M1.md before any boot."
