@@ -49,9 +49,9 @@
 # package out at the next run. A --local repository gets them from
 # tools/fetch-published instead.
 #
-# Mesa, Hyprland and libcamera are large C/C++ builds: under qemu-user on a
-# laptop they take hours (Mesa the longest). They're built only when named or
-# with --all, and only once per version, since out/repo keeps them.
+# Mesa, Hyprland, libcamera and qt6-declarative are large C/C++ builds: under
+# qemu-user on a laptop they take hours (Mesa the longest). They're built only
+# when named or with --all, and only once per version, since out/repo keeps them.
 #
 # linux-omamobile packs a kernel build instead of compiling one
 # (docs/RELEASES.md §4). It is built only when named, never by default or
@@ -71,7 +71,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 ROOT=$PWD
 source tools/lib/alarm.sh
 
-SLOW=(mesa hyprland libcamera)
+SLOW=(mesa hyprland libcamera qt6-declarative)
 # Packed from a staged kernel build: built only when named (see above).
 # omamobile-device-achilles6 is an experimental device whose kernel is
 # outside linux-omamobile: built only when named (#1073). The SM8250
@@ -118,7 +118,7 @@ done
 # soname came too late: the packages before it installed the old build from
 # out/repo, which no longer resolved, and the run stopped before reaching it
 # (hyprgraphics 0.7.0, 2026-11-27, #1124).
-ORDER=(omamobile-keyring mesa hyprland libcamera libfprint neard omacam omamobile-apps omamobile-device-cheetah omamobile-device-felix omamobile-device-lynx omamobile-device-raven omamobile-device-panther omamobile-audio
+ORDER=(omamobile-keyring mesa hyprland libcamera qt6-declarative libfprint neard omacam omamobile-apps omamobile-device-cheetah omamobile-device-felix omamobile-device-lynx omamobile-device-raven omamobile-device-panther omamobile-audio
        omamobile-sensors omamobile-gnss omamobile-fingerprint omamobile-mirror omamobile-omarchy omamobile-owl-widgets omamobile-shell
        omamobile-modem omamobile-modem-sit omamobile-mmd omamobile-speaker-tuning omamobile-waydroid
        omamobile-firstboot omamobile-boot-update linux-omamobile)

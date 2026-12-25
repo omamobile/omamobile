@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: 0BSD
+#
+# Omamobile build of qt6-declarative for aarch64.
+#
+# Derived from Arch Linux's qt6-declarative PKGBUILD, 6.12.1-1
+# (https://gitlab.archlinux.org/archlinux/packaging/packages/qt6-declarative,
+# 0BSD), which Arch Linux ARM also builds. Omamobile changes:
+#  - 0001-flickable-natural-touch-scrolling-physics.patch: touch flicks
+#    remove the default 2500 px/s velocity cap (unless QML explicitly sets
+#    maximumFlickVelocity), latch touch-flick state across ListView
+#    correctFlick recalculations, decelerate via a two-phase curve (0.4 s
+#    cruise followed by velocity-proportional braking, unless QML explicitly
+#    sets flickDeceleration), accumulate chained same-direction flicks within
+#    700 ms (decaying/clearing pre-press carryover over >= 150 ms holds),
+#    suppress accidental lift flicks over an 80 ms / 6 px stillness deadzone
+#    without killing fast flicks on tiny capacitive lift roll-off, delegate
+#    out-of-bounds DragOverBounds releases cleanly to fixup, cap touch
+#    overscroll with a 30% hyperbolic rubber-band, and settle rebound with a
+#    critically-damped spring (omega = 18 rad/s). ABI-safe: zero private
+#    class header changes.
+#  - 0002-delivery-drop-stale-touch-events.patch: drop stale (> 500 ms)
+#    TouchBegin and MouseButtonPress events (plus their paired follow-up
+#    updates, double-clicks, moves, and releases) after a main-thread stall
+#    using a 32-bit wrap-safe monotonic clock-skew baseline cleaned up on
+#    QInputDevice::destroyed. Mid-sequence multi-touch updates and fresh-press
+#    double clicks never orphan delivered presses. Synthetic timestamp == 0
+#    events and keyboard events are never dropped. ABI-safe: zero private
+#    class header changes.
+#  - pkgrel 1.1: sorts above Arch Linux ARM's 6.12.1-1.
+#  - exact qt6-base=$pkgver pin, matching Qt's private-ABI coupling across
+#    minor/patch releases.
+#  - arch=(aarch64) only, built from the official Qt release tarball.
+#
+# Maintainers of the original: Antonio Rojas, Felix Yan;
+# contributor Andrea Scarpino.
+
+pkgname=qt6-declarative
+pkgver=6.12.1
+pkgrel=1.1
+pkgdesc='Classes for QML and JavaScript languages (Omamobile: touch flick physics, stale touch drop)'
+arch=(aarch64)
+url='https://www.qt.io'
+license=(GPL-3.0-only
+         LGPL-3.0-only
+         LicenseRef-Qt-Commercial
+         Qt-GPL-exception-1.0)
+depends=(glibc
+         libgcc
+         libstdc++
+         "qt6-base=$pkgver")
+makedepends=(cmake
+             ninja
+             python
+             qt6-languageserver
+             qt6-shadertools
+             qt6-svg
+             vulkan-headers)
+optdepends=('qt6-svg: for QtQuickVectorImage and svgtoqml')
+groups=(qt6)
+_archive="qtdeclarative-everywhere-src-$pkgver"
+source=("https://download.qt.io/official_releases/qt/${pkgver%.*}/$pkgver/submodules/$_archive.tar.xz"
+        0001-flickable-natural-touch-scrolling-physics.patch
+        0002-delivery-drop-stale-touch-events.patch)
+sha256sums=('91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc'
+            'e4658912fbeb2ab3dce06053699b0b967bc6bdf21b9da3627469104c47ebb375'
+            '433fc70d6366e3181b8b3c41f812e583c6faf454e01a9c268995f7a638117726')
+
+prepare() {
+  cd "$_archive"
+  # Omamobile: natural touch flick physics, rubber-band overscroll, spring rebound
+  patch -Np1 --fuzz=0 -i "$srcdir/0001-flickable-natural-touch-scrolling-physics.patch"
+  # Omamobile: drop stale touch/mouse press bursts after main-thread stalls
+  patch -Np1 --fuzz=0 -i "$srcdir/0002-delivery-drop-stale-touch-events.patch"
+}
+
+build() {
+  local jobs
+  jobs=$(grep -oE -- '-j ?[0-9]+' <<<"${MAKEFLAGS:-}" | tr -dc 0-9 || true)
+  cmake -B build -S "$_archive" -G Ninja \
+    -DCMAKE_MESSAGE_LOG_LEVEL=STATUS \
+    -DCMAKE_CXX_FLAGS="$CXXFLAGS -ffat-lto-objects"
+  cmake --build build ${jobs:+-j"$jobs"}
+}
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+
+  install -d "$pkgdir"/usr/share/licenses
+  ln -s /usr/share/licenses/qt6-base "$pkgdir"/usr/share/licenses/$pkgname
+}

@@ -1,0 +1,763 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline checks and standalone C++17 unit tests for qt6-declarative patches.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+
+fails=0
+fail() { echo "not ok - $*" >&2; fails=$((fails + 1)); }
+pass() { echo "ok - $*"; }
+
+# --------------------------------------------------------------- PKGBUILD checks
+bash -n PKGBUILD && pass "PKGBUILD parses with bash -n" || fail "PKGBUILD syntax error"
+
+(
+  # shellcheck disable=SC1091
+  source ./PKGBUILD
+  [[ $pkgname == qt6-declarative ]] || exit 1
+  [[ $pkgver == 6.12.1 ]] || exit 2
+  [[ $pkgrel == 1.1 ]] || exit 3
+  [[ ${#arch[@]} == 1 && ${arch[0]} == aarch64 ]] || exit 4
+  [[ " ${depends[*]} " == *" qt6-base=$pkgver "* ]] || exit 5
+  [[ ${#source[@]} == "${#sha256sums[@]}" ]] || exit 6
+  for i in "${!sha256sums[@]}"; do
+    [[ ${sha256sums[$i]} =~ ^[0-9a-f]{64}$ ]] || exit 7
+    if [[ $i -gt 0 ]]; then
+      [[ -f ${source[$i]} ]] || exit 8
+      [[ ${sha256sums[$i]} == "$(sha256sum "${source[$i]}" | cut -d' ' -f1)" ]] || exit 9
+    fi
+  done
+  [[ ${source[0]} == *"qtdeclarative-everywhere-src-$pkgver.tar.xz" ]] || exit 10
+) && pass "PKGBUILD pins version, pkgrel, aarch64, qt6-base=\$pkgver, and checksums" \
+  || fail "PKGBUILD pin check failed (exit $?)"
+
+grep -q 'patch -Np1 --fuzz=0 -i "\$srcdir/0001-flickable-natural-touch-scrolling-physics.patch"' PKGBUILD \
+  && grep -q 'patch -Np1 --fuzz=0 -i "\$srcdir/0002-delivery-drop-stale-touch-events.patch"' PKGBUILD \
+  && pass "PKGBUILD applies both patches with --fuzz=0" \
+  || fail "PKGBUILD missing --fuzz=0 patch application"
+
+# --------------------------------------------------------------- Patch hygiene & ABI checks
+for p in 0001-flickable-natural-touch-scrolling-physics.patch 0002-delivery-drop-stale-touch-events.patch; do
+  head -n 1 "$p" | grep -q '^Subject: \[PATCH\] ' \
+    && grep -q '^--- a/' "$p" \
+    && grep -q '^+++ b/' "$p" \
+    && pass "$p carries Subject: [PATCH] header and standard a/b diff prefixes" \
+    || fail "$p missing Subject: [PATCH] header or a/b diff prefixes"
+done
+
+p1_files=$(grep '^+++ b/' 0001-flickable-natural-touch-scrolling-physics.patch | sed 's|^+++ b/||')
+p2_files=$(grep '^+++ b/' 0002-delivery-drop-stale-touch-events.patch | sed 's|^+++ b/||')
+[[ $p1_files == "src/quick/items/qquickflickable.cpp" ]] \
+  && [[ $p2_files == "src/quick/util/qquickdeliveryagent.cpp" ]] \
+  && pass "patches touch only .cpp files (zero private header / ABI layout changes)" \
+  || fail "unexpected files touched by patches: p1=[$p1_files] p2=[$p2_files]"
+
+grep -q 'TouchPhysics::removeState' 0001-flickable-natural-touch-scrolling-physics.patch \
+  && grep -q 'activeTouchPointId' 0001-flickable-natural-touch-scrolling-physics.patch \
+  && grep -q 'pressMonoMs' 0001-flickable-natural-touch-scrolling-physics.patch \
+  && grep -q 'alreadyOutOfBounds' 0001-flickable-natural-touch-scrolling-physics.patch \
+  && ! grep -q 'qScopeGuard' 0001-flickable-natural-touch-scrolling-physics.patch \
+  && grep -q 'StaleInputGuard::removeAgent' 0002-delivery-drop-stale-touch-events.patch \
+  && grep -q 'QObject::destroyed' 0002-delivery-drop-stale-touch-events.patch \
+  && pass "patches carry lifecycle cleanup, latched touch flick, hold decay, and device destroyed hooks" \
+  || fail "missing expected structural guards in patches"
+
+# --------------------------------------------------------------- Standalone C++17 unit tests
+cxx=${CXX:-}
+if [[ -z $cxx ]]; then
+  for c in g++ clang++ c++; do
+    if command -v "$c" >/dev/null 2>&1; then cxx=$c; break; fi
+  done
+fi
+if [[ -z $cxx ]]; then
+  fail "no C++ compiler found to run physics and stale-input unit tests"
+else
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+
+  cat > "$tmp/touch_physics_tests.cpp" <<'CPP'
+// SPDX-License-Identifier: MIT
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <set>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+// --- Flickable touch physics model (mirrors 0001-flickable-natural-touch-scrolling-physics.patch) ---
+constexpr double kUncappedTouchMaxVelocity = 25000.0;
+constexpr double kCruiseDurationMaxSec = 0.40;
+constexpr double kCruiseFullSpeedRef = 400.0;
+constexpr double kCruiseDecayRate = 0.85;
+constexpr double kBrakeDecayRate = 3.2;
+constexpr double kBrakeStaticDecel = 80.0;
+
+constexpr int64_t kChainWindowMs = 700;
+constexpr int64_t kChainHoldClearMs = 150;
+constexpr double kChainCarryFactor = 0.65;
+constexpr double kChainStepBonus = 0.10;
+constexpr int kMaxChainCount = 5;
+
+constexpr int64_t kStillnessWindowMs = 80;
+constexpr double kStillnessMinDistancePx = 6.0;
+constexpr double kReversalThresholdPx = 2.0;
+constexpr double kReversalSlowSpeedThreshold = 600.0;
+constexpr double kReversalSlowNetDeltaPx = 40.0;
+constexpr double kFastReversalMinPx = 12.0;
+constexpr double kFastReversalRelativeRatio = 0.15;
+
+constexpr double kRubberBandMaxRatio = 0.30;
+constexpr double kRubberBandInitialSlope = 0.55;
+constexpr double kRubberBandMinExtent = 100.0;
+
+constexpr double kSpringOmega = 18.0;
+constexpr double kSpringReferenceDurationSec = 0.40;
+
+struct TouchSample {
+    int64_t timeMs = 0;
+    double x = 0.0;
+    double y = 0.0;
+};
+
+struct AxisChainState {
+    int64_t lastReleaseMonoMs = -1;
+    int64_t pressMonoMs = -1;
+    double lastVelocity = 0.0;
+    double prePressVelocity = 0.0;
+    int chainCount = 0;
+};
+
+struct TwoPhasePlan {
+    double v0 = 0.0;
+    double cruiseSec = 0.0;
+    double v1 = 0.0;
+    double cruiseDist = 0.0;
+    double totalSec = 0.0;
+    double totalDist = 0.0;
+};
+
+TwoPhasePlan computeTwoPhasePlan(double speed)
+{
+    TwoPhasePlan plan;
+    plan.v0 = std::abs(speed);
+    if (plan.v0 <= 0.0)
+        return plan;
+    plan.cruiseSec = kCruiseDurationMaxSec * std::clamp(plan.v0 / kCruiseFullSpeedRef, 0.0, 1.0);
+    const double cruiseDecay = std::exp(-kCruiseDecayRate * plan.cruiseSec);
+    plan.v1 = plan.v0 * cruiseDecay;
+    plan.cruiseDist = (plan.v0 / kCruiseDecayRate) * (1.0 - cruiseDecay);
+    const double brakeRatio = (kBrakeDecayRate * plan.v1) / kBrakeStaticDecel;
+    const double brakeSec = std::log(1.0 + brakeRatio) / kBrakeDecayRate;
+    const double brakeDist = (plan.v1 / kBrakeDecayRate) - (kBrakeStaticDecel / kBrakeDecayRate) * brakeSec;
+    plan.totalSec = plan.cruiseSec + brakeSec;
+    plan.totalDist = plan.cruiseDist + std::max(0.0, brakeDist);
+    return plan;
+}
+
+double evalTwoPhaseDistance(const TwoPhasePlan &plan, double t)
+{
+    if (t <= 0.0 || plan.v0 <= 0.0)
+        return 0.0;
+    if (t <= plan.cruiseSec)
+        return (plan.v0 / kCruiseDecayRate) * (1.0 - std::exp(-kCruiseDecayRate * t));
+    const double tau = std::min(t - plan.cruiseSec, plan.totalSec - plan.cruiseSec);
+    const double offset = kBrakeStaticDecel / kBrakeDecayRate;
+    const double brakeDist = ((plan.v1 + offset) / kBrakeDecayRate) * (1.0 - std::exp(-kBrakeDecayRate * tau))
+            - offset * tau;
+    return plan.cruiseDist + std::max(0.0, brakeDist);
+}
+
+double evalTwoPhaseSpeed(const TwoPhasePlan &plan, double t)
+{
+    if (t <= 0.0 || plan.v0 <= 0.0)
+        return plan.v0;
+    if (t <= plan.cruiseSec)
+        return plan.v0 * std::exp(-kCruiseDecayRate * t);
+    const double tau = std::min(t - plan.cruiseSec, plan.totalSec - plan.cruiseSec);
+    const double offset = kBrakeStaticDecel / kBrakeDecayRate;
+    return std::max(0.0, (plan.v1 + offset) * std::exp(-kBrakeDecayRate * tau) - offset);
+}
+
+double solveTimeForDistance(const TwoPhasePlan &plan, double targetDist)
+{
+    if (targetDist <= 0.0 || plan.totalDist <= 0.0)
+        return 0.0;
+    if (targetDist >= plan.totalDist)
+        return plan.totalSec;
+    double lo = 0.0, hi = plan.totalSec;
+    for (int i = 0; i < 28; ++i) {
+        const double mid = 0.5 * (lo + hi);
+        if (evalTwoPhaseDistance(plan, mid) < targetDist)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
+std::vector<double> filterCurveKnots(const TwoPhasePlan &plan, double durationSec)
+{
+    std::vector<double> knots;
+    knots.push_back(0.0);
+    if (durationSec <= plan.cruiseSec + 1e-4) {
+        knots.push_back(durationSec * 0.5);
+        knots.push_back(durationSec);
+    } else {
+        if (plan.cruiseSec > 1e-4) {
+            knots.push_back(plan.cruiseSec * 0.5);
+            knots.push_back(plan.cruiseSec);
+        }
+        const double brakeSpan = durationSec - plan.cruiseSec;
+        static constexpr double kBrakeFracs[] = { 0.15, 0.35, 0.65, 1.0 };
+        for (double frac : kBrakeFracs)
+            knots.push_back(plan.cruiseSec + brakeSpan * frac);
+    }
+    std::vector<double> filtered;
+    filtered.push_back(0.0);
+    for (size_t i = 1; i + 1 < knots.size(); ++i) {
+        const double t = knots[i];
+        if ((t - filtered.back()) > durationSec * 1e-6 && (durationSec - t) > durationSec * 1e-6)
+            filtered.push_back(t);
+    }
+    filtered.push_back(durationSec);
+    return filtered;
+}
+
+bool shouldDelegateToFixupInsteadOfFlick(double moveVal, double minExtent, double maxExtent,
+                                         double velocity, bool allowOvershoot)
+{
+    const bool alreadyOutOfBounds = (moveVal > minExtent) || (moveVal < maxExtent);
+    const double signedRemaining = (velocity > 0.0) ? (minExtent - moveVal) : (moveVal - maxExtent);
+    return !allowOvershoot && (alreadyOutOfBounds || signedRemaining <= 0.0);
+}
+
+bool shouldZeroAxisVelocityOnLift(const std::vector<TouchSample> &samples,
+                                  int64_t releaseTimeMs, double releaseCoord,
+                                  double candidateVelocity, bool isX)
+{
+    if (samples.empty() || std::abs(candidateVelocity) < 1e-9)
+        return false;
+    if (releaseTimeMs - samples.back().timeMs >= kStillnessWindowMs)
+        return true;
+
+    auto coord = [isX](const TouchSample &s) { return isX ? s.x : s.y; };
+    const int64_t cutoff = releaseTimeMs - kStillnessWindowMs;
+    size_t startIdx = samples.size() - 1;
+    while (startIdx > 0 && samples[startIdx].timeMs >= cutoff)
+        --startIdx;
+
+    int64_t windowStartTimeMs = samples[startIdx].timeMs;
+    double windowStartCoord = coord(samples[startIdx]);
+    size_t scanIdx = startIdx;
+    if (samples[startIdx].timeMs < cutoff && startIdx + 1 < samples.size()) {
+        const auto &a = samples[startIdx];
+        const auto &b = samples[startIdx + 1];
+        const int64_t span = b.timeMs - a.timeMs;
+        if (span > 0) {
+            const double frac = std::clamp(double(cutoff - a.timeMs) / double(span), 0.0, 1.0);
+            windowStartCoord = coord(a) + frac * (coord(b) - coord(a));
+        }
+        windowStartTimeMs = cutoff;
+        scanIdx = startIdx + 1;
+    }
+
+    const double netDelta = releaseCoord - windowStartCoord;
+    if (std::abs(netDelta) < kStillnessMinDistancePx)
+        return true;
+
+    const double dir = (netDelta >= 0.0) ? 1.0 : -1.0;
+    if (candidateVelocity * dir < 0.0)
+        return true;
+
+    double maxForward = 0.0;
+    for (size_t i = scanIdx; i < samples.size(); ++i)
+        maxForward = std::max(maxForward, (coord(samples[i]) - windowStartCoord) * dir);
+    const double finalForward = netDelta * dir;
+    const double pullback = maxForward - finalForward;
+    if (pullback > 0.0) {
+        const int64_t windowSpanMs = std::max<int64_t>(1, releaseTimeMs - windowStartTimeMs);
+        const double windowAvgSpeed = std::abs(netDelta) * 1000.0 / double(windowSpanMs);
+        const double effectiveSpeed = std::max(std::abs(candidateVelocity), windowAvgSpeed);
+        const bool slowPositioning = (effectiveSpeed < kReversalSlowSpeedThreshold)
+                || (std::abs(netDelta) < kReversalSlowNetDeltaPx);
+        if (slowPositioning) {
+            if (pullback >= kReversalThresholdPx)
+                return true;
+        } else {
+            const double fastThreshold = std::max(kFastReversalMinPx, maxForward * kFastReversalRelativeRatio);
+            if (pullback >= fastThreshold)
+                return true;
+        }
+    }
+
+    return false;
+}
+
+double applyChainedFlickAxis(AxisChainState &chain, double rawVelocity, int64_t nowMs,
+                             bool atOpposingBound, double maxCap)
+{
+    if (std::abs(rawVelocity) < 1e-9 || atOpposingBound) {
+        chain = AxisChainState{};
+        return rawVelocity;
+    }
+    const int64_t holdDurationMs = (chain.pressMonoMs >= 0 && nowMs >= chain.pressMonoMs)
+            ? (nowMs - chain.pressMonoMs)
+            : 0;
+    double holdFactor = 0.0;
+    if (holdDurationMs < kChainHoldClearMs) {
+        const double ratio = double(holdDurationMs) / double(kChainHoldClearMs);
+        holdFactor = 1.0 - ratio * ratio;
+    }
+    const double effectivePrePress = chain.prePressVelocity * holdFactor;
+
+    const bool withinWindow = (holdFactor > 0.0)
+            && (chain.lastReleaseMonoMs >= 0)
+            && ((nowMs - chain.lastReleaseMonoMs) <= kChainWindowMs);
+    const double referenceVel = (std::abs(effectivePrePress) > 10.0)
+            ? effectivePrePress
+            : (withinWindow ? chain.lastVelocity : 0.0);
+    const bool sameDirection = (std::abs(referenceVel) > 1e-9)
+            && ((rawVelocity > 0.0) == (referenceVel > 0.0));
+
+    double result = rawVelocity;
+    if (withinWindow && sameDirection) {
+        const double dtMs = std::max(0.0, double(nowMs - chain.lastReleaseMonoMs));
+        const double decayedLast = std::abs(chain.lastVelocity) * std::exp(-dtMs / double(kChainWindowMs)) * holdFactor;
+        const double carry = std::max(std::abs(effectivePrePress), decayedLast);
+        chain.chainCount = std::min(chain.chainCount + 1, kMaxChainCount);
+        const double sign = rawVelocity > 0.0 ? 1.0 : -1.0;
+        const double bonus = 1.0 + kChainStepBonus * chain.chainCount;
+        result = (rawVelocity + sign * carry * kChainCarryFactor) * bonus;
+    } else {
+        chain.chainCount = 0;
+    }
+
+    if (maxCap > 0.0)
+        result = std::clamp(result, -maxCap, maxCap);
+    chain.lastReleaseMonoMs = nowMs;
+    chain.lastVelocity = result;
+    chain.pressMonoMs = -1;
+    chain.prePressVelocity = 0.0;
+    return result;
+}
+
+double rubberBandOverscroll(double rawOvershoot, double viewportExtent)
+{
+    const double absRaw = std::abs(rawOvershoot);
+    if (absRaw <= 0.0)
+        return 0.0;
+    const double maxOverscroll = kRubberBandMaxRatio * std::max(viewportExtent, kRubberBandMinExtent);
+    const double scaled = kRubberBandInitialSlope * absRaw;
+    const double result = (scaled * maxOverscroll) / (scaled + maxOverscroll);
+    return rawOvershoot >= 0.0 ? result : -result;
+}
+
+double criticallyDampedSpringEasing(double progress)
+{
+    if (progress <= 0.0)
+        return 0.0;
+    if (progress >= 1.0)
+        return 1.0;
+    const double wtEnd = kSpringOmega * kSpringReferenceDurationSec;
+    const double norm = 1.0 - (1.0 + wtEnd) * std::exp(-wtEnd);
+    const double wt = wtEnd * progress;
+    return (1.0 - (1.0 + wt) * std::exp(-wt)) / norm;
+}
+
+// --- Stale input guard model (mirrors 0002-delivery-drop-stale-touch-events.patch) ---
+constexpr int32_t kStaleThresholdMs = 500;
+constexpr int32_t kClockJumpGuardMs = 15000;
+
+struct ClockBaseline {
+    bool initialized = false;
+    uint32_t minDelta = 0;
+};
+
+bool evaluateStaleness(ClockBaseline &baseline, uint64_t eventTimestamp, int64_t nowMs, int32_t *ageOut = nullptr)
+{
+    if (eventTimestamp == 0) {
+        if (ageOut)
+            *ageOut = 0;
+        return false;
+    }
+    const uint32_t now32 = static_cast<uint32_t>(nowMs);
+    const uint32_t ev32 = static_cast<uint32_t>(eventTimestamp);
+    const uint32_t rawDelta = static_cast<uint32_t>(now32 - ev32);
+
+    if (!baseline.initialized) {
+        baseline.initialized = true;
+        baseline.minDelta = rawDelta;
+        if (ageOut)
+            *ageOut = 0;
+        return false;
+    }
+    const int32_t signedDiff = static_cast<int32_t>(rawDelta - baseline.minDelta);
+    if (signedDiff < 0 || signedDiff > kClockJumpGuardMs) {
+        baseline.minDelta = rawDelta;
+        if (ageOut)
+            *ageOut = 0;
+        return false;
+    }
+    if (ageOut)
+        *ageOut = signedDiff;
+    return signedDiff > kStaleThresholdMs;
+}
+
+struct DeliveryFilter {
+    ClockBaseline baseline;
+    std::set<int> droppedTouchIds;
+    uint32_t droppedMouseButtons = 0;
+
+    enum class TouchType { Begin, Update, End };
+    enum class MouseType { Press, DblClick, Move, Release };
+    struct TouchPt { int id; bool pressed; bool released; };
+
+    bool shouldDropTouchMulti(TouchType type, const std::vector<TouchPt> &pts, uint64_t evTs, int64_t nowMs)
+    {
+        const bool stale = evaluateStaleness(baseline, evTs, nowMs);
+        if (type == TouchType::Begin) {
+            if (stale) {
+                for (const auto &pt : pts)
+                    droppedTouchIds.insert(pt.id);
+                return true;
+            }
+            for (const auto &pt : pts)
+                droppedTouchIds.erase(pt.id);
+            return false;
+        }
+        if (droppedTouchIds.empty())
+            return false;
+        bool allDropped = !pts.empty();
+        for (const auto &pt : pts) {
+            if (droppedTouchIds.count(pt.id) == 0) {
+                allDropped = false;
+                break;
+            }
+        }
+        if (allDropped) {
+            for (const auto &pt : pts) {
+                if (pt.released)
+                    droppedTouchIds.erase(pt.id);
+            }
+            return true;
+        }
+        for (const auto &pt : pts)
+            droppedTouchIds.erase(pt.id);
+        return false;
+    }
+
+    bool shouldDropTouch(TouchType type, int pointId, bool isReleased, uint64_t evTs, int64_t nowMs)
+    {
+        return shouldDropTouchMulti(type, {{pointId, type == TouchType::Begin, isReleased}}, evTs, nowMs);
+    }
+
+    bool shouldDropMouse(MouseType type, uint32_t button, uint32_t buttonsHeld, uint64_t evTs, int64_t nowMs)
+    {
+        const bool stale = evaluateStaleness(baseline, evTs, nowMs);
+        switch (type) {
+        case MouseType::Press:
+            if (stale) {
+                droppedMouseButtons |= button;
+                return true;
+            }
+            droppedMouseButtons &= ~button;
+            return false;
+        case MouseType::DblClick:
+            return (droppedMouseButtons & button) != 0;
+        case MouseType::Move:
+            if (droppedMouseButtons != 0) {
+                if (buttonsHeld == 0) {
+                    droppedMouseButtons = 0;
+                    return false;
+                }
+                if ((buttonsHeld & ~droppedMouseButtons) == 0)
+                    return true;
+            }
+            return false;
+        case MouseType::Release:
+            if ((droppedMouseButtons & button) != 0) {
+                droppedMouseButtons &= ~button;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+};
+
+void testTwoPhaseDeceleration()
+{
+    const auto plan = computeTwoPhasePlan(4000.0);
+    assert(std::abs(plan.cruiseSec - 0.40) < 1e-9);
+    const double vCruiseEnd = evalTwoPhaseSpeed(plan, plan.cruiseSec);
+    assert(vCruiseEnd > 0.65 * plan.v0 && vCruiseEnd < plan.v0);
+    assert(evalTwoPhaseSpeed(plan, plan.totalSec) < 1e-6);
+    assert(std::abs(evalTwoPhaseDistance(plan, plan.totalSec) - plan.totalDist) < 1e-6);
+
+    const double eps = 0.01;
+    const double decelEarly = (evalTwoPhaseSpeed(plan, plan.cruiseSec) - evalTwoPhaseSpeed(plan, plan.cruiseSec + eps)) / eps;
+    const double decelLate = (evalTwoPhaseSpeed(plan, plan.totalSec - 0.10) - evalTwoPhaseSpeed(plan, plan.totalSec - 0.10 + eps)) / eps;
+    assert(decelEarly > decelLate * 2.0);
+
+    double prev = -1.0;
+    for (int i = 0; i <= 50; ++i) {
+        const double t = plan.totalSec * (double(i) / 50.0);
+        const double d = evalTwoPhaseDistance(plan, t);
+        assert(d >= prev);
+        prev = d;
+    }
+    const double halfTime = solveTimeForDistance(plan, plan.totalDist * 0.5);
+    assert(std::abs(evalTwoPhaseDistance(plan, halfTime) - plan.totalDist * 0.5) < 1e-3);
+
+    // Knot filtering always preserves exact [0.0, ..., durationSec] endpoints with non-degenerate spacing
+    for (double dur : { plan.cruiseSec + 1e-5, plan.cruiseSec + 0.0002, plan.totalSec }) {
+        const auto fk = filterCurveKnots(plan, dur);
+        assert(fk.size() >= 2);
+        assert(fk.front() == 0.0 && fk.back() == dur);
+        for (size_t i = 0; i + 1 < fk.size(); ++i)
+            assert((fk[i + 1] - fk[i]) > dur * 1e-6);
+    }
+
+    // DragOverBounds (no OvershootBounds) past bounds delegates to fixup
+    assert(shouldDelegateToFixupInsteadOfFlick(+120.0, 0.0, -2000.0, +500.0, false));
+    assert(shouldDelegateToFixupInsteadOfFlick(-2120.0, 0.0, -2000.0, -500.0, false));
+    assert(shouldDelegateToFixupInsteadOfFlick(0.0, 0.0, -2000.0, +500.0, false));
+    assert(!shouldDelegateToFixupInsteadOfFlick(-500.0, 0.0, -2000.0, -2000.0, false));
+    assert(!shouldDelegateToFixupInsteadOfFlick(+120.0, 0.0, -2000.0, +500.0, true));
+
+    const auto fastPlan = computeTwoPhasePlan(8000.0);
+    assert(fastPlan.totalDist > plan.totalDist * 1.8);
+    assert(fastPlan.totalSec < 3.0);
+    std::cout << "ok - two-phase deceleration, knot endpoints, and DragOverBounds fixup guard\n";
+}
+
+void testChainedMultiFlick()
+{
+    AxisChainState chain;
+    chain.pressMonoMs = 950;
+    const double v1 = applyChainedFlickAxis(chain, -2000.0, 1000, false, kUncappedTouchMaxVelocity);
+    assert(std::abs(v1 - (-2000.0)) < 1e-6);
+    assert(chain.chainCount == 0);
+
+    // Quick second flick (50 ms contact) accumulates momentum
+    chain.pressMonoMs = 1250;
+    chain.prePressVelocity = -1400.0;
+    const double v2 = applyChainedFlickAxis(chain, -2000.0, 1300, false, kUncappedTouchMaxVelocity);
+    assert(std::abs(v2) > std::abs(v1) * 1.35);
+    assert(chain.chainCount == 1);
+
+    // Quick third flick accumulates even more
+    chain.pressMonoMs = 1550;
+    chain.prePressVelocity = -2500.0;
+    const double v3 = applyChainedFlickAxis(chain, -2000.0, 1600, false, kUncappedTouchMaxVelocity);
+    assert(std::abs(v3) > std::abs(v2));
+    assert(chain.chainCount == 2);
+
+    // Catch-and-hold (>= 150 ms, e.g. 300 ms hold) clears prePressVelocity & breaks chain!
+    chain.pressMonoMs = 1700;
+    chain.prePressVelocity = -3500.0;
+    const double vAfterHold = applyChainedFlickAxis(chain, -2000.0, 2000, false, kUncappedTouchMaxVelocity);
+    assert(std::abs(vAfterHold - (-2000.0)) < 1e-6);
+    assert(chain.chainCount == 0);
+
+    // Opposite direction resets chain immediately
+    chain.pressMonoMs = 2150;
+    const double vRev = applyChainedFlickAxis(chain, 1800.0, 2200, false, kUncappedTouchMaxVelocity);
+    assert(std::abs(vRev - 1800.0) < 1e-6);
+    assert(chain.chainCount == 0);
+
+    // Gap > 700 ms resets chain
+    chain.pressMonoMs = 2960;
+    const double vLate = applyChainedFlickAxis(chain, 1800.0, 3000, false, kUncappedTouchMaxVelocity);
+    assert(std::abs(vLate - 1800.0) < 1e-6);
+    assert(chain.chainCount == 0);
+
+    // Explicit maxVelocity cap is respected when supplied
+    chain.pressMonoMs = 3170;
+    chain.prePressVelocity = 2000.0;
+    const double vCapped = applyChainedFlickAxis(chain, 2000.0, 3200, false, 2200.0);
+    assert(std::abs(vCapped - 2200.0) < 1e-6);
+
+    std::cout << "ok - chained multi-flick accumulation, catch-and-hold decay, and reset rules\n";
+}
+
+void testStillnessDeadzone()
+{
+    // 1. Large drag followed by < 6 px motion in last 80 ms -> zeroed
+    {
+        std::vector<TouchSample> samples = {
+            {0, 0, 500}, {30, 0, 300}, {80, 0, 298}, {120, 0, 297}, {160, 0, 296}
+        };
+        assert(shouldZeroAxisVelocityOnLift(samples, 175, 295.0, -900.0, false));
+    }
+    // 2. Finger held motionless for >= 80 ms before lift -> zeroed
+    {
+        std::vector<TouchSample> samples = {
+            {0, 0, 500}, {16, 0, 400}, {32, 0, 300}
+        };
+        assert(shouldZeroAxisVelocityOnLift(samples, 120, 300.0, -2000.0, false));
+    }
+    // 3a. Slow careful positioning + 3 px pullback before lift -> zeroed
+    {
+        std::vector<TouchSample> samples = {
+            {0, 0, 500}, {20, 0, 490}, {40, 0, 478}, {55, 0, 480}
+        };
+        assert(shouldZeroAxisVelocityOnLift(samples, 65, 481.0, -300.0, false));
+    }
+    // 3b. Fast flick with 2.5 px final-frame capacitive lift roll-off -> PRESERVED!
+    {
+        std::vector<TouchSample> samples = {
+            {0, 0, 700}, {16, 0, 610}, {32, 0, 520}, {48, 0, 430}
+        };
+        assert(!shouldZeroAxisVelocityOnLift(samples, 60, 432.5, -4500.0, false));
+    }
+    // 3c. Fast flick with large deliberate reversal (>= 15% & >= 12 px) -> zeroed
+    {
+        std::vector<TouchSample> samples = {
+            {0, 0, 700}, {16, 0, 600}, {32, 0, 500}, {48, 0, 535}
+        };
+        assert(shouldZeroAxisVelocityOnLift(samples, 60, 540.0, -2000.0, false));
+    }
+    // 4. Clean consistent fast swipe >= 6 px within 80 ms -> preserved
+    {
+        std::vector<TouchSample> samples = {
+            {0, 0, 500}, {16, 0, 440}, {32, 0, 380}, {48, 0, 320}
+        };
+        assert(!shouldZeroAxisVelocityOnLift(samples, 60, 270.0, -3500.0, false));
+    }
+    std::cout << "ok - finger-lift stillness deadzone (slow pullback zeroed, fast 2.5px lift roll-off preserved)\n";
+}
+
+void testRubberBandAndSpring()
+{
+    const double viewport = 800.0;
+    const double cap = 0.30 * viewport;
+    assert(rubberBandOverscroll(0.0, viewport) == 0.0);
+
+    double prev = 0.0;
+    double prevSlope = 1.0;
+    const double pulls[] = { 20.0, 100.0, 300.0, 800.0, 2000.0, 10000.0 };
+    double prevPull = 0.0;
+    for (double p : pulls) {
+        const double out = rubberBandOverscroll(p, viewport);
+        assert(out > prev);
+        assert(out < cap);
+        const double slope = (out - prev) / (p - prevPull);
+        assert(slope < prevSlope);
+        prev = out;
+        prevSlope = slope;
+        prevPull = p;
+    }
+    assert(std::abs(rubberBandOverscroll(-400.0, viewport) + rubberBandOverscroll(400.0, viewport)) < 1e-9);
+
+    assert(criticallyDampedSpringEasing(0.0) == 0.0);
+    assert(criticallyDampedSpringEasing(1.0) == 1.0);
+    double prevS = 0.0;
+    for (int i = 1; i <= 100; ++i) {
+        const double u = double(i) / 100.0;
+        const double val = criticallyDampedSpringEasing(u);
+        assert(val >= prevS);
+        assert(val <= 1.0 + 1e-12);
+        prevS = val;
+    }
+    assert(criticallyDampedSpringEasing(0.01) < 0.01);
+    assert(criticallyDampedSpringEasing(0.55) > 0.90);
+    std::cout << "ok - hyperbolic rubber-band (<= 30% cap) and critically-damped spring (omega = 18 rad/s)\n";
+}
+
+void testStaleTouchDrop()
+{
+    DeliveryFilter f;
+    // 1. Synthetic timestamp == 0 is NEVER dropped and does not poison baseline
+    assert(!f.shouldDropTouch(DeliveryFilter::TouchType::Begin, 1, false, 0, 10000));
+    assert(!f.shouldDropTouch(DeliveryFilter::TouchType::End, 1, true, 0, 10050));
+    assert(!f.baseline.initialized);
+
+    // 2. Establish baseline with offset = 5000 ms
+    assert(!f.shouldDropTouch(DeliveryFilter::TouchType::Begin, 2, false, 5000, 10005));
+    assert(!f.shouldDropTouch(DeliveryFilter::TouchType::End, 2, true, 5020, 10022));
+
+    // 3. Non-stale press (499 ms and 500 ms stale) delivered
+    assert(!f.shouldDropTouch(DeliveryFilter::TouchType::Begin, 3, false, 5500, 11001));
+    assert(!f.shouldDropTouch(DeliveryFilter::TouchType::End, 3, true, 5510, 11012));
+    assert(!f.shouldDropTouch(DeliveryFilter::TouchType::Begin, 4, false, 5600, 11102));
+    assert(!f.shouldDropTouch(DeliveryFilter::TouchType::End, 4, true, 5610, 11112));
+
+    // 4. Stale TouchBegin (> 500 ms) dropped along with Update & End for same ID
+    assert(f.shouldDropTouch(DeliveryFilter::TouchType::Begin, 5, false, 6000, 11503));
+    assert(f.shouldDropTouch(DeliveryFilter::TouchType::Update, 5, false, 6016, 11505));
+    assert(f.shouldDropTouch(DeliveryFilter::TouchType::End, 5, true, 6032, 11506));
+    assert(f.droppedTouchIds.empty());
+
+    // 5. Multi-touch partial stale TouchUpdate delivers TouchEnd (ZERO stuck grab!)
+    assert(!f.shouldDropTouchMulti(DeliveryFilter::TouchType::Begin, {{20, true, false}}, 6600, 11604));
+    assert(!f.shouldDropTouchMulti(DeliveryFilter::TouchType::Update,
+                                   {{20, false, false}, {21, true, false}}, 6610, 12300)); // stale 688ms
+    assert(!f.shouldDropTouchMulti(DeliveryFilter::TouchType::Update,
+                                   {{20, false, true}, {21, false, false}}, 6620, 12305));
+    assert(!f.shouldDropTouchMulti(DeliveryFilter::TouchType::End, {{21, false, true}}, 6630, 12310));
+    assert(f.droppedTouchIds.empty());
+
+    // 6a. Paired stale MouseButtonPress -> stale DblClick -> Release ALL dropped
+    constexpr uint32_t kLeftBtn = 1u;
+    assert(f.shouldDropMouse(DeliveryFilter::MouseType::Press, kLeftBtn, kLeftBtn, 7000, 12700));
+    assert(f.shouldDropMouse(DeliveryFilter::MouseType::Move, 0, kLeftBtn, 7016, 12702));
+    assert(f.shouldDropMouse(DeliveryFilter::MouseType::DblClick, kLeftBtn, kLeftBtn, 7020, 12703));
+    assert(f.shouldDropMouse(DeliveryFilter::MouseType::Release, kLeftBtn, 0, 7032, 12704));
+    assert(f.droppedMouseButtons == 0);
+
+    // 6b. Boundary-split: FRESH MouseButtonPress + STALE MouseButtonDblClick still delivers Release!
+    assert(!f.shouldDropMouse(DeliveryFilter::MouseType::Press, kLeftBtn, kLeftBtn, 7800, 13300)); // 498ms fresh
+    assert(!f.shouldDropMouse(DeliveryFilter::MouseType::DblClick, kLeftBtn, kLeftBtn, 7801, 13400)); // 597ms stale
+    assert(!f.shouldDropMouse(DeliveryFilter::MouseType::Release, kLeftBtn, 0, 7810, 13410)); // MUST deliver!
+    assert(f.droppedMouseButtons == 0);
+
+    // 7. Unsigned 32-bit timestamp wrap-around safety (0xFFFFFF00 -> 0x00000100)
+    DeliveryFilter wrap;
+    const uint32_t evBeforeWrap = 0xFFFFFF00u;
+    const int64_t nowBeforeWrap = int64_t(0x00000200u);
+    assert(!wrap.shouldDropTouch(DeliveryFilter::TouchType::Begin, 10, false, evBeforeWrap, nowBeforeWrap));
+    assert(!wrap.shouldDropTouch(DeliveryFilter::TouchType::End, 10, true, evBeforeWrap + 10u, nowBeforeWrap + 10));
+    assert(!wrap.shouldDropTouch(DeliveryFilter::TouchType::Begin, 11, false, 0x00000100u, int64_t(0x00000400u)));
+    assert(!wrap.shouldDropTouch(DeliveryFilter::TouchType::End, 11, true, 0x00000110u, int64_t(0x00000410u)));
+    assert(wrap.shouldDropTouch(DeliveryFilter::TouchType::Begin, 12, false, 0xFFFFFF80u, int64_t(0x00000280u) + 700));
+    assert(wrap.shouldDropTouch(DeliveryFilter::TouchType::End, 12, true, 0xFFFFFF90u, int64_t(0x00000280u) + 705));
+
+    // 8. Clock-domain jump guard (> 15000 ms suspend/resume skew rebases baseline cleanly)
+    assert(!wrap.shouldDropTouch(DeliveryFilter::TouchType::Begin, 13, false, 0x00000200u, int64_t(0x00000500u) + 30000));
+    assert(!wrap.shouldDropTouch(DeliveryFilter::TouchType::End, 13, true, 0x00000210u, int64_t(0x00000510u) + 30000));
+
+    std::cout << "ok - stale touch/mouse drop (multi-touch & dblclick grab-safe, 32-bit wrap safe, jump guard)\n";
+}
+
+} // namespace
+
+int main()
+{
+    testTwoPhaseDeceleration();
+    testChainedMultiFlick();
+    testStillnessDeadzone();
+    testRubberBandAndSpring();
+    testStaleTouchDrop();
+    return 0;
+}
+CPP
+
+  if "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror "$tmp/touch_physics_tests.cpp" -o "$tmp/touch_physics_tests" -lm; then
+    pass "C++17 physics and stale-input unit tests compile cleanly (-Wall -Wextra -Werror)"
+    if "$tmp/touch_physics_tests"; then
+      pass "C++17 physics and stale-input unit tests passed"
+    else
+      fail "C++17 physics and stale-input unit tests failed"
+    fi
+  else
+    fail "C++17 physics and stale-input unit tests failed to compile"
+  fi
+fi
+
+((fails)) && { echo "$fails test(s) failed" >&2; exit 1; }
+echo "qt6-declarative: all tests passed"

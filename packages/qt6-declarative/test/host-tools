@@ -1,0 +1,3 @@
+# Commands test/all needs on the machine that runs it (tools/build-packages:
+# without one of them, check() runs in the build container instead)
+g++
