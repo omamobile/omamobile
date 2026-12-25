@@ -10,7 +10,7 @@ license=(MIT)
 depends=(bash systemd omamobile-keyring i2c-tools f2fs-tools 'omamobile-audio>=0.5.18' 'omamobile-sensors>=0.2.3')
 provides=(omamobile-device)
 conflicts=(omamobile-device)
-backup=(etc/pacman.d/omamobile-mirrorlist etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf)
+backup=(etc/pacman.d/omamobile-mirrorlist etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf etc/UPower/UPower.conf.d/60-omamobile-husky-on-ac.conf)
 install=omamobile-device-husky.install
 makedepends=(gcc)
 

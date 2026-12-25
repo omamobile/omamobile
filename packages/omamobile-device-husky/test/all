@@ -223,6 +223,13 @@ for m in max77759_charger tcpci_maxim gpio_max77759 nvmem_max77759; do
 done
 ! grep -qE '^blacklist (max17042_battery|max77759)$' "$conf" || fail "the fuel gauge and the MFD core keep autoloading"
 pass "the MAX77759 cell drivers and the Type-C driver are blacklisted, the gauge and the MFD core are not"
+drop=$tmp/root/etc/UPower/UPower.conf.d/60-omamobile-husky-on-ac.conf
+[[ -f $drop ]] || fail "the UPower on-AC drop-in is installed"
+[[ $(basename "$drop") =~ ^[0-9][0-9]-[a-zA-Z0-9_-]*\.conf$ ]] || fail "the drop-in name is one UPower reads"
+[[ $(grep -v '^#' "$drop" | grep -v '^$') == $'[UPower]\nAllowRiskyCriticalPowerAction=true\nExpectBatteryRecalibration=true' ]] \
+  || fail "the drop-in sets only the two on-AC keys"
+grep -q 'etc/UPower/UPower.conf.d/60-omamobile-husky-on-ac.conf' PKGBUILD || fail "the drop-in is a backup file"
+pass "UPower takes no critical action while the charger is online"
 bash -n bin/omamobile-usb-rescue || fail "the USB rescue parses"
 grep -q '10cb0000.i2c' bin/omamobile-usb-rescue || fail "the USB rescue watches husky's bus (hsi2c_11)"
 grep -q 'i2cset -f -y "$bus" $tcpc 0x93 0x09' bin/omamobile-usb-rescue || fail "the USB rescue closes the data switch"
@@ -545,14 +552,14 @@ pass "the sensor proxy starts when the USF node appears"
 # flash their own kernels, so the package stages the drop-in in /usr/share and
 # omamobile-upower-critical puts it in /etc only when the running kernel has
 # the fix (#997).
-[[ ! -e $tmp/root/etc/UPower ]] || fail "install stages nothing in /etc/UPower: the drop-in is placed at run time"
+[[ ! -e $tmp/root/etc/UPower/UPower.conf.d/50-omamobile-critical.conf ]] || fail "install does not stage the power-off drop-in in /etc: it is placed at run time"
 uf="$tmp/root/usr/share/omamobile/device-husky/upower-critical.conf"
 # Exactly these settings. upower resets all three percentages to its defaults
 # (20, 5, 2) unless Low > Critical > Action, so an action above the default
 # critical level (5) would silently bring back the suspend at 2 %.
 [[ $(grep -vE '^[[:space:]]*(#|$)' "$uf") == $'[UPower]\nPercentageAction=3\nCriticalPowerAction=PowerOff' ]] \
   || fail "the upower drop-in powers off at 3 %"
-grep -c 'UPower' PKGBUILD >/dev/null && fail "no upower file is a backup= file: the package doesn't own the copy in /etc"
+grep -c '50-omamobile-critical.conf' PKGBUILD >/dev/null && fail "the power-off drop-in is not a backup= file: the package doesn't own the copy in /etc"
 if [[ -f ../omamobile-device-cheetah/etc/upower-critical.conf ]]; then
   [[ $(grep -vE '^[[:space:]]*(#|$)' etc/upower-critical.conf) == "$(grep -vE '^[[:space:]]*(#|$)' ../omamobile-device-cheetah/etc/upower-critical.conf)" ]] \
     || fail "the upower drop-in's settings drifted from the 7 Pro's"
