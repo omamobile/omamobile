@@ -1125,6 +1125,17 @@ if [[ -n ${OMAMOBILE_UPDATE_RENDER:-} ]]; then
   bash test/update-render "$OMAMOBILE_UPDATE_RENDER" >/dev/null || fail "update sheet render"
 fi
 pass "update sheet"
+# Its progress page ends when the run it follows was killed.
+rc=0
+out=$(python3 -B test/update-progress.py plugins/omamobile.update/Update.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "update sheet's dead run # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "update sheet's dead run (test/update-progress.py)"
+else
+  pass "the update sheet's progress page ends when the run has died"
+fi
 
 # Voice input (omamobile.voice, docs/VOICE-PLAN.md): one voice bar.
 # Enabled for new and existing users; every way in opens the same bar (a

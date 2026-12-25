@@ -417,6 +417,20 @@ rm -f "$t/sudo-ok"
 printf '1234\n' | FAKE_UPDATE_RC=1 python3 -I "$U" start >/dev/null; wait_done
 ok "a failing update: result failed with the log path" 'python3 -c "import json; d=json.load(open(\"$last\")); assert d[\"result\"] == \"failed\" and d[\"log\"] in d[\"message\"]"'
 
+# A run that was killed: status writes the result it could not
+run=$XDG_RUNTIME_DIR/omamobile-update
+sleep 60 & victim=$!
+echo "$victim" >"$run/pid"; echo running >"$run/state"; printf 'step\tUpdate system packages\n' >"$run/events"
+st=$(python3 -I "$U" status --json)
+ok "a live run: status says running and writes no result" 'python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert d[\"running\"] and d[\"last\"][\"result\"] == \"failed\"" "$st" && ! grep -c "^result" "$run/events" >/dev/null'
+kill "$victim"; wait "$victim" 2>/dev/null || true
+st=$(python3 -I "$U" status --json)
+ok "a dead run: status reports it as interrupted, unseen" 'python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert not d[\"running\"] and d[\"unseen\"] and d[\"last\"][\"result\"] == \"interrupted\"" "$st"'
+ok "a dead run: the sheet's events get the result" '[[ $(grep -c "^result" "$run/events") == 1 && $(tail -1 "$run/events") == "state"*done ]]'
+echo running >"$run/state"; : >"$run/events"
+for _ in 1 2 3; do python3 -I "$U" status --json >"$t/status-$_.json" & pids+=($!); done; wait "${pids[@]}"
+ok "a dead run is reported once" '[[ $(grep -c "^result" "$run/events") == 1 ]]'
+
 # Wrong PIN
 rm -f "$t/sudo-ok"; : >"$calls"
 rc=0; out=$(printf '9999\n' | python3 -I "$U" start) || rc=$?

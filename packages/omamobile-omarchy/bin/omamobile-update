@@ -86,6 +86,7 @@ needs every repository's index, so Omarchy's and Arch's updates wait with it.
 Any other failure (offline, a server error, a custom Server line) stays one.
 """
 import datetime
+import fcntl
 import glob
 import json
 import os
@@ -698,10 +699,11 @@ def run(args):
     events_path = os.path.join(RUNTIME, "events") if sheet else None
     if sheet:
         open(events_path, "w").close()
-    with open(os.path.join(RUNTIME, "state"), "w") as f:
-        f.write("running\n")
+    # The pid before the state: "running" with a dead pid means the run died
     with open(os.path.join(RUNTIME, "pid"), "w") as f:
         f.write("%d\n" % os.getpid())
+    with open(os.path.join(RUNTIME, "state"), "w") as f:
+        f.write("running\n")
     for leftover in ("restart.json", "held", "channel-empty"):
         try:
             os.unlink(os.path.join(RUNTIME, leftover))
@@ -926,7 +928,35 @@ def start(args):
             pass
 
 
+def report_dead_run():
+    """Write the result "interrupted" for a run that was killed or crashed
+    before it could write its own, so the sheet following it stops waiting."""
+    def dead():
+        pid = read_sys(os.path.join(RUNTIME, "pid"))
+        gone = read_sys(os.path.join(RUNTIME, "state")) == "running" and not running()
+        # The state once more: the run may have finished between the two looks
+        return pid if gone and read_sys(os.path.join(RUNTIME, "state")) == "running" else None
+
+    pid = dead()
+    if pid is None:
+        return
+    log_path = os.path.join(STATE, "update.log")
+    result = {"result": "interrupted", "message": "The update was interrupted. The log is in %s" % log_path,
+              "log": log_path, "omarchy_log": OMARCHY_LOG, "omarchy_after": installed_version("omarchy"),
+              "patches": patch_summary(), "needs_reboot": False, "reasons": [], "warnings": [], "held": []}
+    with open(os.path.join(RUNTIME, "dead.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Not if another status has reported it meanwhile
+        if dead() != pid:
+            return
+        result["finished"] = now()
+        events = Events(os.path.join(RUNTIME, "events"), log_path)
+        write_result(result, events)
+        events.close()
+
+
 def status(args):
+    report_dead_run()
     last = load_json(os.path.join(STATE, "last.json"))
     seen = read_sys(os.path.join(STATE, "seen"))
     info = {"running": running(), "events": os.path.join(RUNTIME, "events"), "last": last,
