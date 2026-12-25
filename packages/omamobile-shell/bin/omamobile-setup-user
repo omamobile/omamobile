@@ -285,7 +285,7 @@ fi
 # from the user's data dir, so link ours there unless the user has their own.
 # Since 0.2.61 the US English text layout too, and both in landscape (_wide:
 # squeekboard would otherwise take its own built-in landscape layout before
-# our portrait one), each with an action row (Mic, Paste, Emoji, Hide) that
+# our portrait one), each with an action row (Mic, Paste, Emoji, Hide; Copy came later) that
 # hypr/phone.lua binds. Since 0.2.63 every language squeekboard ships, made
 # by squeekboard/generate (OMAMOBILE_SQUEEKBOARD_SHARE points the tests at the
 # package's copy). Each file linked unless the user has their own.
