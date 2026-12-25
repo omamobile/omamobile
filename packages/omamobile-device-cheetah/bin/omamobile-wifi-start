@@ -8,7 +8,13 @@
 # against the chip's firmware. A marker file is written and synced before
 # anything touches the hardware, and removed once the interface exists. If the
 # phone hangs during bring-up, the next boot finds the marker and skips Wi-Fi;
-# run "omamobile-wifi-start --retry" to try again.
+# run "omamobile-wifi-start --retry" to try again. A stop of the service
+# (SIGTERM, e.g. omamobile-sleep's restart after a wake that came in the
+# middle of the bring-up, #1012) is not a hang: once the running command
+# returns, the script clears the marker on the way out and the next start goes
+# ahead, unless this boot's kernel log already shows a failed firmware
+# download, which keeps the marker. If the command never returns (or systemd
+# SIGKILLs the script after the stop timeout), the marker stays, as for a hang.
 #   omamobile-wifi-start [--retry]
 set -uo pipefail
 
@@ -27,11 +33,33 @@ if [[ -e $marker ]]; then
   exit 0
 fi
 
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+# Set before the marker exists, so no stop can leave it behind. Bash runs this
+# only after the running command (modprobe, sleep) returns, so a command that
+# never returns still leaves the marker behind.
+# A reboot clears the marker too: systemd sends the same SIGTERM at shutdown.
+# A stop after this boot's log already shows a failed firmware download keeps
+# the marker: that bring-up was failing, so the next boot skips Wi-Fi.
+# Both logs are read (journald can lag or be off), and only grep's status
+# counts: a failed or slow (5 s timeout) journal read falls through to dmesg.
+# grep without -q reads to the end (no SIGPIPE).
+fw_failed() {
+  { timeout 5 journalctl -k -b -q --no-pager 2>/dev/null; timeout 5 dmesg 2>/dev/null; } |
+    grep -E 'Dongle setup failed|brcmf.*FW failed' > /dev/null
+  return "${PIPESTATUS[1]}"
+}
+stopped() {
+  if fw_failed; then
+    log "stopped after a failed firmware download; the marker stays"
+    exit "$1"
+  fi
+  log "stopped before the bring-up finished (not a hang)"; finish; exit "$1"
+}
+trap 'stopped 143' TERM
+trap 'stopped 130' INT
 mkdir -p "$state"
 date -Is > "$marker"
 sync -f "$marker" 2>/dev/null || sync
-
-finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
 
 # 1. Only with the controller enabled and the DMA pool present (both from DT).
 if [[ ! -e $controller ]]; then

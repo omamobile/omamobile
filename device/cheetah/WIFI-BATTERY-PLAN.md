@@ -2636,6 +2636,10 @@ Wi-Fi may load at boot.
     `pcie_gs201`, then `brcmfmac`, then wait up to 30 s for the
     interface, then remove the marker;
   - `--retry` clears the marker;
+  - a stop (SIGTERM) mid bring-up clears the marker once the running
+    command returns, unless this boot's kernel log (journalctl -k -b and
+    dmesg) already shows `Dongle setup failed` or `FW failed`; then the
+    marker stays (#1306);
   - the `omamobile-wifi.conf` blacklist stays (explicit modprobe works).
 - Builds: `logs/{kernel,modules,images}-w4a.log`, release
   `7.3.0-rc6-omamobile-push1-00096-g434a1be2ee09`.

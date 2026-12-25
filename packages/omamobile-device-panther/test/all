@@ -302,3 +302,64 @@ net=vendor/systemd/network/20-usb-gadget.network
 metric=$(sed -n '/^\[Route\]/,/^\[/{s/^Metric=//p}' "$net")
 [[ ${metric:-0} -gt 700 ]] || fail "usb0's gateway goes after Wi-Fi (600) and mobile data (700)"
 pass "USB is the last gateway"
+
+# A stop in the middle of the bring-up (#1012: omamobile-sleep restarts the
+# service after a wake) is not a hang, so the marker goes; a run that is still
+# inside a command (a modprobe that has not returned) keeps it until it ends.
+w=$tmp/wifi; mkdir -p "$w/bin" "$w/state" "$w/ctl" "$w/pool"
+printf '#!/bin/sh\n: > "%s/in-modprobe"; sleep 3\n' "$w" > "$w/bin/modprobe"; chmod +x "$w/bin/modprobe"
+# This boot's kernel log comes from a fake journalctl (and dmesg, its fallback).
+: > "$w/klog"
+: > "$w/dlog"
+printf '#!/bin/sh\ncat "%s/klog"\n' "$w" > "$w/bin/journalctl"; printf '#!/bin/sh\ncat "%s/dlog"\n' "$w" > "$w/bin/dmesg"; chmod +x "$w/bin/journalctl" "$w/bin/dmesg"
+sed -e "s|^state=.*|state=$w/state|" -e "s|^controller=.*|controller=$w/ctl|" -e "s|^pool=.*|pool=$w/pool|" \
+  -e "s|/sys/class/net/\\*|$w/net/*|" bin/omamobile-wifi-start > "$w/start"
+PATH=$w/bin:$PATH bash "$w/start" > "$w/log" 2>&1 & pid=$!
+for _ in $(seq 100); do [[ -e $w/in-modprobe ]] && break; sleep 0.05; done
+[[ -e $w/in-modprobe ]] || fail "the bring-up reaches modprobe"
+kill -TERM "$pid"; sleep 0.3
+[[ -e $w/state/wifi-bringup-started ]] || fail "a stop during a running modprobe keeps the marker until it returns"
+rc=0; wait "$pid" || rc=$?
+((rc == 143)) || fail "a stopped bring-up exits 143 (got $rc)"
+[[ ! -e $w/state/wifi-bringup-started ]] || fail "a stopped bring-up clears its marker"
+grep -q 'not a hang' "$w/log" || fail "a stopped bring-up says so"
+# A stop after this boot logged a failed firmware download keeps the marker.
+echo 'brcmfmac: brcmf_pcie_setup: Dongle setup failed' > "$w/klog"; rm -f "$w/in-modprobe"
+PATH=$w/bin:$PATH bash "$w/start" > "$w/log3" 2>&1 & pid=$!
+for _ in $(seq 100); do [[ -e $w/in-modprobe ]] && break; sleep 0.05; done
+kill -TERM "$pid"; rc=0; wait "$pid" || rc=$?
+((rc == 143)) || fail "a stop after a failed download exits 143 (got $rc)"
+[[ -e $w/state/wifi-bringup-started ]] || fail "a stop after 'Dongle setup failed' keeps the marker"
+grep -q 'failed firmware download' "$w/log3" || fail "a stop after a failed download says so"
+rm -f "$w/state/wifi-bringup-started" "$w/in-modprobe"; : > "$w/klog"
+# Runs one bring-up, stops it in modprobe, and checks the exit code. $1 names the log.
+stop_run() {
+  rm -f "$w/state/wifi-bringup-started" "$w/in-modprobe"
+  PATH=$w/bin:$PATH bash "$w/start" > "$w/$1" 2>&1 & pid=$!
+  for _ in $(seq 100); do [[ -e $w/in-modprobe ]] && break; sleep 0.05; done
+  kill -TERM "$pid"; rc=0; wait "$pid" || rc=$?
+  ((rc == 143)) || fail "$1: a stopped bring-up exits 143 (got $rc)"
+}
+mv "$w/bin/journalctl" "$w/journalctl.ok"
+# journalctl exits 0 with no match, dmesg has 'FW failed': the marker stays.
+printf '#!/bin/sh\nexit 0\n' > "$w/bin/journalctl"; chmod +x "$w/bin/journalctl"
+: > "$w/klog"; echo 'brcmfmac: brcmf_fw_get_firmwares: FW failed' > "$w/dlog"
+stop_run log4
+[[ -e $w/state/wifi-bringup-started ]] || fail "a journal without the match still lets dmesg's 'FW failed' keep the marker"
+grep -q 'failed firmware download' "$w/log4" || fail "a stop after 'FW failed' in dmesg says so"
+# journalctl prints the match then fails, dmesg fails: the marker stays.
+printf '#!/bin/sh\necho "brcmfmac: brcmf_pcie_setup: Dongle setup failed"\nexit 1\n' > "$w/bin/journalctl"
+mv "$w/bin/dmesg" "$w/dmesg.ok"; printf '#!/bin/sh\nexit 1\n' > "$w/bin/dmesg"; chmod +x "$w/bin/journalctl" "$w/bin/dmesg"
+stop_run log5
+[[ -e $w/state/wifi-bringup-started ]] || fail "a match from a journalctl that then fails keeps the marker"
+mv "$w/dmesg.ok" "$w/bin/dmesg"
+# 'FW failed' from another driver does not count.
+printf '#!/bin/sh\nexit 0\n' > "$w/bin/journalctl"; echo 'other_drv: FW failed' > "$w/dlog"
+stop_run log6
+[[ ! -e $w/state/wifi-bringup-started ]] || fail "'FW failed' from a non-brcmfmac driver clears the marker"
+mv "$w/journalctl.ok" "$w/bin/journalctl"; : > "$w/dlog"
+rm -f "$w/state/wifi-bringup-started" "$w/in-modprobe"; : > "$w/klog"
+date -Is > "$w/state/wifi-bringup-started"
+PATH=$w/bin:$PATH bash "$w/start" > "$w/log2" 2>&1 || fail "a marker left by a hang still skips Wi-Fi cleanly"
+grep -q 'never finished' "$w/log2" || fail "a marker left by a hang still skips Wi-Fi"
+pass "Wi-Fi: a bring-up stopped by the sleep hook clears its marker once the running command returns, unless this boot logged a failed firmware download; a hang's marker still blocks"
