@@ -105,15 +105,111 @@ Item {
 
   readonly property var networkDevices: Networking.devices ? Networking.devices.values : []
   readonly property var wifiDevice: StatusModel.findDevice(networkDevices, DeviceType.Wifi)
+  readonly property string wifiDeviceName: wifiDevice ? String(wifiDevice.name || "") : ""
   readonly property var wiredDevice: StatusModel.findDevice(networkDevices, DeviceType.Wired)
   readonly property var wifiNetwork: StatusModel.connectedNetwork(wifiDevice && wifiDevice.networks ? wifiDevice.networks.values : [])
+  readonly property string wifiSsid: wifiNetwork ? String(wifiNetwork.name || "") : ""
   readonly property string networkKind: {
     if (wiredDevice && wiredDevice.connected) return "ethernet"
     if (wifiNetwork) return "wifi"
     return wifiDevice && !Networking.wifiEnabled ? "off" : "disconnected"
   }
-  readonly property string networkIcon: StatusModel.networkIcon(networkKind,
-    wifiNetwork ? Math.round((wifiNetwork.signalStrength || 0) * 100) : -1)
+  readonly property int nmWifiSignal: wifiNetwork ? Math.round((wifiNetwork.signalStrength || 0) * 100) : -1
+  // Latch unavailable when /proc/net/wireless cannot be read or lists no
+  // matching interface (e.g., kernels without WEXT), resetting only when the
+  // network or Wi-Fi device changes so the poll timer never wakes idly.
+  property bool procWirelessUnavailable: false
+  readonly property bool needProcWireless: StatusModel.shouldPollProcWireless(
+    networkKind, nmWifiSignal, procWirelessUnavailable)
+  property int procWifiSignal: -1
+  readonly property int wifiSignal: StatusModel.effectiveWifiSignal(nmWifiSignal, procWifiSignal)
+  property int wifiBucket: -1
+
+  function updateWifiBucket() {
+    if (networkKind !== "wifi") {
+      wifiBucket = -1
+      return
+    }
+    wifiBucket = StatusModel.wifiLevelWithHysteresis(wifiSignal, wifiBucket)
+  }
+
+  onNetworkKindChanged: {
+    procWirelessUnavailable = false
+    connectivitySettled = false
+    if (pendingConnectivity) connectivitySettle.restart()
+    updateWifiBucket()
+  }
+  onWifiDeviceNameChanged: {
+    procWirelessUnavailable = false
+  }
+  onWifiSsidChanged: {
+    wifiBucket = -1
+    procWirelessUnavailable = false
+    connectivitySettled = false
+    if (pendingConnectivity) connectivitySettle.restart()
+    updateWifiBucket()
+  }
+  onWifiSignalChanged: updateWifiBucket()
+
+  FileView {
+    id: procWireless
+    path: root.needProcWireless ? "/proc/net/wireless" : ""
+    printErrors: false
+    onLoaded: {
+      var sig = StatusModel.parseProcNetWireless(text(), root.wifiDeviceName)
+      if (sig < 0) {
+        root.procWifiSignal = -1
+        root.procWirelessUnavailable = true
+      } else {
+        root.procWifiSignal = sig
+      }
+    }
+    onLoadFailed: {
+      root.procWifiSignal = -1
+      root.procWirelessUnavailable = true
+    }
+    Component.onCompleted: root.updateWifiBucket()
+  }
+
+  Timer {
+    interval: 5000
+    repeat: true
+    running: root.needProcWireless
+    onTriggered: procWireless.reload()
+  }
+
+  onNeedProcWirelessChanged: {
+    if (needProcWireless) procWireless.reload()
+    else procWifiSignal = -1
+  }
+
+  // NetworkManager's connectivity state (captive portal / limited internet),
+  // settled for 3 s after association so DHCP and the first probe do not flash
+  // a false warning on every connect.
+  readonly property var connectivityStates: ({
+    Portal: NetworkConnectivity.Portal,
+    Limited: NetworkConnectivity.Limited,
+    Full: NetworkConnectivity.Full,
+    None: NetworkConnectivity.None
+  })
+  readonly property bool connectivityChecksEnabled: Networking.canCheckConnectivity !== false
+    && Networking.connectivityCheckEnabled !== false
+  readonly property string rawConnectivity: StatusModel.parseConnectivity(Networking.connectivity, connectivityStates)
+  readonly property bool pendingConnectivity: (networkKind === "wifi" || networkKind === "ethernet")
+    && connectivityChecksEnabled
+    && StatusModel.isRestrictedConnectivity(rawConnectivity)
+  property bool connectivitySettled: false
+  onPendingConnectivityChanged: if (!pendingConnectivity) connectivitySettled = false
+  Timer {
+    id: connectivitySettle
+    interval: 3000
+    repeat: false
+    running: root.pendingConnectivity && !root.connectivitySettled
+    onTriggered: if (root.pendingConnectivity) root.connectivitySettled = true
+  }
+  readonly property string networkConnectivity: StatusModel.connectivityState(
+    networkKind, Networking.connectivity, connectivityStates, connectivityChecksEnabled, connectivitySettled)
+  readonly property string networkIcon: StatusModel.networkIcon(networkKind, wifiSignal, networkConnectivity, wifiBucket)
 
   // The mobile network, from ModemManager's API through
   // bin/omamobile-cell-watch (omamobile-mmd serves it on the Pixel 7 Pro).
