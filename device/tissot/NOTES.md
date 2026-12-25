@@ -117,12 +117,13 @@ third-party Android 17 build on slot A. Its suitability for recovery
 after replacing `userdata` is unresolved.
 
 **Forced restart timing pending.** On December 12 the owner reported
-reaching fastboot after a requested 15-second Power hold followed by
-Volume Down + Power. The owner reported that the screen stayed black
-after a separate Power-only attempt. The elapsed Power hold was not
-measured in the record, and neither attempt verifies the Slot A recovery
-gate. The current device tree has no watchdog node, so recovery from a
-hang depends on the attended button reset.
+returning to the Slot B desktop after a requested Power hold of about
+15 seconds. In a separate Power-only attempt the screen stayed black.
+The owner later reported reaching fastboot after a requested 15-second
+Power hold followed by Volume Down + Power. The record gives the
+requested duration only. The measured timing and Slot A recovery for
+step 3 are still pending. The current device tree has no watchdog node,
+so recovery from a hang depends on the attended button reset.
 
 The partition list captured on slot A (2026-12-11 00:07, before the
 writes) has no `p52`: it ends at `vendor_b` (p51). What created `p52` is
