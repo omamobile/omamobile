@@ -15,9 +15,21 @@ mostly copied from the 9a (tegu), to be checked on the phone.
 Once `omamobile-fingerprint` is installed and `/usr/lib/omamobile-fp/root`
 exists (the extracted vendor root), the enabled `omamobile-fp.service` runs
 at the next boot: preflight, then storageproxyd (which writes Trusty's
-storage in the RPMB, and that can't be undone), then the TA load. The only
-gate is the root being present. A disabled sensor node only stops the HAL
-stage; it does not stop storageproxyd.
+storage in the RPMB, and that can't be undone), then the TA load. husky is
+off the runner's automatic list (only the 7 Pro and the 9a are), so the gate
+is root's RPMB consent: without `/var/lib/omamobile-fp/rpmb-consent`
+(`omamobile-fp-ctl consent --i-understand-rpmb-is-permanent`) the unit exits
+cleanly before loading anything, with off-reason `no-consent`. A disabled
+sensor node only stops the HAL stage; it does not stop storageproxyd.
+
+husky's runs write `tdp.img`: stop records its new hash, and a run that
+never stopped cleanly leaves an in-use mark, so the next start adopts the
+change if `tdp.img` is newer than the mark and `trusty_persist` still matches.
+A `tdp.img` from our own runs before the mark existed is adopted by hand with
+`/usr/lib/omamobile-fp/omamobile-fp-chroot adopt-tdp --linux-wrote-it` (root,
+with `omamobile-fp` masked and a reboot first; see the package README). Only
+if this phone's `tdp.img` was written by our own fingerprint runs, never by
+anything else.
 
 husky also has no modprobe.d file blacklisting `sg` and `goodix_fp` like
 panther's and cheetah's (`omamobile-device-*/vendor/modprobe.d/omamobile-fingerprint.conf`).

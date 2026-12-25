@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# omamobile-fp-chroot: run Google's fingerprint stack for the Pixel 7 Pro or
-# the Pixel 9a in a minimal chroot (device/cheetah/FINGERPRINT-RESEARCH.md, section 4;
+# omamobile-fp-chroot: run Google's fingerprint stack for the Pixels it knows
+# (7 Pro, 9a, 8 Pro, 10a, 7; the case below) in a minimal chroot (device/cheetah/FINGERPRINT-RESEARCH.md, section 4;
 # bring-up runbook in FINGERPRINT-PLAN.md).
 #
 #   omamobile-fp-chroot check            preconditions only; changes nothing
@@ -37,11 +37,26 @@
 # Safety before storageproxyd (preflight; FINGERPRINT-PLAN F19 and
 # section 4). Every start runs storageproxyd, and Trusty's storage writes
 # the RPMB, so:
+#   - consent: the RPMB writes are permanent and shared with the stock OS.
+#     Only the boards with AUTO_START=1 (from the phone's own compatible,
+#     BOARD below: the 7 Pro and the 9a) start on their own; every other board, and any board the
+#     runner doesn't know, starts nothing until root has said yes once with
+#     `/usr/lib/omamobile-fp/omamobile-fp-ctl consent --i-understand-rpmb-is-permanent`, which
+#     writes $STATE/rpmb-consent (an upgrade from before 0.1.28 where
+#     storageproxyd already ran writes it too: omamobile-fingerprint.install)
+#     (off-reason no-consent; start then exits 0 before loading anything,
+#     so the unit isn't failed at every boot, and preflight checks again);
 #   - the read-only copies (the 7 Pro): at the first start it copies
 #     mfg_data (dd) and persist:/ss/0 and /ss/nsp (debugfs, which reads the
 #     partition without mounting it) into $STATE and records their sha256 in
 #     $STATE/provenance. Both partitions must read ro=1 (the storage guard)
 #     and persist must not be mounted read-write;
+#   - husky: TDP is the partition trusty_persist (persist:/ss/0 must be
+#     stock's link to it); tdp.img is a read-only dd of it, served as a loop
+#     device. Its guard refuses when the partition no longer matches the
+#     record (stock wrote it) or tdp.img changed with no run of ours in
+#     between (its own runs' writes are recorded at stop or adopted at the
+#     next start);
 #   - the TDP guard: no storageproxyd without the TDP copy (an empty TDP
 #     against stock's RPMB anchor could break stock's persistent store for
 #     good), and none once the copy, or persist:/ss/0 itself, no longer
@@ -69,25 +84,41 @@ SHIM=${OMAMOBILE_FP_SHIM:-/usr/lib/omamobile-fp/omamobile-fp-shim.so}
 BRIDGE=${OMAMOBILE_FP_BRIDGE:-/usr/lib/omamobile-fp/omamobile-fp-bridge}
 PROBE=${OMAMOBILE_FP_PROBE:-/usr/lib/omamobile-fp/omamobile-tipc-probe}
 PROPS_EXTRA=${OMAMOBILE_FP_PROPS_EXTRA:-/usr/lib/omamobile-fp/props.conf}
-# The phone, from the device tree (OMAMOBILE_FP_DEVICE overrides): what
+# The phone, from the device tree's compatible ($COMPATIBLE; only
+# test/preflight points it at a fake file): what
 # differs is the Goodix trusted app, the KeyMint HAL (C++ on the 7 Pro, Rust
 # on the 9a) and what Android's init would have set from the bootloader
 # (props-DEVICE.conf, applied after props.conf).
 fp_device() {
   local c
-  c=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null || true)
+  c=$(tr '\0' '\n' < "$COMPATIBLE" 2>/dev/null || true)
   case $c in
+    *google,gs201-cheetah*) echo cheetah ;;
     *google,zumapro-tegu*) echo tegu ;;
     *google,zuma-husky*) echo husky ;;
     *google,zumapro-stallion*) echo stallion ;;
     *google,gs201-panther*) echo panther ;;
     *samsung,r8q*) echo r8q ;;
-    *) echo cheetah ;;
+    *) echo unknown ;;
   esac
 }
-# From the board's compatible string; only test/preflight may override it
-DEVICE=$(fp_device)
+COMPATIBLE=/proc/device-tree/compatible
+[[ ${OMAMOBILE_FP_TEST:-} == 1 ]] && COMPATIBLE=${OMAMOBILE_FP_COMPATIBLE:-$COMPATIBLE}
+# BOARD is the phone's own compatible; DEVICE picks the settings, and only
+# test/preflight may override it (OMAMOBILE_FP_DEVICE), never the consent.
+BOARD=$(fp_device)
+DEVICE=$BOARD
 [[ ${OMAMOBILE_FP_TEST:-} == 1 ]] && DEVICE=${OMAMOBILE_FP_DEVICE:-$DEVICE}
+# Which boards start storageproxyd on their own, from BOARD: the 7 Pro and
+# the 9a only. Every other board, and an unknown one, needs root's RPMB
+# consent ($STATE/rpmb-consent, see the header).
+case $BOARD in
+  cheetah|tegu) AUTO_START=1 ;;
+  *) AUTO_START=0 ;;
+esac
+# A board the runner doesn't know keeps the old fallback to the 7 Pro's
+# settings (AUTO_START stays 0 for it).
+[[ $DEVICE == unknown ]] && DEVICE=cheetah
 # r8q (Samsung Galaxy S20 FE) uses its own QSEE-based runner; everything
 # else is the Pixel stack below.
 if [[ $DEVICE == r8q ]]; then
@@ -96,6 +127,11 @@ fi
 # Our touchscreen driver's input device name (synaptics_tcm); panther's
 # case replaces it.
 TOUCH_NAME="Synaptics TouchComm Touchscreen"
+# TDP_PART=1 (husky): stock's TDP is a whole partition (trusty_persist,
+# linked at persist/0), and storageproxyd gets no -f/-m. The runner then
+# provisions tdp.img from that partition itself and guards it (provision_part,
+# tdp_guard); MAP_STORES maps tdp.img only, never td.img.
+TDP_PART=0
 case $DEVICE in
   cheetah)
     TA=g7.app
@@ -136,8 +172,13 @@ case $DEVICE in
     TOUCH_NAME="FocalTech FT3658" ;;
   husky)
     # the Pixel 8 Pro: its vendor image ships g7.app and the 9a's Rust
-    # KeyMint (no C++ one), and its storageproxyd maps no stores (-r
-    # /dev/sg1 -p /data/vendor/ss -t ufs, as the 7 Pro). Its HAL has the
+    # KeyMint (no C++ one). Stock storageproxyd runs with -r /dev/sg1 -p
+    # /data/vendor/ss -t ufs, no -f/-m (vendor init.zuma.rc:789-790), and
+    # reaches TDP through init.persist.rc's symlink persist/0 ->
+    # by-name/trusty_persist, a 64 MiB partition (ROW13 "husky TDP layout").
+    # Decision A, as on the 9a: Linux never writes that partition; TDP is a
+    # loop device of tdp.img, a read-only copy of it, linked at persist/0
+    # (MAP_STORES, tdp only; TDP_PART: stock's args, provision_part). Its HAL has the
     # 9a's "Failed to parse refresh rate", so it gets the 9a's state line
     # and circle order; the panel name is ABL's exynos_drm.panel_name as-is
     # (as cheetah, panther, tegu and stallion); touchscreen from the phone.
@@ -146,7 +187,7 @@ case $DEVICE in
     TA=g7.app
     KEYMINT=/vendor/bin/hw/android.hardware.security.keymint-service.rust.trusty
     PANEL=1344x2992 PANEL_HZ=120 PANEL_STATE="On: 1344x2992@120" LHBM_FIRST=1
-    PANEL_NAME=google-hk3.20800a MAP_STORES=0
+    PANEL_NAME=google-hk3.20800a MAP_STORES=1 TDP_PART=1
     TOUCH_NAME="SALIXP Touchscreen" ;;
   *) echo "omamobile-fp: unknown device '$DEVICE' (cheetah, tegu, stallion, panther, husky)" >&2; exit 1 ;;
 esac
@@ -159,6 +200,7 @@ RUN=/run/omamobile-fp
 SYSBLOCK=/sys/class/block
 DEVDIR=/dev
 MOUNTS=/proc/mounts
+FILESYSTEMS=/proc/filesystems
 BOOT_ID_FILE=/proc/sys/kernel/random/boot_id
 # test/preflight points these at a fake tree; nothing else may
 if [[ ${OMAMOBILE_FP_TEST:-} == 1 ]]; then
@@ -166,14 +208,23 @@ if [[ ${OMAMOBILE_FP_TEST:-} == 1 ]]; then
   SYSBLOCK=${OMAMOBILE_FP_SYSBLOCK:-$SYSBLOCK}
   DEVDIR=${OMAMOBILE_FP_DEVDIR:-$DEVDIR}
   MOUNTS=${OMAMOBILE_FP_MOUNTS:-$MOUNTS}
+  FILESYSTEMS=${OMAMOBILE_FP_FILESYSTEMS:-$FILESYSTEMS}
   BOOT_ID_FILE=${OMAMOBILE_FP_BOOT_ID:-$BOOT_ID_FILE}
 fi
 PROVENANCE=$STATE/provenance
+# Root's yes to the RPMB writes (see the header); nothing else creates it.
+CONSENT=$STATE/rpmb-consent
 # Set before storageproxyd, cleared once the stack runs (see the header).
 PENDING=$STATE/start-pending
 # Set once storageproxyd may have started this boot; /run goes with the
 # reboot, which is exactly when Trusty's state does.
 MARKER=$RUN/storageproxyd-started
+# husky: set (with the boot id) right before storageproxyd starts, cleared
+# by a clean stop (after recording tdp.img's hash) or by the next start's
+# guard. A changed tdp.img is adopted only while it is there: the change
+# came after one of our runs started the proxy. It can't tell that the
+# proxy itself wrote it (tdp_guard_part).
+TDP_INUSE=$STATE/tdp-in-use
 ROOT=$RUN/root
 NSPID=$RUN/ns.pid
 
@@ -198,10 +249,16 @@ die() { say "error: $*"; exit 1; }
 # A refusal of the data checks: unlike a failed start it recurs at every
 # boot until someone acts, so the desktop is told why (world-readable, like
 # the bridge's state file; onboarding reads it).
+# $1 may name the reason (no-consent); data-check by default.
+off_reason() { install -d -m 0755 "$UIDIR" 2>/dev/null && echo "$1" > "$UIDIR/off-reason" 2>/dev/null || true; }
 refuse() {
-  install -d -m 0755 "$UIDIR" 2>/dev/null && echo data-check > "$UIDIR/off-reason" 2>/dev/null || true
+  local why=data-check
+  [[ $1 == no-consent ]] && { why=$1; shift; }
+  off_reason "$why"
   die "$*"
 }
+# Root's consent to the RPMB writes, or a board on the automatic list
+consent_ok() { [[ $AUTO_START == 1 ]] || [[ -f $CONSENT && ! -L $CONSENT ]]; }
 
 # Host tools, resolved now: the Android processes get an Android PATH, and
 # env(1) would look chroot up in that.
@@ -253,6 +310,12 @@ stop() {
   stop_children 100 bridge fingerprint
   stop_children 50 gatekeeper keymint
   stop_children 50 storageproxyd
+  # tdp.img's record follows Linux's writes, only once the proxy is gone
+  if [[ -z ${PIDS[storageproxyd]:-} ]] || ! alive "${PIDS[storageproxyd]}"; then
+    tdp_stop_record
+  else
+    say "storageproxyd still running: tdp.img not recorded (the next start adopts it)"
+  fi
   kill -TERM 0 2>/dev/null || true
   exit "$code"
 }
@@ -290,7 +353,7 @@ check() {
   sg=$(rpmb_sg)
   [[ -n $sg ]] || { say "no SCSI generic node for the RPMB LUN $RPMB_LUN (modprobe sg)"; ok=0; }
   [[ -n $sg ]] && say "RPMB: /dev/$sg"
-  if ((MAP_STORES)); then
+  if ((MAP_STORES && !TDP_PART)); then
     [[ -f $STATE/mfg_data.img ]] ||
       say "no $STATE/mfg_data.img: the HAL will run without factory calibration"
   else
@@ -330,9 +393,139 @@ ro_part() {
   printf '%s\n' "$d"
 }
 
+# persist's file system, from its superblock magic: "f2fs" (0xF2F52010 at
+# byte 1024), else "ext4" (what debugfs reads, as before). Read-only.
+persist_fs() { # $1 the partition's device
+  local m
+  m=$(od -An -tx1 -j1024 -N4 "$DEVDIR/$1" 2>/dev/null | tr -d ' \n')
+  if [[ $m == 1020f5f2 ]]; then echo f2fs; else echo ext4; fi
+}
+
+# f2fs (husky): debugfs can't read it, and persist is stock's, so it is
+# never mounted or attached. dd (a read-only open, "if=" only) copies the
+# partition into $RUN; the PRIVATE COPY goes on a writable loop device and
+# is mounted with normal recovery (no ro, no norecovery). Why: after an
+# unclean stock shutdown, fsynced files can sit in the node log past the
+# last checkpoint, and only roll-forward recovery reaches them; norecovery
+# would read older data than stock does on its next boot. Recovery writes
+# the copy only, never persist. /ss/0 and /ss/nsp come from that one copy,
+# kept in $F2FS_OUT for the rest of this run (provision then tdp_guard: one
+# copy of persist per start). A read failure dies; only "mounted fine and
+# the file isn't there" counts as absent.
+F2FS_OUT=""
+f2fs_cleanup() { # quiet; 1 if the copy is still mounted or attached
+  local img=$RUN/persist-copy.img mnt=$RUN/persist-copy.mnt l rc=0
+  if awk -v m="$mnt" '$2 == m {f = 1} END {exit !f}' "$MOUNTS" 2>/dev/null; then
+    umount "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || rc=1
+  fi
+  if [[ -e $img ]]; then
+    for l in $(losetup -j "$img" 2>/dev/null | cut -d: -f1); do
+      losetup -d "$l" 2>/dev/null || rc=1
+    done
+  fi
+  ((rc == 0)) || return 1
+  rmdir "$mnt" 2>/dev/null || rm -rf "$mnt" 2>/dev/null || true
+  rm -f "$img"
+}
+
+# One file of the mounted copy into $3: 0 copied, 1 absent; dies on
+# anything else (a read error, a symlink, a non-regular file).
+f2fs_take() { # $1 mount point, $2 path in persist, $3 output
+  local st err root real
+  st=$(LC_ALL=C stat -c %F -- "$1$2" 2>&1) || {
+    [[ $st == *"No such file or directory"* ]] && return 1
+    die "can't read persist:$2 from the copy ($st)"
+  }
+  root=$(realpath -e -- "$1") && real=$(realpath -e -- "$1$2") ||
+    die "can't resolve persist:$2 in the copy"
+  [[ $real == "$root$2" ]] ||
+    die "persist:$2 goes through a symlink ($real): not reading it"
+  [[ $st == "regular file" || $st == "regular empty file" ]] ||
+    die "persist:$2 is not a regular file ($st)"
+  err=$(cp -- "$1$2" "$3" 2>&1) || die "can't read persist:$2 from the copy ($err)"
+  return 0
+}
+
+# husky: persist:/ss/0 is stock init's symlink to the TDP partition, not a
+# file. lstat + readlink in the copy (the target is a device path that
+# doesn't exist in the copy, so no realpath). Writes the target to $2, or
+# "!" plus why when /ss/0 is missing or not a symlink; the guard refuses
+# both. /ss itself must not be a symlink. Dies on a read error.
+f2fs_tdp_link() { # $1 mount point, $2 output
+  local st root real
+  root=$(realpath -e -- "$1") && real=$(realpath -e -- "$1/ss" 2>/dev/null) || real=
+  if [[ -n $real && $real != "$root/ss" ]]; then
+    die "persist:/ss goes through a symlink ($real): not reading it"
+  fi
+  st=$(LC_ALL=C stat -c %F -- "$1/ss/0" 2>&1) || {
+    [[ $st == *"No such file or directory"* ]] && { echo "!missing" > "$2"; return 0; }
+    die "can't read persist:/ss/0 from the copy ($st)"
+  }
+  if [[ $st == "symbolic link" ]]; then
+    readlink -- "$1/ss/0" > "$2" || die "can't read the persist:/ss/0 link in the copy"
+  else
+    echo "!$st" > "$2"
+  fi
+}
+
+persist_f2fs_read() { # $1 the partition's device; fills $F2FS_OUT or dies
+  local img=$RUN/persist-copy.img mnt=$RUN/persist-copy.mnt out=$RUN/persist-ss.read
+  local loop need avail old f
+  [[ -z $F2FS_OUT ]] || return 0
+  # f2fs and loop, before anything is copied
+  modprobe -a -q f2fs loop 2>/dev/null || true
+  grep -qw f2fs "$FILESYSTEMS" 2>/dev/null ||
+    die "the kernel has no f2fs (modprobe f2fs failed, not in $FILESYSTEMS): can't read husky's persist. Not starting"
+  [[ -e $DEVDIR/loop-control ]] ||
+    die "no loop devices ($DEVDIR/loop-control missing after modprobe loop): can't read persist's f2fs from a copy. Not starting"
+  install -d -m 0700 "$RUN"
+  need=$(( $(cat "$SYSBLOCK/$1/size" 2>/dev/null || echo 0) * 512 ))
+  ((need > 0)) || die "can't read the size of persist ($1)"
+  avail=$(df -P -B1 "$RUN" 2>/dev/null | awk 'NR == 2 {print $4}')
+  [[ $avail =~ ^[0-9]+$ ]] && ((avail > need + 16777216)) ||
+    die "not enough room in $RUN for a copy of persist ($need bytes, ${avail:-?} free)"
+  # a copy still mounted from a start whose cleanup failed: stop, don't stack
+  if awk -v m="$mnt" '$2 == m {f = 1} END {exit !f}' "$MOUNTS" 2>/dev/null; then
+    die "$mnt is still mounted from an earlier read: reboot first"
+  fi
+  f2fs_cleanup || die "can't detach a loop left on $img from an earlier read: reboot first"
+  rm -rf "$out" "$mnt"
+  install -d -m 0700 "$out" "$out/ss"
+  old=$(trap -p EXIT)
+  trap 'f2fs_cleanup || true' EXIT
+  (umask 077; dd if="$DEVDIR/$1" of="$img" bs=1M iflag=fullblock status=none) ||
+    die "can't copy persist ($1)"
+  [[ $(stat -c %s "$img") == "$need" ]] || die "the copy of persist is short"
+  install -d -m 0700 "$mnt"
+  loop=$(losetup -f --show "$img") && [[ -n $loop ]] || die "can't attach the copy of persist to a loop device"
+  # the copy is writable (recovery, above); nothing on it may run or be a device
+  mount -t f2fs -o nodev,nosuid,noexec "$loop" "$mnt" || die "can't mount the copy of persist (f2fs)"
+  if ((TDP_PART)); then
+    f2fs_tdp_link "$mnt" "$out/ss/0.link"
+    f2fs_take "$mnt" /ss/nsp "$out/ss/nsp" || true
+  else
+    for f in 0 nsp; do
+      f2fs_take "$mnt" "/ss/$f" "$out/ss/$f" || true
+    done
+  fi
+  if [[ -n $old ]]; then eval "$old"; else trap - EXIT; fi
+  f2fs_cleanup || die "can't unmount or detach the copy of persist ($mnt): reboot before the next start"
+  F2FS_OUT=$out
+}
+
+# $4 tdp: an empty regular /ss/0 counts (as persist_dump_tdp).
+persist_dump_f2fs() { # $1 path in persist, $2 output, $3 the partition's device, $4 file|tdp
+  rm -f "$2"
+  persist_f2fs_read "$3"
+  [[ -f $F2FS_OUT$1 ]] || return 1
+  [[ -s $F2FS_OUT$1 || $4 == tdp ]] || return 1
+  cp -- "$F2FS_OUT$1" "$2" || die "can't copy $F2FS_OUT$1"
+}
+
 # Read one file out of persist's ext4 with debugfs: no mount, no journal
 # replay, nothing written to the partition. Fails on an empty result.
 persist_dump() { # $1 path in persist, $2 output, $3 the partition's device
+  [[ $(persist_fs "$3") != f2fs ]] || { persist_dump_f2fs "$1" "$2" "$3" file; return; }
   rm -f "$2"
   debugfs -R "dump -p $1 $2" "$DEVDIR/$3" >/dev/null 2>&1 || true
   [[ -s $2 ]]
@@ -344,6 +537,7 @@ persist_dump() { # $1 path in persist, $2 output, $3 the partition's device
 # TDP too, so serving the same empty file is what stock does.
 persist_dump_tdp() { # $1 output, $2 the partition's device
   local st
+  [[ $(persist_fs "$2") != f2fs ]] || { persist_dump_f2fs /ss/0 "$1" "$2" tdp; return; }
   persist_dump /ss/0 "$1" "$2" && return 0
   st=$(debugfs -R "stat /ss/0" "$DEVDIR/$2" 2>/dev/null) || return 1
   grep -c 'Type: regular' <<<"$st" >/dev/null || return 1
@@ -371,6 +565,7 @@ same_file() { # $1 $2
 # provenance) has its TDP copy checked against persist:/ss/0 and adopted.
 provision() {
   local p m tmp
+  ((TDP_PART)) && { provision_part; return; }
   # A record left empty (a hang right after the first start, before the
   # rename reached the disk) is no record: provision again.
   [[ -s $PROVENANCE ]] && return 0
@@ -381,7 +576,11 @@ provision() {
     refuse "$PROVENANCE is empty and there is no TDP copy ($STATE/persist-ss/0): not recreating it. Don't recreate it by hand: ask (FINGERPRINT-PLAN F19)"
   p=$(ro_part persist)
   m=$(ro_part mfg_data)
-  command -v debugfs >/dev/null || die "no debugfs (e2fsprogs): can't read persist without mounting it"
+  if [[ $(persist_fs "$p") == f2fs ]]; then
+    command -v losetup >/dev/null || die "no losetup (util-linux): can't read persist's f2fs from a copy"
+  else
+    command -v debugfs >/dev/null || die "no debugfs (e2fsprogs): can't read persist without mounting it"
+  fi
   command -v cmp >/dev/null || die "cmp (diffutils) missing: can't check the read-only copies. Not starting: install diffutils"
   install -d -m 0700 "$STATE" "$STATE/persist-ss"
   tmp=$STATE/.provision
@@ -399,7 +598,11 @@ provision() {
       say "persist has no /ss/nsp: Trusty starts an empty one (it has no rollback check)"
     mv "$tmp/0" "$STATE/persist-ss/0"
     [[ ! -f $tmp/nsp ]] || mv "$tmp/nsp" "$STATE/persist-ss/nsp"
-    say "copied persist:/ss read-only (debugfs; persist is never mounted)"
+    if [[ $(persist_fs "$p") == f2fs ]]; then
+      say "copied persist:/ss read-only (from a ro copy of its f2fs; persist is never mounted)"
+    else
+      say "copied persist:/ss read-only (debugfs; persist is never mounted)"
+    fi
   fi
   dd if="$DEVDIR/$m" of="$tmp/mfg_data.img" bs=1M status=none || die "can't read mfg_data"
   [[ -s $tmp/mfg_data.img ]] || die "mfg_data read empty"
@@ -431,6 +634,227 @@ provision() {
   say "recorded in $PROVENANCE: $(awk '!/^#/ {printf "%s %.16s  ", $2, $1}' "$PROVENANCE")"
 }
 
+# husky (TDP_PART): persist:/ss/0 must be stock's link to the TDP
+# partition. Any other target, a regular file or none: refuse (that is not
+# the layout this was built for). Reads persist through the f2fs copy.
+check_tdp_link() { # $1 persist's device
+  local l
+  persist_f2fs_read "$1"
+  l=$(cat "$F2FS_OUT/ss/0.link" 2>/dev/null) || die "can't read the persist:/ss/0 check"
+  [[ $l != !* ]] ||
+    refuse "persist:/ss/0 is not a symlink (${l#!}): on husky stock links it to by-name/trusty_persist. Not starting: ask (ROW13 husky TDP layout)"
+  [[ $l == by-name/trusty_persist || $l == */by-name/trusty_persist ]] ||
+    refuse "persist:/ss/0 links to $l, not by-name/trusty_persist. Not starting: ask (ROW13 husky TDP layout)"
+}
+
+# husky's read-only copies, once: tdp.img = the whole trusty_persist (dd,
+# a read-only open, "if=" only; never attached, mounted or written),
+# persist:/ss/nsp from the f2fs copy, mfg_data as on the 7 Pro. Recorded:
+# tdp.img and trusty_persist (the same sha256 at first; tdp_guard keeps
+# comparing the partition against it), persist-ss/nsp, mfg_data.img. A
+# tdp.img with no record (empty record after a hang) is adopted only if it
+# equals the partition, as cheetah's persist-ss/0.
+provision_part() {
+  local p m t tmp need
+  [[ -s $PROVENANCE ]] && return 0
+  [[ ! -f $PROVENANCE || -e $STATE/tdp.img ]] ||
+    refuse "$PROVENANCE is empty and there is no TDP copy ($STATE/tdp.img): not recreating it. Don't recreate it by hand: ask (FINGERPRINT-PLAN F19)"
+  p=$(ro_part persist)
+  m=$(ro_part mfg_data)
+  t=$(ro_part trusty_persist)
+  command -v losetup >/dev/null || die "no losetup (util-linux): can't read persist's f2fs from a copy"
+  command -v cmp >/dev/null || die "cmp (diffutils) missing: can't check the read-only copies. Not starting: install diffutils"
+  [[ $(persist_fs "$p") == f2fs ]] || die "husky's persist is not f2fs: not the layout this was built for"
+  check_tdp_link "$p"
+  install -d -m 0700 "$STATE" "$STATE/persist-ss"
+  tmp=$STATE/.provision
+  rm -rf "$tmp"
+  install -d -m 0700 "$tmp"
+  need=$(( $(cat "$SYSBLOCK/$t/size" 2>/dev/null || echo 0) * 512 ))
+  ((need > 0)) || die "can't read the size of trusty_persist ($t)"
+  (umask 077; dd if="$DEVDIR/$t" of="$tmp/tdp.img" bs=1M iflag=fullblock status=none) ||
+    die "can't read trusty_persist ($t)"
+  [[ $(stat -c %s "$tmp/tdp.img") == "$need" ]] || die "the copy of trusty_persist is short"
+  same_file "$DEVDIR/$t" "$tmp/tdp.img" || die "trusty_persist changed while it was copied. Not starting"
+  if [[ -e $STATE/tdp.img ]]; then
+    [[ -f $STATE/tdp.img && ! -L $STATE/tdp.img ]] || refuse "$STATE/tdp.img is not a regular file. Not starting: ask"
+    same_file "$tmp/tdp.img" "$STATE/tdp.img" ||
+      refuse "$STATE/tdp.img differs from trusty_persist and has no record: Linux's TDP copy and stock's no longer agree. Not starting: ask (FINGERPRINT-PLAN F19)"
+    rm -f "$tmp/tdp.img"
+    say "the existing tdp.img matches trusty_persist: recording it"
+  else
+    mv "$tmp/tdp.img" "$STATE/tdp.img"
+    say "copied trusty_persist read-only into tdp.img (the partition is never written)"
+  fi
+  persist_dump /ss/nsp "$tmp/nsp" "$p" ||
+    say "persist has no /ss/nsp: Trusty starts an empty one (it has no rollback check)"
+  [[ ! -f $tmp/nsp ]] || mv "$tmp/nsp" "$STATE/persist-ss/nsp"
+  dd if="$DEVDIR/$m" of="$tmp/mfg_data.img" bs=1M status=none || die "can't read mfg_data"
+  [[ -s $tmp/mfg_data.img ]] || die "mfg_data read empty"
+  chmod 0600 "$tmp/mfg_data.img"
+  if [[ -s $STATE/mfg_data.img ]] && same_file "$tmp/mfg_data.img" "$STATE/mfg_data.img"; then
+    say "the existing mfg_data.img matches the partition: recording it"
+  else
+    if [[ -e $STATE/mfg_data.img ]]; then
+      mv -- "$STATE/mfg_data.img" "$STATE/mfg_data.img.before-provision.$(date +%Y%m%d%H%M%S)"
+      say "the existing mfg_data.img differs from the partition: moved aside, copied again"
+    fi
+    mv "$tmp/mfg_data.img" "$STATE/mfg_data.img"
+    say "copied mfg_data read-only (the factory calibration; the partition is never written)"
+  fi
+  rm -rf "$tmp"
+  {
+    echo "# omamobile-fp-chroot: read-only copies, $(date -Is 2>/dev/null || date). Never edit."
+    echo "$(sha "$STATE/tdp.img")  tdp.img"
+    echo "$(sha "$STATE/tdp.img")  trusty_persist"
+    [[ ! -f $STATE/persist-ss/nsp ]] || echo "$(sha "$STATE/persist-ss/nsp")  persist-ss/nsp"
+    echo "$(sha "$STATE/mfg_data.img")  mfg_data.img"
+  } > "$PROVENANCE.new"
+  chmod 0600 "$PROVENANCE.new"
+  sync "$STATE/tdp.img" "$STATE/mfg_data.img" "$PROVENANCE.new"
+  [[ ! -f $STATE/persist-ss/nsp ]] || sync "$STATE/persist-ss/nsp"
+  mv "$PROVENANCE.new" "$PROVENANCE"
+  sync "$STATE"
+  say "recorded in $PROVENANCE: $(awk '!/^#/ {printf "%s %.16s  ", $2, $1}' "$PROVENANCE")"
+}
+
+# husky's guard. tdp.img: it must be there (a regular file, not tegu's
+# persist-ss/0 fallback) and, as cheetah's copy, still match its recorded
+# hash, except for Linux's own writes: unlike cheetah (which refuses any
+# change to its copy), husky's runs do write tdp.img, so stop() records its
+# new hash once storageproxyd is gone, and a run that never stopped cleanly
+# leaves $TDP_INUSE, whose change the next start adopts. A change with no
+# run of ours in between refuses the start. tdp.img is never copied again.
+# tegu's guard (MAP_STORES) is unchanged: it doesn't hash tdp.img.
+# trusty_persist: cheetah's "persist:/ss/0 changed" check moved onto the
+# partition. A fresh read-only sha256 (sha256sum opens the PARTNAME node
+# read-only, never the by-name path from persist) must equal the record,
+# else stock (or anything outside Linux) wrote TDP since the copy: refuse.
+# Fails closed if something outside Trusty writes it at every boot.
+tdp_guard_part() {
+  local want got p t
+  [[ -f $STATE/tdp.img && ! -L $STATE/tdp.img ]] ||
+    refuse "no TDP copy ($STATE/tdp.img, recorded in $PROVENANCE): storageproxyd won't start without it. Don't recreate it by hand: ask (FINGERPRINT-PLAN F19)"
+  want=$(recorded tdp.img)
+  [[ -n $want ]] || die "$PROVENANCE has no tdp.img line"
+  [[ -n $(recorded trusty_persist) ]] || die "$PROVENANCE has no trusty_persist line"
+  got=$(sha "$STATE/tdp.img")
+  local adopt=
+  if [[ $got != "$want" ]]; then
+    # Changed by our own last run that never reached a clean stop (a hang,
+    # a forced restart): its in-use mark is still there. Adopted once
+    # trusty_persist is checked below. Without the mark, something else
+    # wrote tdp.img while no run of ours had it: refuse. With it, tdp.img
+    # must also be newer than the mark (set just before the proxy): an
+    # older copy put back by hand keeps its old mtime and is refused (a
+    # copy made without -p gets a new mtime, so this is a check, not proof).
+    # It fails closed: a clock stepped back after the mark, or a new mtime
+    # lost in a hang (lazytime, no flush), refuses an honest run; adopt-tdp
+    # (no mtime check) is the way out then.
+    # A run that hung mid-write leaves the mark and whatever Trusty had
+    # written by then; that is adopted as is (nothing here checks Trusty's
+    # own format, only that a run of ours had the file).
+    [[ -f $TDP_INUSE ]] ||
+      refuse "$STATE/tdp.img changed since the record (sha256 ${got:0:16}, recorded ${want:0:16}) and no fingerprint run of ours is marked as having had it open. Refusing to start: ask (FINGERPRINT-PLAN F19)"
+    [[ $STATE/tdp.img -nt $TDP_INUSE ]] ||
+      refuse "$STATE/tdp.img changed since the record (sha256 ${got:0:16}, recorded ${want:0:16}) but is not newer than the in-use mark ($TDP_INUSE): not written by that run. Refusing to start: ask (FINGERPRINT-PLAN F19)"
+    adopt=$got
+  fi
+  p=$(ro_part persist)
+  t=$(ro_part trusty_persist)
+  check_tdp_link "$p"
+  [[ -z $F2FS_OUT ]] || rm -rf "$F2FS_OUT"
+  want=$(recorded trusty_persist)
+  got=$(sha "$DEVDIR/$t") || die "can't read trusty_persist ($t) to check it"
+  [[ $got == "$want" ]] ||
+    refuse "trusty_persist changed since the copy was made (sha256 ${got:0:16}, recorded ${want:0:16}; did stock Android run?): tdp.img no longer matches what stock has. Refusing to start: ask (FINGERPRINT-PLAN F19)"
+  if [[ -n $adopt ]]; then
+    say "warning: tdp.img changed during the last run ($(cat "$TDP_INUSE" 2>/dev/null)), which never stopped cleanly: recording its hash ${adopt:0:16} as Linux's own writes"
+    record_tdp "$adopt"
+  fi
+  # the mark has done its job (adopted or nothing changed): a start that
+  # stops before the proxy, or a bare preflight, must not leave it for an
+  # outside change to ride on; mark_tdp_inuse sets it again before the proxy
+  if [[ -e $TDP_INUSE ]]; then
+    rm -f "$TDP_INUSE"
+    sync "$STATE"
+  fi
+  want=$(recorded mfg_data.img)
+  if [[ -n $want && -f $STATE/mfg_data.img && $(sha "$STATE/mfg_data.img") != "$want" ]]; then
+    say "warning: $STATE/mfg_data.img differs from its recorded copy (the partition itself is never written)"
+  fi
+  return 0
+}
+
+# husky: replace only the tdp.img line of the record with $1 (the
+# trusty_persist line, stock's, is never touched). Atomic as provision's
+# record: an empty record beside a tdp.img that differs from trusty_persist
+# would refuse every start after.
+record_tdp() {
+  [[ $1 =~ ^[0-9a-f]{64}$ ]] || die "record_tdp: bad hash"
+  awk -v h="$1" '$2 == "tdp.img" {print h "  tdp.img"; next} {print}' "$PROVENANCE" > "$PROVENANCE.new" ||
+    die "can't write $PROVENANCE.new"
+  chmod 0600 "$PROVENANCE.new"
+  [[ $(awk '$2 == "tdp.img" {print $1}' "$PROVENANCE.new") == "$1" &&
+     $(awk '$2 == "trusty_persist" {print $1}' "$PROVENANCE.new") == "$(recorded trusty_persist)" ]] ||
+    die "the new record is wrong: kept the old one"
+  sync "$PROVENANCE.new"
+  mv "$PROVENANCE.new" "$PROVENANCE"
+  sync "$STATE"
+}
+
+# husky: from here on tdp.img is ours to write. Set in the inner start just
+# before storageproxyd, with stop() armed, so no exit before the proxy
+# leaves it; on disk (entry too) before the proxy can write.
+mark_tdp_inuse() {
+  ((TDP_PART)) || return 0
+  echo "$(cat "$BOOT_ID_FILE" 2>/dev/null || echo unknown) $(date -Is 2>/dev/null || date)" > "$TDP_INUSE"
+  sync "$TDP_INUSE"
+  sync "$STATE"
+}
+
+# husky, at stop, once storageproxyd is gone: Linux's own writes to tdp.img
+# become the record, and the in-use mark goes. The loop device stays
+# attached, so a global sync first pushes its cached blocks into the file.
+tdp_stop_record() {
+  ((TDP_PART)) && [[ -f $TDP_INUSE && -f $STATE/tdp.img ]] || return 0
+  # global sync flushes the loop's blocks into tdp.img's page cache; the
+  # file's own fsync then puts them on disk before the record says so
+  sync
+  sync "$STATE/tdp.img"
+  local got
+  got=$(sha "$STATE/tdp.img") || { say "can't hash tdp.img at stop: the next start adopts it"; return 0; }
+  [[ $got == "$(recorded tdp.img)" ]] || { record_tdp "$got"; say "recorded tdp.img after this run: ${got:0:16}"; }
+  rm -f "$TDP_INUSE"
+  sync "$STATE"
+}
+
+# husky, by root, by hand: a tdp.img that Linux's own runs wrote before
+# the in-use mark existed is adopted as the record, only while
+# trusty_persist still matches its own record. An override, not limited
+# to once: it trusts whoever runs it.
+adopt_tdp() {
+  [[ ${1:-} == --linux-wrote-it ]] ||
+    die "usage: omamobile-fp-chroot adopt-tdp --linux-wrote-it (only if this phone's tdp.img was written by our own fingerprint runs, never by anything else)"
+  ((TDP_PART)) || die "adopt-tdp is for husky's tdp.img only"
+  [[ -s $PROVENANCE && -f $STATE/tdp.img && ! -L $STATE/tdp.img ]] || die "no record or no tdp.img: nothing to adopt"
+  [[ -n $(recorded trusty_persist) ]] || die "$PROVENANCE has no trusty_persist line"
+  [[ ! -e $MARKER ]] || die "fingerprint's storage ran this boot: systemctl mask omamobile-fp, reboot, adopt, then systemctl unmask omamobile-fp"
+  local t p got
+  p=$(ro_part persist)
+  t=$(ro_part trusty_persist)
+  check_tdp_link "$p"
+  [[ -z $F2FS_OUT ]] || rm -rf "$F2FS_OUT"
+  got=$(sha "$DEVDIR/$t") || die "can't read trusty_persist ($t)"
+  [[ $got == "$(recorded trusty_persist)" ]] ||
+    refuse "trusty_persist changed since the copy was made: not adopting tdp.img. Ask (FINGERPRINT-PLAN F19)"
+  got=$(sha "$STATE/tdp.img")
+  say "tdp.img record was $(recorded tdp.img)"
+  record_tdp "$got"
+  rm -f "$TDP_INUSE"
+  say "adopted tdp.img (${got:0:16}) as Linux's own; trusty_persist's record unchanged"
+}
+
 # No storageproxyd without a TDP copy that still matches its recorded hash,
 # and a persist:/ss/0 that still matches it too. A difference refuses the
 # start rather than warning: once Linux has written TDP (or stock has, after
@@ -438,6 +862,7 @@ provision() {
 # copy stock would read, and only the maintainer can decide what is safe.
 tdp_guard() {
   local want got p tmp
+  ((TDP_PART)) && { tdp_guard_part; return; }
   if ((MAP_STORES)); then
     # the 9a: TDP is tdp.img, the F3 copy of trusty_persist (before the
     # first mapped run, that copy as persist-ss/0)
@@ -458,6 +883,7 @@ tdp_guard() {
   persist_dump_tdp "$tmp" "$p" || die "can't read persist:/ss/0 to check it against the copy"
   got=$(sha "$tmp")
   rm -f "$tmp"
+  [[ -z $F2FS_OUT ]] || rm -rf "$F2FS_OUT"
   [[ $got == "$want" ]] ||
     refuse "persist:/ss/0 changed since the copy was made (sha256 ${got:0:16}, recorded ${want:0:16}; did stock Android run?): the copy no longer matches the RPMB. Refusing to start: ask (FINGERPRINT-PLAN F19)"
   want=$(recorded mfg_data.img)
@@ -470,6 +896,10 @@ tdp_guard() {
 # Everything before storageproxyd. On success the marker is set: from here
 # on this boot's storage proxy counts as started, even if a later step fails.
 preflight() {
+  # First, before any copy, marker or proxy: a board off the automatic list
+  # needs root's consent
+  [[ $AUTO_START == 1 ]] || [[ -f $CONSENT && ! -L $CONSENT ]] ||
+    refuse no-consent "no RPMB consent ($CONSENT): fingerprint's secure storage writes the phone's RPMB, permanently, and shares it with the stock OS. To allow it, run as root: /usr/lib/omamobile-fp/omamobile-fp-ctl consent --i-understand-rpmb-is-permanent"
   if [[ -e $MARKER ]]; then
     die "secure storage already ran this boot ($(sed "s/ token .*//" "$MARKER" 2>/dev/null || true)): Trusty keeps its storage state until a reboot, and a second storage proxy in the same boot can crash it. Reboot to start fingerprint again"
   fi
@@ -482,7 +912,7 @@ preflight() {
       die "the last start (${pending#* }) never got running: it may have halted Trusty, which also stops the AoC's sound and sensors. Skipping fingerprint this boot; the next boot tries again (journalctl -b -1 -u omamobile-fp)"
     fi
   fi
-  ((MAP_STORES)) || provision
+  ((MAP_STORES && !TDP_PART)) || provision
   tdp_guard
   rm -f "$UIDIR/off-reason" 2>/dev/null || true
   install -d -m 0755 "$RUN"
@@ -595,6 +1025,8 @@ setup_dev() {
   for name in td tdp; do
     img=$STATE/$name.img
     ((MAP_STORES)) && [[ -f $img ]] || continue
+    # husky maps TDP only (stock keeps td as a file in /data)
+    ((TDP_PART)) && [[ $name == td ]] && continue
     loop=$(losetup -j "$img" | cut -d: -f1 | head -1)
     [[ -n $loop ]] || loop=$(losetup -f --show "$img")
     bind "$loop" "$dev/block/ss-$name"
@@ -635,10 +1067,22 @@ setup_data() {
   # on stock: without it storageproxyd answers "pending symlink" and Trusty
   # reads the store as empty.
   if ((MAP_STORES)); then
-    [[ -f $STATE/td.img ]] && link_store /dev/block/ss-td "$STATE/data/vendor/ss/0"
+    ((TDP_PART)) || [[ ! -f $STATE/td.img ]] || link_store /dev/block/ss-td "$STATE/data/vendor/ss/0"
     [[ -f $STATE/tdp.img ]] && link_store /dev/block/ss-tdp "$STATE/persist-ss/0"
   fi
   return 0
+}
+
+# storageproxyd's arguments, one per line. The 9a: -f/-m for its mapped
+# stores. husky: stock's args only (init.zuma.rc), persist/0 being the link
+# to the tdp.img loop device as stock's is to trusty_persist. NOT VERIFIED:
+# whether husky's storageproxyd takes a loop block device there as tegu's
+# does (stock gives it the UFS partition); the first phone start shows it.
+proxy_args() {
+  printf '%s\n' -d /dev/trusty-ipc-dev0 -r /dev/sg-rpmb -p /data/vendor/ss -t ufs
+  ((MAP_STORES && !TDP_PART)) || return 0
+  [[ ! -f $STATE/td.img ]] || printf '%s\n' -f 0:/dev/block/ss-td -m /dev/block/ss-td
+  [[ ! -f $STATE/tdp.img ]] || printf '%s\n' -f persist/0:/dev/block/ss-tdp
 }
 
 # Build the chroot in the current (private) mount namespace.
@@ -694,6 +1138,14 @@ declare -A PIDS=()
 start() {
   local stage=${1:-bridge} sg
   case $stage in storage|apploader|keys|hal|bridge) ;; *) die "unknown stage $stage" ;; esac
+  # No consent on a board off the automatic list: nothing to do until root
+  # gives it, at every boot, so tell the desktop why and exit cleanly
+  # rather than leave the unit failed. preflight checks it again.
+  if [[ -z ${OMAMOBILE_FP_IN_NS:-} ]] && ! consent_ok; then
+    off_reason no-consent
+    say "not starting: no RPMB consent ($CONSENT). Fingerprint's secure storage writes the phone's RPMB, permanently, and shares it with the stock OS. To allow it, run as root: /usr/lib/omamobile-fp/omamobile-fp-ctl consent --i-understand-rpmb-is-permanent, then reboot"
+    exit 0
+  fi
   if [[ -n ${OMAMOBILE_FP_IN_NS:-} ]]; then
     # Only after this boot's preflight: its marker carries the token it
     # handed down, so OMAMOBILE_FP_IN_NS=1 alone can't skip the checks.
@@ -745,13 +1197,10 @@ start() {
   sleep 1
   # storageproxyd sets ro.vendor.trusty.storage.fs_ready=1 once Trusty's
   # storage is mounted; trusty_apploader blocks until it runs.
-  local maps=()
-  if ((MAP_STORES)); then
-    [[ -f $STATE/td.img ]] && maps+=(-f 0:/dev/block/ss-td -m /dev/block/ss-td)
-    [[ -f $STATE/tdp.img ]] && maps+=(-f persist/0:/dev/block/ss-tdp)
-  fi
-  spawn storageproxyd vendor /vendor/bin/storageproxyd -d /dev/trusty-ipc-dev0 \
-    -r /dev/sg-rpmb -p /data/vendor/ss -t ufs "${maps[@]}"
+  local args
+  mapfile -t args < <(proxy_args)
+  mark_tdp_inuse
+  spawn storageproxyd vendor /vendor/bin/storageproxyd "${args[@]}"
   wait_prop ro.vendor.trusty.storage.fs_ready 1 60 ||
     die "storageproxyd did not report fs_ready in 60 s"
   say "secure storage ready"
@@ -840,10 +1289,16 @@ case ${1:-} in
   check) check ;;
   preflight) preflight ;;
   paths) printf '%s\n' "device=$DEVICE" "state=$STATE" "run=$RUN" "sysblock=$SYSBLOCK" "devdir=$DEVDIR" \
-           "mounts=$MOUNTS" "boot_id=$BOOT_ID_FILE" "uidir=$UIDIR" ;;
+           "mounts=$MOUNTS" "boot_id=$BOOT_ID_FILE" "uidir=$UIDIR" "auto_start=$AUTO_START" ;;
   start) start "${2:-bridge}" ;;
   ns) shift; ns "$@" ;;
   run) shift; run "$@" ;;
-  *) echo "usage: omamobile-fp-chroot check | paths | preflight | start [storage|apploader|keys|hal|bridge] | ns CMD... | run CMD..." >&2
+  # test/preflight only: storageproxyd's arguments for the device
+  proxy-args) [[ ${OMAMOBILE_FP_TEST:-} == 1 ]] || exit 2; proxy_args ;;
+  # test/preflight only: what stop() does for tdp.img after the proxy
+  tdp-stop-record) [[ ${OMAMOBILE_FP_TEST:-} == 1 ]] || exit 2; tdp_stop_record ;;
+  tdp-mark) [[ ${OMAMOBILE_FP_TEST:-} == 1 ]] || exit 2; mark_tdp_inuse ;;
+  adopt-tdp) shift; adopt_tdp "$@" ;;
+  *) echo "usage: omamobile-fp-chroot check | paths | preflight | start [storage|apploader|keys|hal|bridge] | ns CMD... | run CMD... | adopt-tdp --linux-wrote-it" >&2
      exit 2 ;;
 esac
