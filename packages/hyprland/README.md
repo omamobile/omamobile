@@ -2,7 +2,7 @@
 # hyprland (Omamobile build)
 
 This is Omarchy's Hyprland 0.57.0-2 recipe (`hyprland` and `hyprpm`), built
-for aarch64 with three changes. Hyprland gave up on a refused DPMS commit after
+for aarch64 with four changes. Hyprland gave up on a refused DPMS commit after
 a single retry, and aquamarine refuses commits while a page flip is in
 flight. So when a client kept rendering, DPMS off was lost: Hyprland
 reported the screen off, but the CRTC never turned off. See
@@ -15,6 +15,7 @@ reported the screen off, but the CRTC never turned off. See
 | `0001-dpms-keep-retrying-a-refused-dpms-commit.patch` | The Omamobile change to `src/output/Monitor.cpp` |
 | `0002-render-hold-the-last-frame-across-a-rotation.patch` | The Omamobile change to `src/render/Renderer.cpp` and `src/render/OpenGL.cpp` (the rotation hold, below) |
 | `0003-session-lock-configure-the-lock-surface-on-a-turn.patch` | The Omamobile change to `src/protocols/SessionLock.cpp` and `SessionLock.hpp` (a turned monitor configures its lock surface, below) |
+| `0004-input-method-show-the-keyboard-again-on-a-second-tap.patch` | The Omamobile change to `InputMethodRelay`, `TextInput` (`src/managers/input/`) and `src/protocols/TextInputV3` (the keyboard on a second tap, below) |
 
 ## What differs from Omarchy's `hyprland` 0.57.0-2
 
@@ -48,6 +49,20 @@ reported the screen off, but the CRTC never turned off. See
   no longer the one it was last told. A turn made while the display is off
   is applied by Hyprland at the next wake, and the lock surface is
   configured then. Hyprland's main branch had the same gap on 2026-11-13.
+- The keyboard on a second tap in GTK apps (0004). A tap on a text field that already
+  has the focus makes GTK 3 and 4 send `enable` and `commit` again: with
+  text-input-v3 version 1, the one Hyprland 0.57 has, that is how a client
+  asks for the on-screen keyboard. Hyprland only compared enabled with
+  enabled and passed it on as an ordinary commit (the text and a `done`),
+  the same as after a typed letter. squeekboard drops a hide by the user
+  only when the input method goes inactive or active, so a keyboard hidden
+  over a focused field stayed hidden there (#1655). A repeated `enable`
+  within 800 ms of a touch or click on the same client now deactivates the
+  input method and activates it again, each with its `done`. Without a touch
+  it stays an ordinary commit, so an app can't bring the keyboard back on
+  its own. Chromium 159, Qt 6 and foot don't send the repeated `enable`, so
+  a hidden keyboard still stays hidden there. An input method with a composition open (fcitx5) sees that
+  deactivation too; not tested.
 - `pkgrel=3.4`: the higher of Omarchy's (0.57.0-2) and Arch Linux ARM's
   (`extra/hyprland` 0.57.0-3, a rebuild for aquamarine 0.16.0 and
   hyprgraphics 0.6.0) release, plus `.1`, so it sorts above both; `.2` for
@@ -61,7 +76,8 @@ reported the screen off, but the CRTC never turned off. See
   (Pinning, below), not because of the version; `.5` for the lock surface
   (0003), since 3.4 is published; `.7` a rebuild, with no source change,
   against hyprgraphics 0.8.0 (`libhyprgraphics.so=7`, built 2026-12-06),
-  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302).
+  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302); `.8` for
+  the keyboard on a second tap (0004), since 3.7 is published.
 - `arch=(aarch64)` only.
 - `build()` runs the two cmake steps of `make release` itself:
   - with Arch's `-DCMAKE_SKIP_RPATH=ON` (Arch's PKGBUILD seds it into the
@@ -79,6 +95,26 @@ of hyprwm/Hyprland#16343. 0.57.0 includes that change
 Omarchy dropped the patch, so it is gone here too.
 
 ## Status
+
+**0.57.0-3.8: 3.7 with 0004 (the keyboard on a second tap). Not built with
+this PKGBUILD for aarch64 and not run on a phone yet.** Checked on
+2026-12-26 in an x86_64 Arch VM (virtio-gpu 720x1440, software rendering,
+squeekboard 1.43.1-6, GTK 4.24.2, taps from a uinput touchscreen,
+`Visible` read over D-Bus), with Hyprland built there from this package's
+sources and patches:
+
+| Keyboard hidden with `SetVisible false`, then | without 0004 | with 0004 |
+| --- | --- | --- |
+| a tap on the same field (GTK 4 entry, GTK 4 text view, GTK 3 entry) | hidden, 0 of 9 up | up, 9 of 9 |
+| a tap on the same field (Chromium 159 with `--wayland-text-input-version=3`, a Qt 6 line edit, foot) | hidden | hidden, they send no second `enable` |
+| a tap beside the field | hidden | hidden |
+| typing on a hardware keyboard | hidden | hidden |
+| the app enables again by itself, no touch | hidden | hidden |
+
+Two taps on the field while the keyboard is up change `Visible` in neither.
+The same with #786's three patches on top and `OMAMOBILE_IME_ON_TOUCH=1`.
+`tools/osk-tap-test` runs the main cases on a phone. Not tested: fcitx5,
+Tactus.
 
 **0.57.0-3.7: 3.5 rebuilt against hyprgraphics 0.8.0 (2026-12-07), no
 source change.** Built in an Arch Linux ARM container (qemu aarch64) on a
