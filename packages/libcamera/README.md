@@ -72,6 +72,9 @@ in the table. See `device/cheetah/CAMERA-PLAN.md`, section 5.2.
 | `0055-software_isp-debayer_egl-Correct-defective-pixels-be.patch` | Defective pixel correction in a pass before the debayer, on the packed bytes: a sample beyond its eight same-colour neighbours' range is clamped to it. `LIBCAMERA_SOFTISP_NO_DPC` turns it off |
 | `0056-libcamera-Add-the-Samsung-S5KGN8-sensor.patch` | The S5KGN8 (the Pixel 9a's main camera) sensor helper, with the black level measured on the phone (64 at 10 bits) and the code / 32 gain, its properties, and an uncalibrated tuning file without a colour matrix or autofocus |
 | `0057-ipa-simple-Autofocus-on-the-Pixel-9a-s-main-camera.patch` | Contrast autofocus on the S5KGN8, through the module's LC898129 lens driver, with the Pixel 7 Pro main camera's scan steps |
+| `0058-ipa-simple-Give-the-S5KGN8-a-measured-colour-matrix.patch` | The S5KGN8 (the main camera of the Pixel 9a and 10a): a colour matrix fitted on a 10a against the 24-patch chart shown on a screen (mean dE76 5.9, against 9.1 with the 7 Pro main camera's and 20.5 with none), a gentle Look without hue shifts, and a lens shading estimate |
+| `0059-ipa-simple-awb-Draw-the-estimate-towards-the-tempera.patch` | With a `ctCurve` in the tuning file, the automatic white balance is drawn to the nearest light on the curve, keeping up to `maxOffCurve` of tint: a scene filled with one colour (a purple picture on a screen) no longer turns the picture its opposite |
+| `0060-ipa-simple-Deeper-shadows-less-grain-and-a-temperatu.patch` | The S5KGN8: shadows lifted less (`toneLift` 0.45, as the other sensors; a smaller value lifts more) and contrast 1.3, more noise reduction and less sharpening for the grain indoors, and a temperature curve estimated from its matrix |
 | `libcamera-fix-python3.14-macro-redefinition.patch` | Arch's patch, unchanged (sha512 `8b54cbdf…`) |
 | `.SRCINFO` | `makepkg --printsrcinfo` output |
 
