@@ -355,7 +355,8 @@ grep -cF '"/.local/state/omarchy/notifications/history"' plugins/omamobile.bar/B
 # leftwards with every glyph and its first item ended under the camera cutout.
 [ "$(awk '/^        Row \{$/,/^        \}$/' plugins/omamobile.bar/Bar.qml | grep -c 'id: status')" = 1 ] || fail "the bar's right-hand row isn't where this test looks"
 [ "$(awk '/^        Row \{$/,/^        \}$/' plugins/omamobile.bar/Bar.qml | grep -c 'unreadNotifications')" = 0 ] || fail "the unread count is in the bar's right-hand row again (it ends under the camera cutout)"
-awk '/objectName: "unreadNotifications"/,/radius:/' plugins/omamobile.bar/Bar.qml | grep -cF 'anchors.left: callChipPill.visible ? callChipPill.right : clockText.right' >/dev/null || fail "the unread count follows the clock (or the call chip)"
+awk '/objectName: "unreadNotifications"/,/radius:/' plugins/omamobile.bar/Bar.qml | grep -cF 'anchors.left: callChipPill.visible ? callChipPill.right : layoutText.visible ? layoutText.right : clockText.right' >/dev/null || fail "the unread count follows the clock (or the call chip, or the layout label)"
+awk '/objectName: "callChip"/,/anchors.leftMargin/' plugins/omamobile.bar/Bar.qml | grep -cF 'anchors.left: layoutText.visible ? layoutText.right : clockText.right' >/dev/null || fail "the call chip follows the layout label (or the clock)"
 grep -cF '"/.local/state/omarchy/notifications/history.json"' plugins/omamobile.bar/Bar.qml >/dev/null || fail "the bar counts Omarchy 4.5's history.json"
 # Omarchy 4.0's files and 4.5's live.json and history.json, chosen by what
 # exists: test/notifications-store.sh runs the shade's own commands on both.
@@ -1269,6 +1270,7 @@ if command -v node >/dev/null; then
   node test/status-model.js >/dev/null || { node test/status-model.js; fail "status bar model"; }
   node test/battery-state.js || fail "battery state bindings"
 fi
+python3 -B test/keyboards.py || fail "omamobile-keyboards"
 python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-cell-watch || fail "omamobile-cell-watch parses"
 if command -v dbus-run-session >/dev/null; then
   if ! out=$(dbus-run-session -- python3 -B test/cell-watch.py 2>&1); then
