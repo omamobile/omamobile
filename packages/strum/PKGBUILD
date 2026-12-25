@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Wayne Nilsen <waynenilsen@gmail.com>
+#
+# strum, a touch-first Spotify player: Blood native UI, MPRIS, and a
+# second `--car` window. Its own repository carries the full app, desktop
+# entry and icon; this one builds a pinned GitHub commit. Strum has no
+# release tags yet.
+#
+# Built only when named (tools/build-packages NAMED_ONLY): opt-in, so
+# it is not in the nightly image. An owner who wants Strum on the phone
+# builds and installs it themselves.
+#
+# Blood 0.0.21 (workspace.blood) is fetched in prepare() when `blood`
+# is not on PATH. The installer checks its own SHA256SUMS. wgpu-native
+# v29.0.1.1 is fetched for the build host and checked against GitHub's
+# published digest (gfx-rs/wgpu-native v29.0.1.1). Spotify Soloist is
+# not in the package: Strum fetches it at runtime.
+#
+# A new pin: set _commit to a strum SHA, set pkgver to
+# 0.0.0.rYYYYMMDD.<7-char>, put the tarball's sha256 in sha256sums
+# (`curl -sL https://github.com/waynenilsen/strum/archive/SHA.tar.gz | sha256sum`),
+# and run tools/build-packages packages/strum.
+pkgname=strum
+_commit=8ab0f11bf6b4358bb3d96a0da3e9e3b37ffcbc7d
+pkgver=0.0.0.r20261224.8ab0f11
+pkgrel=1
+pkgdesc="Strum: a touch-first Spotify player"
+arch=(aarch64 x86_64)
+url="https://github.com/waynenilsen/strum"
+# Strum's repository has no LICENSE file as of this pin. pkg/ui and
+# pkg/abi (vendored Blood packages) are MIT. Spotify Soloist is not
+# shipped.
+license=('custom' 'MIT')
+depends=(
+  dbus
+  fontconfig
+  freetype2
+  glibc
+  harfbuzz
+  hicolor-icon-theme
+  libxcb
+  libxkbcommon
+  mesa
+  vulkan-icd-loader
+  wayland
+)
+makedepends=(
+  clang
+  curl
+  dbus
+  fontconfig
+  freetype2
+  harfbuzz
+  libxcb
+  libxkbcommon
+  pkgconf
+  unzip
+  wayland
+)
+optdepends=(
+  'pipewire: playback through Soloist on the phone'
+  'xdg-utils: open the Spotify sign-in page in a browser'
+)
+options=('!debug' '!lto' '!strip')
+source=("$pkgname-$_commit.tar.gz::https://github.com/waynenilsen/strum/archive/$_commit.tar.gz")
+sha256sums=('aca80957dd697c7dbaf498df2b76ee4919219dd67b4da8a04dfd056afc9a2817')
+
+_strum_fetch_blood() {
+  local tmp
+  tmp=$(mktemp -d)
+  curl -fsSL "https://github.com/anomalyco/blood/raw/v0.0.21/tools/install/install.sh" -o "$tmp/install.sh"
+  sh "$tmp/install.sh" --version 0.0.21 --root "$srcdir/blood-root"
+  rm -rf "$tmp"
+}
+
+_strum_fetch_wgpu() {
+  local zip sum url so inc
+  case "$(uname -m)" in
+    aarch64|arm64)
+      zip=wgpu-linux-aarch64-release.zip
+      sum=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a
+      ;;
+    x86_64)
+      zip=wgpu-linux-x86_64-release.zip
+      sum=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+      ;;
+    *)
+      echo "strum: no wgpu-native v29 zip for $(uname -m)" >&2
+      return 1
+      ;;
+  esac
+  url="https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/$zip"
+  curl -fsSL "$url" -o "$srcdir/$zip"
+  echo "$sum  $srcdir/$zip" | sha256sum -c -
+  rm -rf "$srcdir/wgpu-unpack" "$srcdir/wgpu-native"
+  mkdir -p "$srcdir/wgpu-unpack" "$srcdir/wgpu-native/lib" "$srcdir/wgpu-native/include"
+  unzip -q "$srcdir/$zip" -d "$srcdir/wgpu-unpack"
+  so=$(find "$srcdir/wgpu-unpack" -name 'libwgpu_native.so' -print -quit)
+  inc=$(find "$srcdir/wgpu-unpack" -name 'webgpu.h' -print -quit)
+  [[ -n $so && -n $inc ]] || { echo "strum: wgpu-native zip layout unexpected" >&2; return 1; }
+  install -Dm755 "$so" "$srcdir/wgpu-native/lib/libwgpu_native.so"
+  cp -a "$(dirname "$inc")" "$srcdir/wgpu-native/include/webgpu"
+}
+
+prepare() {
+  cd "$pkgname-$_commit"
+  if ! command -v blood >/dev/null 2>&1; then
+    _strum_fetch_blood
+  fi
+  _strum_fetch_wgpu
+}
+
+build() {
+  cd "$pkgname-$_commit"
+  if ! command -v blood >/dev/null 2>&1; then
+    export PATH="$srcdir/blood-root/bin:$PATH"
+  fi
+  cat > "$srcdir/wgpu-cc" <<EOF
+#!/bin/sh
+exec clang -DUI_LINUX_HAS_WGPU=1 -I"$srcdir/wgpu-native/include" -L"$srcdir/wgpu-native/lib" -Wl,-rpath,/usr/lib/strum "\$@"
+EOF
+  chmod +x "$srcdir/wgpu-cc"
+  export BLOOD_CC="$srcdir/wgpu-cc"
+  mkdir -p target
+  blood build strum.native.main -o target/strum --release --opt s --lto thin
+}
+
+check() {
+  cd "$pkgname-$_commit"
+  if ! command -v blood >/dev/null 2>&1; then
+    export PATH="$srcdir/blood-root/bin:$PATH"
+  fi
+  blood test core diary live sim
+}
+
+package() {
+  cd "$pkgname-$_commit"
+  install -Dm755 target/strum "$pkgdir/usr/bin/strum"
+  install -Dm644 share/strum.desktop "$pkgdir/usr/share/applications/strum.desktop"
+  install -Dm644 share/strum.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/strum.svg"
+  install -Dm755 "$srcdir/wgpu-native/lib/libwgpu_native.so" "$pkgdir/usr/lib/strum/libwgpu_native.so"
+  install -Dm644 pkg/ui/LICENSE "$pkgdir/usr/share/licenses/$pkgname/pkg-ui.MIT"
+  install -Dm644 pkg/abi/LICENSE "$pkgdir/usr/share/licenses/$pkgname/pkg-abi.MIT"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
