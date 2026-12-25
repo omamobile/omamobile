@@ -1,0 +1,127 @@
+From 1009ecf2a92f7feb8c2f3196acb071f4f2d35055 Mon Sep 17 00:00:00 2001
+From: H0R1Z0N <H0R1Z0N@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 01:46:13 -0500
+Subject: [PATCH] ir3: defer discards in divergent control flow on a3xx
+
+On a3xx (seen on Adreno 308 / FD306A), a kill inside divergent
+control flow that is followed by more instructions before the branch
+reconverges locks up the shader core: hangcheck fires with SP, HLSQ
+and VPC busy and the CP stuck in the draw IB. Hyprland's rounded
+corner shader (`if (corner) { if (dist > r) discard; color *= ...; }`)
+hits this on every frame with a window corner on screen.
+
+With a minimal GLES 3.0 reproducer, the hang needs all of: the kill
+inside an if, some fragments taking the branch, and more ALU work
+after the kill in the same branch. Moving the discard to the top level
+or making it the last instruction of the branch avoids it.
+
+Work around it in NIR for gen 3 fragment shaders: inside if-statements
+only record that the fragment must be discarded, and emit a single
+terminate_if(flag) at the end of the shader. a3xx fragment shaders have
+no side effects (no images or SSBOs), so the late discard is not
+observable. Discards inside loops are left alone, since deferring
+them could turn a loop whose only exit is the discard into an infinite
+loop.
+
+Tested on Adreno 308 with Mesa 26.3.1 plus this patch: Hyprland with
+rounded corners runs with no hangcheck, and the reproducer's 60-300
+draw runs complete for every variant.
+---
+ src/freedreno/ir3/ir3_nir.c | 74 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 74 insertions(+)
+
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index 61cc3ee..2a9b050 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -980,6 +980,74 @@ ir3_nir_lower_io(nir_shader *s)
+    s->info.io_lowered = true;
+ }
+ 
++/* a3xx: a kill inside divergent control flow that is followed by more
++ * instructions before reconvergence can lock up the shader core (seen with
++ * Hyprland's rounded-corner shader on Adreno 308 / A306A: SP/HLSQ stay busy,
++ * hangcheck fires). Kills at the top level of the shader are fine.
++ *
++ * Work around it by deferring such discards: inside if-statements we only
++ * record that the fragment must be discarded, and emit a single
++ * terminate_if(flag) at the end of the shader. This is safe on a3xx since
++ * fragment shaders there have no side effects (no images/SSBOs). Discards
++ * inside loops are left alone, since deferring them could turn a loop whose
++ * only exit is the discard into an infinite loop.
++ */
++static bool
++ir3_nir_defer_discards_a3xx(nir_shader *s)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(s);
++   nir_variable *flag = NULL;
++   nir_builder b = nir_builder_create(impl);
++   bool progress = false;
++
++   nir_foreach_block_safe (block, impl) {
++      /* top-level blocks are fine as is */
++      if (block->cf_node.parent == &impl->cf_node)
++         continue;
++
++      bool in_loop = false;
++      for (nir_cf_node *n = block->cf_node.parent; n; n = n->parent) {
++         if (n->type == nir_cf_node_loop) {
++            in_loop = true;
++            break;
++         }
++      }
++      if (in_loop)
++         continue;
++
++      nir_foreach_instr_safe (instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic != nir_intrinsic_terminate &&
++             intr->intrinsic != nir_intrinsic_terminate_if)
++            continue;
++
++         if (!flag) {
++            flag = nir_local_variable_create(impl, glsl_bool_type(),
++                                             "ir3_deferred_kill");
++            b.cursor = nir_before_impl(impl);
++            nir_store_var(&b, flag, nir_imm_false(&b), 0x1);
++         }
++
++         b.cursor = nir_before_instr(instr);
++         nir_def *cond = intr->intrinsic == nir_intrinsic_terminate_if ?
++            intr->src[0].ssa : nir_imm_true(&b);
++         nir_store_var(&b, flag, nir_ior(&b, nir_load_var(&b, flag), cond),
++                       0x1);
++         nir_instr_remove(instr);
++         progress = true;
++      }
++   }
++
++   if (progress) {
++      b.cursor = nir_after_impl(impl);
++      nir_terminate_if(&b, nir_load_var(&b, flag));
++   }
++
++   return nir_progress(progress, impl, nir_metadata_none);
++}
++
+ /**
+  * Late passes that need to be done after pscreen->finalize_nir()
+  */
+@@ -1001,6 +1069,12 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
+       NIR_PASS(_, s, ir3_nir_move_varying_inputs);
+       NIR_PASS(_, s, nir_lower_fb_read);
+       NIR_PASS(_, s, ir3_nir_lower_layer_id);
++      if (compiler->gen == 3) {
++         bool deferred = false;
++         NIR_PASS(deferred, s, ir3_nir_defer_discards_a3xx);
++         if (deferred)
++            NIR_PASS(_, s, nir_lower_vars_to_ssa);
++      }
+       if (!compiler->info->props.shading_rate_matches_vk)
+          NIR_PASS(_, s, ir3_nir_lower_frag_shading_rate);
+    }
+-- 
+2.56.1
+

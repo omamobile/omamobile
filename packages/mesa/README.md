@@ -19,6 +19,7 @@ driver bails out on an unknown model, and PanVK returns
 | `0005-*` | Upstream G715 model entry, variant 4; the model entry alone is insufficient |
 | `0006-*` | Upstream CSF NOP payload/type prerequisite |
 | `0007-*` through `0010-*` | Upstream architecture 11 XML, shared build, Gallium and PanVK support |
+| `0011-ir3-defer-discards-in-divergent-control-flow-on-a3xx.patch` | a3xx (Adreno 308) GPU hang: a discard inside an `if` followed by more work locks up the shader core, as Hyprland's rounded corners do on every frame. Gen 3 fragment shaders now record the discard and do it once at the end |
 | `UPSTREAM.md` | Merge request text for upstream Mesa |
 | `.SRCINFO` | `makepkg --printsrcinfo` output |
 
@@ -27,13 +28,13 @@ driver bails out on an unknown model, and PanVK returns
 - The patches above.
 - `arch=(aarch64)`.
 - Only drivers this phone can use:
-  - Gallium `panfrost` (which brings `kmsro`), `llvmpipe`, `softpipe` and `zink`.
+  - Gallium `panfrost` (which brings `kmsro`), `freedreno` (Adreno), `llvmpipe`, `softpipe` and `zink`.
   - Vulkan `panfrost` (PanVK).
   - The `device-select` and `anti-lag` layers.
 - Only three split packages: `mesa`, `vulkan-panfrost` and
   `vulkan-mesa-implicit-layers` (which `vulkan-panfrost` depends on).
-- `pkgrel=1.4`. makepkg only accepts `integer[.integer]`, so the Omamobile
-  marker is in Mesa's version string instead: `26.2.4-arch1.1.4.omamobile4`.
+- `pkgrel=1.5`. makepkg only accepts `integer[.integer]`, so the Omamobile
+  marker is in Mesa's version string instead: `26.2.4-arch1.1.5.omamobile5`.
   That string shows up in `GL_VERSION` and in the `libgallium-*.so` file name.
 
 The other ALARM split packages (`vulkan-swrast`, `opencl-mesa` and so on)
@@ -41,6 +42,15 @@ don't depend on `mesa`'s exact version. They can stay installed at
 `1:26.2.4-1`.
 
 ## Status
+
+freedreno and 0011 (2026-12-18): all eleven patches apply with zero fuzz
+to the checksummed 26.2.4 source, and Mesa builds with freedreno and
+the whole series (`gallium-drivers=freedreno,softpipe`, 0 warnings;
+a native x86_64 compile check, not the ARM64 package build). The 0011
+code has run since 2026-12-03 on a Moto G6 Play (Adreno 308, mainline
+msm) under Mesa 26.3.1: Hyprland with rounded corners and the Omamobile
+shell, no hangcheck. This package itself has not been installed on
+that phone yet.
 
 The earlier G715 backport package built natively on ARM64 with verified
 source checksums/signature and zero-fuzz patch application. G715 GLES 3.1
@@ -99,9 +109,9 @@ sudo pacman -S --needed base-devel
 gpg --recv-keys 57551DE15B968F6341C248F68D8E31AFC32428A6   # Eric Engestrom, signed 26.2.4
 cd packages/mesa
 makepkg -s                       # pulls the makedepends listed in the PKGBUILD
-sudo pacman -U mesa-1:26.2.4-1.4-aarch64.pkg.tar.zst \
-  vulkan-panfrost-1:26.2.4-1.4-aarch64.pkg.tar.zst \
-  vulkan-mesa-implicit-layers-1:26.2.4-1.4-aarch64.pkg.tar.zst
+sudo pacman -U mesa-1:26.2.4-1.5-aarch64.pkg.tar.zst \
+  vulkan-panfrost-1:26.2.4-1.5-aarch64.pkg.tar.zst \
+  vulkan-mesa-implicit-layers-1:26.2.4-1.5-aarch64.pkg.tar.zst
 ```
 
 Until Panthor exposes `/dev/dri/renderD128`, nothing changes visibly:
