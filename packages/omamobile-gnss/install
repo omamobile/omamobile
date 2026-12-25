@@ -35,6 +35,14 @@ ln -sfn /dev/null "$d/usr/lib/systemd/user/app-geoclue\x2ddemo\x2dagent@autostar
 install -Dm644 vendor/modprobe.d/omamobile-gnss.conf "$d/usr/lib/modprobe.d/omamobile-gnss.conf"
 install -Dm644 polkit/50-omamobile-gnss.rules "$d/usr/share/polkit-1/rules.d/50-omamobile-gnss.rules"
 install -Dm644 etc/geoclue/conf.d/90-omamobile-gnss.conf "$d/etc/geoclue/conf.d/90-omamobile-gnss.conf"
+# The GNOME-side Location master switch defaults on (etc/dconf): the
+# profile selects the user and system-local dbs (the db compiles from
+# local.d, so the profile's system-db must say local), the keyfile makes
+# org.gnome.system.location enabled=true a system default, and the
+# post-install hook (omamobile-gnss.install) compiles the db so apps see
+# it from the first login.
+install -Dm644 etc/dconf/profile/user "$d/etc/dconf/profile/user"
+install -Dm644 etc/dconf/db/local.d/00-location-defaults "$d/etc/dconf/db/local.d/00-location-defaults"
 install -Dm644 etc/omamobile/gnss.conf "$d/etc/omamobile/gnss.conf"
 install -Dm644 LICENSE "$d/usr/share/licenses/omamobile-gnss/LICENSE"
 install -Dm644 version "$d/usr/share/omamobile/gnss/version"

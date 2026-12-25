@@ -39,6 +39,7 @@ run_start() { # $1 dt dir, $2 fake unix table
         -e "s|/run/omamobile-gnss/session|'"$tmp"'/run/omamobile-gnss/session|" \
         -e "s|/run/omamobile-gnss/stop-request|'"$tmp"'/run/omamobile-gnss/stop-request|" \
         -e "s|/sys/firmware/devicetree/base/soc@0/usi@109400c0/spi@10940000/status|'"$tmp"'/no-spi5|" \
+        -e "s|/sys/firmware/devicetree/base/soc@0/usi@111e00c0/spi@111e0000/status|'"$tmp"'/no-spi21|" \
         -e "s|/usr/lib/omamobile-vendor/omamobile-vendor-chroot|'"$tmp"'/stub|" lib/omamobile-gnss-start > '"$tmp"'/start
     bash '"$tmp"'/start "$@"' _ "${3:-}" 2>/dev/null
 }
@@ -162,6 +163,7 @@ for f in usr/bin/omamobile-gnss usr/lib/omamobile-vendor/omamobile-vendor-chroot
          usr/lib/systemd/user/omamobile-geoclue-agent.service \
          usr/lib/omamobile-vendor/omamobile-gnss-lto usr/lib/omamobile-vendor/omamobile-gnss-conf \
          usr/lib/systemd/system/omamobile-gnss-lto.service usr/lib/systemd/system/omamobile-gnss-lto.timer \
+         etc/dconf/profile/user etc/dconf/db/local.d/00-location-defaults \
          etc/omamobile/gnss.conf; do
   [[ -e $stage/$f ]] || fail "not staged: $f"
 done
@@ -175,6 +177,12 @@ grep -q '^\[geoclue-where-am-i\]' etc/geoclue/conf.d/90-omamobile-gnss.conf || f
 # status must not print "nono" (forced suffix only when forced)
 grep -q 'forced/yes' bin/omamobile-gnss && fail "status forced suffix"
 grep -q 'blacklist bcm4775x_gnss' vendor/modprobe.d/omamobile-gnss.conf || fail "driver must stay blacklisted from autoload"
+# The GNOME-side Location master switch defaults on (shiba 2026-12-08:
+# Maps refused to even contact GeoClue while it read false). The dconf
+# profile names the db, the keyfile sets the default.
+[[ $(<etc/dconf/profile/user) == $'user-db:user\nsystem-db:local' ]] || fail "dconf profile must select the user db and the system local db"
+grep -q '^\[org/gnome/system/location\]$' etc/dconf/db/local.d/00-location-defaults || fail "dconf keyfile's location section"
+grep -q '^enabled=true$' etc/dconf/db/local.d/00-location-defaults || fail "location must default to enabled"
 # ExecStop runs before the stop signal, and the start script's --stop ends in
 # the profile's own stop (gnss on the 7 Pro, gnss-slsi on the 9a), so gpsd's
 # request is withdrawn before the chroot is killed.

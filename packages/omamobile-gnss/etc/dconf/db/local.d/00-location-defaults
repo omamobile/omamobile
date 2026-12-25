@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# The GNOME-side Location master switch (org.gnome.system.location).
+# Maps, Weather and libgweather users read it before they will even
+# contact GeoClue: off, the app-side answer is "failed to connect to
+# location services" with nothing in geoclue's journal (observed on shiba,
+# 2026-12-08: the whole GNSS pipeline was live and verified, a real 3D fix
+# indoors, and Maps still refused until this was true). The
+# phone's own control stays omamobile-gnss on/off (the receiver, the
+# agent, the socket); this is only the GNOME apps' front door, and it
+# defaults on with the rest of the stack.
+[org/gnome/system/location]
+enabled=true
