@@ -582,7 +582,7 @@ def check(offline=False, allow_boot=False):
         "omarchy_update": omarchy_line, "updates": lines, "update_count": len(targets) or len(lines),
         "boot_packages": boot, "kernel": kernel, "running": is_running, "credential": credential(),
         "patches": patch_summary(), "release_notes": RELEASE_NOTES, "checked_offline": offline,
-        "checked": checked,
+        "checked": checked, "unfinished": not empty and os.path.exists(os.path.join(STATE, "unfinished")),
         "blockers": blockers, "ok": not blockers,
     }
 
@@ -858,8 +858,25 @@ def inner(args):
         # a root login over SSH or a TTY doesn't, so pass the default on.
         env.setdefault("OMARCHY_PATH", OMARCHY_PATH)
         env.update(PATH=SHIMS + ":" + env.get("PATH", "/usr/bin"), OMARCHY_UPDATE_LOGGED="1", OMAMOBILE_UPDATE="1",
-                   OMAMOBILE_UPDATE_DIR=RUNTIME, OMAMOBILE_SUDO=SUDO, OMAMOBILE_UPDATE_STARTED=str(int(time.time())))
-        return subprocess.run([OMARCHY_UPDATE, "-y"], env=env).returncode
+                   OMAMOBILE_UPDATE_DIR=RUNTIME, OMAMOBILE_SUDO=SUDO)
+        # When a step fails, most of the ones after it (migrations, service
+        # restarts) don't run. With no packages left to update, only this
+        # file says so. It is there until a run gets through, and holds when
+        # the first one started: a kernel written then still needs a restart.
+        unfinished = os.path.join(STATE, "unfinished")
+        started = read_sys(unfinished)
+        if not started.isdigit() or int(started) > time.time():
+            started = str(int(time.time()))
+            with open(unfinished, "w") as f:
+                f.write(started + "\n")
+        env["OMAMOBILE_UPDATE_STARTED"] = started
+        code = subprocess.run([OMARCHY_UPDATE, "-y"], env=env).returncode
+        if code == 0:
+            try:
+                os.unlink(unfinished)
+            except OSError:
+                pass
+        return code
     finally:
         stop.set()
 

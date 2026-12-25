@@ -412,7 +412,25 @@ printf '1234\n' | python3 -I "$U" start >/dev/null; wait_done
 ok "patches failed: result patches-failed, with the log" 'python3 -c "import json; d=json.load(open(\"$last\")); assert d[\"result\"] == \"patches-failed\" and \"omarchy-patches.log\" in d[\"message\"]"'
 echo '{"result": "ok"}' >"$t/patch-status.json"
 
-# Omarchy's update failing
+# Omarchy's update failing: check reports it until a run gets through
+unfinished() { python3 -I "$U" check --json --offline | python3 -c "import json,sys; print(json.load(sys.stdin)['unfinished'])"; }
+ok "a finished update leaves nothing unfinished" '[[ $(unfinished) == False ]]'
+rm -f "$t/sudo-ok"
+printf '1234\n' | FAKE_UPDATE_RC=1 python3 -I "$U" start >/dev/null; wait_done
+ok "a failing update: check says it is unfinished" '[[ $(unfinished) == True ]]'
+rm -f "$t/sudo-ok"
+printf '9999\n' | python3 -I "$U" start >/dev/null; wait_done
+ok "a wrong PIN doesn't clear it" '[[ $(unfinished) == True ]]'
+# The kernel went to slot B during the run that stopped
+printf '{"result": "written", "release": "7.9.9-test", "kernel_changed": true, "time": %s, "message": ""}\n' "$(date +%s)" >"$t/boot-unfinished.json"
+sleep 1.1
+rm -f "$t/sudo-ok"
+printf '1234\n' | OMAMOBILE_BOOT_UPDATE_STATUS=$t/boot-unfinished.json python3 -I "$U" start >/dev/null; wait_done
+ok "the next update that gets through clears it" '[[ $(unfinished) == False ]]'
+ok "and asks for the restart the first one needed" 'python3 -c "import json; d=json.load(open(\"$last\")); assert d[\"needs_reboot\"] and \"7.9.9-test\" in d[\"reasons\"][0], d"'
+rm -f "$t/sudo-ok"
+printf '9999\n' | python3 -I "$U" start >/dev/null; wait_done
+ok "a wrong PIN alone leaves nothing unfinished" '[[ $(unfinished) == False ]]'
 rm -f "$t/sudo-ok"
 printf '1234\n' | FAKE_UPDATE_RC=1 python3 -I "$U" start >/dev/null; wait_done
 ok "a failing update: result failed with the log path" 'python3 -c "import json; d=json.load(open(\"$last\")); assert d[\"result\"] == \"failed\" and d[\"log\"] in d[\"message\"]"'
