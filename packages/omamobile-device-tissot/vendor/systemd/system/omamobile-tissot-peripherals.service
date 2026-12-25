@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Load tissot Wi-Fi/BT and touchscreen after NV staging and display init
+After=omamobile-tissot-wifi-nv.service
+Wants=omamobile-tissot-wifi-nv.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-tissot-peripherals
+
+[Install]
+WantedBy=multi-user.target

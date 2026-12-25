@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copy only the Wi-Fi calibration file into runtime tmpfs. debugfs opens
+# persist read-only by default and extracts the file without a mount.
+set -euo pipefail
+
+sys_block=${OMAMOBILE_SYS_BLOCK:-/sys/class/block}
+dev_dir=${OMAMOBILE_DEV_DIR:-/dev}
+out=${OMAMOBILE_WIFI_NV_OUT:-/run/omamobile/WCNSS_qcom_wlan_nv.bin}
+
+persist_dev=
+for uevent in "$sys_block"/mmcblk*p*/uevent; do
+  [[ -e $uevent ]] || continue
+  grep -Fx 'PARTNAME=persist' "$uevent" >/dev/null || continue
+  block_dir=${uevent%/*}
+  persist_dev="$dev_dir/${block_dir##*/}"
+  if [[ $(cat "$block_dir/ro" 2>/dev/null) != 1 ]]; then
+    echo "omamobile-tissot-wifi-nv: refusing $persist_dev (persist): ro!=1" >&2
+    exit 1
+  fi
+  break
+done
+
+# The offline tests use a regular ext4 image under a private fixture directory.
+if [[ ! -b $persist_dev && ! ( $dev_dir != /dev && -f $persist_dev ) ]]; then
+  echo "omamobile-tissot-wifi-nv: persist partition not found" >&2
+  exit 1
+fi
+
+install -d "${out%/*}"
+tmp_dir=$(mktemp -d "${out%/*}/.wifi-nv.XXXXXXXX")
+trap 'rm -rf -- "$tmp_dir"' EXIT
+# debugfs can return success for both a missing file and a short write.
+if ! diagnostic=$(cd "$tmp_dir" &&
+    LC_ALL=C debugfs -R 'dump /WCNSS_qcom_wlan_nv.bin nv.bin' "$persist_dev" 2>&1 >/dev/null); then
+  echo "$diagnostic" >&2
+  exit 1
+fi
+diagnostic=$(sed '/^debugfs [0-9]/d' <<<"$diagnostic")
+if [[ -n $diagnostic || ! -s $tmp_dir/nv.bin ]]; then
+  if [[ -n $diagnostic ]]; then echo "$diagnostic" >&2; fi
+  echo "omamobile-tissot-wifi-nv: could not extract WCNSS_qcom_wlan_nv.bin from $persist_dev" >&2
+  exit 1
+fi
+chmod 0644 "$tmp_dir/nv.bin"
+mv -fT -- "$tmp_dir/nv.bin" "$out"

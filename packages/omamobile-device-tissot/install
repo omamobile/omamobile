@@ -1,0 +1,103 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+destination=${1:?Usage: ./install DESTDIR [BUILDDIR]}
+build=${2:-build}
+[[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+
+for file in bin/*; do install -Dm755 "$file" "$destination/usr/bin/${file##*/}"; done
+install -Dm755 "$build/reboot-to" "$destination/usr/bin/reboot-to"
+
+install -Dm644 vendor/udev/rules.d/10-omamobile-storage.rules \
+  "$destination/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+install -Dm644 vendor/udev/rules.d/20-omamobile-tissot-hardware.rules \
+  "$destination/usr/lib/udev/rules.d/20-omamobile-tissot-hardware.rules"
+install -Dm644 vendor/modprobe.d/omamobile-tissot-timing.conf \
+  "$destination/usr/lib/modprobe.d/omamobile-tissot-timing.conf"
+
+install -Dm644 vendor/systemd/network/20-usb-gadget.network \
+  "$destination/usr/lib/systemd/network/20-usb-gadget.network"
+install -Dm644 vendor/systemd/logind.conf.d/10-omamobile-power-key.conf \
+  "$destination/usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf"
+install -Dm644 vendor/systemd/sleep.conf.d/10-omamobile.conf \
+  "$destination/usr/lib/systemd/sleep.conf.d/10-omamobile.conf"
+install -Dm644 vendor/systemd/system.conf.d/10-omamobile-watchdog.conf \
+  "$destination/usr/lib/systemd/system.conf.d/10-omamobile-watchdog.conf"
+
+install -Dm644 vendor/systemd/system/omamobile-tissot-rmtfs-links.service \
+  "$destination/usr/lib/systemd/system/omamobile-tissot-rmtfs-links.service"
+install -Dm644 vendor/systemd/system/omamobile-tissot-wifi-nv.service \
+  "$destination/usr/lib/systemd/system/omamobile-tissot-wifi-nv.service"
+install -Dm644 vendor/systemd/system/omamobile-tissot-peripherals.service \
+  "$destination/usr/lib/systemd/system/omamobile-tissot-peripherals.service"
+install -Dm644 vendor/systemd/system/omamobile-clear-boot-pending.service \
+  "$destination/usr/lib/systemd/system/omamobile-clear-boot-pending.service"
+install -Dm644 vendor/systemd/system/omamobile-charge-feedback.service \
+  "$destination/usr/lib/systemd/system/omamobile-charge-feedback.service"
+install -Dm644 vendor/systemd/system/omamobile-gpu-pm.service \
+  "$destination/usr/lib/systemd/system/omamobile-gpu-pm.service"
+install -d "$destination/etc/systemd/system"
+# linux-omamobile#408 enables WCNSS and #445 enables ADSP on tissot.
+# MSS stays disabled, so the modem's QRTR PD maps are unavailable.
+ln -sfn /dev/null "$destination/etc/systemd/system/pd-mapper.service"
+# Regular file, not a symlink: systemd-sleep skips symlinked hooks
+# on device (verified 2026-12-13: symlink hook never ran, copy did
+# not get tested further only because suspend entry then failed in
+# the GPU genpd — but cheetah's install dereferences the same way).
+install -Dm755 bin/omamobile-sleep "$destination/usr/lib/systemd/system-sleep/omamobile"
+install -Dm644 vendor/systemd/system/omamobile-usb-mode.service \
+  "$destination/usr/lib/systemd/system/omamobile-usb-mode.service"
+install -Dm644 vendor/systemd/system/omamobile-usb-mode@.service \
+  "$destination/usr/lib/systemd/system/omamobile-usb-mode@.service"
+install -Dm644 vendor/polkit/52-omamobile-usb-mode.rules \
+  "$destination/usr/share/polkit-1/rules.d/52-omamobile-usb-mode.rules"
+# Charge-feedback tones are synthesized here so no binary audio is
+# committed: ascending for connect, descending for disconnect.
+install -d "$destination/usr/share/sounds/omamobile"
+python3 src/charge-tone.py \
+  "$destination/usr/share/sounds/omamobile/charge-connect.wav" 880 1318
+python3 src/charge-tone.py \
+  "$destination/usr/share/sounds/omamobile/charge-disconnect.wav" 1318 880
+install -Dm644 vendor/systemd/system/rmtfs.service.d/10-omamobile-tissot-ro.conf \
+  "$destination/usr/lib/systemd/system/rmtfs.service.d/10-omamobile-tissot-ro.conf"
+
+install -Dm644 vendor/NetworkManager/conf.d/10-omamobile-usb.conf \
+  "$destination/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+install -Dm644 vendor/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf \
+  "$destination/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf"
+
+# The companion kernel uses CardDriver "msm8953" and model "Xiaomi Mi A1".
+install -Dm644 "ucm2/conf.d/msm8953/Xiaomi Mi A1.conf" \
+  "$destination/usr/share/alsa/ucm2/conf.d/msm8953/Xiaomi Mi A1.conf"
+install -Dm644 ucm2/conf.d/msm8953/msm8953.conf \
+  "$destination/usr/share/alsa/ucm2/conf.d/msm8953/msm8953.conf"
+install -Dm644 ucm2/Xiaomi/tissot/HiFi.conf \
+  "$destination/usr/share/alsa/ucm2/Xiaomi/tissot/HiFi.conf"
+
+install -d "$destination/usr/lib/systemd/system/multi-user.target.wants"
+for unit in \
+  omamobile-tissot-rmtfs-links.service \
+  omamobile-tissot-wifi-nv.service \
+  omamobile-tissot-peripherals.service \
+  omamobile-clear-boot-pending.service \
+  omamobile-charge-feedback.service \
+  omamobile-gpu-pm.service \
+  omamobile-usb-mode.service \
+  rmtfs.service \
+  tqftpserv.service; do
+  ln -sfn "../$unit" \
+    "$destination/usr/lib/systemd/system/multi-user.target.wants/$unit"
+done
+
+install -d "$destination/usr/lib/firmware/wlan/prima"
+ln -sfn /run/omamobile/WCNSS_qcom_wlan_nv.bin \
+  "$destination/usr/lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin"
+
+install -d "$destination/etc/systemd/system"
+ln -sfn /dev/null "$destination/etc/systemd/system/systemd-firstboot.service"
+
+install -Dm644 device.conf "$destination/usr/share/omamobile/device.conf"
+install -Dm644 etc/omamobile-mirrorlist "$destination/etc/pacman.d/omamobile-mirrorlist"
+install -Dm644 LICENSE "$destination/usr/share/licenses/omamobile-device-tissot/LICENSE"
+install -Dm644 version "$destination/usr/share/omamobile/device-tissot/version"

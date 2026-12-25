@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Set the USB mode to %i: rewires the configfs gadget g1 and saves the
+# choice to /etc/omamobile/usb-mode, through /usr/bin/omamobile-usb-mode.
+# The polkit rule 52-omamobile-usb-mode.rules lets the active local user
+# start these instances only -- the same pattern as the Settings app's
+# omamobile-ssh-wifi@on|off.service, kept with the helper it drives
+# rather than in the Settings package. The helper refuses any other
+# value. Not enabled.
+[Unit]
+Description=Set USB mode %i (omamobile-usb-mode)
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-usb-mode set %i
+TimeoutStartSec=30

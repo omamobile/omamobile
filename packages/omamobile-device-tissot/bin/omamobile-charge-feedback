@@ -1,0 +1,90 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Play a short sound and a vibration pulse on USB charge
+# connect/disconnect, like stock Android's charge feedback.
+# Watches the online property of the USB/AC power supply (tissot:
+# qcom-smbchg-usb; any source SDP/CDP/DCP counts as connected).
+# Sound goes through the user's PipeWire session; with no session
+# running it is silently skipped. Vibration goes through a vibrator
+# LED when one exists, else the FF haptics helper
+# (omamobile-charge-vibrate, PMI8950 spmi-haptics on tissot).
+# Both fire independently: a missing .wav never suppresses the buzz.
+set -u
+
+SOUND_DIR=${OMAMOBILE_CHARGE_SOUND_DIR:-/usr/share/sounds/omamobile}
+# Default to the session user who owns a PipeWire socket (uid 1000 on a
+# phone); both can be overridden for tests.
+USER_NAME=${OMAMOBILE_CHARGE_FEEDBACK_USER:-}
+RUNTIME_DIR=${OMAMOBILE_CHARGE_FEEDBACK_RUNTIME:-}
+if [[ -z $USER_NAME || -z $RUNTIME_DIR ]]; then
+  for d in /run/user/*/pipewire-0; do
+    [[ -S $d ]] || continue
+    RUNTIME_DIR=${RUNTIME_DIR:-${d%/pipewire-0}}
+    USER_NAME=${USER_NAME:-$(id -nu "${RUNTIME_DIR##*/}" 2>/dev/null || true)}
+    break
+  done
+  USER_NAME=${USER_NAME:-$(getent passwd 1000 2>/dev/null | cut -d: -f1)}
+  USER_NAME=${USER_NAME:-${SUDO_USER:-}}
+  RUNTIME_DIR=${RUNTIME_DIR:-/run/user/1000}
+fi
+
+online_file() {
+  local f
+  for f in /sys/class/power_supply/qcom-smbchg-usb/online \
+           /sys/class/power_supply/qcom-battery/online; do
+    [[ -r $f ]] && { echo "$f"; return; }
+  done
+  for f in /sys/class/power_supply/*/online; do
+    [[ -r $f ]] || continue
+    case $(cat "${f%/online}/type" 2>/dev/null) in
+      USB|Mains|USB_*|Wireless) echo "$f"; return ;;
+    esac
+  done
+  echo ""
+}
+
+read_online() {
+  local f=$1
+  [[ -n $f ]] && cat "$f" 2>/dev/null || echo 0
+}
+
+vibrate() {
+  local d found=0
+  for d in /sys/class/leds/*vibrator*; do
+    [[ -e $d/brightness ]] || continue
+    found=1
+    echo 255 > "$d/brightness" 2>/dev/null || continue
+    sleep 0.15
+    echo 0 > "$d/brightness" 2>/dev/null || true
+  done
+  # FF haptics (tissot PMI8950): pulse when no vibrator LED fired.
+  if [[ $found == 0 && -x /usr/bin/omamobile-charge-vibrate ]]; then
+    /usr/bin/omamobile-charge-vibrate || true
+  fi
+}
+
+play() {
+  local wav=$1
+  if [[ -f $wav && -S $RUNTIME_DIR/pipewire-0 ]] && command -v pw-play >/dev/null 2>&1; then
+    runuser -u "$USER_NAME" -- env XDG_RUNTIME_DIR="$RUNTIME_DIR" \
+      pw-play "$wav" >/dev/null 2>&1 || true
+  fi
+  vibrate
+}
+
+file=$(online_file)
+state=$(read_online "$file")
+while true; do
+  sleep 1
+  # Re-resolve occasionally in case the supply appears late (modules).
+  [[ -n $file && -r $file ]] || file=$(online_file)
+  new=$(read_online "$file")
+  if [[ $new != "$state" ]]; then
+    if [[ $new == 1 ]]; then
+      play "$SOUND_DIR/charge-connect.wav"
+    else
+      play "$SOUND_DIR/charge-disconnect.wav"
+    fi
+    state=$new
+  fi
+done

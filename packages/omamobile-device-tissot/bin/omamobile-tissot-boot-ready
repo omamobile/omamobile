@@ -1,0 +1,21 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+pending=${OMAMOBILE_ROOT_BOOT_PENDING:-/var/lib/omamobile/root-boot-pending}
+# systemd-networkd may still be configuring usb0 after the boot USB mode
+# changed the gadget wiring. Keep the marker if USB SSH never becomes ready.
+for ((attempt = 0; attempt <= 10; attempt++)); do
+  if ip -4 -o address show dev usb0 2>/dev/null | grep -F ' 172.16.42.1/24 ' >/dev/null; then
+    systemctl is-active --quiet sshd.service || {
+      echo 'omamobile-tissot-boot-ready: sshd.service is inactive' >&2
+      exit 1
+    }
+    rm -f -- "$pending"
+    sync -- "${pending%/*}"
+    exit
+  fi
+  if ((attempt < 10)); then sleep 1; fi
+done
+echo 'omamobile-tissot-boot-ready: usb0 did not get 172.16.42.1/24' >&2
+exit 1

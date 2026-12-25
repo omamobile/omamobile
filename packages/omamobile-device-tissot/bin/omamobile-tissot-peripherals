@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Wait for DSI panel bind before probing touchscreen/wcnss so i2c/NV ordering holds.
+for _i in $(seq 1 30); do
+  [ -e /sys/class/drm/card1-DSI-1 ] && break
+  sleep 1
+done
+modprobe qcom_wcnss_pil
+sleep 1
+modprobe -a wcn36xx btqcomsmd edt_ft5x06
+if [ ! -e /sys/bus/i2c/drivers/edt_ft5x06/1-0038 ]; then
+  sleep 1
+  rmmod edt_ft5x06 2>/dev/null || true
+  modprobe edt_ft5x06
+fi

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Offline analysis of the historical ext2 payload only. No bootloader or
+# flashable image. See device/tissot/NOTES.md for the two partition views.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+OUT=${OUT:-$repo/out/tissot/persistent}
+BOOT_PARTITION_BYTES=${BOOT_PARTITION_BYTES:-66584576} # historical combined file size
+LK2ND_BOOT_OFFSET=${LK2ND_BOOT_OFFSET:-524288}          # lk2nd boot-partition extlinux offset
+BLOCK_SIZE=1024
+
+for f in "$OUT/Image.gz" "$OUT/msm8953-xiaomi-tissot.dtb" "$OUT/initramfs.cpio.gz"; do
+  [[ -s $f ]] || { echo "error: missing $f" >&2; exit 1; }
+done
+[[ $BOOT_PARTITION_BYTES -gt $LK2ND_BOOT_OFFSET ]] || { echo "error: invalid boot partition size" >&2; exit 1; }
+[[ $(( (BOOT_PARTITION_BYTES - LK2ND_BOOT_OFFSET) % BLOCK_SIZE )) == 0 ]] || {
+  echo "error: boot filesystem size is not block aligned" >&2; exit 1;
+}
+for tool in mke2fs e2fsck sha256sum; do
+  command -v "$tool" >/dev/null || { echo "error: $tool is required" >&2; exit 1; }
+done
+
+stage=$(mktemp -d "$OUT/bootfs.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/extlinux"
+cp "$OUT/Image.gz" "$OUT/msm8953-xiaomi-tissot.dtb" "$OUT/initramfs.cpio.gz" "$stage/"
+cat > "$stage/extlinux/extlinux.conf" <<'EOF'
+default omamobile
+label omamobile
+    linux /Image.gz
+    initrd /initramfs.cpio.gz
+    fdt /msm8953-xiaomi-tissot.dtb
+    append console=tty0 rdinit=/init panic=10 printk.devkmsg=on rootwait
+EOF
+cp "$stage/extlinux/extlinux.conf" "$OUT/extlinux.conf"
+
+fsbytes=$((BOOT_PARTITION_BYTES - LK2ND_BOOT_OFFSET))
+blocks=$((fsbytes / BLOCK_SIZE))
+fs=$OUT/boot_b.ext2
+rm -f "$fs"
+mke2fs -q -F -t ext2 -b "$BLOCK_SIZE" -L tissot-boot \
+  -O filetype,sparse_super,large_file -d "$stage" "$fs" "$blocks"
+e2fsck -fn "$fs" >/dev/null
+printf 'historical_image_bytes=%s\next2_offset=%s\next2_bytes=%s\n' \
+  "$BOOT_PARTITION_BYTES" "$LK2ND_BOOT_OFFSET" "$fsbytes" > "$OUT/BOOTFS-MANIFEST.txt"
+sha256sum "$fs" "$OUT/extlinux.conf" > "$OUT/BOOTFS-SHA256SUMS"
+echo "built $fs for offline analysis only, without lk2nd"

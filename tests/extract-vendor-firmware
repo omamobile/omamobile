@@ -563,6 +563,40 @@ else
   echo "ok - # skip: no mtools, mkfs.fat or mkfs.ext4 -d for the real enchilada images"
 fi
 
+# --- tissot: local copies of the owner's firmware ----------------------------
+ts=$t/tissot-source o=$t/tissot
+mkdir -p "$ts/modem" "$ts/firmware/wlan/prima"
+for name in adsp modem venus wcnss; do make_mdt "$ts/modem" "$name" gen1; done
+make_mdt "$ts/firmware" a506_zap gen1
+printf '\177ELF fictional mba' > "$ts/modem/mba.mbn"
+echo 'fictional GPU microcode' > "$ts/firmware/a530_pfp.fw"
+echo 'fictional Wi-Fi settings' > "$ts/firmware/wlan/prima/WCNSS_qcom_cfg.ini"
+echo 'not a firmware input' > "$ts/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin"
+if run "$ts" "$ts" -d tissot -o "$o"; then
+  qcom=qcom/msm8953/xiaomi/tissot
+  cmp -s "$ts/modem/adsp.mdt" "$o/$FW/$qcom/adsp.mdt" &&
+    cmp -s "$ts/modem/wcnss.b02" "$o/$FW/$qcom/wcnss.b02" &&
+    cmp -s "$ts/firmware/a506_zap.b02" "$o/$FW/$qcom/a506_zap.b02" &&
+    cmp -s "$ts/modem/venus.mdt" "$o/$FW/qcom/venus-4.2/venus.mbn" &&
+    cmp -s "$ts/modem/venus.b02" "$o/$FW/qcom/venus-4.2/venus.b02" &&
+    cmp -s "$ts/modem/mba.mbn" "$o/$FW/mba.mbn" &&
+    cmp -s "$ts/modem/modem.mdt" "$o/$FW/modem.mdt" &&
+    cmp -s "$ts/firmware/a530_pfp.fw" "$o/$FW/qcom/a530_pfp.fw" &&
+    cmp -s "$ts/firmware/wlan/prima/WCNSS_qcom_cfg.ini" "$o/$FW/wlan/prima/WCNSS_qcom_cfg.ini" ||
+    fail "tissot: maps the owner's images to the driver paths"
+  [[ ! -e $o/$FW/wlan/prima/WCNSS_qcom_wlan_nv.bin ]] || fail "tissot: per-phone Wi-Fi NV is excluded"
+  (cd "$o/$FW" && sha256sum --quiet -c "$o/vendor-firmware.sha256") || fail "tissot: output checksums match"
+  pass "tissot: stages image files at the driver paths without Wi-Fi calibration"
+  cp "$o/vendor-firmware.sha256" "$t/tissot.sha256"
+  rm "$ts/firmware/a506_zap.b02"
+  refuses "tissot: incomplete zap image" "a506_zap.b02 is missing" "$ts" "$ts" -d tissot -o "$o"
+  cmp -s "$t/tissot.sha256" "$o/vendor-firmware.sha256" &&
+    (cd "$o/$FW" && sha256sum --quiet -c "$o/vendor-firmware.sha256") ||
+    fail "tissot: failed extraction leaves the verified generation in place"
+else
+  cat "$t/log"; fail "tissot: extraction from local image copies succeeds"
+fi
+
 # --- A reused output directory -------------------------------------------------
 o=$t/reuse n=$failed
 seed "$o"
