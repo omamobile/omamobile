@@ -138,3 +138,6 @@ install -Dm644 libalpm/90-omamobile-upower-critical.hook \
   "$destination/usr/share/libalpm/hooks/90-omamobile-upower-critical.hook"
 install -Dm644 LICENSE "$destination/usr/share/licenses/omamobile-device-husky/LICENSE"
 install -Dm644 version "$destination/usr/share/omamobile/device-husky/version"
+install -Dm644 hypr/screen-look.frag \
+  "$destination/usr/share/omamobile/device-husky/screen-look.frag"
+install -Dm644 hypr/device.lua "$destination/usr/share/omamobile/hypr/device.lua"
