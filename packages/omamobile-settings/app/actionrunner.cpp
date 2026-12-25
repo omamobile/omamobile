@@ -18,6 +18,8 @@ struct ToolLimits {
     qsizetype maxOutput = 4096;    // bytes of stdout read; the rest is dropped
     int timeoutMs = 20000;         // killed after this
     QHash<QString, int> slowVerbs; // first argument -> its own timeout in ms
+    bool appIdArg = false;         // the second argument is a desktop ID, not a plain word
+    QString extraArgVerb;          // the one verb that takes one argument more than maxArgs
 };
 
 const QHash<QString, ToolLimits> &toolLimits() {
@@ -25,6 +27,11 @@ const QHash<QString, ToolLimits> &toolLimits() {
         {"display", {}},
         {"charge", {}},
         {"accessibility", {}},
+        // the Apps list can be up to 64 KiB (backends/apps.sh cuts it below that)
+        {"apps", {2, 65536, 20000, {}, true}},
+        // appmgr: state reads pacman's database, stop waits for the app's units to end; policy alone takes a third
+        // argument (ID and a policy word)
+        {"appmgr", {2, 4096, 60000, {}, true, "policy"}},
     };
     return table;
 }
@@ -37,13 +44,23 @@ void ActionRunner::post(const QString &tool, const QVariantMap &result, int id) 
 
 int ActionRunner::run(const QString &tool, const QStringList &args) {
     static const QRegularExpression word("\\A[a-z0-9]{1,16}\\z");
+    // an app's desktop ID (org.foo.Bar, foo-bar): no slash, no leading dot or dash, no ".." (the backend checks it again
+    // and only matches it against the IDs it scans; it never builds a path from it)
+    static const QRegularExpression appId("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z");
     const int id = ++m_next;
     auto fail = [this, &tool, id](const QString &why) { post(tool, {{"error", why}}, id); return id; };
     const auto row = toolLimits().constFind(tool);
-    if (row == toolLimits().constEnd() || args.size() > row->maxArgs) return fail("unknown action");
+    if (row == toolLimits().constEnd()) return fail("unknown action");
     const ToolLimits &lim = *row;
+    const bool extra = !lim.extraArgVerb.isEmpty() && args.value(0) == lim.extraArgVerb;
+    if (args.size() > lim.maxArgs + (extra ? 1 : 0)) return fail("unknown action");
     const int timeoutMs = args.isEmpty() ? lim.timeoutMs : lim.slowVerbs.value(args.first(), lim.timeoutMs);
-    for (const auto &a : args) if (!word.match(a).hasMatch()) return fail("bad argument");
+    for (qsizetype i = 0; i < args.size(); ++i) {
+        const QString &a = args.at(i);
+        // apps, appmgr: the verb is a word, the second argument a desktop ID (appmgr policy's third: a policy word)
+        const bool ok = (lim.appIdArg && i == 1) ? appId.match(a).hasMatch() && !a.contains(QLatin1String("..")) : word.match(a).hasMatch();
+        if (!ok) return fail("bad argument");
+    }
     auto *p = new QProcess(this);
     // bash would run a startup file named by these
     auto env = QProcessEnvironment::systemEnvironment();

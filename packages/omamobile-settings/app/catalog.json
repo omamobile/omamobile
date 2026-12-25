@@ -25,6 +25,13 @@
         "page": "accessibility"
       },
       {
+        "id": "apps",
+        "title": "Apps",
+        "detail": "Installed apps: open, battery use, stop, package and version",
+        "icon": "system",
+        "page": "apps"
+      },
+      {
         "id": "about",
         "title": "About this device",
         "detail": "System, software and storage",
@@ -70,6 +77,10 @@
   },
   "accessibility": {
     "title": "Accessibility",
+    "rows": []
+  },
+  "apps": {
+    "title": "Apps",
     "rows": []
   }
 }
