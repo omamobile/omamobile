@@ -340,7 +340,7 @@ class ServiceTests(unittest.TestCase):
              patch.object(app_service.cp, 'state', return_value=app_service.cp.ONLINE):
             self.service.dispatch(dict(action='hangup',id=call['id']))
             radio.assert_not_called()
-            self.service.hangup_deadline=0.001
+            self.service.release_by[call['id']]=(0.001,False)
             with self.assertRaises(app_service.UnconfirmedRelease): self.service.pump()
             radio.assert_called_once_with(False)
         self.assertTrue(self.service.release_unconfirmed)
@@ -371,13 +371,13 @@ class AnswerOnceTests(unittest.TestCase):
         self.service.dispatch(dict(action='accept', id=self.call['id']))
         self.service.dispatch(dict(action='accept', id=self.call['id']))   # still ringing-in: no state yet
         self.assertEqual(len(self.answers()), 1)
-        self.assertIsNone(self.service.hangup_deadline)
+        self.assertEqual(self.service.release_by, {})
 
     def test_a_refused_answer_arms_no_release_deadline(self):
         self.client.request.side_effect = app_service.ModemError(2, b'')
         with self.assertRaises(app_service.ModemError):
             self.service.dispatch(dict(action='accept', id=self.call['id']))
-        self.assertIsNone(self.service.hangup_deadline)
+        self.assertEqual(self.service.release_by, {})
         self.client.request.side_effect = None
         self.client.request.return_value = b''
         self.service.dispatch(dict(action='accept', id=self.call['id']))   # may be tried again
@@ -387,7 +387,126 @@ class AnswerOnceTests(unittest.TestCase):
         self.client.request.side_effect = TimeoutError('SIT AIMS_ANSWER')
         with self.assertRaises(TimeoutError):
             self.service.dispatch(dict(action='accept', id=self.call['id']))
-        self.assertIsNotNone(self.service.hangup_deadline)
+        self.assertIn(self.call['id'], self.service.release_by)
+
+
+class ReleaseDeadlineTests(unittest.TestCase):
+    """The 12 s after which an unresolved call switches the radio off: per
+    call, and over once the modem says how a late dial or answer ended up."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.now = 1000.0
+        self.patches = [patch.object(paths, 'RUN', self.root), patch.object(app_service, 'radio'),
+                        patch.object(app_service.cp, 'state', return_value=app_service.cp.ONLINE),
+                        patch.object(app_service.time, 'monotonic', lambda: self.now)]
+        _, self.radio, _, _ = [p.start() for p in self.patches]
+        self.db = app_service.database(self.root/'db')
+        self.client = Mock(); self.client.next_indication.return_value = None
+        self.client.request.return_value = bytes(4)
+        self.service = app_service.Service(self.client, self.db)
+        self.service.ready = Mock()
+        self.service.audio_start = Mock(); self.service.audio_stop = Mock()
+
+    def tearDown(self):
+        for p in self.patches: p.stop()
+        self.db.close(); self.tmp.cleanup()
+
+    def status(self, mid, state, cause=0):
+        self.service.event(struct.pack('<BBHHH', 2, 0, 0x0d04, 20, 0)
+                           + struct.pack('<HBBBBBB', 1, mid, state, 0, 0, 0, cause) + bytes(4))
+
+    def later(self):
+        self.now += 13
+        self.service.pump()
+
+    def two_calls(self):
+        return (self.service.new_call('+12025550123', 'outgoing', 'active', 1),
+                self.service.new_call('+12025550124', 'incoming', 'ringing-in', 2))
+
+    def test_declining_a_second_call_leaves_the_first_alone(self):
+        first, second = self.two_calls()
+        self.service.dispatch(dict(action='hangup', id=second['id']))
+        self.status(2, 6, 16)
+        self.later()
+        self.radio.assert_not_called()
+        self.assertEqual(self.service.live(), [first])
+        self.service.audio_stop.assert_not_called()
+
+    def test_ending_the_first_call_leaves_the_second_ringing(self):
+        first, second = self.two_calls()
+        self.service.dispatch(dict(action='hangup', id=first['id']))
+        self.status(1, 6, 16)
+        self.later()
+        self.radio.assert_not_called()
+        self.assertEqual(self.service.live(), [second])
+
+    def test_one_of_two_hang_ups_never_confirmed_is_still_fatal(self):
+        first, second = self.two_calls()
+        self.service.dispatch(dict(action='hangup', id=first['id']))
+        self.service.dispatch(dict(action='hangup', id=second['id']))
+        self.status(2, 6, 16)
+        with self.assertRaises(app_service.UnconfirmedRelease): self.later()
+        self.radio.assert_called_once_with(False)
+        self.assertEqual(self.service.live(), [first])
+
+    def late_dial(self):
+        self.client.request.side_effect = [bytes(4), TimeoutError()]
+        with self.assertRaises(RuntimeError):
+            self.service.dispatch(dict(action='dial', number='+12025550123'))
+        self.client.request.side_effect = None
+
+    def test_a_dial_with_a_late_reply_that_rings_is_kept(self):
+        self.late_dial()
+        self.status(1, 3)
+        self.later()
+        self.status(1, 0)
+        self.later()
+        self.radio.assert_not_called()
+        self.assertEqual([c['state'] for c in self.service.live()], ['active'])
+
+    def test_a_dial_with_no_news_at_all_is_still_fatal(self):
+        self.late_dial()
+        with self.assertRaises(app_service.UnconfirmedRelease): self.later()
+
+    def test_another_call_ringing_does_not_vouch_for_the_dial(self):
+        self.late_dial()
+        self.status(9, 4)
+        with self.assertRaises(app_service.UnconfirmedRelease): self.later()
+
+    def test_a_late_answer_does_not_undo_a_hang_up(self):
+        call = self.service.new_call('+12025550123', 'incoming', 'ringing-in', 3)
+        self.service.dispatch(dict(action='hangup', id=call['id']))
+        self.client.request.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.service.dispatch(dict(action='accept', id=call['id']))
+        self.status(3, 0)
+        with self.assertRaises(app_service.UnconfirmedRelease): self.later()
+
+    def late_answer(self):
+        call = self.service.new_call('+12025550123', 'incoming', 'ringing-in', 3)
+        self.client.request.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.service.dispatch(dict(action='accept', id=call['id']))
+        self.client.request.side_effect = None
+        return call
+
+    def test_an_answer_with_a_late_reply_that_connects_is_kept(self):
+        self.late_answer()
+        self.status(3, 0)
+        self.later()
+        self.radio.assert_not_called()
+
+    def test_an_answer_whose_call_only_rings_on_is_still_fatal(self):
+        self.late_answer()
+        self.status(3, 4)
+        with self.assertRaises(app_service.UnconfirmedRelease): self.later()
+
+    def test_a_hang_up_is_not_undone_by_a_late_active(self):
+        call = self.late_answer()
+        self.service.dispatch(dict(action='hangup', id=call['id']))
+        self.status(3, 0)
+        with self.assertRaises(app_service.UnconfirmedRelease): self.later()
 
 
 class RefusedAudioTests(unittest.TestCase):

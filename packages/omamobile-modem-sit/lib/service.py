@@ -306,7 +306,7 @@ class Service:
         self.audio_error = ''
         self.muted = False
         self.pending = None
-        self.hangup_deadline = None
+        self.release_by = {}  # call ID: (deadline, True for a set-up), see expect_release()
         self.release_unconfirmed = False
         self.screen_on = None
         self.next_screen_check = 0
@@ -408,6 +408,17 @@ class Service:
 
     def live(self):
         return [c for c in self.calls.values() if c['state'] != 'terminated']
+
+    def expect_release(self, call, setup=False):
+        """The radio goes off if this call isn't resolved in 12 seconds.
+
+        After a hang-up only the end of that call resolves it. After a dial
+        or an answer with no reply (setup) the outcome is just unknown, so
+        news that the call goes on resolves it too. Kept per call: with two
+        calls, the end of one says nothing about the other."""
+        if setup and call['id'] in self.release_by:
+            return  # a hang-up is already waited for
+        self.release_by[call['id']] = (time.monotonic() + 12, setup)
 
     def save_calls(self):
         # A restart must not silently abandon a possibly connected call.
@@ -568,9 +579,15 @@ class Service:
             call['since'] = time.time()
             if state == 6:
                 call['reason'] = 'terminated' if cause == 16 else 'error'
+                self.release_by.pop(call['id'], None)
                 if not self.live():
                     self.audio_stop()
-                    self.hangup_deadline = None
+            elif self.release_by.get(call['id'], (0, False))[1] and \
+                    call['state'] in ('dialing', 'ringing-out', 'active', 'held'):
+                # The dial or the answer with no reply did go through. A call
+                # that only rings on says nothing about the answer, and under
+                # a pending dial it's another call.
+                del self.release_by[call['id']]
             self.save_calls()
 
     def answer_carrier_request(self):
@@ -729,7 +746,8 @@ class Service:
             if packet is None:
                 break
             self.event(packet)
-        if self.hangup_deadline and time.monotonic() > self.hangup_deadline:
+        now = time.monotonic()
+        if any(now > self.release_by.get(call['id'], (now,))[0] for call in self.live()):
             self.release_unconfirmed = True
             unconfirmed_release(self.client, 'hangup deadline expired')
 
@@ -984,7 +1002,7 @@ class Service:
                 raise RuntimeError('The carrier rejected the call')
             except (TimeoutError, OSError):
                 # Keep ownership and resolve queued status before any repeat.
-                self.hangup_deadline = time.monotonic() + 12
+                self.expect_release(call, setup=True)
                 raise RuntimeError('Call setup is uncertain; checking the modem')
             self.pump()
             return dict(call=call['id'], number=destination)
@@ -1026,10 +1044,10 @@ class Service:
                     call['answering'] = False
                     raise
                 except BaseException:
-                    self.hangup_deadline = time.monotonic() + 12
+                    self.expect_release(call, setup=True)
                     raise
             else:
-                self.hangup_deadline = time.monotonic() + 12
+                self.expect_release(call)
                 self.client.request(0x0d03, bytes([call['modem_id'], 1, 0]))
             self.pump()
             return {}
