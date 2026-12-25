@@ -287,7 +287,11 @@ case "$*" in
 esac
 SH
 printf '#!/bin/sh\necho "b true"\n' > "$tmp/stub/busctl"
-chmod +x "$tmp/stub/systemctl" "$tmp/stub/busctl"
+cat > "$tmp/stub/omamobile-autobrightness" <<'SH'
+#!/bin/sh
+[ "$1" = --available ] && [ ! -e "$STUB_DIR/unknown-board" ]
+SH
+chmod +x "$tmp/stub/systemctl" "$tmp/stub/busctl" "$tmp/stub/omamobile-autobrightness"
 mkdir -p "$tmp/bl-class/panel" "$tmp/bl-none"
 toggle() { STUB_DIR=$tmp/stub OMAMOBILE_BACKLIGHT_CLASS=$tmp/bl-class PATH="$tmp/stub:$PATH" bin/omamobile-toggle-autobrightness "$@"; }
 [[ $(toggle status) == '{"enabled":false,"available":true}' ]] || fail "toggle status, off"
@@ -298,6 +302,11 @@ grep -qx -- '--user --quiet enable --now omamobile-autobrightness.service' "$tmp
 toggle bogus 2>/dev/null && fail "toggle refuses an unknown word"
 [[ $(STUB_DIR=$tmp/stub OMAMOBILE_BACKLIGHT_CLASS=$tmp/bl-none PATH="$tmp/stub:$PATH" bin/omamobile-toggle-autobrightness status) == '{"enabled":false,"available":false}' ]] ||
   fail "toggle status: not available without a backlight"
+touch "$tmp/stub/unknown-board"
+[[ $(toggle status) == '{"enabled":false,"available":false}' ]] || fail "unknown board is unavailable"
+if toggle on 2>/dev/null; then fail "unknown board cannot enable"; fi
+[[ ! -e "$tmp/stub/active" ]] || fail "unknown board did not start service"
+rm "$tmp/stub/unknown-board"
 pass "omamobile-toggle-autobrightness"
 
 # auto-brightness over D-Bus: the test backend's light (101 lux, one more

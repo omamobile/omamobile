@@ -142,12 +142,16 @@ def config_in(d):
     assert ab.load_curve(2047, p).points == ab.CURVE
     none = os.path.join(d, 'none')
     # the board's own range: cheetah's, which leaves HBM alone if a kernel
-    # offers levels above 2047; another board, its whole range from 1
+    # offers levels above 2047; unknown boards refuse calibration
     for top in (2047, 4095):
         c = ab.load_curve(top, none, 'google,gs201-cheetah')
         assert (c.panel.min_level, c.panel.max_level) == (4, 2047) and c.level(100000) == 2047
-    c = ab.load_curve(255, none, 'acme,phone')
-    assert (c.panel.min_level, c.panel.max_level) == (1, 255)
+    try:
+        ab.load_curve(255, none, 'acme,phone')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('unknown board must not get a guessed range')
     with open(p, 'w') as f:
         f.write('{"panel": {"min_level": 10, "max_level": 3000}}')
     c = ab.load_curve(4095, p, 'google,gs201-cheetah')
@@ -469,6 +473,31 @@ def a_manual_level_becomes_the_users_point():
         s.run(0.3, 85)
     s.run(3, 85)
     assert s.store.saved[-1]['nits'] == round(PANEL.nits(450), 3) and s.bl.value == 450
+
+
+@test
+def brief_floor_light_does_not_teach_but_sustained_darkness_can():
+    s = Sim(level=BASE.level(85))
+    s.screen(True)
+    s.run(10, 85)
+    s.run(25, 0)
+    assert s.ctl.filter.lux == ab.LUX_FLOOR
+    s.user_sets(800)
+    s.run(3, 0)
+    assert s.bl.value == 800 and not s.store.saved
+    s.run(10, 85)
+    assert s.bl.value == BASE.level(85)
+    s.run(61, 0)
+    s.user_sets(80)
+    s.run(3, 0)
+    assert s.store.saved and s.store.saved[-1]['lux'] == ab.LUX_FLOOR
+
+
+@test
+def unsupported_board_is_unavailable():
+    assert ab.supported_board('google,gs201-cheetah')
+    assert not ab.supported_board('google,gs201-raven')
+    assert not ab.supported_board('')
 
 
 @test

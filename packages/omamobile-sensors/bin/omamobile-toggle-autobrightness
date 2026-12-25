@@ -7,8 +7,8 @@
 # "enabled" or "disabled". status prints JSON for the quick settings:
 #   {"enabled":true,"available":true}
 # where available says the sensor proxy has a light sensor and there is a
-# backlight to set (in /sys/class/backlight, or OMAMOBILE_BACKLIGHT_CLASS
-# for tests). reset forgets the level you chose by hand (the curve's own
+# calibrated panel and backlight to set (in /sys/class/backlight, or
+# OMAMOBILE_BACKLIGHT_CLASS for tests). reset forgets the level you chose by hand (the curve's own
 # levels come back).
 set -u
 unit=omamobile-autobrightness.service
@@ -19,14 +19,17 @@ print_state() {
   if active; then echo enabled; else echo disabled; fi
 }
 
+available() {
+  [[ -n $(ls -A "${OMAMOBILE_BACKLIGHT_CLASS:-/sys/class/backlight}" 2>/dev/null) ]] &&
+     busctl get-property net.hadess.SensorProxy /net/hadess/SensorProxy net.hadess.SensorProxy \
+       HasAmbientLight 2>/dev/null | grep -c true >/dev/null &&
+     omamobile-autobrightness --available
+}
+
 print_status() {
   local enabled=false available=false
   active && enabled=true
-  if [[ -n $(ls -A "${OMAMOBILE_BACKLIGHT_CLASS:-/sys/class/backlight}" 2>/dev/null) ]] &&
-     busctl get-property net.hadess.SensorProxy /net/hadess/SensorProxy net.hadess.SensorProxy \
-       HasAmbientLight 2>/dev/null | grep -c true >/dev/null; then
-    available=true
-  fi
+  available && available=true
   printf '{"enabled":%s,"available":%s}\n' "$enabled" "$available"
 }
 
@@ -35,11 +38,13 @@ case "${1:-toggle}" in
     if active; then
       systemctl --user --quiet disable --now "$unit"
     else
+      available || { echo "automatic brightness unavailable" >&2; exit 78; }
       systemctl --user --quiet enable --now "$unit"
     fi
     print_state
     ;;
   on | enable)
+    available || { echo "automatic brightness unavailable" >&2; exit 78; }
     systemctl --user --quiet enable --now "$unit"
     print_state
     ;;

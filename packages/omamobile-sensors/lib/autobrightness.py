@@ -65,6 +65,7 @@ import time
 NAME = 'net.hadess.SensorProxy'
 PATH = '/net/hadess/SensorProxy'
 
+FLOOR_LEARN_S = 60.0    # sustained darkness, not a brief hand over the sensor
 LUX_FLOOR = 1.0          # lux below this reads as this (the curve is flat there)
 # (lux, nits): a dark room, a dim room, a living room, an office or an
 # overcast window, daylight. Above the last point: the panel's maximum.
@@ -80,9 +81,8 @@ NOT_HERE = 78            # exit status with no backlight: systemd doesn't restar
 # Each board's panel: levels against luminance, the lowest level that lights
 # it and the highest the curve uses. cheetah: DISPLAY-PLAN 2.4 (4-2047 for
 # about 2-600 nits; 2900-4095 is HBM, which the curve leaves alone if a
-# kernel ever offers it). Another board takes the same nits over its whole
-# range from level 1 until it has an entry here or a "panel" in the
-# configuration file.
+# kernel ever offers it). Unknown boards do not run the service until
+# their panel has a calibrated entry here.
 PANELS = {
     'google,gs201-cheetah': {'min_level': 4, 'max_level': 2047, 'min_nits': 2.0, 'max_nits': 600.0},
 }
@@ -371,6 +371,7 @@ class Controller:
         self.settle_at = None    # when a manual change is learned
         self.grace_until = 0.0
         self.fast_next = True
+        self.floor_since = None   # continuous readings at the lux floor
         self.maybe = None        # a level whose write failed, and may still land
         self.retry_at = None     # when to try again after a failed write
 
@@ -389,12 +390,18 @@ class Controller:
         else:
             self.sensor.release()
             self.filter.reset()
+            self.floor_since = None
             self._stop_ramp()
             self.settle_at = self.retry_at = self.maybe = None
 
     def lux(self, now, value):
         if not self.screen_on:
             return
+        if value <= LUX_FLOOR:
+            if self.floor_since is None:
+                self.floor_since = now
+        else:
+            self.floor_since = None
         moved = self.filter.update(now, value)
         if self.trace:
             f = self.filter
@@ -513,6 +520,13 @@ class Controller:
         self.level = value
         lux = self.filter.lux
         if lux is None:
+            return
+        # A short spell at the floor can be a hand over the sensor. Keep
+        # the slider's choice at this light, but do not bend the saved curve.
+        if lux <= LUX_FLOOR and (self.floor_since is None
+                                or now - self.floor_since < FLOOR_LEARN_S):
+            self.target = value
+            self.log('brief darkness: keeping the manual level without learning it')
             return
         nits = self.panel.nits(value)
         self.curve = self.curve.adjusted(lux, nits)
@@ -672,7 +686,16 @@ def find_board():
     return read_text('/proc/device-tree/compatible').split('\0')[0]
 
 
-def load_curve(max_level, path=None, board=''):
+def supported_board(board):
+    return board in PANELS
+
+
+def runtime_board(session=False):
+    # The private test session uses a fake backlight and the reference curve.
+    return 'google,gs201-cheetah' if session else find_board()
+
+
+def load_curve(max_level, path=None, board='google,gs201-cheetah'):
     """The curve from the board's panel (PANELS), the defaults and the user's
     configuration file. max_level is the backlight's max_brightness."""
     cfg = {}
@@ -688,10 +711,9 @@ def load_curve(max_level, path=None, board=''):
             cfg = {}
     pan = cfg.get('panel') if isinstance(cfg.get('panel'), dict) else {}
     known = PANELS.get(board)
-    if not known and not pan:
-        log(f'no panel range for {board or "this board"}: 2-600 nits over levels 1-{max_level}; '
-            f'set "panel" in {path}')
-    base = dict(known or {'min_level': 1, 'max_level': max_level, 'min_nits': 2.0, 'max_nits': 600.0})
+    if not known:
+        raise ValueError(f'no calibrated panel range for {board or "this board"}')
+    base = dict(known)
     base['max_level'] = min(base['max_level'], max_level) if max_level else base['max_level']
 
     def make(p):
@@ -777,6 +799,10 @@ class Daemon:
         if path is None:
             log('no backlight')
             raise SystemExit(NOT_HERE)
+        board = runtime_board(args.session)
+        if not supported_board(board):
+            log(f'no calibrated panel range for {board or "this board"}')
+            raise SystemExit(NOT_HERE)
         self.bl_path = path
         self.dpms = find_dpms() if args.dpms is None else (args.dpms or None)
         # The system bus for the proxy and for logind; a test on the session
@@ -787,7 +813,7 @@ class Daemon:
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None) if args.session else self.system
         backlight = (DryRunBacklight if args.dry_run else Backlight)(path, self.system)
         self.store = Store(args.state or state_path())
-        curve = load_curve(backlight.max_level(), args.config, find_board())
+        curve = load_curve(backlight.max_level(), args.config, board)
         curve = curve.with_state(self.store.load())
         self.sensor = Sensor(self.bus)
         self.ctl = Controller(curve, backlight, self.sensor, self.store,
@@ -913,8 +939,11 @@ def main(argv=None):
     ap.add_argument('--session', action='store_true', help='find the sensor proxy on the session bus (testing)')
     ap.add_argument('--print-curve', action='store_true', help='print the curve, with your point, and exit')
     ap.add_argument('--status', action='store_true', help='print your point as JSON and exit')
+    ap.add_argument('--available', action='store_true', help='exit successfully only on a supported board')
     ap.add_argument('--reset', action='store_true', help='forget your point (the running daemon follows)')
     a = ap.parse_args(argv)
+    if a.available:
+        return 0 if supported_board(runtime_board(a.session)) else NOT_HERE
     store = Store(a.state or state_path())
     if a.reset:
         store.reset()
@@ -923,9 +952,13 @@ def main(argv=None):
         print(json.dumps(store.load() or {'version': 1}))
         return 0
     if a.print_curve:
+        board = runtime_board(a.session)
+        if not supported_board(board):
+            log(f'no calibrated panel range for {board or "this board"}')
+            return NOT_HERE
         path = find_backlight(a.backlight)
         max_level = Backlight(path).max_level() if path else 2047
-        print_curve(load_curve(max_level, a.config, find_board()).with_state(store.load()))
+        print_curve(load_curve(max_level, a.config, board).with_state(store.load()))
         return 0
     import gi  # noqa: PLC0415
     gi.require_version('Gio', '2.0')

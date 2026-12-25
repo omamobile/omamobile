@@ -43,9 +43,8 @@ the curve uses, and 2047 the highest: if a kernel ever offers this panel's
 HBM levels above it, the curve leaves them alone. These numbers are the
 Pixel 7 Pro's, chosen by the board's compatible string (`PANELS` in
 `autobrightness.py`). Another phone that installs this package (the Pixel 6
-Pro does) gets the same 2-600 nits spread over its whole range from level 1,
-with a line in the journal, until it has an entry there or a `"panel"` in
-`~/.config/omamobile/autobrightness.json`.
+Pro does) reports automatic brightness as unavailable until it has a
+calibrated `PANELS` entry. The service refuses to start there.
 `omamobile-autobrightness --print-curve` prints the curve, with the user's
 point applied. That file can change the points and the panel's range:
 
@@ -84,7 +83,10 @@ stays exactly where the user put it, the curve stays monotonic, and a
 brighter or dimmer preference carries over to darker and brighter rooms,
 while daylight stays at the maximum. The point is kept in
 `~/.local/state/omamobile/autobrightness.json`
-(`omamobile-toggle-autobrightness reset` forgets it).
+(`omamobile-toggle-autobrightness reset` forgets it). A manual change
+at the lux floor is held without learning unless the sensor has
+continuously reported the floor for at least a minute; a hand covering
+the sensor should not bend the curve for future dark rooms.
 
 Changes that come from the power key or the lock teach nothing: a brightness
 of 0, a change from 0 (`omamobile-keys` puts 40 % back when a wake finds the
