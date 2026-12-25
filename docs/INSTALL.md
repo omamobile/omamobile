@@ -236,6 +236,14 @@ Then restart the phone, from the phone's menu or with:
 tools/phone-ssh '(sleep 1; reboot-to omamobile) >/dev/null 2>&1 &'
 ```
 
+On a Pixel 7 Pro, the Edge TPU (optional) takes Google's files from a factory image of a supported build, `CP4A.261105.040.A1` or `CP2A.260705.006` (the guided install does this as its Edge TPU step):
+
+```sh
+bash tools/tpu-provision --factory ~/Downloads/cheetah-cp4a.261105.040.a1-factory-<id>.zip
+```
+
+See [packages/omamobile-tpu](../packages/omamobile-tpu/README.md).
+
 After the restart, Wi-Fi, Bluetooth, sound, haptics, the sensors and the cameras work.
 
 **Fingerprint unlock starts automatically after this restart.** The phone offers "Add a fingerprint" (or find it later in Setup > Security > Fingerprint): touch the sensor under the bright circle until it's done, and the finger unlocks the phone alongside your PIN or password. Its first start writes the phone's secure storage (Trusty's area in the UFS RPMB), the same kind of write Android makes at a factory reset; before that it makes read-only copies of the data it needs from `persist` and the factory calibration (`mfg_data`), which it never writes. If those copies can't be made or later don't match, fingerprint stays off and the PIN unlocks. If fingerprint stops, restart the phone rather than the service. To keep fingerprint off, run `sudo systemctl mask omamobile-fp` before this restart (`disable` isn't enough).

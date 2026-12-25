@@ -321,6 +321,7 @@ NV_BACKUP=${NV_BACKUP:-$tools/nv-backup}
 PHONE_PROVISION=${PHONE_PROVISION:-$tools/phone-provision}
 PHONE_SMOKE=${PHONE_SMOKE:-$tools/phone-smoke}
 FACTORY_INDEX=${FACTORY_INDEX:-$tools/factory-index}
+TPU_PROVISION=${TPU_PROVISION:-$tools/tpu-provision}
 for f in "$INSTALL_PHONE" "$NV_BACKUP" "$PHONE_PROVISION" "$PHONE_SMOKE" "$FACTORY_INDEX"; do
   [[ -f $f ]] || die "missing $f: this download is incomplete (unpack it again)"
 done
@@ -464,6 +465,12 @@ put() {
 is_done() { [[ ${S[$1]:-} == done* ]]; }
 
 STEPS=(preflight warning phone factory write network first_start backup provision restart check)
+# A phone with an Edge TPU gets a step for it after the firmware. The
+# descriptor's TPU_BUILDS are the factory builds its TPU software is validated
+# with; TPU_BUILD, one of them, is the one the install sets it up from
+TPU_BUILD=${D[TPU_BUILD]:-}
+TPU_BUILDS=${D[TPU_BUILDS]:-$TPU_BUILD}
+[[ -z $TPU_BUILD ]] || STEPS=(preflight warning phone factory write network first_start backup provision tpu restart check)
 declare -A TITLE=(
   [preflight]="Checking this computer and the download"
   [warning]="Read this first"
@@ -474,6 +481,7 @@ declare -A TITLE=(
   [first_start]="The phone's first start"
   [backup]="Backing up the phone's radio partitions"
   [provision]="Adding the phone's firmware"
+  [tpu]="Setting up the Edge TPU"
   [restart]="Restarting the phone"
   [check]="Checking the phone"
 )
@@ -492,7 +500,9 @@ if ((status_only)); then
   say "Omamobile on the $NAME: how far the install got"
   if [[ ! -f $state_file ]]; then note "No install has been started on this computer."; exit 0; fi
   note "release ${S[release]:-unknown}, started ${S[started]:-unknown}"
-  for s in warning factory write network first_start backup provision restart check; do
+  for s in "${STEPS[@]:1}"; do
+    # The phone's step records a digest of its serial: never shown
+    [[ $s != phone ]] || continue
     note "$(printf '%-48s %s' "${TITLE[$s]}" "${S[$s]:-not yet}")"
   done
   [[ -z ${S[backup_dir]:-} ]] || note "radio backup: ${S[backup_dir]}"
@@ -1400,8 +1410,9 @@ gb() { printf '%s' "$((($1 + 536870912) / 1073741824))"; }
 # "yes" accepts: anything else means the installer downloads nothing, and
 # the owner gets the file from Google's page (0 accepted, 1 not).
 google_terms() {
-  if [[ ${S[factory_terms]:-} == "accepted "*" for build ${B[build]}" ]]; then
-    note "Google's terms for this download were accepted earlier (${S[factory_terms]#accepted })"
+  local key=${TERMS_KEY:-factory_terms}
+  if [[ ${S[$key]:-} == "accepted "*" for build ${B[build]}" ]]; then
+    note "Google's terms for this download were accepted earlier (${S[$key]#accepted })"
     return 0
   fi
   guide "The installer can download this file for you, straight from Google's server." \
@@ -1429,7 +1440,7 @@ google_terms() {
   printf '\n'
   ask "    Type yes to accept Google's terms and download the file, or press Enter to get it yourself from Google's page: "
   [[ $REPLY == yes ]] || return 1
-  put factory_terms "accepted $(date -u +%Y-%m-%dT%H:%MZ) for build ${B[build]}"
+  put "$key" "accepted $(date -u +%Y-%m-%dT%H:%MZ) for build ${B[build]}"
 }
 
 # The one address the installer downloads Google's files from. The index's
@@ -2150,6 +2161,113 @@ step_provision() {
   put provision "done"
 }
 
+# --- The Edge TPU (a phone whose descriptor names TPU_BUILD) ----------------------
+# The TPU runs Google's TPU software from one factory build (TPU_BUILD), on
+# whatever build the phone itself runs: tools/tpu-provision takes Google's
+# files out of that build's image, here, and puts them on the phone, where
+# it enables the TPU's stack. It is the owner's choice: only a typed yes sets
+# it up, and Enter goes on without it. When the phone's own image is that
+# build, nothing more is downloaded; otherwise the question says so, and when
+# the phone's own image is another validated build (TPU_BUILDS) the owner may
+# use it instead of downloading. A TPU that can't be set up stops nothing: the
+# rest of the phone doesn't need it, and running this again tries again.
+tpu_left_out() {
+  put tpu "skipped"
+  note "going on without the TPU. To add it later: bash tools/tpu-provision --replace --factory <Google's factory image of build $TPU_BUILD>"
+}
+
+step_tpu() {
+  local out line k tzip="" given=$factory_given own="" prompt tdir
+  local -A saved=()
+  if is_done tpu; then skip tpu "done earlier"; return 0; fi
+  if [[ ${S[tpu]:-} == skipped ]]; then skip tpu "left out, as you chose"; return 0; fi
+  title tpu
+  [[ -f $TPU_PROVISION ]] || { note "missing $TPU_PROVISION: the TPU is not set up"; put tpu "failed"; return 0; }
+  if [[ ${S[factory_build]:-} == "$TPU_BUILD" && -f ${S[factory_zip]:-} ]]; then
+    guide "The phone's Edge TPU (its machine-learning accelerator) can run models with" \
+      "Google's TPU software, taken out of the factory image already here (build" \
+      "$TPU_BUILD), with no download. It is optional: the rest of the phone doesn't need it."
+    while :; do
+      printf '\n'
+      ask "    Type yes to set up the TPU, or press Enter to go on without it: "
+      [[ -z $REPLY || $REPLY == yes || $REPLY == no ]] && break
+    done
+    [[ $REPLY == yes ]] || { tpu_left_out; return 0; }
+    tzip=${S[factory_zip]}
+    note "the TPU's software comes from the factory image already here (build $TPU_BUILD)"
+  elif [[ -f ${S[tpu_zip]:-} ]] && { [[ ${S[tpu_zip]} == "${S[factory_zip]:-}" ]] ||
+       { note "checking the TPU's factory image again"; [[ $(sha256sum < "${S[tpu_zip]}" | cut -d' ' -f1) == "${S[tpu_sha256]:-}" ]]; }; }; then
+    tzip=${S[tpu_zip]}
+    note "the TPU's software comes from the factory image taken earlier (${S[tpu_zip]})"
+  else
+    [[ -n $index ]] || find_index
+    if [[ -z $index ]] || ! out=$(index_tool entry --index "$index" --codename "$CODENAME" --build "$TPU_BUILD" 2>/dev/null); then
+      note "the list of Google's builds doesn't name build $TPU_BUILD, so the TPU can't be set up"
+      put tpu "failed"
+      return 0
+    fi
+    for k in "${!B[@]}"; do saved[$k]=${B[$k]}; done
+    B=()
+    while IFS= read -r line; do
+      if [[ $line == *=* ]]; then B[${line%%=*}]=${line#*=}; fi
+    done <<<"$out"
+    local why="which is not the one this phone runs"
+    [[ ${S[factory_build]:-} != "${B[build]}" ]] || why="whose factory image is no longer on this computer"
+    guide "The phone's Edge TPU (its machine-learning accelerator) runs Google's TPU" \
+      "software, which only Google may hand out. Omamobile sets it up from build" \
+      "${B[build]} of Android, $why. So it needs a" \
+      "factory image of that build: ${B[zip]}, about $(gb "${B[size]}") GB, from Google's server" \
+      "to this computer. Only the TPU's files are taken out of it."
+    prompt="    Type yes to get it and set up the TPU, or press Enter to go on without the TPU: "
+    if [[ -f ${S[factory_zip]:-} && " $TPU_BUILDS " == *" ${S[factory_build]:-} "* ]]; then
+      own=${S[factory_build]}
+      guide "The factory image already here, build $own, has TPU software Omamobile has" \
+        "also tested: type here to set the TPU up from it instead, with no download."
+      prompt="    Type yes to get it and set up the TPU, type here to use build $own, or press Enter to go on without the TPU: "
+    fi
+    while :; do
+      printf '\n'
+      ask "$prompt"
+      [[ -z $REPLY || $REPLY == yes || $REPLY == no || ( -n $own && $REPLY == here ) ]] && break
+    done
+    if [[ -z $REPLY || $REPLY == no ]]; then
+      tpu_left_out
+      B=(); for k in "${!saved[@]}"; do B[$k]=${saved[$k]}; done
+      return 0
+    elif [[ $REPLY == here ]]; then
+      tzip=${S[factory_zip]}
+      note "the TPU's software comes from the factory image already here (build $own)"
+    else
+      factory_given=""
+      TERMS_KEY=tpu_terms take_factory
+      factory_given=$given
+      tzip=$zip
+      [[ -z $tzip ]] || put tpu_sha256 "${B[sha256]}"
+    fi
+    B=(); for k in "${!saved[@]}"; do B[$k]=${saved[$k]}; done
+    [[ -n $tzip ]] || { put tpu "failed"; return 0; }
+    put tpu_zip "$tzip"
+  fi
+  written_phone
+  keep_awake
+  # On the disk whose free space the preflight counted, not in $scratch:
+  # /tmp is often a small tmpfs, and the factory image's inner zip, which
+  # the extraction unpacks, is several GB
+  tdir=$(dirname "$(fetch_dir)")/tpu-provision
+  rm -rf "$tdir"
+  if bash "$TPU_PROVISION" --replace --factory "$tzip" -o "$tdir"; then
+    put tpu "done"
+    note "the TPU is set up; the check at the end runs its self-test"
+  else
+    put tpu "failed"
+    guide "The TPU could not be set up (the message above says why). The rest of the" \
+      "phone doesn't need it, so the install goes on. To set it up later, with the" \
+      "phone connected, run from this folder:" \
+      "    bash tools/tpu-provision --replace --factory $tzip"
+  fi
+  rm -rf "$tdir"
+}
+
 # --- Step 10: the restart -------------------------------------------------------
 boot_id() { phone --fresh 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null | tr -cd 'a-f0-9-'; }
 step_restart() {
@@ -2260,6 +2378,17 @@ PY
       "Running this command again checks the phone again, and changes nothing else."
   fi
   failed=$(cat "$scratch/failed" 2>/dev/null || echo 0)
+  if [[ ${S[tpu]:-} == done ]]; then
+    # The stack starts at boot; the self-test compiles a public model on the
+    # phone and runs it on the TPU (its files were put there with the TPU's)
+    note "checking the Edge TPU: its self-test compiles a model on the phone first (a few minutes)"
+    if phone --fresh 'for i in $(seq 60); do systemctl is-active -q omamobile-tpu-stack && break; sleep 1; done; omamobile-tpu-selftest --repeat 5' >"$scratch/tpu.out" 2>&1; then
+      echo "    [ok]  Edge TPU"
+    else
+      echo "    [!!]  Edge TPU: not working (omamobile-tpu-selftest: $(tail -1 "$scratch/tpu.out"))"
+      failed=$((failed + 1))
+    fi
+  fi
   release_awake
   put check "passed"
   put finished "$(date -u +%Y-%m-%d)"
@@ -2299,11 +2428,13 @@ if ((dry)); then
   say "Dry run done: nothing was written to the phone, added to this computer or recorded"
   note "The install would go on to: check that nothing else answers at the phone's USB address, write the phone, wait for its first start, back up its radio"
   note "partitions into ${backup_parent:-$HOME/omamobile-backup}, add its firmware, restart it and check it."
+  [[ -z $TPU_BUILD ]] || note "After the firmware it would set up the Edge TPU from Google's build $TPU_BUILD (only if the owner types yes; it says first if that is a second download)."
   exit 0
 fi
 step_network
 step_first_start
 step_backup
 step_provision
+[[ -z $TPU_BUILD ]] || step_tpu
 step_restart
 step_check

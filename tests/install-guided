@@ -146,6 +146,7 @@ case $1 in
     fi
     cat "$T/boot-id" ;;
   "systemctl is-system-running") echo running ;;
+  *omamobile-tpu-selftest*) echo "phone SELFTEST" >> "$T/events"; [[ ! -e $T/fail-selftest ]] || { echo "selftest: no TPU"; exit 1; } ;;
   *omamobile-install-awake*systemd-inhibit*--what=sleep\ *) echo "phone AWAKE" >> "$T/events" ;;
   "systemctl stop omamobile-install-awake") echo "phone AWAKE-END" >> "$T/events" ;;
   *reboot-to\ omamobile*)
@@ -299,6 +300,11 @@ cat > "$t/bin/phone-provision" <<'EOF'
 #!/bin/bash
 echo "phone-provision $*" >> "$T/events"
 [[ ! -e $T/fail-provision ]] || { echo "error: a push to the phone failed" >&2; exit 1; }
+EOF
+cat > "$t/bin/tpu-provision" <<'EOF'
+#!/bin/bash
+echo "tpu-provision $*" >> "$T/events"
+[[ ! -e $T/fail-tpu ]] || { echo "error: the copy on the phone does not match" >&2; exit 1; }
 EOF
 cat > "$t/bin/phone-smoke" <<'EOF'
 #!/bin/bash
@@ -467,7 +473,7 @@ guided() {
   local answers=$1; shift
   printf '%b' "$answers" | env -u XDG_STATE_HOME -u XDG_CACHE_HOME -u OMAMOBILE_INDEX_URL -u PHONE_SSH HOME="$t/home" \
     PHONE_SSH="$t/bin/phone" NV_BACKUP="$t/bin/nv-backup" PHONE_PROVISION="$t/bin/phone-provision" \
-    PHONE_SMOKE="$t/bin/phone-smoke" INSTALL_POLL="${POLL:-1}" INSTALL_WAIT_FIRST_START="${WAIT_FIRST:-2}" INSTALL_WAIT_RESTART=2 \
+    PHONE_SMOKE="$t/bin/phone-smoke" TPU_PROVISION="$t/bin/tpu-provision" INSTALL_POLL="${POLL:-1}" INSTALL_WAIT_FIRST_START="${WAIT_FIRST:-2}" INSTALL_WAIT_RESTART=2 \
     INSTALL_WAIT_SETTLE=2 INSTALL_WAIT_FASTBOOT=2 \
     bash "${INSTALLER:-$R/tools/install-guided}" $([[ -n ${INSTALLER_ARGS_ONLY:-} ]] || printf '%s ' --device testdev --images "$t/images" --work "$t/work") "$@" > "$t/out" 2>&1
 }
@@ -551,6 +557,7 @@ says "This phone was installed on" && [[ $(writes) == "$flashes" ]] || fail "a f
 cmp -s "$t/events" "$t/events.finished" || { diff "$t/events.finished" "$t/events" >&2 || true; fail "a finished install runs nothing at all again: no fastboot, no SSH, no check"; }
 ! says "Step 1 of" || fail "a finished install starts no step"
 guided "" --status && says "Backing up the phone's radio partitions" && says "passed" || fail "--status shows how far it got"
+grep -cE '[0-9a-f]{64}' "$t/out" >/dev/null && fail "--status shows no digest (the phone's step records one of its serial)"
 [[ $(writes) == "$flashes" ]] || fail "--status writes nothing"
 guided "" --status --start-over && says "No install has been started" && [[ ! -e $STATE/state && -f $backup/SHA256SUMS ]] ||
   fail "--start-over forgets the record and keeps the backup"
@@ -1798,7 +1805,7 @@ EOF
 rm "$t/ssh-down"
 printf '' | env -u XDG_STATE_HOME -u XDG_CACHE_HOME -u OMAMOBILE_INDEX_URL HOME="$t/home" \
   PHONE_SSH="$t/bin/phone" NV_BACKUP="$t/bin/nv-backup" PHONE_PROVISION="$t/bin/real-phone-provision" \
-  PHONE_SMOKE="$t/bin/phone-smoke" INSTALL_POLL=1 INSTALL_WAIT_RESTART=2 INSTALL_WAIT_SETTLE=2 \
+  PHONE_SMOKE="$t/bin/phone-smoke" TPU_PROVISION="$t/bin/tpu-provision" INSTALL_POLL=1 INSTALL_WAIT_RESTART=2 INSTALL_WAIT_SETTLE=2 \
   bash "$C/tools/install-guided" --device cheetah --images "$t/cimages" --work "$t/work" > "$t/out" 2>&1 ||
   fail "the real tools/phone-provision accepts the arguments the installer builds (its --dry-run)"
 mapfile -d '' -t got < "$t/pp-args"
@@ -1864,7 +1871,7 @@ bguided() {
   local answers=$1; shift
   printf '%b' "$answers" | (cd "$BD" && env -u XDG_STATE_HOME -u XDG_CACHE_HOME -u OMAMOBILE_INDEX_URL HOME="$t/home" \
     PHONE_SSH="$t/bin/phone" NV_BACKUP="$t/bin/nv-backup" PHONE_PROVISION="$t/bin/phone-provision" \
-    PHONE_SMOKE="$t/bin/phone-smoke" INSTALL_POLL="${POLL:-1}" INSTALL_WAIT_FIRST_START="${WAIT_FIRST:-2}" INSTALL_WAIT_RESTART=2 \
+    PHONE_SMOKE="$t/bin/phone-smoke" TPU_PROVISION="$t/bin/tpu-provision" INSTALL_POLL="${POLL:-1}" INSTALL_WAIT_FIRST_START="${WAIT_FIRST:-2}" INSTALL_WAIT_RESTART=2 \
     INSTALL_WAIT_SETTLE=2 INSTALL_WAIT_FASTBOOT=2 bash install --guided "$@") > "$t/out" 2>&1
 }
 fresh
@@ -2025,10 +2032,61 @@ grep -cFx "GOOGLE_DL='^https://dl\.google\.com/[A-Za-z0-9._~%/?&=+:,;@!-]*\$'" <
 # tools/release's identifier scan reads every file of a bundle, and takes a
 # line with the serial's kernel parameter in plain text for a leaked serial
 ! grep -nE '(ro\.serialno|androidboot\.serialno)' tools/install-guided tools/camera-requirements.txt tools/phone-smoke tools/factory-index || fail "no file a bundle would ship trips the release's serial scan"
-[[ $(grep -cE '^[[:space:]]*written_phone$' <<<"$code") == 6 ]] || fail "six places ask the phone which one it is: the first start, the backup, provisioning, the restart (before and after) and the check"
+[[ $(grep -cE '^[[:space:]]*written_phone$' <<<"$code") == 7 ]] || fail "seven places ask the phone which one it is: the first start, the backup, provisioning, the TPU, the restart (before and after) and the check"
 [[ $(grep -c -- '--serial "\$serial"' <<<"$code") == 1 && $(grep -c 'bash "\$INSTALL_PHONE"' <<<"$code") == 2 ]] ||
   fail "install-phone is run from two places: the file check, and the one that always hands it the phone's serial"
 pass "install-guided: read-only fastboot only, Google's image downloaded from one guarded place behind the terms, one phone-provision call"
+
+# --- The Edge TPU (a descriptor with TPU_BUILD) --------------------------------
+# The phone's own build is the TPU's: the owner is asked, a typed yes uses the
+# factory image already taken, nothing more is downloaded, and the check runs
+# the self-test
+{ descriptor; echo 'TPU_BUILD="AB1C.230101.001"'; } > "$R/device/testdev/device.conf"
+fresh
+guided "${ALL}yes\n" || { tail -30 "$t/out" >&2; fail "a whole install with a TPU succeeds"; }
+says "Type yes to set up the TPU, or press Enter to go on without it" || fail "the TPU is the owner's choice even with no download"
+once "an install with a TPU"
+[[ $(events '^tpu-provision ') == 1 ]] && grep -cE "^tpu-provision --replace --factory $t/home/Downloads/$zipname -o " "$t/events" >/dev/null ||
+  { grep tpu-provision "$t/events" >&2; fail "tpu-provision runs once, from the factory image already here"; }
+order=$(grep -E '^(phone-provision|tpu-provision|phone RESTART|phone SELFTEST|phone-smoke)' "$t/events" | awk '{ print $1 $2 }' | sed 's/^\(phone-provision\|tpu-provision\|phone-smoke\).*/\1/' | tr '\n' ' ')
+[[ $order == "phone-provision tpu-provision phoneRESTART: phone-smoke phoneSELFTEST " ]] || fail "the TPU comes after the firmware and before the restart, its self-test in the check: $order"
+says "Step 10 of 12: Setting up the Edge TPU" && says "[ok]  Edge TPU" && [[ $(record tpu) == done ]] || fail "the TPU's step is counted, done and checked"
+grep -cE "^tpu-provision .* -o $t/work/tpu-provision$" "$t/events" >/dev/null ||
+  { grep tpu-provision "$t/events" >&2; fail "the TPU's extraction works in the install's cache folder, not on a small /tmp"; }
+# A self-test that fails is a line marked [!!], not a failed install
+fresh; touch "$t/fail-selftest"
+guided "${ALL}yes\n" || fail "an install whose TPU self-test fails still finishes"
+says "[!!]  Edge TPU: not working" && says "thing(s) not working" || fail "a failing TPU self-test is reported as not working"
+# A tpu-provision that fails stops nothing; running again tries it again
+fresh; touch "$t/fail-tpu"
+guided "${ALL}yes\n" || fail "an install whose TPU can't be set up still finishes"
+says "The TPU could not be set up" && [[ $(record tpu) == failed && $(events 'phone SELFTEST') == 0 ]] || fail "a failed TPU setup is said and recorded, and not checked"
+says "bash tools/tpu-provision --replace --factory $t/home/Downloads/$zipname" || fail "a failed TPU setup gives the command that sets it up later"
+# Enter (no typed yes) leaves the TPU out, with no download
+{ descriptor; echo 'TPU_BUILD="AB1C.230101.001"'; } > "$R/device/testdev/device.conf"
+fresh
+guided "${ALL}\n" || { tail -30 "$t/out" >&2; fail "an install that leaves the TPU out by Enter succeeds"; }
+[[ $(record tpu) == skipped && $(events '^tpu-provision ') == 0 ]] || fail "Enter leaves the TPU out"
+# Another build: the owner is asked first, and Enter leaves the TPU out
+{ descriptor; echo 'TPU_BUILD="AB1C.221201.003"'; } > "$R/device/testdev/device.conf"
+fresh
+index_two 2026-11-01 true true older > "$R/device/testdev/factory-builds.json"
+guided "${ALL}\n" || { tail -30 "$t/out" >&2; fail "an install that leaves the TPU out succeeds"; }
+says "Omamobile sets it up from build" && says "AB1C.221201.003" && says "which is not the one this phone runs" && [[ $(record tpu) == skipped && $(events '^tpu-provision ') == 0 ]] ||
+  fail "a second download is asked for first, and Enter leaves the TPU out"
+says "Your phone is ready" || fail "without the TPU the phone is ready"
+# The phone's own build is another one the TPU supports (TPU_BUILDS): "here"
+# sets the TPU up from the image already here, with no download
+{ descriptor; echo 'TPU_BUILD="AB1C.221201.003"'; echo 'TPU_BUILDS="AB1C.221201.003 AB1C.230101.001"'; } > "$R/device/testdev/device.conf"
+fresh
+index_two 2026-11-01 true true older > "$R/device/testdev/factory-builds.json"
+guided "${ALL}here\n" || { tail -30 "$t/out" >&2; fail "an install whose TPU uses the image already here succeeds"; }
+says "type here to use build AB1C.230101.001" && [[ $(record tpu) == done ]] &&
+  grep -cE "^tpu-provision --replace --factory $t/home/Downloads/$zipname -o " "$t/events" >/dev/null ||
+  fail "here sets the TPU up from the factory image already here"
+[[ $(grep -c 'dl.google.com' "$t/dl/log" 2>/dev/null || true) -le 1 ]] || fail "here downloads nothing more"
+descriptor > "$R/device/testdev/device.conf"
+pass "the Edge TPU: set up only on a typed yes, from the factory image already here or its own; a failure or Enter stops nothing"
 
 # What it shares with the other files stays the same as theirs
 nm=$(sed -n '/^nmcli connection add/,/[^\\]$/p' docs/INSTALL.md | tr -d '\\\n' | tr -s ' ')

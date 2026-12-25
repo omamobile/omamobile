@@ -1,0 +1,174 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# omamobile-tpu-stack: bring the Edge TPU stack up for this boot. Trusty, GSA
+# and janeiro, each awaited until it is ready (not for a fixed time), then the
+# vendor service manager in the TPU's chroot (omamobile-tpu-chroot). The TPU
+# itself stays off: the kernel powers it up when a client opens it and down
+# when the last one lets go (pd_tpu).
+#
+#   omamobile-tpu-stack start [--retry]   bring up what is missing (idempotent)
+#   omamobile-tpu-stack stop              stop the service manager (the unit's ExecStop)
+#   omamobile-tpu-stack status            read-only
+#
+# It refuses a phone that is not a Pixel 7 Pro, a kernel whose TPU node has no
+# power domain, and a chroot without Google's files (tools/tpu-provision puts
+# them there; our own bionic programs ship in this package and are copied in
+# at every start).
+#
+# Hang-safe, as omamobile-aoc-start is: a marker is written and synced before
+# the modules load and removed once the stack is up. A boot that hung there
+# leaves it, and the next boot leaves the TPU off; --retry tries again.
+set -u
+R=${OMAMOBILE_TPU_ROOT:-/var/lib/omamobile-tpu/chroot}
+LIB=${OMAMOBILE_TPU_LIB:-/usr/lib/omamobile-tpu}
+RUN=${OMAMOBILE_TPU_RUN:-/run/omamobile-tpu}
+MARKER=${OMAMOBILE_TPU_MARKER:-/var/lib/omamobile/tpu-bringup-started}
+SERVER=/vendor/bin/tpu-server
+
+log() { echo "omamobile-tpu-stack: $*" >&2; }
+# A start that fails (rather than hangs) takes its marker away
+die() { log "$*"; [ -z "${held:-}" ] || rm -f "$MARKER"; exit 1; }
+loaded() { [ -d "/sys/module/$1" ]; }
+# alive: the TPU's namespace runs (its PID 1, omamobile-tpu-chroot, stays
+# while servicemanager does).
+alive() {
+	p=$(cat "$RUN/ns.pid" 2>/dev/null) || return 1
+	[ -n "$p" ] && tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -c 'omamobile-tpu-chroot inner' >/dev/null
+}
+
+identity() {
+	compat=$(tr '\0' ' ' </proc/device-tree/compatible 2>/dev/null)
+	case "$compat" in
+	google,gs201-cheetah*) ;;
+	*) die "not a Pixel 7 Pro (cheetah): '$compat'" ;;
+	esac
+}
+
+# tools/tpu-provision leaves a new tree in chroot.new; it takes over while
+# nothing runs in the old one (at boot, or at a start of a stopped stack).
+# The old tree's /data (compiled graphs, the self-test's files) moves into the
+# new one; the old tree stays as chroot.prev-DATE.
+adopt() {
+	new=${R%/*}/chroot.new
+	[ -e "$new/.omamobile-tpu-pending" ] || return 0
+	if alive; then
+		log "a new tree waits in $new; it takes over at the next boot"
+		return 0
+	fi
+	prev=${R%/*}/chroot.prev-$(date +%Y%m%d-%H%M%S)
+	[ ! -e "$R" ] || mv "$R" "$prev" || die "could not move $R aside"
+	mv "$new" "$R" || die "could not put $new in place"
+	rm -f "$R/.omamobile-tpu-pending"
+	if [ -d "$prev/data" ] && [ ! -e "$R/data" ]; then
+		mv "$prev/data" "$R/data" || log "could not move $prev/data into the new tree"
+	fi
+	log "the provisioned tree is in place (the old one is $prev)"
+}
+
+# Our bionic programs ship in this package (/usr/lib/omamobile-tpu/bionic, laid
+# out as in the chroot) and go into the provisioned tree at every start, so a
+# package update reaches the chroot without provisioning it again. A file is
+# replaced by a rename, never written in place: a running server keeps its copy.
+bionic() {
+	[ -d "$R" ] || die "no chroot at $R (tools/tpu-provision puts it there)"
+	[ -x "$LIB/bionic$SERVER" ] || die "no $LIB/bionic: this omamobile-tpu was built without its bionic programs"
+	for f in $(cd "$LIB/bionic" && find . -type f); do
+		f=${f#./}
+		cmp -s "$LIB/bionic/$f" "$R/$f" && continue
+		mkdir -p "$R/${f%/*}" && cp -p "$LIB/bionic/$f" "$R/$f.new" && mv -f "$R/$f.new" "$R/$f" ||
+			die "could not put $f into the chroot"
+	done
+}
+
+files() {
+	for f in /vendor/lib64/libedgetpu_util.so /vendor/lib64/libedgetpu_tflite_compiler.so /system/bin/servicemanager; do
+		[ -e "$R$f" ] || die "missing $R$f (tools/tpu-provision puts Google's files there)"
+	done
+}
+
+# The kernel cycles the TPU's power domain itself (pd_tpu). The platform
+# device exists from boot, before janeiro is loaded.
+repowerable() {
+	for n in /sys/bus/platform/devices/*.janeiro/of_node; do
+		[ -e "$n/power-domains" ] && return 0
+	done
+	return 1
+}
+
+# await SECONDS TEST...: poll every 0.2 s until TEST succeeds.
+await() {
+	n=$(($1 * 5)); shift
+	while ! "$@" 2>/dev/null; do
+		n=$((n - 1))
+		[ "$n" -gt 0 ] || return 1
+		sleep 0.2
+	done
+}
+
+gsa_bound() {
+	for d in /sys/bus/platform/drivers/google-gsa/*.gsa; do
+		[ -e "$d" ] && return 0
+	done
+	return 1
+}
+
+# The order the AoC start uses too: Trusty (its IPC device means it answers),
+# then GSA (bound to its mailbox), then janeiro, whose probe asks GSA's Trusty
+# hwmgr.tpu for the TPU and ends with the device node. janeiro is blacklisted
+# (omamobile-device-cheetah), so udev can't load it before Trusty.
+modules() {
+	for m in trusty_core trusty_ipc trusty_log trusty_virtio; do
+		loaded "$m" || modprobe "$m" || die "modprobe $m failed"
+	done
+	await 20 test -c /dev/trusty-ipc-dev0 || die "Trusty did not come up (no /dev/trusty-ipc-dev0)"
+	loaded gsa || modprobe gsa || die "modprobe gsa failed"
+	await 10 gsa_bound || die "GSA did not bind"
+	loaded janeiro || modprobe janeiro || die "modprobe janeiro failed"
+	await 20 test -c /dev/janeiro || die "/dev/janeiro did not appear"
+}
+
+start() {
+	[ "${1:-}" != --retry ] || rm -f "$MARKER"
+	if [ -e "$MARKER" ]; then
+		log "the last start ($(cat "$MARKER" 2>/dev/null)) never finished; the TPU stays off this boot."
+		log "after checking the previous boot's log, retry with: omamobile-tpu-stack start --retry"
+		exit 0
+	fi
+	identity
+	adopt
+	bionic
+	files
+	repowerable || die "this kernel's TPU node has no power domain (pd_tpu): not supported"
+	if alive; then
+		log "already running"
+		return 0
+	fi
+	mkdir -p "${MARKER%/*}"
+	date -Is >"$MARKER" && sync "$MARKER" && held=1
+	modules
+	OMAMOBILE_TPU_ROOT=$R OMAMOBILE_TPU_LIB=$LIB OMAMOBILE_TPU_RUN=$RUN \
+		"$LIB/omamobile-tpu-chroot" start >&2 || die "the vendor service manager did not start"
+	rm -f "$MARKER"
+	log "ready"
+}
+
+case "${1:-}" in
+start)
+	start "${2:-}"
+	;;
+status)
+	printf 'modules  %s\n' "$(for m in trusty_core gsa janeiro; do loaded $m && printf '%s ' $m; done)"
+	printf 'power    %s\n' "$(repowerable && echo 'on demand (pd_tpu)' || echo 'no power domain: unsupported kernel')"
+	printf 'stack    %s\n' "$(alive && echo 'servicemanager running' || echo stopped)"
+	printf 'device   %s\n' "$(ls -l /dev/janeiro 2>/dev/null | cut -d' ' -f1,3,4 || echo missing)"
+	printf 'runtime  %s\n' "$(cat /sys/bus/platform/devices/*.janeiro/power/runtime_status 2>/dev/null)"
+	[ ! -e "$MARKER" ] || printf 'held     the start of %s never finished (start --retry)\n' "$(cat "$MARKER")"
+	;;
+stop)
+	OMAMOBILE_TPU_ROOT=$R OMAMOBILE_TPU_LIB=$LIB OMAMOBILE_TPU_RUN=$RUN "$LIB/omamobile-tpu-chroot" stop
+	;;
+*)
+	echo "usage: omamobile-tpu-stack start [--retry]|stop|status" >&2
+	exit 2
+	;;
+esac

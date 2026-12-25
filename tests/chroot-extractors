@@ -15,6 +15,9 @@
 # a user+mount namespace) or an empty -o in extract-fingerprint-vendor is
 # refused before reading SOURCE or creating -w, while nested, scratch-local ..,
 # newline-ending, dash-prefixed and default output paths proceed.
+# The edgetpu profile: refused off cheetah, and on made-up vendor, system and
+# runtime images it takes exactly its files and refuses a TPU runtime without
+# the entry points omamobile-tpu calls.
 # XVC=path and XFP=path run other copies of the tools (a negative control).
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -208,6 +211,98 @@ if command -v debugfs >/dev/null && mkfs.ext4 -q -F -d "$t/s" "$t/system.img" 4M
   done
 else
   echo "ok - # skip: no mkfs.ext4 -d and debugfs for the real ext4 checks"
+fi
+# --- The edgetpu profile (cheetah's Edge TPU), on made-up ext4 images -------
+# Refused on the other devices before SOURCE is read; on cheetah, a whole run
+# takes the runtime, the compiler, the firmware, the service manager and the
+# two system libraries the runtime dlopen()s, and profile_check refuses a
+# runtime without the entry points omamobile-tpu's server calls.
+for dev in raven tegu stallion; do
+  rm -rf "$t/work"
+  if PATH=$t/fake:$PATH "$XVC" -p edgetpu -d "$dev" -o "$t/out" -w "$t/work" "$t/missing.zip" > "$t/log" 2>&1; then
+    fail "extract-vendor-chroot: -p edgetpu -d $dev: refused"
+  elif [[ -e $t/work ]]; then
+    fail "extract-vendor-chroot: -p edgetpu -d $dev: created the work dir before refusing"
+  else
+    pass "extract-vendor-chroot: -p edgetpu -d $dev: refused ($(cat "$t/log"))"
+  fi
+done
+E=$t/edgetpu
+# The made-up files are not ELF, which real readelf refuses: a stand-in
+# answers "no dependencies, no interpreter" for them
+mkdir -p "$t/tpubin"
+printf '#!/bin/sh\nexit 0\n' > "$t/tpubin/readelf"
+chmod +x "$t/tpubin/readelf"
+# tpu_images RUNTIME_SYMBOLS: vendor, system and runtime APEX images in
+# $E/image-cheetah-tpu.zip; the runtime library holds RUNTIME_SYMBOLS
+tpu_images() {
+  rm -rf "$E"; mkdir -p "$E/v/lib64" "$E/v/firmware/google" "$E/v/etc/vintf" "$E/r/bin" "$E/r/lib64/bionic" \
+    "$E/s/system/bin" "$E/s/system/lib64" "$E/s/system/etc/vintf" "$E/s/system/apex"
+  printf 'ro.product.vendor.device=cheetah\nro.vendor.build.fingerprint=google/cheetah/cheetah:17/FICTIONAL/1:user/release-keys\n' \
+    > "$E/v/build.prop"
+  printf '%s\n' "$1" > "$E/v/lib64/libedgetpu_util.so"
+  echo CompileTfliteFlatbuffer2 > "$E/v/lib64/libedgetpu_tflite_compiler.so"
+  for f in libmetrics_logger.so android.frameworks.stats-V2-ndk.so com.google.edgetpu_app_service-V3-ndk.so; do
+    echo "made-up $f" > "$E/v/lib64/$f"
+  done
+  echo 'made-up firmware' > "$E/v/firmware/google/edgetpu-janeiro.fw"
+  echo '<manifest/>' > "$E/v/etc/vintf/manifest.xml"
+  echo 'made-up unrelated' > "$E/v/lib64/libunrelated.so"
+  echo 'made-up servicemanager' > "$E/s/system/bin/servicemanager"
+  for f in libbinder_ndk.so liblog.so; do echo "made-up $f" > "$E/s/system/lib64/$f"; done
+  echo '<manifest/>' > "$E/s/system/etc/vintf/manifest.xml"
+  echo 'made-up linker' > "$E/r/bin/linker64"
+  for f in libc.so libm.so libdl.so libdl_android.so; do echo "made-up $f" > "$E/r/lib64/bionic/$f"; done
+  mkfs.ext4 -q -F -d "$E/r" "$E/runtime.img" 4M >/dev/null 2>&1 &&
+  python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z: z.write(sys.argv[2], "apex_payload.img")' \
+    "$E/s/system/apex/com.android.runtime.apex" "$E/runtime.img" &&
+  mkfs.ext4 -q -F -d "$E/v" "$E/vendor.img" 8M >/dev/null 2>&1 &&
+  mkfs.ext4 -q -F -d "$E/s" "$E/system.img" 8M >/dev/null 2>&1 &&
+  zipimg "$E/image-cheetah-tpu.zip" "$E/vendor.img" "$E/system.img"
+}
+if command -v debugfs >/dev/null &&
+   tpu_images $'DarwinnDelegate_CreateVirtualDevice\nDarwinnApi2_VirtualDevice_RegisterGraphByBuffer'; then
+  rm -rf "$t/out" "$t/work"
+  if ! PATH=$t/tpubin:$t/bin:$PATH "$XVC" -p edgetpu -o "$t/out" -w "$t/work" "$E/image-cheetah-tpu.zip" > "$t/log" 2>&1; then
+    cat "$t/log"; fail "extract-vendor-chroot: -p edgetpu: extracts a cheetah image"
+  else
+    want="apex/com.android.runtime/bin/linker64
+apex/com.android.runtime/lib64/bionic/libc.so
+apex/com.android.runtime/lib64/bionic/libdl.so
+apex/com.android.runtime/lib64/bionic/libdl_android.so
+apex/com.android.runtime/lib64/bionic/libm.so
+system/bin/servicemanager
+system/etc/vintf/manifest.xml
+system/lib64/libbinder_ndk.so
+system/lib64/liblog.so
+vendor/etc/vintf/manifest.xml
+vendor/firmware/google/edgetpu-janeiro.fw
+vendor/lib64/android.frameworks.stats-V2-ndk.so
+vendor/lib64/com.google.edgetpu_app_service-V3-ndk.so
+vendor/lib64/libedgetpu_tflite_compiler.so
+vendor/lib64/libedgetpu_util.so
+vendor/lib64/libmetrics_logger.so"
+    got=$(cut -d' ' -f3 "$t/out/MANIFEST")
+    if [[ $got != "$want" ]]; then
+      diff <(echo "$want") <(echo "$got") || true; fail "extract-vendor-chroot: -p edgetpu: takes exactly the profile's files"
+    elif [[ $(cat "$t/out/SOURCE") != "google/cheetah/cheetah:17/FICTIONAL/1:user/release-keys" ]]; then
+      fail "extract-vendor-chroot: -p edgetpu: records the build in SOURCE"
+    else
+      pass "extract-vendor-chroot: -p edgetpu: takes exactly the profile's files, records SOURCE"
+    fi
+  fi
+  tpu_images DarwinnDelegate_CreateVirtualDevice
+  rm -rf "$t/out" "$t/work"
+  if PATH=$t/tpubin:$t/bin:$PATH "$XVC" -p edgetpu -o "$t/out" -w "$t/work" "$E/image-cheetah-tpu.zip" > "$t/log" 2>&1; then
+    fail "extract-vendor-chroot: -p edgetpu: a runtime without the graph API refused"
+  elif ! grep -c "libedgetpu_util.so has no DarwinnApi2_VirtualDevice_RegisterGraphByBuffer" "$t/log" >/dev/null; then
+    cat "$t/log"; fail "extract-vendor-chroot: -p edgetpu: says which entry point is missing"
+  else
+    pass "extract-vendor-chroot: -p edgetpu: a runtime without the graph API refused, says why"
+  fi
+else
+  echo "ok - # skip: no mkfs.ext4 -d and debugfs for the edgetpu profile checks"
 fi
 # --- A made-up husky factory zip, through to the copied gnss tree -------------
 # vendor.img says ro.product.vendor.device=husky and holds the gnss profile's

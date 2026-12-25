@@ -1,0 +1,225 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Checks for omamobile-tpu: syntax, the Python suites, the stack's start
+# (identity, hang marker, the tree takeover, our programs into the chroot),
+# the launcher's refusals, the bionic build and the staged layout.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { echo "FAIL: $*" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+bash -n install || fail "syntax: install"
+bash -n lib/omamobile-tpu-chroot || fail "syntax: omamobile-tpu-chroot"
+sh -n bin/omamobile-tpu-stack || fail "syntax: omamobile-tpu-stack"
+for f in bin/* lib/omamobile-tpu-chroot lib/omamobile-tpu-exec install test/all; do
+  [ -x "$f" ] || fail "not executable: $f"
+done
+PYTHONPYCACHEPREFIX="$tmp/pycache" python3 -m py_compile \
+  bin/omamobile-tpu-classify bin/omamobile-tpu-compile bin/omamobile-tpu-run \
+  bin/omamobile-tpu-selftest lib/omamobile_tpu/*.py lib/omamobile-tpu-exec || fail "syntax: python"
+for f in bin/* lib/omamobile-tpu-* lib/omamobile_tpu/*.py install test/all test/*.py \
+         vendor/systemd/system/* vendor/udev/rules.d/* vendor/sysusers.d/* bionic/*.c bionic/*.map bionic/Makefile; do
+  grep -c 'SPDX-License-Identifier: MIT' "$f" >/dev/null || fail "no SPDX line: $f"
+done
+
+# The Python suites need numpy. A machine without it (CI's container) skips
+# them and says so; makepkg's check() has it as a dependency.
+# OMAMOBILE_TPU_TEST_PYTHON picks another interpreter (a venv).
+py=${OMAMOBILE_TPU_TEST_PYTHON:-python3}
+pysuite() { # pysuite FILE MODULES WHAT
+  if ! "$py" -c "import $2" >/dev/null 2>&1; then echo "skip: $3 (needs python modules $2)"; return 0; fi
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/lib${PYTHONPATH:+:$PYTHONPATH}" \
+    "$py" -m unittest discover -s test -p "$1" || fail "$3"
+}
+pysuite test_tpu.py numpy "compile and run tools"
+pysuite test_classify.py numpy "classify and Coral self-test checks"
+
+# The stack: another phone is refused before any module is touched, and a
+# marker left by a start that hung keeps the next boot's TPU off until --retry.
+stack() { OMAMOBILE_TPU_ROOT="$tmp/s/chroot" OMAMOBILE_TPU_LIB="$tmp/s/lib" OMAMOBILE_TPU_RUN="$tmp/s/run" \
+  OMAMOBILE_TPU_MARKER="$tmp/s/marker" sh bin/omamobile-tpu-stack "$@"; }
+mkdir -p "$tmp/s"
+echo 2026-12-04T00:00:00+00:00 > "$tmp/s/marker"
+out=$(stack start 2>&1) || fail "a held stack exits cleanly"
+[[ $out == *"never finished"*"--retry"* && -e $tmp/s/marker ]] || fail "a marker from a hung start holds the TPU off: $out"
+[[ $(stack status 2>&1) == *"never finished"* ]] || fail "status names the held start"
+grep -c 'google,gs201-cheetah\*) ;;' bin/omamobile-tpu-stack >/dev/null || fail "the stack checks the device"
+# The marker is written and synced before the modules load and removed after
+# the service manager answers; a start that fails (not hangs) removes it.
+s=bin/omamobile-tpu-stack
+[[ $(grep -n 'sync "$MARKER"' $s | cut -d: -f1) -lt $(grep -n '^	modules$' $s | cut -d: -f1) &&
+   $(grep -n '^	rm -f "$MARKER"$' $s | cut -d: -f1) -gt $(grep -n 'omamobile-tpu-chroot" start' $s | cut -d: -f1) ]] ||
+  fail "the marker spans the module loads and the service manager's start"
+
+# A provisioned tree takes over while nothing runs in the old one, with the
+# old tree's /data (the owner's compiled graphs) moved into it.
+a="$tmp/adopt"; mkdir -p "$a/chroot/data/omamobile-tpu" "$a/chroot.new/vendor"
+touch "$a/chroot/data/omamobile-tpu/graph" "$a/chroot.new/.omamobile-tpu-pending"
+(
+  log() { :; }; die() { echo "$*" >&2; exit 1; }
+  eval "$(sed -n '/^alive() {/,/^}/p;/^adopt() {/,/^}/p' bin/omamobile-tpu-stack)"
+  R="$a/chroot" RUN="$a/run"; adopt
+) || fail "adopt runs"
+[ -e "$a/chroot/vendor" ] && [ -e "$a/chroot/data/omamobile-tpu/graph" ] && [ ! -e "$a/chroot/.omamobile-tpu-pending" ] \
+  && [ ! -e "$a/chroot.new" ] && ls -d "$a"/chroot.prev-* >/dev/null || fail "adopt puts the new tree in place and keeps /data"
+
+# Our bionic programs ship in the package and go into the chroot at every
+# start: a missing or changed one is replaced, by a rename, and the rest of
+# the tree is left alone.
+b="$tmp/bionic"; mkdir -p "$b/lib/bionic/vendor/bin" "$b/lib/bionic/system/lib64" "$b/root/vendor/bin" "$b/root/vendor/lib64"
+echo new > "$b/lib/bionic/vendor/bin/tpu-server"; chmod 755 "$b/lib/bionic/vendor/bin/tpu-server"
+echo shim > "$b/lib/bionic/system/lib64/liblogstderr.so"
+echo old > "$b/root/vendor/bin/tpu-server"; echo google > "$b/root/vendor/lib64/libedgetpu_util.so"
+(
+  log() { :; }; die() { echo "$*" >&2; exit 1; }
+  eval "$(sed -n '/^bionic() {/,/^}/p' bin/omamobile-tpu-stack)"
+  R="$b/root" LIB="$b/lib" SERVER=/vendor/bin/tpu-server; bionic
+) || fail "bionic runs"
+[ "$(cat "$b/root/vendor/bin/tpu-server")" = new ] && [ -x "$b/root/vendor/bin/tpu-server" ] &&
+  [ "$(cat "$b/root/system/lib64/liblogstderr.so")" = shim ] && [ "$(cat "$b/root/vendor/lib64/libedgetpu_util.so")" = google ] ||
+  fail "the stack puts the package's bionic programs into the chroot and leaves Google's files alone"
+grep -q '^	bionic$' bin/omamobile-tpu-stack || fail "the stack installs its bionic programs at every start"
+
+# The launcher runs nothing while the stack is down (no namespace to join)
+out=$(OMAMOBILE_TPU_ROOT="$tmp/none" OMAMOBILE_TPU_RUN="$tmp/none" python3 -I lib/omamobile-tpu-exec run /vendor/bin/tpu-svcwait 2>&1) &&
+  fail "the launcher refuses without a running stack"
+[[ $out == *"stack is not running"* ]] || fail "the launcher says the stack is not running: $out"
+# The chroot runner mounts nothing in the host's namespace: every mount is
+# made after it re-executes itself in a namespace of its own.
+c=lib/omamobile-tpu-chroot
+[[ $(grep -n 'unshare --mount --net --propagation private' $c | cut -d: -f1) -gt 0 &&
+   $(grep -nE '^ +mount' $c | sed -n 1p | cut -d: -f1) -gt $(grep -n '^inner() {' $c | cut -d: -f1) ]] ||
+  fail "the chroot's mounts are made in its own namespace"
+grep -c '/dev/binderfs' $c >/dev/null && fail "the chroot never touches the host's /dev/binderfs"
+# Its own PID namespace too, so its processes can't see the host's (and reach
+# another process's root through /proc), and never a person's uid
+grep -cE 'unshare --mount --net --propagation private --pid --fork --kill-child' $c >/dev/null ||
+  fail "the chroot has a PID namespace of its own"
+# and an empty network namespace, which every program the launcher starts joins
+grep -cF 'os.setns(fd, os.CLONE_NEWNET)' lib/omamobile-tpu-exec >/dev/null ||
+  fail "the launcher joins the chroot's network namespace"
+grep -nwE '1000' $c lib/omamobile-tpu-exec | grep -v 'WAIT_MS / 1000' >/dev/null &&
+  fail "the vendor programs never run as uid 1000 (a person's on our images)"
+grep -cF 'TPU_USER=omamobile-tpu' $c >/dev/null && grep -cF 'TPU_USER = "omamobile-tpu"' lib/omamobile-tpu-exec >/dev/null ||
+  fail "the chroot and the launcher run the vendor programs as omamobile-tpu"
+# root's folders in the chroot come before the vendor user's, a link there removed
+for d in 'root_dir data/omamobile-tpu/cache R' 'root_dir data/omamobile-tpu/selftest R' 'user_dir data/omamobile-tpu/work'; do
+  grep -cxF "  $d" $c >/dev/null || fail "the chroot sets up $d"
+done
+grep -cE 'chmod [0-7]* /dev/|chown [^ ]* /dev/' $c >/dev/null && fail "the chroot never changes a host device node"
+
+# The self-test's pins and the computer's fetch of the same files agree
+if [ -f ../../tools/tpu-provision ]; then
+  for pin in $(grep -o '"[0-9a-f]\{40,64\}"' lib/omamobile_tpu/selftest.py | tr -d '"'); do
+    grep -q "$pin" ../../tools/tpu-provision || fail "tools/tpu-provision pins $pin as the self-test does"
+  done
+  [ "$(grep -o '"[0-9a-f]\{40,64\}"' lib/omamobile_tpu/selftest.py | wc -l)" = 4 ] || fail "the self-test pins a commit and three files"
+fi
+# Our bionic programs build with clang and lld alone into the chroot's
+# layout (bionic/prebuilt, never committed: the PKGBUILD's build() makes it).
+# Here: a scratch build when this machine has clang and ld.lld.
+if command -v clang >/dev/null && command -v ld.lld >/dev/null; then
+  b=$tmp/bionic
+  make -s -C bionic OUT="$b" >/dev/null 2>&1 || fail "the bionic programs build with clang alone"
+elif [ -x bionic/prebuilt/vendor/bin/tpu-server ]; then
+  b=$PWD/bionic/prebuilt
+else
+  b=
+  echo "skip: the bionic programs (no clang and ld.lld here)"
+fi
+if [ -n "$b" ] && command -v readelf >/dev/null; then
+  for f in system/lib64/liblogstderr.so system/lib64/libselinuxshim.so vendor/bin/tpu-svcwait vendor/bin/tpu-compile vendor/bin/tpu-server; do
+    readelf -h "$b/$f" | grep -c 'AArch64' >/dev/null || fail "$f is an aarch64 ELF file"
+    readelf -d "$b/$f" | grep -ci textrel >/dev/null && fail "$f has text relocations"
+  done
+  for f in vendor/bin/tpu-svcwait vendor/bin/tpu-compile vendor/bin/tpu-server; do
+    readelf -p .interp "$b/$f" | grep -c '/system/bin/linker64' >/dev/null || fail "$f runs under bionic's linker"
+  done
+  readelf --dyn-syms -W "$b/vendor/bin/tpu-compile" | grep -c ' ASharedMemory_create$' >/dev/null ||
+    fail "tpu-compile exports ASharedMemory_create (the compiler looks it up)"
+  readelf --dyn-syms -W "$b/vendor/bin/tpu-compile" | grep -c ' dladdr@LIBC' >/dev/null ||
+    fail "tpu-compile finds the compiler's build through dladdr"
+  s=$(readelf --dyn-syms -W "$b/vendor/bin/tpu-server")
+  grep -cE 'FUNC +GLOBAL +DEFAULT +[0-9]+ __system_property_get$' <<<"$s" >/dev/null ||
+    fail "the server exports __system_property_get (Google's runtime reads ro.board.platform through it)"
+  grep -c ' malloc@LIBC ' <<<"$s" >/dev/null && grep -c ' mallopt@LIBC_O ' <<<"$s" >/dev/null ||
+    fail "the server binds bionic's symbols by version (unversioned, the runtime refuses the device)"
+  readelf -d "$b/vendor/bin/tpu-server" | grep -c 'Shared library: \[libedgetpu_util.so\]' >/dev/null ||
+    fail "the server names Google's runtime"
+fi
+# The compiler patch knows every build tools/tpu-provision accepts, each pinned
+# to its library's SHA-256
+# (from the repository: tools/ isn't there when only the package is copied)
+if [ -f ../../tools/tpu-provision ]; then
+  builds=$(grep -oE 'cheetah:17/[A-Z0-9.]+/' ../../tools/tpu-provision | cut -d/ -f2 || true)
+  [ -n "$builds" ] || fail "tools/tpu-provision lists the builds it accepts"
+  for v in $builds; do
+    grep -cE "\{\"$v\", \"[0-9a-f]{64}\",$" bionic/tpu-compile.c >/dev/null || fail "tpu-compile has no hash-pinned patch for $v"
+  done
+fi
+# tpu-compile's SHA-256 agrees with sha256sum, across the padding boundaries
+if command -v cc >/dev/null; then
+  cat >"$tmp/sha.c" <<'EOF'
+#include <stdio.h>
+#include "sha256.h"
+int main(void) {
+  static unsigned char b[7919];
+  struct sha256 s;
+  char out[65];
+  size_t n;
+
+  sha256_init(&s);
+  while ((n = fread(b, 1, sizeof(b), stdin)) > 0) sha256_update(&s, b, n);
+  sha256_hex(&s, out);
+  puts(out);
+  return 0;
+}
+EOF
+  if cc -O2 -Ibionic -o "$tmp/sha" "$tmp/sha.c"; then
+    for n in 0 3 55 56 63 64 65 119 120 128 100003; do
+      head -c "$n" /dev/urandom >"$tmp/sha.in"
+      [ "$("$tmp/sha" <"$tmp/sha.in")" = "$(sha256sum <"$tmp/sha.in" | cut -d' ' -f1)" ] ||
+        fail "sha256.h hashes $n bytes as sha256sum does"
+    done
+  else
+    fail "sha256.h builds on the host"
+  fi
+else
+  echo "skip: sha256.h (no cc here)"
+fi
+
+# The staged package (fake bionic programs where none were built)
+if [ -z "$b" ]; then
+  b=$tmp/fake
+  for f in system/lib64/liblogstderr.so system/lib64/libselinuxshim.so vendor/bin/tpu-svcwait vendor/bin/tpu-compile vendor/bin/tpu-server; do
+    install -Dm755 /dev/null "$b/$f"
+  done
+fi
+BIONIC_OUT=$b ./install "$tmp/pkg" >/dev/null || fail "staging"
+for f in usr/bin/omamobile-tpu-stack usr/bin/omamobile-tpu-compile usr/bin/omamobile-tpu-run usr/bin/omamobile-tpu-classify \
+         usr/bin/omamobile-tpu-selftest usr/lib/omamobile-tpu/omamobile-tpu-chroot usr/lib/omamobile-tpu/omamobile-tpu-exec \
+         usr/lib/omamobile-tpu/bionic/vendor/bin/tpu-server usr/lib/omamobile-tpu/bionic/vendor/bin/tpu-compile; do
+  [ -x "$tmp/pkg/$f" ] || fail "staging: $f"
+done
+for f in usr/lib/omamobile-tpu/omamobile_tpu/tpu.py usr/lib/systemd/system/omamobile-tpu-stack.service \
+         usr/lib/udev/rules.d/70-omamobile-tpu.rules usr/share/licenses/omamobile-tpu/LICENSE \
+         usr/share/doc/omamobile-tpu/README.md usr/share/omamobile/tpu/version; do
+  [ -f "$tmp/pkg/$f" ] || fail "staging: $f"
+done
+wants=$(cd "$tmp/pkg" && find . -path '*.wants*' | LC_ALL=C sort)
+[ -z "$wants" ] || fail "the package enables nothing (tools/tpu-provision enables the stack): $wants"
+[ -f "$tmp/pkg/usr/lib/sysusers.d/omamobile-tpu.conf" ] &&
+  grep -cE '^u omamobile-tpu - ' "$tmp/pkg/usr/lib/sysusers.d/omamobile-tpu.conf" >/dev/null ||
+  fail "the package makes its system user (sysusers.d)"
+# The installed commands find their modules (they import numpy)
+if "$py" -c 'import numpy' >/dev/null 2>&1; then
+  "$py" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import omamobile_tpu.run' "$tmp/pkg/usr/lib/omamobile-tpu" ||
+    fail "the staged modules import"
+fi
+u=vendor/systemd/system/omamobile-tpu-stack.service
+for l in 'ExecStart=/usr/bin/omamobile-tpu-stack start' 'ExecStop=/usr/bin/omamobile-tpu-stack stop' 'RemainAfterExit=yes' \
+         'WantedBy=multi-user.target' 'ConditionPathExists=|/var/lib/omamobile-tpu/chroot.new/.omamobile-tpu-pending'; do
+  grep -cxF "$l" $u >/dev/null || fail "the unit has $l"
+done
+grep -c '^After=.*omamobile-aoc.service' $u >/dev/null || fail "the stack loads Trusty after the AoC start, which shares it"
+echo "ok - omamobile-tpu"

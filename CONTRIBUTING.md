@@ -355,6 +355,6 @@ The pull request template (`.github/pull_request_template.md`) has the checklist
 - **Only use code from properly licensed sources.** Google's GPL kernel, upstream Linux, postmarketOS and Mesa are fine. Leaked or unlicensed code is not, and neither is decompiled proprietary code: describe protocols (as [USF-PROTOCOL.md](device/cheetah/USF-PROTOCOL.md) does), don't copy code.
 - **Google's proprietary firmware and binaries are never committed, attached or redistributed.** That covers Wi-Fi, Bluetooth, haptics, AoC and GNSS firmware, vendor HALs and libraries, calibration and tuning files. Our scripts take them from **the user's own factory image** on the user's own machine:
   - [`tools/extract-vendor-firmware`](tools/extract-vendor-firmware): firmware, renamed to what mainline drivers request;
-  - [`tools/extract-vendor-chroot`](tools/extract-vendor-chroot) and [`tools/extract-fingerprint-vendor`](tools/extract-fingerprint-vendor): the minimal Android trees for the GNSS and fingerprint chroots, with a `MANIFEST` of checksums.
+  - [`tools/extract-vendor-chroot`](tools/extract-vendor-chroot) and [`tools/extract-fingerprint-vendor`](tools/extract-fingerprint-vendor): the minimal Android trees for the GNSS, modem, Edge TPU and fingerprint chroots, with a `MANIFEST` of checksums. [`tools/tpu-provision`](tools/tpu-provision) puts the Edge TPU's on the phone.
 
   A new device adds its own mapping to these scripts, not the files.

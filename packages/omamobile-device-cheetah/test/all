@@ -114,6 +114,11 @@ for f in usr/bin/omamobile-bootctl usr/bin/reboot-to usr/bin/omamobile-boot-succ
          usr/bin/omamobile-touch-watchdog usr/lib/systemd/system/omamobile-touch-watchdog.service; do
   [[ -e $tmp/root/$f ]] || fail "install stages $f"
 done
+# The Edge TPU's driver loads only from omamobile-tpu's stack, after Trusty and
+# GSA: udev must not load it from the device tree first.
+[[ -e $tmp/root/usr/lib/modprobe.d/omamobile-tpu.conf ]] || fail "install stages usr/lib/modprobe.d/omamobile-tpu.conf"
+grep -cx 'blacklist janeiro' "$tmp/root/usr/lib/modprobe.d/omamobile-tpu.conf" >/dev/null \
+  || fail "janeiro is blacklisted so udev cannot race the TPU stack"
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-touch-watchdog.service") == ../omamobile-touch-watchdog.service ]] \
   || fail "the touch watchdog is enabled by a vendor wants link"
 grep -qx 'ConditionPathExists=/etc/omamobile/touch-watchdog-enable' "$tmp/root/usr/lib/systemd/system/omamobile-touch-watchdog.service" \

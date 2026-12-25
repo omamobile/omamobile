@@ -1,0 +1,9 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Run a model or a compiled graph on the Edge TPU."""
+import sys
+
+sys.path.insert(0, "/usr/lib/omamobile-tpu")
+from omamobile_tpu.run import run_main  # noqa: E402
+
+raise SystemExit(run_main())

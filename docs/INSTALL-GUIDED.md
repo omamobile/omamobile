@@ -91,8 +91,9 @@ start? This erases the phone. (yes/no)` (§3).
 | 7 | First start | the phone: `/var/lib/omamobile/firstboot/done`, then which phone it is | at its end, the sleep hold (above) | `first_start` | waits again |
 | 8 | Radio backup | which phone it is; the phone, through `nv-backup` (read-only) | the sleep hold again; a new folder `~/omamobile-backup/<codename>-radio-backup-<date>` | `backup_dir`, `backup` | skipped while its `SHA256SUMS` is there |
 | 9 | Firmware | the zip's SHA-256 again; which phone it is | optional Python folder after Enter (below); the sleep hold again; `phone-provision -d <codename> --first-install --nv-backup DIR ZIP` | `camera_tools` (only `skipped`, only for a typed `no`), `provision` | runs again (it is idempotent) |
+| 9a | Edge TPU (only a device whose descriptor names `TPU_BUILD`; then the later steps are one higher) | which phone it is; the factory image of step 4 when it is `TPU_BUILD`, else that build's entry in the index | only after a typed `yes`: with `TPU_BUILD` the phone's build, that image; else a second factory image (step 4's rules: a file the owner has, or Google's terms, then the download); or, for a typed `here` when step 4's image is one of `TPU_BUILDS`, that image; `tpu-provision --replace --factory ZIP`: Google's TPU files into the phone's TPU chroot, the self-test's public files, and the TPU stack enabled | `tpu` (`done`, `failed`, or `skipped` for Enter or `no`), `tpu_zip`, `tpu_sha256`, `tpu_terms` | skipped when `done` or `skipped`; `failed` tries again while the install isn't finished, with a second image taken earlier checked against its SHA-256 again. A failure stops nothing (the rest of the phone doesn't need the TPU): it is said, with the `tpu-provision` command that sets it up later |
 | 10 | Restart | which phone it is, before and after; its boot id | stops the modem's unit, `reboot-to omamobile` | `restart_from` before sending, `restart` | waits for the restart already sent; sends none twice |
-| 11 | Check | which phone it is; `phone-smoke --json` | the sleep hold again, stopped at the end; saves `report.json` | `check`, `finished` | runs again |
+| 11 | Check | which phone it is; `phone-smoke --json`; with the TPU set up, `omamobile-tpu-selftest` on the phone (a line `Edge TPU`) | the sleep hold again, stopped at the end; saves `report.json` | `check`, `finished` | runs again |
 
 Details that matter:
 
@@ -479,6 +480,8 @@ without changing anything.
 | 5 | `Type the phone's codename (<codename>) to write it now, or press Enter to stop:` | the codename, passed to `install-phone` as typed |
 | 6 | `Press Enter to add it, or type no to set it up yourself:` | Enter or `yes` adds; anything else stops |
 | 9 | `Press Enter to get them, or type no to go on without the cameras:` | Enter or `yes` fetches the pinned unicorn and pyelftools from pypi.org into `~/.cache/omamobile-venv`; `no` goes on without; anything else asks again |
+| 9a | `Type yes to set up the TPU, or press Enter to go on without it:` | only when `TPU_BUILD` is the phone's build: `yes` sets the TPU up from step 4's image; Enter or `no` leaves the TPU out; anything else asks again |
+| 9a | `Type yes to get it and set up the TPU, or press Enter to go on without the TPU:` (with `type here to use build <build>,` before `or` when step 4's image is one of `TPU_BUILDS`) | only when `TPU_BUILD` is not the phone's build: `yes` gets the second factory image (then step 4's questions for it); `here` uses step 4's image; Enter or `no` leaves the TPU out; anything else asks again |
 
 **The warning** (step 2), shown once, before the unlock steps and before
 any write:
@@ -853,6 +856,8 @@ step 3a is the first real download.
 | `INSTALL_KEYS_FASTBOOT` | `with the phone off, hold Volume Down, then also hold Power, until Fastboot Mode appears (up to about 20 seconds)` | How this phone's keys reach Fastboot Mode, as a phrase that ends a sentence. Without it the installer points to the phone's page |
 | `INSTALL_KEYS_RESTART` | `hold Power for about 30 seconds, then press it again` | How its keys force a restart |
 | `INSTALL_FREE_GB` | `35` | Free disk space the install needs on the computer. Without it nothing is checked |
+| `TPU_BUILD` | `CP4A.261105.040.A1` | The factory build the install sets the device's Edge TPU up from (`tools/tpu-provision`), whatever build the phone runs; it must be in the build index. Without it there is no TPU step |
+| `TPU_BUILDS` | `CP4A.261105.040.A1 CP2A.260705.006` | Every factory build the Edge TPU software is validated with, `TPU_BUILD` among them: when step 4's image is one of them, the owner may set the TPU up from it instead of downloading `TPU_BUILD`. Without it, `TPU_BUILD` alone |
 
 `NV_PARTS` is `nv-backup`'s; a device without it can't finish a guided
 install. `tools/phone-provision` knows cheetah and raven only.

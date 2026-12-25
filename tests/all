@@ -3,8 +3,9 @@
 # The installer's tests (no phone, nothing flashed): tools/install-phone
 # against a fake fastboot (and the ramdisk image it flashes against the one
 # omamobile-boot-update builds), tools/phone-provision against a synthetic backup
-# (and a container standing in for the phone, with Docker), tools/nv-backup
-# against a stand-in phone tree,
+# (and a container standing in for the phone, with Docker), tools/tpu-provision
+# against a stand-in extractor and phone, tools/nv-backup against a stand-in
+# phone tree,
 # tools/phone-install-package against a stand-in phone, the initramfs's
 # first-boot growth, the bring-up overlays, the simplefb trigger, the init's per-board steps, the storage guard's packed
 # allowlist and the USB product string, no pipefail script piping into grep -q
@@ -29,14 +30,15 @@
 # copy of the prebuilt binaries into a fixture's publish tree,
 # tools/repo-publish's staging, tools/extract-vendor-firmware's output
 # generations (made-up files, no factory image), the two chroot
-# extractors' message when build.prop can't be read, the callers of
+# extractors' message when build.prop can't be read (and the TPU's edgetpu
+# profile), the callers of
 # tools/alpine-fetch.py stopping when it fails, and its dependency
 # resolution against synthetic indexes, and the tools' --help from their
 # header comments (tools/lib/usage.sh), and the descriptor's INSTALL_SLOT
 # and INSTALL_ACTIVE_SLOTS read alike by every reader.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-for f in tools/install-guided tools/install-phone tools/phone-provision tools/nv-backup tools/build-rootfs tools/build-packages tools/make-bundle \
+for f in tools/install-guided tools/install-phone tools/phone-provision tools/tpu-provision tools/nv-backup tools/build-rootfs tools/build-packages tools/make-bundle \
          tools/local-key-init tools/fetch-published tools/fetch-toolchain tools/repo-publish tools/repo-build tools/release tools/build-host-sync tools/release-upload tools/server/releases-nginx.sh \
          tools/lib/alarm.sh tools/lib/alarm-deps.sh tools/lib/alarm-setup tools/lib/signing.sh tools/lib/bundle-tar.sh tools/lib/usage.sh rootfs/build-inside rootfs/resolve.sh rootfs/first-boot.sh tests/*; do
   [[ -f $f ]] || continue   # tests/owl is the OWL conformance suite's folder
@@ -119,3 +121,5 @@ echo "# tests/malibu-stock-kms-probe"
 tests/malibu-stock-kms-probe
 echo "# tests/husky-deadman-blocked"   # the charger check reads modprobe's configuration, not the files
 tests/husky-deadman-blocked
+echo "# tests/tpu-provision"   # the TPU chroot's build and copy, against a made-up tree and a stand-in phone
+tests/tpu-provision
