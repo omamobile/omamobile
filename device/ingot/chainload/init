@@ -126,8 +126,14 @@ if ! $B cmp -s "$MEM_REG" /omamobile/memory.reg; then
   hold "refuse: this boot memory reg != pack-time copy"
 fi
 KEXEC="/omamobile/lib/ld-musl-aarch64.so.1 --library-path /omamobile/lib /omamobile/kexec"
+# Stage 2 above 0xa0000000. This (stock) DT allocates rmtfs dynamically, so
+# kexec saw 0x9fd00000 as free RAM and put stage 2's kernel at 0x9fe00000,
+# inside the rmtfs_mem that stage 2's DT reserves there (0x9fd00000,
+# 0x280000): the reservation then failed and rmtfs_mem could not map it.
+# kexec-tools clamps every hole it picks to --mem-min; free RAM runs on to
+# 0xa6e00000, which holds stage 2 (about 50 MB).
 if $KEXEC -c -l /omamobile/Image --dtb=/omamobile/stage2.dtb \
-    --initrd=/omamobile/initrd --command-line="$CMDLINE"; then
+    --initrd=/omamobile/initrd --command-line="$CMDLINE" --mem-min=0xa0000000; then
   $KEXEC -e
   $B sleep 200
 else
