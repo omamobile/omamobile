@@ -1,0 +1,53 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The NFC sleep hook with a fake busctl: the poll loop stops before a sleep
+# and comes back after it; an idle adapter is left alone; the power-off
+# step runs only with its flag file.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+nfc=$PWD/vendor/systemd/system-sleep/omamobile-komodo-nfc
+fail() { printf 'not ok - nfc-sleep: %s\n' "$1" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export OMAMOBILE_KOMODO_ROOT=$tmp/root TEST_NFC=$tmp/nfc TEST_LOG=$tmp/log PATH=$tmp/bin:$PATH
+mkdir -p "$tmp/bin" "$OMAMOBILE_KOMODO_ROOT/etc/omamobile" "$TEST_NFC"
+cat > "$tmp/bin/busctl" <<'EOS'
+#!/bin/bash
+case $1 in
+  get-property) [[ -e $TEST_NFC/$5 ]] && echo 'b true' || echo 'b false' ;;
+  call) echo "call $5" >> "$TEST_LOG"
+        [[ $5 == StopPollLoop ]] && rm -f "$TEST_NFC/Polling"
+        [[ $5 == StartPollLoop ]] && : > "$TEST_NFC/Polling" ;;
+  set-property) echo "set $5 $7" >> "$TEST_LOG"
+        if [[ $7 == true ]]; then : > "$TEST_NFC/Powered"; else rm -f "$TEST_NFC/Powered" "$TEST_NFC/Polling"; fi ;;
+esac
+exit 0
+EOS
+chmod +x "$tmp/bin/busctl"
+calls() { tr '\n' ';' < "$TEST_LOG" | sed 's/;$//'; }
+run=$OMAMOBILE_KOMODO_ROOT/run/omamobile
+log=$OMAMOBILE_KOMODO_ROOT/var/log/omamobile/nfc-sleep.log
+flag=$OMAMOBILE_KOMODO_ROOT/etc/omamobile/nfc-power-off-across-sleep
+
+: > "$TEST_LOG"; : > "$TEST_NFC/Powered"; : > "$TEST_NFC/Polling"
+"$nfc" pre
+[[ $(calls) == "call StopPollLoop" && -e $run/nfc-was-polling ]] || fail "pre stops polling: $(calls)"
+[[ -e $TEST_NFC/Powered ]] || fail "pre powered the adapter off without the flag"
+"$nfc" post
+[[ $(calls) == "call StopPollLoop;call StartPollLoop" && ! -e $run/nfc-was-polling ]] || fail "post restarts polling: $(calls)"
+grep -q ' pre: polling=b false powered=b true$' "$log" || fail "pre is logged"
+
+: > "$TEST_LOG"; rm -f "$TEST_NFC/Polling"
+"$nfc" pre; "$nfc" post
+[[ -z $(calls) ]] || fail "an idle adapter was touched: $(calls)"
+
+: > "$TEST_LOG"; rm -f "$TEST_NFC/Powered"
+"$nfc" pre; "$nfc" post
+[[ -z $(calls) ]] || fail "an adapter that is off was touched: $(calls)"
+
+: > "$TEST_LOG"; : > "$flag"; : > "$TEST_NFC/Powered"; : > "$TEST_NFC/Polling"
+"$nfc" pre
+[[ $(calls) == "call StopPollLoop;set Powered false" ]] || fail "pre with the flag: $(calls)"
+"$nfc" post
+[[ $(calls) == "call StopPollLoop;set Powered false;set Powered true;call StartPollLoop" ]] || fail "post with the flag: $(calls)"
+printf 'ok - NFC sleep hook stops polling before a sleep and restores it after\n'

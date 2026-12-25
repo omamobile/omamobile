@@ -1,0 +1,36 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-komodo-haptics-start: the hang marker. Stubbed modprobe, no phone.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail() { echo "not ok - $*"; exit 1; }
+mkdir -p "$tmp/bin" "$tmp/fdt/soc/i2c@0/haptic-driver@43" "$tmp/state"
+# A symlink, as /proc/device-tree is.
+ln -s fdt "$tmp/dt"
+printf 'cirrus,cs40l26a\0' > "$tmp/fdt/soc/i2c@0/haptic-driver@43/compatible"
+printf 'okay\0' > "$tmp/fdt/soc/i2c@0/haptic-driver@43/status"
+cat > "$tmp/bin/modprobe" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$MODPROBE_LOG"
+[[ -e $HANG ]] && kill -9 $PPID
+exit 0
+STUB
+printf '#!/bin/bash\nexit 1\n' > "$tmp/bin/systemd-cat"
+chmod +x "$tmp/bin/"*
+run() {
+  env PATH="$tmp/bin:$PATH" OMAMOBILE_DT="$tmp/dt" OMAMOBILE_KOMODO_STATE="$tmp/state" \
+    MODPROBE_LOG="$tmp/log" HANG="$tmp/hang" "$here/bin/omamobile-komodo-haptics-start" "$@" 2>&1 || true
+}
+run >/dev/null
+grep -qx cs40l26_vibra "$tmp/log" || fail "the driver loads"
+[[ ! -e $tmp/state/komodo-haptics-started ]] || fail "a load that returns clears the marker"
+: > "$tmp/log"; touch "$tmp/hang"; (run >/dev/null) 2>/dev/null; rm "$tmp/hang"
+[[ -e $tmp/state/komodo-haptics-started ]] || fail "a load that never returns leaves the marker"
+: > "$tmp/log"; out=$(run)
+[[ ! -s $tmp/log && $out == *"haptics stay off"* ]] || fail "the next boot keeps haptics off: $out"
+run --retry >/dev/null
+grep -qx cs40l26_vibra "$tmp/log" && [[ ! -e $tmp/state/komodo-haptics-started ]] || fail "--retry loads again"
+printf 'disabled\0' > "$tmp/fdt/soc/i2c@0/haptic-driver@43/status"; : > "$tmp/log"; run >/dev/null
+[[ ! -s $tmp/log ]] || fail "a disabled node is skipped"
+echo "ok - haptics load behind a hang marker; a hung load keeps them off until --retry"

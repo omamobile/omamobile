@@ -1,0 +1,189 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+
+if [[ -f ../../device/komodo/device.conf ]]; then
+  cmp -s device.conf ../../device/komodo/device.conf || fail "package descriptor matches device descriptor"
+  pass "package descriptor matches device descriptor"
+
+  dtbo_source=$(sed -n 's/^DTBO_SOURCE=//p' device.conf)
+  [[ -f "../../device/komodo/$dtbo_source" ]] || fail "descriptor's ABL selector source exists"
+  overlay_list=$(sed -n 's/^DTB_OVERLAYS="\(.*\)"$/\1/p' device.conf)
+  for overlay in $overlay_list; do
+    [[ -f "../../device/komodo/overlays/$overlay.dtso" ]] || fail "selected overlay $overlay exists"
+  done
+  pass "ABL selector and selected overlays exist"
+else
+  printf 'skip - full-repository descriptor, overlay, and DTBO-source checks (standalone package build)\n'
+fi
+
+bash -n PKGBUILD bin/omamobile-komodo-root-ready bin/omamobile-komodo-gpu-start bin/omamobile-komodo-haptics-start bin/omamobile-komodo-idle-power vendor/systemd/system-sleep/omamobile-komodo-nfc test/nfc-sleep || fail "package scripts parse"
+grep -q '^check()' PKGBUILD || fail "PKGBUILD runs this test"
+pass "package scripts parse and PKGBUILD enables the check"
+
+source <(sed -n '1,/^package() {/p' PKGBUILD | sed '$d')
+[[ $pkgname == omamobile-device-komodo && $pkgver == "$(<version)" ]] || fail "PKGBUILD metadata is current"
+[[ " ${depends[*]} " == *' systemd '* && " ${depends[*]} " == *' kmod '* ]] || fail "GPU guard runtime dependencies are declared"
+pass "PKGBUILD metadata and runtime dependencies are current"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+startdir=$PWD pkgdir="$tmp/pkg" bash -c 'source ./PKGBUILD; package'
+for path in \
+  usr/share/omamobile/device.conf \
+  usr/bin/omamobile-komodo-root-ready \
+  usr/bin/omamobile-komodo-gpu-start \
+  usr/bin/omamobile-komodo-haptics-start \
+  usr/bin/omamobile-komodo-idle-power \
+  usr/lib/systemd/system/omamobile-komodo-idle-power.service \
+  usr/lib/systemd/system/omamobile-komodo-root-ready.service \
+  usr/lib/systemd/system/omamobile-komodo-gpu.service \
+  usr/lib/systemd/system/omamobile-komodo-haptics.service \
+  usr/lib/modprobe.d/omamobile-komodo-gpu.conf \
+  usr/lib/modprobe.d/omamobile-komodo-clk-acpm.conf \
+  usr/lib/modprobe.d/komodo-audio.conf \
+  usr/lib/modprobe.d/komodo-modem.conf \
+  usr/bin/omamobile-komodo-modem-up \
+  usr/bin/komodo-aoc-start \
+  usr/lib/systemd/system/omamobile-aoc.service \
+  usr/lib/systemd/system/multi-user.target.wants/omamobile-aoc.service \
+  usr/lib/systemd/system/omamobile-komodo-modem-boot.service \
+  usr/lib/systemd/system/omamobile-komodo-modem-svc.service \
+  usr/lib/systemd/system/omamobile-modem.service.d/10-komodo-no-start.conf \
+  usr/lib/systemd/system/omamobile-sitd.service.d/10-device-modem.conf \
+  usr/lib/systemd/system/omamobile-sitd.service.d/20-komodo-restart.conf \
+  usr/lib/omamobile/modem-sit.conf.d/50-komodo.conf \
+  usr/lib/omamobile-vendor/profiles/modem-svc.conf \
+  usr/share/alsa/ucm2/Google/komodo/HiFi.conf \
+  usr/share/alsa/ucm2/conf.d/aoc-snd-card/google,komodo-aoc-snd-card.conf \
+  usr/share/wireplumber/wireplumber.conf.d/55-komodo-aoc.conf \
+  usr/bin/omamobile-komodo-speaker-cal \
+  usr/bin/omamobile-komodo-speaker-cal-wait \
+  usr/lib/systemd/system/omamobile-komodo-speaker-cal.service \
+  usr/lib/systemd/user/wireplumber.service.d/50-omamobile-komodo-speaker-cal.conf \
+  usr/lib/udev/rules.d/20-omamobile-torch.rules \
+  usr/lib/udev/rules.d/72-omamobile-feedbackd.rules \
+  usr/lib/modprobe.d/omamobile-komodo-haptics.conf \
+  usr/lib/systemd/system.conf.d/10-komodo-watchdog.conf \
+  usr/lib/systemd/sleep.conf.d/10-omamobile-komodo.conf \
+  usr/share/doc/omamobile-device-komodo/README.md \
+  usr/lib/systemd/system-sleep/omamobile-komodo-nfc \
+  usr/lib/systemd/system/multi-user.target.wants/omamobile-komodo-root-ready.service \
+  usr/lib/systemd/system/multi-user.target.wants/omamobile-komodo-gpu.service \
+  usr/lib/systemd/system/multi-user.target.wants/omamobile-komodo-haptics.service \
+  usr/lib/systemd/network/20-usb-gadget.network \
+  usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf \
+  usr/lib/udev/rules.d/10-omamobile-storage.rules \
+  usr/share/uwsm/env.d/omamobile-komodo-gpu \
+  usr/share/licenses/omamobile-device-komodo/LICENSE; do
+  [[ -e "$tmp/pkg/$path" ]] || fail "package installs $path"
+done
+pass "package() stages every declared runtime file"
+nostart=$tmp/pkg/usr/lib/systemd/system/omamobile-modem.service.d/10-komodo-no-start.conf
+guard=$(sed -n 's/^ConditionPathExists=!//p' "$nostart")
+[[ $guard == /* && -e $tmp/pkg$guard ]] || fail "the generic modem unit's guard negates a path the package installs ($guard)"
+grep -Fxq 'MemorySleepMode=s2idle' "$tmp/pkg/usr/lib/systemd/sleep.conf.d/10-omamobile-komodo.conf" || fail "suspend stays on s2idle"
+
+feedback_rule="$tmp/pkg/usr/lib/udev/rules.d/72-omamobile-feedbackd.rules"
+[[ $(grep -Ec 'TAG[+]=|FEEDBACKD_TYPE' "$feedback_rule") == 1 ]] || fail "one haptics access rule"
+grep -Fxq 'SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT}=="1", SUBSYSTEMS=="input", ATTRS{name}=="cs40l26_vibra", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"' \
+  "$feedback_rule" || fail "feedbackd is limited to the CS40L26 input device"
+if command -v udevadm >/dev/null && udevadm --help | grep -c '  verify ' >/dev/null; then
+  udevadm verify "$feedback_rule" || fail "udev accepts the haptics rule"
+fi
+haptics_conf="$tmp/pkg/usr/lib/modprobe.d/omamobile-komodo-haptics.conf"
+grep -qx 'blacklist cs40l26_vibra' "$haptics_conf" || fail "CS40L26 loads only behind the hang marker"
+test/haptics-start || fail "test/haptics-start"
+grep -Fxq 'options cs40l26_vibra max_buzz_ms=100' "$haptics_conf" || fail "each haptic effect is bounded"
+pass "CS40L26 haptics load at boot, bounded, with a dedicated feedbackd rule"
+
+grep -q 'KERNEL=="sda", MODE="0000"' \
+  "$tmp/pkg/usr/lib/udev/rules.d/10-omamobile-storage.rules" || fail "main UFS disk node stays inaccessible"
+grep -q 'ENV{ID_PART_ENTRY_NAME}!="userdata"' \
+  "$tmp/pkg/usr/lib/udev/rules.d/10-omamobile-storage.rules" || fail "Android partitions stay hidden from desktop tools"
+grep -q 'for _ in {1..10}' bin/omamobile-komodo-root-ready || fail "USB address wait is bounded"
+grep -q 'sleep 1' bin/omamobile-komodo-root-ready || fail "USB address wait retries"
+pass "storage guard installs and USB address wait is bounded"
+
+grep -q '/dev/watchdog0' bin/omamobile-komodo-gpu-start || fail "GPU start requires the hardware watchdog"
+grep -qxF 'blacklist panthor' vendor/modprobe.d/omamobile-komodo-gpu.conf || fail "Panthor is blacklisted from unguarded modalias loads"
+marker_line=$(grep -nF 'gpu > "$marker"' bin/omamobile-komodo-gpu-start | cut -d: -f1)
+probe_line=$(grep -nF 'if ! modprobe panthor;' bin/omamobile-komodo-gpu-start | cut -d: -f1)
+[[ -n $marker_line && -n $probe_line && $marker_line -lt $probe_line ]] || fail "GPU attempt marker precedes probe"
+[[ $(grep -cF 'if ! modprobe panthor;' bin/omamobile-komodo-gpu-start) == 1 ]] || fail "GPU driver is loaded only by the guard"
+[[ " $(sed -n 's/^DTB_OVERLAYS="\(.*\)"$/\1/p' device.conf) " != *' wifi-host-test '* ]] || fail "unverified Wi-Fi overlay is not selected"
+grep -qE '^DTB_OVERLAYS="(synaptics-touch-test gpu-test|modem-cpif|modem-cpif aoc-sound)?"$' device.conf || fail "only the individually qualified overlays are selected (touch and the guarded GPU, or the modem's CPIF node and the AoC sound card)"
+pass "unverified Wi-Fi is excluded and GPU loading stays guarded"
+
+grep -qE '^options clk_acpm zumapro_gpu_max_khz=[0-9]+$' "$tmp/pkg/usr/lib/modprobe.d/omamobile-komodo-clk-acpm.conf" \
+  || fail "the GPU clock file sets clk_acpm's zumapro_gpu_max_khz"
+# Every row of the 9 Pro XL's BCL caps its GPU at 723 MHz (google-bcl freq_qos, stock dtbo)
+(( $(sed -n 's/^options clk_acpm zumapro_gpu_max_khz=//p' vendor/modprobe.d/omamobile-komodo-clk-acpm.conf) <= 723000 )) \
+  || fail "the GPU's ceiling stays at or below the 9 Pro XL's BCL cap, 723 MHz"
+pass "the GPU clock file sets a ceiling of at most 723 MHz"
+
+for unit in vendor/systemd/system/*.service; do
+  exe=$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$unit" | sed -n '1p')
+  [[ $exe != /usr/local/* && $exe != /etc/* ]] || fail "$unit starts a packaged program, not a hand-copied one"
+done
+! grep -q '^options' vendor/modprobe.d/komodo-modem.conf || fail "no modem module options: the link driver's defaults (#425) are the tested order"
+grep -qE '^follow_screen = yes$' vendor/omamobile/modem-sit.conf.d/50-komodo.conf || fail "the modem is told when the panel goes off"
+pass "the modem's link options and screen state, and the units' programs, are the package's"
+
+# Idle power: the memory rate follows the panels, and ASPM L1 goes to the root port first.
+idle=$tmp/idle; mkdir -p "$idle/acpm" "$idle/drm/card0-DSI-1" "$idle/net/wlp1s0" "$idle/pci/0000:00:00.0/0000:01:00.0"
+ln -s "$idle/pci/0000:00:00.0/0000:01:00.0" "$idle/net/wlp1s0/device"
+printf '#!/bin/bash\necho "$*" >> "%s/setpci.log"\n[[ $3 == *=* ]] || echo 0040\n' "$idle" > "$idle/setpci"; chmod +x "$idle/setpci"
+idle_run() { OMAMOBILE_KOMODO_ACPM=$idle/acpm OMAMOBILE_KOMODO_DRM=$idle/drm OMAMOBILE_KOMODO_NET=$idle/net \
+  OMAMOBILE_KOMODO_SCREEN_OFF_PATH=$idle/screen_off \
+  OMAMOBILE_KOMODO_SETPCI=$idle/setpci OMAMOBILE_KOMODO_IDLE_CONF=$idle/conf XDG_RUNTIME_DIR=$idle \
+  OMAMOBILE_KOMODO_IDLE_ONCE=1 bin/omamobile-komodo-idle-power >/dev/null; }
+echo 2028000 > "$idle/acpm/mif_khz"; echo Off > "$idle/drm/card0-DSI-1/dpms"; idle_run
+[[ ! -s $idle/setpci.log ]] || fail "Wi-Fi ASPM L1 is opt-in"
+echo OMAMOBILE_KOMODO_WIFI_L1=1 > "$idle/conf"; echo 2028000 > "$idle/acpm/mif_khz"; idle_run
+[[ $(<"$idle/acpm/mif_khz") == 421000 ]] || fail "memory interface goes to 421 MHz with every panel off"
+echo On > "$idle/drm/card0-DSI-1/dpms"; idle_run
+[[ $(<"$idle/acpm/mif_khz") == 2028000 ]] || fail "memory interface is back at the boot rate with a panel on"
+[[ $(grep -c '=0002:0003' "$idle/setpci.log") == 4 && $(grep '=0002:0003' "$idle/setpci.log" | sed -n '1p') == *0000:00:00.0* ]] \
+  || fail "ASPM L1 is set on the root port, then on the Wi-Fi function"
+: > "$idle/setpci.log"; echo OMAMOBILE_KOMODO_WIFI_L1=0 > "$idle/conf"; idle_run
+[[ ! -s $idle/setpci.log ]] || fail "OMAMOBILE_KOMODO_WIFI_L1=0 leaves the link alone"
+rm -r "$idle/drm/card0-DSI-1"; echo 2028000 > "$idle/acpm/mif_khz"; idle_run
+[[ $(<"$idle/acpm/mif_khz") == 2028000 ]] || fail "no panel to read keeps the memory fast"
+pass "idle power follows the panels; opt-in ASPM L1 goes upstream first"
+
+[[ ! -e $idle/screen_off ]] || fail "no display parameter on older kernels"
+echo 0 > "$idle/screen_off"; idle_run
+[[ $(<"$idle/screen_off") == 1 ]] || fail "DPMS off stops black frames"
+echo 2 > "$idle/screen_off"; idle_run
+[[ $(<"$idle/screen_off") == 2 ]] || fail "an existing panel sleep policy is preserved"
+echo OMAMOBILE_KOMODO_STOP_FRAMES=0 >> "$idle/conf"
+echo 0 > "$idle/screen_off"; idle_run
+[[ $(<"$idle/screen_off") == 0 ]] || fail "frame stopping can be disabled"
+pass "idle power stops black frames only when supported and enabled"
+
+[[ -x $tmp/pkg/usr/lib/systemd/system-sleep/omamobile-komodo-nfc ]] || fail "the NFC sleep hook is executable"
+test/nfc-sleep
+test/modem-up || fail "test/modem-up"
+bash -n bin/omamobile-komodo-modem-up test/modem-up || fail "the modem start parses"
+
+# --- the speaker calibration: installed, not enabled, after the AoC; WirePlumber waits for it ---
+bash -n bin/omamobile-komodo-speaker-cal bin/omamobile-komodo-speaker-cal-wait test/speaker-cal test/speaker-cal-wait || fail "the speaker calibration scripts parse"
+[[ -z $(find "$tmp/pkg" -path '*.wants/*' -name 'omamobile-komodo-speaker-cal.service') ]] \
+  || fail "the speaker calibration is not enabled by the package"
+spkunit=vendor/systemd/system/omamobile-komodo-speaker-cal.service
+grep -qx 'Requires=omamobile-aoc.service' "$spkunit" || fail "the speaker calibration needs the AoC start"
+grep -qE '^After=(.* )?omamobile-aoc\.service( |$)' "$spkunit" || fail "the speaker calibration runs after the AoC start"
+grep -qx 'ExecStopPost=/usr/bin/omamobile-komodo-speaker-cal --stop-post' "$spkunit" || fail "a killed run's writes are put back"
+grep -qx 'ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc' "$spkunit" || fail "the speaker calibration needs the AoC node"
+! grep -q '^Before=' "$spkunit" || fail "the speaker calibration is off the login path"
+grep -qx 'ExecStartPre=-/usr/bin/omamobile-komodo-speaker-cal-wait' vendor/systemd/user/wireplumber.service.d/50-omamobile-komodo-speaker-cal.conf \
+  || fail "WirePlumber waits for the calibration and cannot fail on it"
+grep -qx 'export LC_ALL=C' bin/omamobile-komodo-speaker-cal || fail "the speaker calibration matches amixer's text under LC_ALL=C"
+grep -qE "^depends=\(.*\bf2fs-tools\b" PKGBUILD || fail "the speaker calibration needs dump.f2fs (f2fs-tools)"
+test/speaker-cal >/dev/null || fail "test/speaker-cal"
+test/speaker-cal-wait >/dev/null || fail "test/speaker-cal-wait"
+pass "the speaker calibration: installed, not enabled, after the AoC; WirePlumber waits; its tests pass"

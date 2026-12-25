@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Pixel 9 Pro XL idle power for display, memory and Wi-Fi
+After=systemd-modules-load.service
+ConditionPathExists=/sys/module/clk_acpm
+
+[Service]
+ExecStart=/usr/bin/omamobile-komodo-idle-power
+Restart=on-failure
+RestartSec=5
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
