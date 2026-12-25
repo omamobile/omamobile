@@ -1,23 +1,25 @@
 # SPDX-License-Identifier: MIT
-# Omarchy Trace: plays trace-01.png .. trace-30.png once (Omarchy's logo
+# Omarchy Trace: plays the trace-NN.png frames once (Omarchy's logo
 # outlined, then filled; made by tools/gen-plymouth-trace.py) and holds the
 # last frame, which is Omarchy's logo.png unchanged, until Plymouth quits.
-# Plymouth lives about 1.6 s on husky, so the animation takes 0.6 s, and a
-# quit before it ends jumps to the last frame, so the image kept on screen
-# by --retain-splash is always the whole logo.
+# It plays every second frame, about 0.3 s at best, because Plymouth is up
+# only briefly on husky. It has to end before the quit: Plymouth removes the
+# display before it calls quit_callback, so with --retain-splash the frame on
+# screen at the quit is the one that stays.
 
 Window.SetBackgroundTopColor(0.101, 0.105, 0.149);
 Window.SetBackgroundBottomColor(0.101, 0.105, 0.149);
 
 global.frame_count = 30;
-global.ticks_per_frame = 1;  # refresh runs at 50 Hz: 50 frames/s, 0.6 s in all
-for (i = 1; i <= global.frame_count; i++) {
+global.frame_step = 2;       # trace-02, -04 .. -30
+global.ticks_per_frame = 1;  # refresh runs at 50 Hz
+for (i = global.frame_step; i <= global.frame_count; i = i + global.frame_step) {
   if (i < 10) name = "trace-0" + i + ".png";
   else name = "trace-" + i + ".png";
   frames[i] = Image(name);
 }
-sprite = Sprite(frames[1]);
-global.frame = 1;
+sprite = Sprite(frames[global.frame_step]);
+global.frame = global.frame_step;
 global.tick = 0;
 global.layout_width = 0;
 global.layout_height = 0;
@@ -25,8 +27,8 @@ global.layout_height = 0;
 fun layout() {
   global.layout_width = Window.GetWidth();
   global.layout_height = Window.GetHeight();
-  sprite.SetX(Window.GetWidth() / 2 - frames[1].GetWidth() / 2);
-  sprite.SetY(Window.GetHeight() / 2 - frames[1].GetHeight() / 2);
+  sprite.SetX(Window.GetWidth() / 2 - frames[global.frame_step].GetWidth() / 2);
+  sprite.SetY(Window.GetHeight() / 2 - frames[global.frame_step].GetHeight() / 2);
 }
 layout();
 
@@ -37,7 +39,7 @@ fun refresh_callback() {
     global.tick++;
     if (global.tick >= global.ticks_per_frame) {
       global.tick = 0;
-      global.frame++;
+      global.frame = global.frame + global.frame_step;
       sprite.SetImage(frames[global.frame]);
     }
   }
