@@ -3,8 +3,10 @@
 
 Status (2026-11-18): **H0b passed, and H1 passed (touch, display and a
 played haptic effect not checked; carried into H2), on this unit (section
-4); H2 to H4 have not run.** s2idle has run on one 8 Pro already,
-Lef's (section 4, from #642 and #724). This file is the runbook Derek asked
+4); H2 to H4 have not run on it.** On Lef's 8 Pro comparable steps
+passed on 2026-12-13 on a local kernel, with Wi-Fi left loaded and the NFC
+driver bound: an RTC wake, a Power wake and ten cycles (section 4). Its first s2idle runs are there too
+(from #642 and #724). This file is the runbook Derek asked
 for on #656 before a first attended suspend test on another unit: what
 husky has for the three things he named (Wi-Fi across sleep, UFS
 `spm_lvl`, NFC), the stages, and how to get out. It follows cheetah's
@@ -204,8 +206,8 @@ Reconnect after about a minute and run `tools/phone-ssh "$after"`.
   comes up on Power; touch, display, GPU, Bluetooth and haptics (a played
   effect) work, which also covers what H1 left unchecked; Wi-Fi reconnects
   after the reload.
-- **Risk:** low to medium: the first RTC-woken s2idle on an 8 Pro (Lef's
-  had no RTC device).
+- **Risk:** low to medium: the first RTC-woken s2idle on this
+  unit (Lef's 8 Pro did it on 2026-12-13 on a local kernel, section 4).
 
 **H3: woken by Power.** `pre`, then `sleep_cmd h3` (no alarm); Colin
 presses Power once after about 60 s. Then:
@@ -387,3 +389,41 @@ linux-omamobile#262; power off with the cable in on this unit;
 upower at 3 % with the cable in (upower acts on the battery's own
 `Discharging` reading, which at full charge with the cable in showed up
 at times); what plugging in the off phone does.
+
+**Lef's 8 Pro, 2026-12-13, RTC wake, Power wake and ten cycles: passed.**
+Not this plan's H2 to H4 to the letter: a local, unpublished kernel
+(`7.3.0-rc6-omamobile-push1-usb3t0-g3dd6c179edad`), a local
+`omamobile-device-husky` 0.1.23 with the sleep drop-in (`SuspendState=freeze`,
+`MemorySleepMode=s2idle`) put in `/etc` by hand, and Wi-Fi and the PCIe host
+left loaded. The rehearsal and the first RTC wake wrote the sleep state
+directly (`pm_test` with `echo freeze`, and `rtcwake`), the alarms were 60 s
+and 30 s where the plan has 30 s and 20 s, and the Power wake had a fallback
+alarm. `nxp-nci`, with a local fix for its COLD mode, was bound, with neard
+stopped and NFC blocked through rfkill. No AoC module was loaded. systemd's runtime watchdog was off for every
+sleep. Attended, one boot, `spm_lvl` 5, SoC 49 to 53 C before each sleep;
+the USB cable to a computer in for the first two sleeps, a charger for the
+rest. These figures are from the saved run logs and the notes taken during
+the run; the journal of that boot is gone.
+
+| Run | How | Woken by | `suspend_stats` success |
+| --- | --- | --- | --- |
+| rehearsal | `pm_test` freezer, devices, platform | the test itself | 0 to 3 |
+| RTC wake | `rtcwake -m freeze -s 60` | the RTC, after about 61 s (`pm_wakeup_irq` was the S2MPG14's) | 3 to 4 |
+| RTC wake, the normal path | `systemctl suspend`, alarm at 60 s | the RTC | 4 to 5 |
+| Power wake | `systemctl suspend`, alarm at 300 s as a fallback | Power, after about 31 s | 5 to 6 |
+| ten cycles | `systemctl suspend`, alarm at 30 s | the RTC, each time | 6 to 16 |
+
+- `fail` stayed 0 throughout. `rtc-alarm0` counted one interrupt per RTC
+  wake and none for the Power wake (read up to the start of the tenth
+  cycle).
+- After the Power wake `omamobile-sleepd` logged the key and that it was
+  lighting the lock screen; SSH over Wi-Fi answered 10 s after the resume.
+- Each cycle's result was read over SSH on Wi-Fi. After the rehearsal and
+  the first sleep the kernel log had the known `Flowring creation failed`
+  lines, then a ping worked. No stall, lockup, SMC or BUG line in the ten
+  cycles. `KEY_VOLUMEUP` had no interrupt up to the start of the tenth.
+- Not tested: touch, display, GPU, Bluetooth and haptics after a wake; how
+  fast Power lights the screen; a sleep longer than about a minute; the
+  current while asleep; the AoC modules across a sleep; NFC after a wake;
+  auto sleep; and any of this on a published kernel. No record was kept of
+  section 2's UFS check after each sleep.
