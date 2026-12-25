@@ -123,6 +123,22 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(app_service.UnconfirmedRelease):
             app_service.serve_one(self.service, mine, {os.getuid()})
         self.assertEqual(mine.fileno(), -1)
+    def serve(self, request, leaves):
+        mine, theirs = socket.socketpair()
+        self.addCleanup(mine.close)
+        self.addCleanup(theirs.close)
+        theirs.sendall(request)
+        if leaves:
+            theirs.close()
+        self.service.dispatch = Mock(return_value={})
+        self.assertFalse(app_service.serve_one(self.service, mine, {os.getuid()}))
+        return self.service.dispatch.call_count
+    def test_dial_whose_requester_gave_up_is_not_placed(self):
+        dial = b'{"action":"dial","number":"+12025550123"}\n'
+        self.assertEqual(self.serve(dial, leaves=True), 0)
+        self.assertEqual(self.serve(dial, leaves=False), 1)
+    def test_hangup_counts_even_when_its_requester_left(self):
+        self.assertEqual(self.serve(b'{"action":"hangup"}\n', leaves=True), 1)
     def test_ring_does_not_autoanswer_and_release_restores_audio(self):
         n=b'+12025550123'; body=struct.pack('<HBH',1,7,len(n))+n
         packet=struct.pack('<BBHHH',2,0,0x0d01,8+len(body),0)+body

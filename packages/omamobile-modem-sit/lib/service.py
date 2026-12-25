@@ -1084,6 +1084,17 @@ def notify(message):
         sock.sendall(message.encode())
 
 
+def requester_gone(connection):
+    """Whether the other end has closed the connection. A client sends one
+    line and keeps its end open for the reply."""
+    if not select.select([connection], [], [], 0)[0]:
+        return False
+    try:
+        return connection.recv(1, socket.MSG_PEEK) == b''
+    except OSError:
+        return True
+
+
 def serve_one(service, connection, clients):
     """One request on one connection. True if the connection became a
     subscriber (the caller then keeps it open)."""
@@ -1107,6 +1118,11 @@ def serve_one(service, connection, clients):
             connection.sendall(json.dumps(dict(ok=True, result=dict(subscribed=True))).encode() + b'\n')
             service.subscribe(connection)
             return True
+        if isinstance(request, dict) and request.get('action') == 'dial' and requester_gone(connection):
+            # It waited behind a slow request (an SMS may take 90 s a part)
+            # until its client gave up and reported the call as failed.
+            print('Dial dropped: the requester has gone', flush=True)
+            return False
         result = service.dispatch(request)
         response = dict(ok=True, result=result)
     except UnconfirmedRelease:
