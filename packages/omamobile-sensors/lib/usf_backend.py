@@ -14,7 +14,7 @@ then probes its physical sensors, which needs their supplies on
 
 A claim starts sampling on the AoC; the last release stops it.
 
-Streams (the gyroscope) differ from the UI sensors: every sample goes to the
+Streams (gyroscope, accelerometer) differ from the UI sensors: every sample goes to the
 proxy, with its timestamp moved from the AoC's clock to CLOCK_MONOTONIC
 (AocClock), so that a camera can line the samples up with its frames.
 """
@@ -58,7 +58,7 @@ KINDS = {
     'compass': (SENSOR_ORIENTATION, 200_000_000, usf.RPT_CONTINUOUS, False),  # 5 Hz
 }
 # kind -> USF sensor type, for the sample streams (all physical sensors).
-STREAMS = {'gyro': usf.SENSOR_GYRO}
+STREAMS = {'gyro': usf.SENSOR_GYRO, 'accel_stream': usf.SENSOR_ACCEL}
 CLIENT_ID = 0x4F4D5350   # "OMSP"
 # The AoC's clock and the kernel's boottime, read together by the kernel
 # (aoc.c: arch_timer_read_counter(), then ktime_get_boottime()).
@@ -269,7 +269,7 @@ class AocClock:
 
 
 def stream_samples(batch, clock):
-    """A compact gyroscope batch as [(monotonic ns, x, y, z)]."""
+    """A compact batch of a stream as [(monotonic ns, x, y, z)]."""
     return [(clock.to_monotonic(ts), vals[0], vals[1], vals[2])
             for ts, _acc, vals in batch['samples'] if len(vals) >= 3]
 

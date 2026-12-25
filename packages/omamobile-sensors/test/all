@@ -137,6 +137,22 @@ assert [round(v, 4) for v in gyro[0][1:]] == [0.01, -0.02, 9.81]
 be.stop_stream('gyro')
 assert not tr.sim.active and 'gyro' not in be.sampling
 assert len(sent(usf.REQ_STOP_SAMPLING)) == 1
+# the accelerometer: every sample to its stream, while the 15 Hz one that
+# auto-rotate claims runs beside it and keeps its own reports
+got.clear()
+be.start('accel')
+be.start_stream('accel_stream', 8_333_333)
+handles = [st[0] for st in tr.sim.active.values()]
+assert len(handles) == 2 and handles[0] == handles[1], 'the stream reads another sensor than the accelerometer'
+end = time.monotonic() + 0.3
+while time.monotonic() < end:
+    be._drain(be.client.poll(0.01))
+assert len([s for k, v in got if k == 'accel_stream' for s in v]) >= 10, got[:3]
+assert any(k == 'accel' and len(v) == 3 for k, v in got), 'the slow accelerometer went quiet'
+be.stop_stream('accel_stream')
+assert 'accel' in be.sampling and len(tr.sim.active) == 1
+be.stop('accel')
+assert not tr.sim.active
 PY
 pass "gyroscope rates, records, AoC clock and USF backend"
 
@@ -256,6 +272,9 @@ if command -v dbus-run-session >/dev/null; then
     python3 lib/gyro.py --session --duration 30 > /dev/null 2>&1 & k=$!
     sleep 1; kill -9 $k; wait $k 2>/dev/null
     python3 test/gyro_release.py > "$1/gyro-release.txt" 2>&1 || echo FAILED >> "$1/gyro-release.txt"
+    python3 lib/gyro.py --session --accel --rate 100 --duration 1.5 --stats > "$1/accel-stats.txt" 2>&1 & a=$!
+    python3 lib/gyro.py --session --rate 30 --duration 0.7 > /dev/null 2>&1
+    wait $a
     sleep 0.5; kill $p' _ "$tmp" || true
   grep -q "240.0 Hz" "$tmp/gyro-stats.txt" || { cat "$tmp/gyro-stats.txt" >&2; fail "gyroscope stream at 240 Hz"; }
   grep -q "dropped (seq gaps)  0" "$tmp/gyro-stats.txt" || fail "gyroscope stream drops nothing"
@@ -266,8 +285,13 @@ if command -v dbus-run-session >/dev/null; then
   sed -n 's/^test backend: //p' "$tmp/gyro-proxy.log" > "$tmp/gyro-events"
   printf '%s\n' 'gyro at 240 Hz' 'gyro stopped' 'gyro at 120 Hz' 'gyro stopped' 'gyro at 480 Hz' \
     'gyro stopped' 'gyro at 120 Hz' 'gyro stopped' 'gyro at 240 Hz' 'gyro stopped' 'gyro at 60 Hz' \
-    'gyro stopped' | diff -u - "$tmp/gyro-events" || fail "the gyroscope follows the claims and stops with the last"
+    'gyro stopped' 'gyro at 30 Hz' 'gyro stopped' | diff -u - <(grep -v accel "$tmp/gyro-events") || fail "the gyroscope follows the claims and stops with the last"
   pass "gyroscope stream over D-Bus"
+  grep -q "120.0 Hz" "$tmp/accel-stats.txt" && grep -q "dropped (seq gaps)  0" "$tmp/accel-stats.txt" ||
+    { cat "$tmp/accel-stats.txt" >&2; fail "accelerometer stream at 120 Hz beside the gyroscope's"; }
+  grep accel "$tmp/gyro-events" | diff -u <(printf '%s\n' 'accel_stream at 120 Hz' 'accel_stream stopped') - ||
+    fail "the two streams don't touch each other"
+  pass "accelerometer stream over D-Bus"
 fi
 
 ./install "$tmp/root"

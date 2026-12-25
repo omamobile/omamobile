@@ -138,6 +138,21 @@ axes is the camera's side (its rotation in the device tree).
 Needs the AoC running (`omamobile-aoc.service` in omamobile-device-cheetah).
 Bring-up: `device/cheetah/AOC-PLAN.md`, stage C6.
 
+### Accelerometer stream (`org.omamobile.SensorProxy.Accel1`)
+
+The same for every accelerometer sample, for programs that need the motion
+itself and not only which way up the phone is: object
+`/net/hadess/SensorProxy/Accelerometer`, with `ClaimAccelerometer`,
+`ReleaseAccelerometer` and `HasAccelerometer`. Rates, records, timestamps and
+the end of a claim are as above; `x`, `y`, `z` are in m/s² in the same axes
+and, as on Android, include gravity: a phone lying on its back reads about
++9.8 on z. It runs beside the slow readings that auto-rotate claims
+(`net.hadess.SensorProxy`), which stay as they are.
+
+```sh
+omamobile-gyro --accel --stats --duration 5
+```
+
 ### Proximity behind a replacement display
 
 The TMD3719 sits under the panel and measures its own infrared through it. A

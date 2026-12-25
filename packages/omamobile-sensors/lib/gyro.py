@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 """omamobile-gyro: read the gyroscope stream of omamobile-sensor-proxy
 (org.omamobile.SensorProxy.Gyro1), as a test and a reference client.
+--accel reads the accelerometer's (Accel1) instead, in m/s².
 
-  omamobile-gyro [--rate HZ] [--duration S] [--stats | --integrate] [--session]
+  omamobile-gyro [--accel] [--rate HZ] [--duration S] [--stats | --integrate] [--session]
 
 By default it prints one line per record: CLOCK_MONOTONIC ns, x, y, z in
 rad/s, seq. --stats prints the achieved rate, the spread of the sample
@@ -28,13 +29,17 @@ from gi.repository import Gio, GLib  # noqa: E402
 NAME = 'net.hadess.SensorProxy'
 PATH = '/net/hadess/SensorProxy/Gyro'
 IFACE = 'org.omamobile.SensorProxy.Gyro1'
+ACCEL_PATH = '/net/hadess/SensorProxy/Accelerometer'
+ACCEL_IFACE = 'org.omamobile.SensorProxy.Accel1'
 RECORD = struct.Struct('<QfffI')
 
 
-def claim(bus, rate):
-    """ClaimGyroscope: (socket, rate the sensor runs at)."""
+def claim(bus, rate, accel=False):
+    """ClaimGyroscope or ClaimAccelerometer: (socket, rate the sensor runs at)."""
+    path, iface, method = ((ACCEL_PATH, ACCEL_IFACE, 'ClaimAccelerometer') if accel else
+                           (PATH, IFACE, 'ClaimGyroscope'))
     reply, fds = bus.call_with_unix_fd_list_sync(
-        NAME, PATH, IFACE, 'ClaimGyroscope', GLib.Variant('(u)', (rate,)),
+        NAME, path, iface, method, GLib.Variant('(u)', (rate,)),
         GLib.VariantType('(hu)'), Gio.DBusCallFlags.NONE, 5000, None, None)
     index, actual = reply.unpack()
     fd = fds.steal_fds()[index]
@@ -64,7 +69,7 @@ def pct(values, p):
     return s[min(len(s) - 1, int(p / 100 * len(s)))]
 
 
-def stats(rows, rate, out=sys.stdout):
+def stats(rows, rate, what='mean rate rad/s ', out=sys.stdout):
     if len(rows) < 3:
         print(f'only {len(rows)} records', file=out)
         return 1
@@ -83,13 +88,14 @@ def stats(rows, rate, out=sys.stdout):
     print(f'packets             {len(set(r[0] for r in rows))} (records per read: '
           f'{len(rows) / len(set(r[0] for r in rows)):.2f})', file=out)
     print(f'dropped (seq gaps)  {lost}', file=out)
-    print(f'mean rate rad/s     x {statistics.mean(r[2] for r in rows):+.5f}  '
+    print(f'{what}    x {statistics.mean(r[2] for r in rows):+.5f}  '
           f'y {statistics.mean(r[3] for r in rows):+.5f}  z {statistics.mean(r[4] for r in rows):+.5f}', file=out)
     return 0
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--accel', action='store_true', help='the accelerometer instead')
     ap.add_argument('--rate', type=int, default=200, help='requested rate in Hz (default 200)')
     ap.add_argument('--duration', type=float, default=5.0)
     mode = ap.add_mutually_exclusive_group()
@@ -97,9 +103,11 @@ def main(argv=None):
     mode.add_argument('--integrate', action='store_true', help='print the angle turned about each axis')
     ap.add_argument('--session', action='store_true', help='use the session bus (testing)')
     a = ap.parse_args(argv)
+    if a.accel and a.integrate:
+        ap.error('--integrate is for the gyroscope')
     bus = Gio.bus_get_sync(Gio.BusType.SESSION if a.session else Gio.BusType.SYSTEM, None)
-    sock, rate = claim(bus, a.rate)
-    print(f'omamobile-gyro: gyroscope at {rate} Hz', file=sys.stderr, flush=True)
+    sock, rate = claim(bus, a.rate, a.accel)
+    print(f'omamobile-gyro: {"accelerometer" if a.accel else "gyroscope"} at {rate} Hz', file=sys.stderr, flush=True)
     rows = []
     angle = [0.0, 0.0, 0.0]
     prev = None
@@ -124,7 +132,7 @@ def main(argv=None):
     finally:
         sock.close()   # ends the claim
     if a.stats:
-        return stats(rows, rate)
+        return stats(rows, rate, 'mean m/s²       ' if a.accel else 'mean rate rad/s ')
     if a.integrate:
         print(f'total: x {angle[0]:+.1f}  y {angle[1]:+.1f}  z {angle[2]:+.1f} deg')
     return 0
