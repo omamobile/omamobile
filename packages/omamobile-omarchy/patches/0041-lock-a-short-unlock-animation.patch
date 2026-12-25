@@ -1,0 +1,300 @@
+# Lock: a short unlock animation (omamobile). Once PAM says yes, by PIN or
+# by fingerprint, the lock surface plays it and then the session unlocks;
+# Hyprland's own layer fade shows the desktop. Four choices, from the
+# lock-unlock-animation toggle file (~/.local/state/omarchy/toggles, like
+# lock-keypad; its first word, ripple when there is none or it is unknown):
+#
+#   ripple  a ring from the fingerprint sensor (or from the enter key, or
+#           the field, for a PIN) while the lock fades to the theme's
+#           background, 240 ms (the default)
+#   lift    fade and 24 px up, 220 ms
+#   fade    fade, 180 ms
+#   off     no animation
+#
+# All with Style.duration() and Style.easeOut, so reduce-motion turns them
+# off. Nothing is drawn over the desktop: it all happens inside the lock
+# surface: the Service drives each lock view through bound properties (a
+# serial, the style, where from), never by id.
+# Meanwhile there is no input, no blank and no fingerprint retry;
+# a hard cap unlocks after 400 ms whatever the animation does, a dark
+# display unlocks at once, and a lock
+# request while it plays (a power press before a suspend) cancels it and
+# stays locked.
+#
+# Against Omarchy 4.5.0-3, after 0003, 0011, 0023, 0026, 0039 and 0040.
+
+diff --git i/shell/plugins/lock/LockView.qml w/shell/plugins/lock/LockView.qml
+index 12a7320..0a59789 100644
+--- i/shell/plugins/lock/LockView.qml
++++ w/shell/plugins/lock/LockView.qml
+@@ -133,6 +133,66 @@ Item {
+   signal passwordTextEdited(string password)
+   signal clearFailureRequested()
+   signal wakeRequested()
++  signal unlockAnimationFinished()
++
++  // The unlock animation (omamobile), played on the lock surface once PAM
++  // said yes: "ripple" (a ring from the sensor, or from the key that
++  // submitted the PIN, while the lock fades to the theme's background),
++  // "lift" (fade and 24 px up), "fade", or "off". Returns its length in ms,
++  // 0 for none (off, or reduce-motion); the lock unlocks when it ends, and
++  // after 400 ms at the latest.
++  // The lock Service drives it: a new unlockSerial plays unlockRequest
++  // ("" stops and clears it).
++  property int unlockSerial: 0
++  property string unlockRequest: ""
++  property bool unlockFromFingerprint: false
++  onUnlockSerialChanged: {
++    if (unlockRequest === "") resetUnlock()
++    else playUnlock(unlockRequest, unlockFromFingerprint)
++  }
++  property string unlockPlaying: ""
++  property real unlockProgress: 0
++  property real unlockX: width / 2
++  property real unlockY: height / 2
++  readonly property real unlockReach: Math.sqrt(Math.pow(Math.max(unlockX, width - unlockX), 2)
++    + Math.pow(Math.max(unlockY, height - unlockY), 2))
++  function unlockDuration(style) {
++    return Style.duration(style === "ripple" ? 240 : style === "lift" ? 220 : style === "fade" ? 180 : 0)
++  }
++  function playUnlock(style, fromFingerprint) {
++    var ms = unlockDuration(style)
++    if (!(ms > 0)) return 0
++    if (fromFingerprint) {
++      unlockX = width / 2
++      unlockY = sensorKnown ? (sensorTopY + sensorBottomY) / 2 : height / 2
++    } else if (padShown && numberPad.visible) {
++      // the enter key, bottom right of the pad: the last key pressed
++      unlockX = numberPad.x + numberPad.width - numberPad.key / 2
++      unlockY = numberPad.y + numberPad.height - numberPad.key / 2
++    } else {
++      unlockX = inputField.x + inputField.width / 2
++      unlockY = inputField.y + inputField.height / 2
++    }
++    unlockPlaying = style
++    unlockAnimation.duration = ms
++    unlockAnimation.restart()
++    return ms
++  }
++  function resetUnlock() {
++    unlockAnimation.stop()
++    unlockPlaying = ""
++    unlockProgress = 0
++  }
++  NumberAnimation {
++    id: unlockAnimation
++    target: root
++    property: "unlockProgress"
++    from: 0
++    to: 1
++    easing.type: Easing.Bezier
++    easing.bezierCurve: Style.easeOut
++    onFinished: if (root.unlockPlaying !== "") root.unlockAnimationFinished()
++  }
+ 
+   function forcePasswordFocus() {
+     if (glance.showing) { glance.forceActiveFocus(); return }
+@@ -264,6 +324,7 @@ Item {
+   Rectangle {
+     anchors.fill: parent
+     color: Commons.Color.background
++    transform: Translate { y: root.unlockPlaying === "lift" ? -24 * root.unlockProgress : 0 }
+ 
+     BackgroundMedia {
+       id: wallpaper
+@@ -619,4 +680,34 @@ Item {
+       wakeSerial: root.wakeSerial
+     }
+   }
++
++  // The unlock animation's layer, over everything; it takes no input.
++  Item {
++    objectName: "lockUnlockAnimation"
++    anchors.fill: parent
++    visible: root.unlockPlaying !== ""
++    enabled: false
++
++    Rectangle {
++      objectName: "lockUnlockVeil"
++      anchors.fill: parent
++      color: Commons.Color.background
++      opacity: root.unlockProgress
++    }
++
++    Rectangle {
++      objectName: "lockUnlockRing"
++      visible: root.unlockPlaying === "ripple"
++      readonly property real r: Math.max(1, root.unlockReach * root.unlockProgress)
++      x: root.unlockX - r
++      y: root.unlockY - r
++      width: r * 2
++      height: r * 2
++      radius: r
++      color: "transparent"
++      border.width: Style.space(3)
++      border.color: Commons.Color.lock.borderActive
++      opacity: 1 - root.unlockProgress
++    }
++  }
+ }
+diff --git i/shell/plugins/lock/Service.qml w/shell/plugins/lock/Service.qml
+index a66a64e..13b5f1a 100644
+--- i/shell/plugins/lock/Service.qml
++++ w/shell/plugins/lock/Service.qml
+@@ -76,6 +76,28 @@ Item {
+   // The bridge latched a lockout (lockout_until in its state file).
+   property bool fingerprintLockoutLatched: false
+   readonly property string strongAuthCheck: "/usr/lib/omamobile-lock/strong-auth-check"
++  // The unlock animation (omamobile): ripple, lift, fade or off, from
++  // omarchy-toggle's lock-unlock-animation file; ripple when there is none.
++  // It plays on the lock surface after PAM said yes, then the session
++  // unlocks; unlockCapTimer unlocks after 400 ms whatever the animation does.
++  property string unlockStyle: "ripple"
++  property bool unlocking: false
++  // What the lock views play, bound into each (the views live in the lock
++  // surface's component, out of reach of these functions): a serial that
++  // moves on each change, the style ("" stops and clears it) and where from.
++  property int unlockSerial: 0
++  property string unlockPlaying: ""
++  property bool unlockFromFingerprint: false
++
++  function unlockDurationMs(style) {
++    return Style.duration(style === "ripple" ? 240 : style === "lift" ? 220 : style === "fade" ? 180 : 0)
++  }
++
++  function showUnlock(style, fromFingerprint) {
++    unlockPlaying = style
++    unlockFromFingerprint = !!fromFingerprint
++    unlockSerial += 1
++  }
+ 
+   readonly property bool locked: lockRequested || sessionLock.locked || sessionLock.secure
+ 
+@@ -225,6 +247,8 @@ Item {
+     fingerprintRetryTimer.stop()
+     fingerprintReachTimer.stop()
+     fingerprintResumeTimer.stop()
++    unlocking = false
++    unlockCapTimer.stop()
+     if (passwordPam.active) passwordPam.abort()
+     if (fingerprintPam.active) fingerprintPam.abort()
+   }
+@@ -237,6 +261,7 @@ Item {
+     }
+ 
+     resetAuthenticationState()
++    showUnlock("", false)
+     fingerprintHeldBack = true
+     strongAuthChecked = false
+     refreshStrongAuth()
+@@ -254,6 +279,37 @@ Item {
+     return true
+   }
+ 
++  // PAM said yes: the animation on the lock surface, then the unlock. No
++  // input, blank or fingerprint retry meanwhile; the cap unlocks after 400 ms
++  // even if the animation never ends. Reduce-motion, "off" or a dark
++  // display: at once.
++  function beginUnlock(fromFingerprint) {
++    if (!root.currentlyLocked() || unlocking) return
++    unlocking = true
++    idleBlankTimer.stop()
++    fingerprintRetryTimer.stop()
++    if (displayDark || !(unlockDurationMs(unlockStyle) > 0)) {
++      finishUnlock()
++      return
++    }
++    showUnlock(unlockStyle, fromFingerprint)
++    unlockCapTimer.restart()
++  }
++
++  // A lock request while the animation plays (a power press): stay locked.
++  function cancelUnlock() {
++    if (!unlocking) return
++    unlocking = false
++    unlockCapTimer.stop()
++    showUnlock("", false)
++    // the attempt that matched is over: let the retry start a new one
++    fingerprintAuthenticating = false
++    fingerprintReachTimer.stop()
++    logEvent("unlock-cancelled")
++    armBlankTimer()
++    armFingerprintRetry(FingerprintModel.MATCH_RETRY_MS)
++  }
++
+   function finishUnlock() {
+     if (!root.currentlyLocked()) return
+ 
+@@ -496,7 +552,7 @@ Item {
+       // A match after a run of misses is the recovery too; the unlock resets
+       // the streak without settling, so log it here or it leaves no trace.
+       if (fingerprintUnreachedStreak > 0) logEvent("fingerprint-recovered: streak=" + fingerprintUnreachedStreak)
+-      finishUnlock()
++      beginUnlock(true)
+     } else {
+       settleFingerprintAttempt(result === PamResult.Error)
+     }
+@@ -627,13 +683,17 @@ Item {
+         authenticatingPassword: root.authenticatingPassword
+         failureMessage: root.failureMessage
+         failedAttempts: root.failedAttempts
+-        inputEnabled: root.lockRequested
++        inputEnabled: root.lockRequested && !root.unlocking
+         loadBackground: root.locked
+         passwordText: root.enteredPassword
+         onPasswordTextEdited: function(password) { root.enteredPassword = password }
+         onSubmitPassword: function(password) { root.submitPassword(password) }
+         onClearFailureRequested: root.failureMessage = ""
+-        onWakeRequested: root.runWake()
++        onWakeRequested: if (!root.unlocking) root.runWake()
++        unlockSerial: root.unlockSerial
++        unlockRequest: root.unlockPlaying
++        unlockFromFingerprint: root.unlockFromFingerprint
++        onUnlockAnimationFinished: if (root.unlocking) root.finishUnlock()
+       }
+ 
+     }
+@@ -694,7 +754,7 @@ Item {
+       if (!root.lockRequested) return
+       if (result === PamResult.Success) {
+         root.passStrongAuth(pin)
+-        root.finishUnlock()
++        root.beginUnlock(false)
+       } else {
+         root.handlePasswordFailure()
+       }
+@@ -819,6 +879,26 @@ Item {
+     }
+   }
+ 
++  Timer {
++    id: unlockCapTimer
++    interval: 400
++    repeat: false
++    onTriggered: if (root.unlocking) root.finishUnlock()
++  }
++
++  // omarchy-toggle-style choice: the file's first word, else ripple.
++  FileView {
++    path: root.stateHome + "/omarchy/toggles/lock-unlock-animation"
++    watchChanges: true
++    printErrors: false
++    onLoaded: {
++      var word = String(text() || "").trim().toLowerCase()
++      root.unlockStyle = ["ripple", "lift", "fade", "off"].indexOf(word) >= 0 ? word : "ripple"
++    }
++    onLoadFailed: root.unlockStyle = "ripple"
++    onFileChanged: reload()
++  }
++
+   Timer {
+     id: fingerprintRetryTimer
+     interval: FingerprintModel.MATCH_RETRY_MS
+@@ -1080,6 +1160,7 @@ Item {
+       if (!root.passwordPamConfigured) return "missing-pam"
+       // omarchy-system-sleep-lock asks for the lock before every suspend.
+       if (root.currentlyLocked()) root.noteSleepRequested()
++      if (root.unlocking) root.cancelUnlock()
+       if (!root.currentlyLocked() && !root.beginLock()) return "failed"
+       return "ok"
+     }

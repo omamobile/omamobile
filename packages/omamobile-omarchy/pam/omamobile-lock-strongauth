@@ -1,0 +1,9 @@
+#%PAM-1.0
+# omamobile-lock-strongauth: the lock's PIN, checked again by root before the
+# strong-auth marker is written (omamobile-omarchy, lib/strongauth). The same
+# faillock tally as the lock's own omarchy-lock-password; no empty password.
+auth       required                    pam_faillock.so preauth silent deny=10 unlock_time=120
+auth       [success=1 default=bad]     pam_unix.so
+auth       [default=die]               pam_faillock.so authfail deny=10 unlock_time=120
+auth       required                    pam_faillock.so authsucc deny=10 unlock_time=120
+account    required                    pam_unix.so

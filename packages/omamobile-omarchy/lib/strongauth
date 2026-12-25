@@ -1,0 +1,296 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""omamobile-lock-strongauth: the lock's strong-auth marker, kept by root.
+
+The lock (Omarchy's, patched) unlocks with a PIN through its own PAM
+stack. Right after that succeeds it sends the PIN here, over
+/run/omamobile-lock/strongauth.sock (socket-activated, one instance per
+connection, stdin and stdout are the connection). This checks it again
+with its own PAM stack (/etc/pam.d/omamobile-lock-strongauth: faillock and
+pam_unix) for the user the kernel says is on the other end (SO_PEERCRED,
+never a name the client sends), and on success writes
+/run/omamobile-lock/strong-auth (root:root 0644): the boot id,
+/proc/uptime's seconds and the uid whose PIN it was (strong-auth-check
+accepts it only for that user). strong-auth-check reads it for the fingerprint PAM
+stack, so the session can't forge it.
+
+One request per connection, one line, at most 512 bytes:
+  VERIFY <PIN>   -> OK | FAIL      the PIN is never logged, and wiped from
+                                   this process's buffer after the check
+                                   (libpam's own copies are out of reach)
+  DROP           -> OK             the marker goes (the lock saw a lockout),
+                                   only when it holds the peer's own uid
+
+Lockout reset, OFF by default: only with /etc/omamobile/strongauth-reset-lockout
+present, after a verified PIN, and only when the fingerprint bridge has
+latched a lockout (lockout_until in /run/omamobile-fp-ui/state.json), it
+runs omamobile-fp-ctl RESETLOCKOUT, if that is installed and omamobile-fp
+is already running (nothing here starts the fingerprint stack). Off because
+whether RESETLOCKOUT's Gatekeeper check writes Trusty storage (the RPMB,
+shared with Android) has not been checked yet.
+
+  strongauth [--run DIR] [--fp-state FILE] [--fp-sock PATH] [--fp-ctl PATH]
+             [--pam-service NAME] [--min-uid N] [--reset-flag FILE]
+                                                  (the options are for tests)
+"""
+import ctypes
+import ctypes.util
+import json
+import os
+import pwd
+import socket
+import stat
+import struct
+import subprocess
+import sys
+
+MAX_REQUEST = 512
+opts = {
+    "--run": "/run/omamobile-lock",
+    "--fp-state": "/run/omamobile-fp-ui/state.json",
+    "--fp-sock": "/run/omamobile-fp/sock/bridge.sock",
+    "--fp-ctl": "/usr/lib/omamobile-fp/omamobile-fp-ctl",
+    "--pam-service": "omamobile-lock-strongauth",
+    "--min-uid": "1000",
+    "--reset-flag": "/etc/omamobile/strongauth-reset-lockout",
+}
+
+
+def log(text):
+    print("omamobile-lock-strongauth: " + text, file=sys.stderr, flush=True)
+
+
+# --- PAM through libpam, as the service user (root) ---
+PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_ON = 1, 2
+
+
+class PamMessage(ctypes.Structure):
+    _fields_ = [("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+
+class PamResponse(ctypes.Structure):
+    _fields_ = [("resp", ctypes.c_void_p), ("resp_retcode", ctypes.c_int)]
+
+
+CONV = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(PamMessage)),
+                        ctypes.POINTER(ctypes.POINTER(PamResponse)), ctypes.c_void_p)
+
+
+class PamConv(ctypes.Structure):
+    _fields_ = [("conv", CONV), ("appdata_ptr", ctypes.c_void_p)]
+
+
+def pam_check(service, user, secret):
+    """True when SERVICE's auth and account stacks accept SECRET for USER.
+    SECRET is the address of a NUL-terminated string, so no Python copy of
+    the PIN is made."""
+    libpam = ctypes.CDLL(ctypes.util.find_library("pam") or "libpam.so.0")
+    libc = ctypes.CDLL(None)
+    libc.calloc.restype = ctypes.c_void_p
+    libc.calloc.argtypes = [ctypes.c_size_t, ctypes.c_size_t]
+    libc.strdup.restype = ctypes.c_void_p
+    libc.strdup.argtypes = [ctypes.c_void_p]
+
+    def conv(n, msgs, resp, _data):
+        # PAM frees the answers: they must come from malloc
+        arr = libc.calloc(n, ctypes.sizeof(PamResponse))
+        if not arr:
+            return 5  # PAM_BUF_ERR
+        answers = ctypes.cast(arr, ctypes.POINTER(PamResponse))
+        for i in range(n):
+            if msgs[i].contents.msg_style in (PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_ON):
+                answers[i].resp = libc.strdup(secret)
+        resp[0] = answers
+        return 0
+
+    callback = CONV(conv)
+    handle = ctypes.c_void_p()
+    libpam.pam_start.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(PamConv), ctypes.POINTER(ctypes.c_void_p)]
+    libpam.pam_authenticate.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    libpam.pam_acct_mgmt.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    libpam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    pc = PamConv(callback, None)
+    rc = libpam.pam_start(service.encode(), user.encode(), ctypes.byref(pc), ctypes.byref(handle))
+    if rc != 0:
+        return False
+    rc = libpam.pam_authenticate(handle, 0)
+    if rc == 0:
+        rc = libpam.pam_acct_mgmt(handle, 0)
+    libpam.pam_end(handle, rc)
+    return rc == 0
+
+
+# --- the marker ---
+def run_dir_ok(d):
+    """The directory is root's own (the socket unit makes it), not a link."""
+    try:
+        s = os.lstat(d)
+    except OSError:
+        return False
+    return stat.S_ISDIR(s.st_mode) and s.st_uid == os.geteuid() and not s.st_mode & 0o022
+
+
+def write_marker(d, uid):
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        boot = f.read().strip()
+    with open("/proc/uptime") as f:
+        up = f.read().split()[0]
+    tmp = os.path.join(d, ".strong-auth.%d.new" % os.getpid())
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    try:
+        os.fchmod(fd, 0o644)
+        os.write(fd, ("%s %s %d\n" % (boot, up, uid)).encode())
+    finally:
+        os.close(fd)
+    os.rename(tmp, os.path.join(d, "strong-auth"))
+
+
+def marker_uid(d):
+    """The uid the marker was written for, or None."""
+    try:
+        with open(os.path.join(d, "strong-auth")) as f:
+            fields = f.read(200).split()
+        return int(fields[2]) if len(fields) == 3 else None
+    except (OSError, ValueError):
+        return None
+
+
+def drop_marker(d):
+    try:
+        os.unlink(os.path.join(d, "strong-auth"))
+    except FileNotFoundError:
+        pass
+
+
+def lockout_latched(path):
+    """The bridge's lockout_until: any value but 0 is a latched lockout."""
+    try:
+        with open(path) as f:
+            v = json.load(f).get("lockout_until", 0)
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0
+
+
+def reset_lockout(ctl, sock):
+    """RESETLOCKOUT through the bridge, only if it already runs."""
+    if not os.path.isfile(ctl) or not os.access(ctl, os.X_OK):
+        log("lockout latched; omamobile-fp-ctl not installed, left as it is")
+        return
+    try:
+        if not stat.S_ISSOCK(os.lstat(sock).st_mode):
+            return
+    except OSError:
+        log("lockout latched; the bridge is not running, left as it is")
+        return
+    if subprocess.run(["systemctl", "is-active", "-q", "omamobile-fp.service"]).returncode != 0:
+        log("lockout latched; omamobile-fp is not active, left as it is")
+        return
+    try:
+        rc = subprocess.run([ctl, "--socket", sock, "--timeout", "10", "RESETLOCKOUT"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25).returncode
+    except subprocess.TimeoutExpired:
+        rc = "timeout"
+    log("lockout reset after a verified PIN: %s" % ("ok" if rc == 0 else "failed (%s)" % rc))
+
+
+def read_request(conn, buf):
+    """Read one line into BUF (a bytearray, so it can be wiped); the line's
+    length, its newline replaced by a NUL, or None."""
+    conn.settimeout(5)
+    used = 0
+    view = memoryview(buf)
+    while buf.find(b"\n", 0, used) < 0 and used <= MAX_REQUEST:
+        n = conn.recv_into(view[used:MAX_REQUEST + 1])
+        if not n:
+            break
+        used += n
+    end = buf.find(b"\n", 0, used)
+    if end < 0 or used > MAX_REQUEST:
+        return None
+    buf[end] = 0
+    return end
+
+
+def wipe(buf):
+    for i in range(len(buf)):
+        buf[i] = 0
+
+
+def main(argv):
+    args = list(argv)
+    while args:
+        k = args.pop(0)
+        if k not in opts or not args:
+            log("usage: strongauth [--run DIR] [--fp-state FILE] [--fp-sock PATH] [--fp-ctl PATH] "
+                "[--pam-service NAME] [--min-uid N]")
+            return 2
+        opts[k] = args.pop(0)
+    conn = socket.socket(fileno=os.dup(0))
+    try:
+        cred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _pid, uid, _gid = struct.unpack("3i", cred)
+        if uid < int(opts["--min-uid"]) or uid >= 60000:
+            log("refused uid %d" % uid)
+            conn.sendall(b"FAIL\n")
+            return 1
+        user = pwd.getpwuid(uid).pw_name
+        buf = bytearray(MAX_REQUEST + 2)
+        try:
+            end = read_request(conn, buf)
+        except OSError:
+            end = None
+        d = opts["--run"]
+        if end is None:
+            wipe(buf)
+            conn.sendall(b"FAIL\n")
+            return 1
+        if end == 4 and buf[:4] == b"DROP":
+            # only the user whose PIN made the marker can drop it
+            if marker_uid(d) == uid:
+                drop_marker(d)
+                log("marker dropped for uid %d" % uid)
+            conn.sendall(b"OK\n")
+            return 0
+        if end <= 7 or buf[:7] != b"VERIFY " or buf.find(0, 7, end) >= 0:
+            wipe(buf)
+            conn.sendall(b"FAIL\n")
+            return 1
+        cbuf = (ctypes.c_char * len(buf)).from_buffer(buf)
+        try:
+            # the user is the peer's own account: no PIN for another one
+            ok = pam_check(opts["--pam-service"], user, ctypes.addressof(cbuf) + 7)
+        finally:
+            del cbuf
+            wipe(buf)
+        if not ok:
+            log("PIN refused for uid %d" % uid)
+            conn.sendall(b"FAIL\n")
+            return 1
+        if not run_dir_ok(d):
+            log("%s is not root's own directory; no marker" % d)
+            conn.sendall(b"FAIL\n")
+            return 1
+        write_marker(d, uid)
+        log("PIN verified for uid %d; marker written" % uid)
+        # the lock may be gone already (it never waits): the reset still runs
+        try:
+            conn.sendall(b"OK\n")
+            conn.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        if not os.path.exists(opts["--reset-flag"]):
+            return 0
+        if lockout_latched(opts["--fp-state"]):
+            reset_lockout(opts["--fp-ctl"], opts["--fp-sock"])
+        return 0
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -48,12 +48,23 @@
  *
  *   {"op":"idle|enroll|auth","finger":false,"x":717,"y":2360,"r":121,
  *    "w":1440,"h":3120,"seq":7,"acquired":1,"remaining":24,"error":0,
- *    "last":"none|enrolled|match|nomatch|lockout|error","contact":false}
+ *    "last":"none|enrolled|match|nomatch|lockout|error","contact":false,
+ *    "lockout_until":0,"last_lockout_uptime":0}
  *
  * acquired, remaining and error are the last ACQUIRED code, PROGRESS
  * remaining (-1: none yet) and ERROR code of the current or last ENROLL or
  * AUTH; seq counts those events. contact: a touch that reached the sensor
- * is still down (captured or not).
+ * is still down (captured or not). lockout_until: 0, or a lockout the HAL
+ * reported and that has not been cleared since (CLOCK_REALTIME ms when a
+ * timed one ends, -1 for a permanent one). It stays set until the HAL says
+ * the lockout is cleared (resetLockout after a PIN), so the lock reads any
+ * value but 0 as "PIN needed" (omamobile-omarchy's patch 0040).
+ * last_lockout_uptime: CLOCK_BOOTTIME seconds (the clock of /proc/uptime)
+ * of the last lockout this boot, 0 for none; never reset, so
+ * omamobile-omarchy's strong-auth-check refuses a PIN marker older than
+ * it without racing the reader. It is also kept in last-lockout beside the
+ * state file (one number, only ever raised), which outlives a restart of
+ * the bridge, and read back when the bridge starts.
  *
  * Plain C on libbinder_ndk, without generated code: parcels are written as
  * the NDK backend writes them (a parcelable is a non-null marker, its size,
@@ -858,6 +869,84 @@ static size_t client_used;
 static unsigned int ui_seq;
 static int32_t ui_acquired, ui_remaining = -1, ui_error;
 static char ui_last[16] = "none";
+static long long ui_lockout_until;	/* sticky: cleared on CB_LOCKOUT_CLEARED */
+static long long ui_last_lockout_uptime;	/* never reset */
+
+/* last-lockout beside the state file; "" without --ui-state */
+static void latch_path(char *out, size_t size)
+{
+	const char *slash = ui_state_path ? strrchr(ui_state_path, '/') : NULL;
+
+	out[0] = '\0';
+	if (slash && (size_t)(slash - ui_state_path) + sizeof("/last-lockout") <= size)
+		snprintf(out, size, "%.*s/last-lockout", (int)(slash - ui_state_path), ui_state_path);
+}
+
+static long long latch_read(void)
+{
+	char path[300], text[32];
+	long long v = 0;
+	ssize_t n;
+	int fd;
+
+	latch_path(path, sizeof(path));
+	if (!path[0] || (fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0)
+		return 0;
+	n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (n > 0) {
+		text[n] = '\0';
+		v = strtoll(text, NULL, 10);
+	}
+	return v > 0 ? v : 0;
+}
+
+/* Only ever raised, whole file renamed over the old one */
+static void latch_write(long long v)
+{
+	char path[300], tmp[320], text[32];
+	int fd, n;
+	bool ok;
+
+	if (v <= latch_read())
+		return;
+	latch_path(path, sizeof(path));
+	if (!path[0])
+		return;
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	n = snprintf(text, sizeof(text), "%lld\n", v);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+	if (fd < 0) {
+		say("last-lockout: %s: %s", tmp, strerror(errno));
+		return;
+	}
+	ok = !fchmod(fd, 0644) && write(fd, text, n) == n;
+	ok = !close(fd) && ok;
+	if (!ok || rename(tmp, path)) {
+		say("last-lockout: not written");
+		unlink(tmp);
+	}
+}
+
+static void ui_lockout(long long ms)
+{
+	struct timespec now;
+	long long until;
+
+	clock_gettime(CLOCK_BOOTTIME, &now);
+	/* rounded up, and never 0, which reads as no lockout */
+	ui_last_lockout_uptime = (long long)now.tv_sec + 1;
+	latch_write(ui_last_lockout_uptime);
+	if (ms < 0) {
+		ui_lockout_until = -1;
+		return;
+	}
+	clock_gettime(CLOCK_REALTIME, &now);
+	until = (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000 + ms;
+	/* never 0, which reads as no lockout */
+	if (ui_lockout_until != -1)
+		ui_lockout_until = until ? until : 1;
+}
 
 static void ui_note(const char *line)
 {
@@ -880,6 +969,7 @@ static void ui_note(const char *line)
 		strcpy(ui_last, "nomatch");
 	} else if (!strncmp(line, "LOCKOUT ", 8)) {
 		strcpy(ui_last, "lockout");
+		ui_lockout(strtoll(line + 8, NULL, 10));
 	} else if (sscanf(line, "ERROR %d", &a) == 1) {
 		ui_error = a;
 		strcpy(ui_last, "error");
@@ -1134,8 +1224,8 @@ static bool capturing(void)
  */
 static void publish(void)
 {
-	static char last[300];
-	char line[300], tmp[300];
+	static char last[400];
+	char line[400], tmp[400];
 	const char *what = !capturing() ? "idle" : op == OP_ENROLL ? "enroll" : "auth";
 	int fd, n;
 	bool ok;
@@ -1145,11 +1235,13 @@ static void publish(void)
 	n = snprintf(line, sizeof(line),
 		     "{\"op\":\"%s\",\"finger\":%s,\"x\":%d,\"y\":%d,\"r\":%d,"
 		     "\"w\":%d,\"h\":%d,\"seq\":%u,\"acquired\":%d,\"remaining\":%d,"
-		     "\"error\":%d,\"last\":\"%s\",\"contact\":%s}\n",
+		     "\"error\":%d,\"last\":\"%s\",\"contact\":%s,"
+		     "\"lockout_until\":%lld,\"last_lockout_uptime\":%lld}\n",
 		     what, finger && capturing() ? "true" : "false",
 		     sensor_x, sensor_y, sensor_r, panel_w, panel_h,
 		     ui_seq, ui_acquired, ui_remaining, ui_error, ui_last,
-		     sensor_contact ? "true" : "false");
+		     sensor_contact ? "true" : "false", ui_lockout_until,
+		     ui_last_lockout_uptime);
 	if (n < 0 || n >= (int)sizeof(line) || !strcmp(line, last))
 		return;
 	snprintf(tmp, sizeof(tmp), "%s.new", ui_state_path);
@@ -1274,6 +1366,7 @@ static void reset_lockout(void)
 		reply("ERROR %d", ERR_UNABLE_TO_PROCESS);
 		return;
 	}
+	ui_lockout_until = 0;	/* wait_for took the callback: clear it here */
 	in = begin(session);
 	AParcel_writeInt64(in, e.c);
 	call_void(session, S_REVOKE_CHALLENGE, in, "revokeChallenge");
@@ -1335,6 +1428,10 @@ static void hal_event(const struct event *e)
 	size_t n = 0;
 
 	switch (e->code) {
+	case CB_LOCKOUT_CLEARED:
+		/* a timed lockout that ran out, or a reset: fingerprint again */
+		ui_lockout_until = 0;
+		return;
 	case CB_ACQUIRED:
 		if (capturing())
 			reply("ACQUIRED %d %d", e->a, e->b);
@@ -1374,6 +1471,9 @@ static void hal_event(const struct event *e)
 		return;
 	case CB_LOCKOUT_TIMED:
 	case CB_LOCKOUT_PERMANENT:
+		/* recorded even with no live operation (a cancel in flight) */
+		ui_lockout(e->code == CB_LOCKOUT_TIMED ? (long long)e->c : -1LL);
+		publish();
 		if (op == OP_AUTH || op == OP_ENROLL) {
 			if (!op_ending)
 				reply("LOCKOUT %lld", e->code == CB_LOCKOUT_TIMED ?
@@ -1559,6 +1659,8 @@ int main(int argc, char **argv, char **envp)
 		return 1;
 	}
 	say("ready on %s", socket_path);
+	/* a lockout from before a restart of the bridge still counts */
+	ui_last_lockout_uptime = latch_read();
 	publish();
 
 	for (;;) {

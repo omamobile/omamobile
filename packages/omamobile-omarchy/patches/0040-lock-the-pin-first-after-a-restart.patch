@@ -1,0 +1,401 @@
+# Lock: the PIN first after a restart, as on Android (omamobile). With
+# fingerprints set up, the first unlock after a restart, after a
+# fingerprint lockout, or 72 h after the last PIN needs the PIN; later
+# unlocks take a finger again.
+#
+# The rule is enforced in PAM, not here: omamobile-fingerprint's
+# omarchy-lock-fingerprint runs omamobile-omarchy's strong-auth-check
+# before pam_fprintd, and it passes only with the marker a root service
+# (omamobile-lock-strongauth) writes after it checked the PIN again. The
+# lock mirrors it:
+#
+#   - fingerprintHeldBack, from strong-auth-check's exit code (run by its
+#     fixed path, for the lock's user, as pam_exec runs it, in a clean
+#     environment under bash -p). It fails
+#     closed: exit 4 (no check installed) or 5 (the fingerprint PAM file has
+#     no line that runs it) hold fingerprint back too, so the PIN is still
+#     asked first; only the check's 0 lets fingerprint in. The gate
+#     is inside startFingerprint(), so every caller is covered; the retry
+#     timer is stopped while held, and an attempt running when the rule
+#     trips is aborted and settled without a retry, so held-back attempts
+#     never count toward "fingerprint unavailable".
+#   - While held, the view gets no fingerprint at all (no sensor layout,
+#     icon, hint or unavailable notice) and says "PIN required after
+#     restart" (or "after too many attempts") above the field.
+#   - After every PIN unlock (the lock's own password PAM succeeded), a
+#     fingerprint attempt still running is closed and the PIN goes to the service's
+#     socket (never a command line, never logged) and the lock's copy is
+#     dropped once written; the unlock doesn't wait.
+#   - The bridge's lockout_until (/run/omamobile-fp-ui/state.json) is read
+#     when an attempt settles: a latched lockout asks the service to drop
+#     the marker and holds fingerprint back.
+#
+# Against Omarchy 4.5.0-3, after 0003, 0011, 0022, 0023, 0026 and 0039.
+
+diff --git i/shell/plugins/lock/LockView.qml w/shell/plugins/lock/LockView.qml
+index 87af89b..12a7320 100644
+--- i/shell/plugins/lock/LockView.qml
++++ w/shell/plugins/lock/LockView.qml
+@@ -14,6 +14,11 @@ Item {
+   property int backgroundVersion: 0
+   property bool fingerprintConfigured: false
+   property bool fingerprintUnavailable: false
++  // PIN first (omamobile): fingerprints are set up but only the PIN unlocks
++  // now (after a restart, or a lockout). The lock then passes
++  // fingerprintConfigured false, so nothing of the sensor shows; this says why.
++  property bool fingerprintHeldBack: false
++  property bool fingerprintLockout: false
+   property bool authenticatingPassword: false
+   property string failureMessage: ""
+   property int failedAttempts: 0
+@@ -95,7 +100,8 @@ Item {
+     sensorBottomFraction = ok ? (s.y + s.r) / s.h : -1
+   }
+   // Whichever line sits above the field with the number pad, for its room.
+-  readonly property Item keypadLineAbove: keypadHint.visible || !unavailableNotice.visible ? keypadHint : unavailableNotice
++  readonly property Item keypadLineAbove: heldBackNotice.visible ? heldBackNotice
++    : keypadHint.visible || !unavailableNotice.visible ? keypadHint : unavailableNotice
+ 
+   readonly property string placeholderText: padShown ? "Enter PIN" : Commons.I18n.t("lock.enterPassword")
+   // No wider than the screen allows: 381 px ran off a 360 px wide phone.
+@@ -511,6 +517,28 @@ Item {
+       horizontalAlignment: Text.AlignHCenter
+     }
+ 
++    // PIN first: fingerprints are set up, but this unlock needs the PIN.
++    // Where the unavailable notice goes: above the field with the number pad.
++    Text {
++      id: heldBackNotice
++      objectName: "fingerprintHeldBackNotice"
++      textFormat: Text.PlainText
++      anchors.top: root.keypad ? undefined : inputField.bottom
++      anchors.topMargin: root.keypad ? 0 : 18
++      anchors.bottom: root.keypad ? inputField.top : undefined
++      anchors.bottomMargin: root.keypad ? Style.space(18) : 0
++      width: parent.width - Style.space(32)
++      wrapMode: Text.WordWrap
++      anchors.horizontalCenter: inputField.horizontalCenter
++      visible: root.fingerprintHeldBack && root.pinVisible
++      opacity: root.pinOpacity
++      text: root.fingerprintLockout ? "PIN required after too many attempts" : "PIN required after restart"
++      color: Commons.Color.lock.text
++      font.family: Style.font.family
++      font.pixelSize: Style.font.subtitle
++      horizontalAlignment: Text.AlignHCenter
++    }
++
+     // Touch-only devices with fingerprints: say that either unlocks. Not
+     // while the reader is unavailable: the notice above says so instead.
+     Text {
+@@ -576,7 +604,8 @@ Item {
+       id: glance
+       anchors.fill: parent
+       lock: root
+-      pinTop: root.keypadClearsSensor ? keypadHint.y : inputField.y
++      pinTop: root.keypadClearsSensor ? keypadHint.y
++        : root.fingerprintHeldBack && root.keypad ? heldBackNotice.y : inputField.y
+     }
+ 
+     // The battery, top right, over the glance and the PIN view alike; shown
+diff --git i/shell/plugins/lock/Service.qml w/shell/plugins/lock/Service.qml
+index a57c799..a66a64e 100644
+--- i/shell/plugins/lock/Service.qml
++++ w/shell/plugins/lock/Service.qml
+@@ -65,6 +65,17 @@ Item {
+   readonly property bool videoBackground: Util.isVideoPath(backgroundPath)
+   property bool strandedLock: false
+   property bool strandedLockResolved: false
++  // PIN first (omamobile): after a restart, a fingerprint lockout or 72 h
++  // only the PIN unlocks, as on Android. The rule is enforced in PAM: the
++  // fingerprint stack runs omamobile-omarchy's strong-auth-check, which
++  // passes only with the marker a root service writes after it checked the
++  // PIN again. These mirror it, so the lock doesn't start an attempt PAM
++  // would refuse, and says why. Held back until the check has passed.
++  property bool fingerprintHeldBack: true
++  property bool strongAuthChecked: false
++  // The bridge latched a lockout (lockout_until in its state file).
++  property bool fingerprintLockoutLatched: false
++  readonly property string strongAuthCheck: "/usr/lib/omamobile-lock/strong-auth-check"
+ 
+   readonly property bool locked: lockRequested || sessionLock.locked || sessionLock.secure
+ 
+@@ -226,6 +237,9 @@ Item {
+     }
+ 
+     resetAuthenticationState()
++    fingerprintHeldBack = true
++    strongAuthChecked = false
++    refreshStrongAuth()
+     lockRequested = true
+     armBlankTimer()
+     logEvent("lock-requested")
+@@ -234,6 +248,7 @@ Item {
+     Qt.callLater(function() {
+       root.refreshBackground()
+       root.refreshFingerprintStatus()
++      fingerprintUiState.reload()
+     })
+ 
+     return true
+@@ -289,7 +304,7 @@ Item {
+     } else {
+       fingerprintRetryTimer.interval = Math.max(FingerprintModel.MATCH_RETRY_MS, fingerprintRetryDueMs - Date.now())
+     }
+-    if (lockRequested && fingerprintConfigured && !fingerprintAuthenticating) fingerprintRetryTimer.restart()
++    if (lockRequested && fingerprintConfigured && !fingerprintAuthenticating && !fingerprintHeldBack) fingerprintRetryTimer.restart()
+   }
+ 
+   // A resume can light the panel with no input to wake the lock, so after a
+@@ -330,7 +345,7 @@ Item {
+     fingerprintRetryTimer.interval = delayMs
+     fingerprintRetryBackoffMs = delayMs
+     fingerprintRetryDueMs = Date.now() + delayMs
+-    if (!fingerprintPaused) fingerprintRetryTimer.restart()
++    if (!fingerprintPaused && !fingerprintHeldBack) fingerprintRetryTimer.restart()
+   }
+ 
+   // Reset pre-sleep failures while the resume hook restarts fprintd.
+@@ -401,6 +416,11 @@ Item {
+ 
+   function startFingerprint() {
+     if (!lockRequested || !sessionLock.secure || !fingerprintConfigured || fingerprintPaused) return
++    // PIN first: no attempt (nor retry) until the strong-auth check passes.
++    if (fingerprintHeldBack) {
++      fingerprintRetryTimer.stop()
++      return
++    }
+     if (fingerprintPam.active || fingerprintAuthenticating) return
+ 
+     fingerprintAuthenticating = true
+@@ -439,12 +459,18 @@ Item {
+     if (!fingerprintAuthenticating) return
+     fingerprintAuthenticating = false
+     fingerprintReachTimer.stop()
++    // The bridge says whether this attempt ended in a lockout.
++    fingerprintUiState.reload()
+     if (!lockRequested || !fingerprintConfigured) return
++    if (fingerprintHeldBack) return
+ 
+     // An error can arrive before the sleep watcher notices the wall-clock gap.
+     var now = Date.now()
+     fingerprintAttemptFastError = !!deviceError && fingerprintAttemptReachedDevice && now - fingerprintAttemptPromptedAtMs < FingerprintModel.FAST_ERROR_MS
+     var usableAttempt = fingerprintAttemptReachedDevice && !fingerprintAttemptFastError
++    // PAM may have refused it before the reader (the marker aged out):
++    // ask the check again.
++    if (!usableAttempt) refreshStrongAuth()
+     if (!usableAttempt && fingerprintSleepWatch.running
+         && FingerprintModel.spannedSleep(now - fingerprintSleepWatch.lastTickMs, fingerprintSleepWatch.interval)) {
+       noteFingerprintResumed()
+@@ -476,6 +502,72 @@ Item {
+     }
+   }
+ 
++  function refreshStrongAuth() {
++    if (strongAuthCheckProc.running) strongAuthCheckProc.again = true
++    else strongAuthCheckProc.running = true
++  }
++
++  // Only 0 lets fingerprint in: the marker is valid for this user and the
++  // fingerprint PAM file still runs the check. No check installed (4), or a
++  // PAM file without the check's line (5), holds it back.
++  function applyStrongAuth(exitCode) {
++    strongAuthChecked = true
++    setFingerprintHeldBack(fingerprintLockoutLatched || exitCode !== 0)
++  }
++
++  function setFingerprintHeldBack(held) {
++    if (held !== fingerprintHeldBack) logEvent("fingerprint-held-back=" + held)
++    fingerprintHeldBack = held
++    if (held) {
++      // abort() gives no completion signal: settle here, with no retry.
++      fingerprintRetryTimer.stop()
++      if (fingerprintPam.active) fingerprintPam.abort()
++      settleFingerprintAttempt()
++    } else if (lockRequested && fingerprintConfigured && !fingerprintRetryTimer.running) {
++      startFingerprint()
++    }
++  }
++
++  // The bridge's lockout_until: any value but 0 is a latched lockout, which
++  // only the PIN clears. The root service drops the marker.
++  function applyFingerprintUiState(text) {
++    var s = null
++    try { s = JSON.parse(String(text || "")) } catch (e) { s = null }
++    var until = s && typeof s.lockout_until === "number" ? s.lockout_until : 0
++    var latched = until !== 0
++    if (latched === fingerprintLockoutLatched) return
++    fingerprintLockoutLatched = latched
++    if (latched) {
++      logEvent("fingerprint-lockout")
++      sendStrongAuth("DROP")
++      setFingerprintHeldBack(true)
++    } else {
++      refreshStrongAuth()
++    }
++  }
++
++  // After every PIN unlock (the lock's own PAM check passed): the PIN goes
++  // to the root service, which checks it again and writes the marker, so
++  // the 72 h count from the last PIN. Never logged, never on a command line.
++  // A fingerprint attempt still running is closed first.
++  function passStrongAuth(pin) {
++    if (!pin) return
++    if (fingerprintPam.active || fingerprintAuthenticating) {
++      fingerprintRetryTimer.stop()
++      if (fingerprintPam.active) fingerprintPam.abort()
++      settleFingerprintAttempt()
++    }
++    sendStrongAuth("VERIFY " + pin)
++    pin = ""
++  }
++
++  function sendStrongAuth(request) {
++    strongAuthSocket.connected = false
++    strongAuthSocket.pending = request + "\n"
++    strongAuthForget.restart()
++    strongAuthSocket.connected = true
++  }
++
+   WlSessionLock {
+     id: sessionLock
+ 
+@@ -528,8 +620,10 @@ Item {
+         backgroundPath: root.backgroundPath
+         videoPosterPath: root.videoPosterPath
+         backgroundVersion: root.backgroundVersion
+-        fingerprintConfigured: root.fingerprintConfigured || root.fingerprintUnavailable
+-        fingerprintUnavailable: root.fingerprintUnavailable
++        fingerprintConfigured: (root.fingerprintConfigured || root.fingerprintUnavailable) && !root.fingerprintHeldBack
++        fingerprintUnavailable: root.fingerprintUnavailable && !root.fingerprintHeldBack
++        fingerprintHeldBack: root.fingerprintConfigured && root.fingerprintHeldBack && root.strongAuthChecked
++        fingerprintLockout: root.fingerprintLockoutLatched
+         authenticatingPassword: root.authenticatingPassword
+         failureMessage: root.failureMessage
+         failedAttempts: root.failedAttempts
+@@ -565,8 +659,10 @@ Item {
+       backgroundPath: root.backgroundPath
+       videoPosterPath: root.videoPosterPath
+       backgroundVersion: root.backgroundVersion
+-      fingerprintConfigured: root.fingerprintConfigured || root.fingerprintUnavailable
+-      fingerprintUnavailable: root.fingerprintUnavailable
++      fingerprintConfigured: (root.fingerprintConfigured || root.fingerprintUnavailable) && !root.fingerprintHeldBack
++      fingerprintUnavailable: root.fingerprintUnavailable && !root.fingerprintHeldBack
++      fingerprintHeldBack: root.fingerprintConfigured && root.fingerprintHeldBack && root.strongAuthChecked
++      fingerprintLockout: root.fingerprintLockoutLatched
+       authenticatingPassword: false
+       failureMessage: ""
+       failedAttempts: 0
+@@ -591,12 +687,17 @@ Item {
+     onPamMessage: root.respondToPasswordPrompt()
+ 
+     onCompleted: function(result) {
++      var pin = root.pendingPassword
+       root.authenticatingPassword = false
+       root.pendingPassword = ""
+ 
+       if (!root.lockRequested) return
+-      if (result === PamResult.Success) root.finishUnlock()
+-      else root.handlePasswordFailure()
++      if (result === PamResult.Success) {
++        root.passStrongAuth(pin)
++        root.finishUnlock()
++      } else {
++        root.handlePasswordFailure()
++      }
+     }
+ 
+     onError: function(error) {
+@@ -648,6 +749,76 @@ Item {
+     }
+   }
+ 
++  // strong-auth-check, by its fixed path, as pam_exec runs it (PAM_USER);
++  // only its exit code is read. The PAM file must still run it. A clean
++  // environment and bash -p: nothing of the session's (BASH_ENV) runs.
++  Process {
++    id: strongAuthCheckProc
++    property bool again: false
++    command: ["env", "-i", "PATH=/usr/bin", "bash", "-p", "-c", "[[ -x \"$1\" ]] || exit 4; grep -qE '^[[:space:]]*-?auth[[:space:]].*pam_exec[.]so.*/usr/lib/omamobile-lock/strong-auth-check' /etc/pam.d/omarchy-lock-fingerprint || exit 5; PAM_USER=\"$2\" exec \"$1\"", "_", root.strongAuthCheck, root.userName]
++    onExited: function(exitCode) {
++      if (again) {
++        again = false
++        running = true
++        return
++      }
++      root.applyStrongAuth(exitCode)
++    }
++  }
++
++  // The marker comes and goes: a PIN checked, a lockout.
++  FileView {
++    path: "/run/omamobile-lock/strong-auth"
++    watchChanges: true
++    printErrors: false
++    onFileChanged: root.refreshStrongAuth()
++    onLoaded: root.refreshStrongAuth()
++    onLoadFailed: root.refreshStrongAuth()
++  }
++
++  // The fingerprint bridge's state, read when an attempt settles and at lock.
++  FileView {
++    id: fingerprintUiState
++    path: "/run/omamobile-fp-ui/state.json"
++    printErrors: false
++    onLoaded: root.applyFingerprintUiState(text())
++    onLoadFailed: root.applyFingerprintUiState("")
++  }
++
++  // omamobile-lock-strongauth's socket: one request a connection, the
++  // answer read and the connection closed; nothing waits on it.
++  Socket {
++    id: strongAuthSocket
++    path: "/run/omamobile-lock/strongauth.sock"
++    property string pending: ""
++    onConnectionStateChanged: {
++      // the request (with the PIN) is dropped as soon as it is written
++      if (connected && pending.length > 0) {
++        write(pending)
++        flush()
++        pending = ""
++      }
++    }
++    onError: pending = ""
++    parser: SplitParser {
++      onRead: function(line) {
++        strongAuthSocket.connected = false
++        root.refreshStrongAuth()
++      }
++    }
++  }
++
++  // A request that never got through is not kept.
++  Timer {
++    id: strongAuthForget
++    interval: 3000
++    repeat: false
++    onTriggered: {
++      strongAuthSocket.pending = ""
++      strongAuthSocket.connected = false
++    }
++  }
++
+   Timer {
+     id: fingerprintRetryTimer
+     interval: FingerprintModel.MATCH_RETRY_MS
+@@ -917,6 +1088,7 @@ Item {
+     // it and re-arm the blank timer (a phone's power button).
+     function wake(): string {
+       if (!root.currentlyLocked()) return "unlocked"
++      root.refreshStrongAuth()
+       root.wakeSerial += 1
+       root.runWake()
+       return "ok"
+@@ -946,6 +1118,8 @@ Item {
+         realScreens: root.realScreenCount(),
+         passwordPam: root.passwordPamConfigured,
+         fingerprint: root.fingerprintConfigured,
++        fingerprintHeldBack: root.fingerprintHeldBack,
++        fingerprintLockout: root.fingerprintLockoutLatched,
+         fingerprintUnavailable: root.fingerprintUnavailable,
+         authenticating: root.authenticating,
+         lastEvent: root.lastEvent,

@@ -4,15 +4,24 @@
 # Omarchy's lock needs /etc/pam.d/omarchy-lock-password, which only Omarchy's
 # installer writes: phones installed from an image had none, so the lock
 # refused (TOUCH-PLAN 0.1). Written when missing, never owned by a package.
+# The strong-auth socket (lib/strongauth) is enabled by its wants link from
+# the next boot; started here so the lock can reach it before then.
+start_strongauth() {
+  systemctl daemon-reload 2>/dev/null || true
+  systemctl start omamobile-lock-strongauth.socket 2>/dev/null || true
+}
 post_install() {
   /usr/lib/omamobile-omarchy/lock-pam || true
+  start_strongauth
   echo "omamobile-omarchy: 'omarchy update' now runs omamobile-update (the phone's exclusions);"
   echo "  OMAMOBILE_UPDATE=1 omarchy-update runs Omarchy's own flow. Patch log: /var/log/omamobile/omarchy-patches.log"
 }
 post_upgrade() {
   /usr/lib/omamobile-omarchy/lock-pam || true
+  start_strongauth
 }
 pre_remove() {
+  systemctl stop omamobile-lock-strongauth.socket 2>/dev/null || true
   # Omarchy's own files back, so removing the package doesn't strand patched copies
   /usr/bin/omamobile-omarchy-patches restore >/dev/null 2>&1 || true
 }

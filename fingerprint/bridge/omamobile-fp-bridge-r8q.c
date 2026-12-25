@@ -16,7 +16,10 @@
  *      LOCKOUT <ms> | ERROR <code> | OK
  *
  * Also publishes /dev/socket/omamobile-fp-ui/state.json for omamobile-shell's
- * fingerprint target overlay and drives S6E3FC3 optical HBM via
+ * fingerprint target overlay (with the Pixel bridge's lockout_until and
+ * last_lockout_uptime, see omamobile-fp-bridge.c; last_lockout_uptime is also
+ * kept in last-lockout beside the state file, so omamobile-omarchy's
+ * strong-auth-check works here too) and drives S6E3FC3 optical HBM via
  * /sys/class/backlight/ae94000.dsi.0/local_hbm_mode on finger down/up.
  */
 
@@ -458,6 +461,88 @@ static int32_t ui_acquired;
 static int32_t ui_remaining = -1;
 static int32_t ui_error;
 static const char *ui_last = "none";
+static long long ui_lockout_until;	/* sticky: cleared by RESETLOCKOUT */
+static long long ui_last_lockout_uptime;	/* never reset */
+
+/* last-lockout beside the state file; "" without --ui-state */
+static void latch_path(char *out, size_t size)
+{
+	const char *p, *slash = NULL;
+
+	out[0] = '\0';
+	if (!ui_state_path)
+		return;
+	for (p = ui_state_path; *p; p++)
+		if (*p == '/')
+			slash = p;
+	if (slash && (size_t)(slash - ui_state_path) + sizeof("/last-lockout") <= size)
+		snprintf(out, size, "%.*s/last-lockout", (int)(slash - ui_state_path), ui_state_path);
+}
+
+static long long latch_read(void)
+{
+	char path[PATH_MAX], text[32];
+	long long v = 0;
+	ssize_t n;
+	int fd;
+
+	latch_path(path, sizeof(path));
+	if (!path[0] || (fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0)
+		return 0;
+	n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (n > 0) {
+		text[n] = '\0';
+		v = strtol(text, NULL, 10);
+	}
+	return v > 0 ? v : 0;
+}
+
+/* Only ever raised, whole file renamed over the old one */
+static void latch_write(long long v)
+{
+	char path[PATH_MAX], tmp[PATH_MAX], text[32];
+	int fd, n;
+	bool ok;
+
+	if (v <= latch_read())
+		return;
+	latch_path(path, sizeof(path));
+	if (!path[0] || snprintf(tmp, sizeof(tmp), "%s.new", path) >= (int)sizeof(tmp))
+		return;
+	n = snprintf(text, sizeof(text), "%lld\n", v);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+	if (fd < 0) {
+		say("last-lockout: cannot open %s: errno=%d", tmp, errno);
+		return;
+	}
+	ok = write(fd, text, (size_t)n) == (ssize_t)n;
+	ok = !close(fd) && ok;
+	if (!ok || chmod(tmp, 0644) || rename(tmp, path)) {
+		say("last-lockout: not written");
+		unlink(tmp);
+	}
+}
+
+static void ui_lockout(long long ms)
+{
+	struct timespec now;
+	long long until;
+
+	clock_gettime(CLOCK_BOOTTIME, &now);
+	/* rounded up, and never 0, which reads as no lockout */
+	ui_last_lockout_uptime = (long long)now.tv_sec + 1;
+	latch_write(ui_last_lockout_uptime);
+	if (ms < 0) {
+		ui_lockout_until = -1;
+		return;
+	}
+	clock_gettime(CLOCK_REALTIME, &now);
+	until = (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000 + ms;
+	/* never 0, which reads as no lockout */
+	if (ui_lockout_until != -1)
+		ui_lockout_until = until ? until : 1;
+}
 
 static void write_ui_state(void)
 {
@@ -475,11 +560,13 @@ static void write_ui_state(void)
 	n = snprintf(buf, sizeof(buf),
 		     "{\"op\":\"%s\",\"finger\":%s,\"x\":%d,\"y\":%d,\"r\":%d,"
 		     "\"w\":%d,\"h\":%d,\"seq\":%d,\"acquired\":%d,\"remaining\":%d,"
-		     "\"error\":%d,\"last\":\"%s\",\"contact\":%s,\"light\":\"#ffffff\"}\n",
+		     "\"error\":%d,\"last\":\"%s\",\"contact\":%s,\"light\":\"#ffffff\","
+		     "\"lockout_until\":%lld,\"last_lockout_uptime\":%lld}\n",
 		     op_s, finger_down ? "true" : "false",
 		     sensor_x, sensor_y, sensor_r, panel_w, panel_h,
 		     ui_seq, ui_acquired, ui_remaining, ui_error,
-		     ui_last, touch_contact ? "true" : "false");
+		     ui_last, touch_contact ? "true" : "false",
+		     ui_lockout_until, ui_last_lockout_uptime);
 	if (n <= 0 || (size_t)n >= sizeof(buf))
 		return;
 	if (snprintf(tmp, sizeof(tmp), "%s.new", ui_state_path) >= (int)sizeof(tmp))
@@ -791,9 +878,11 @@ static void handle_hal_event(const struct hal_event *ev)
 
 	case FP_MSG_ERROR:
 		if (ev->a == FP_ERR_LOCKOUT) {
+			ui_lockout(30000);
 			reply("LOCKOUT 30000");
 			finish_op("lockout");
 		} else if (ev->a == FP_ERR_LOCKOUT_PERMANENT) {
+			ui_lockout(-1);
 			reply("LOCKOUT -1");
 			finish_op("lockout");
 		} else {
@@ -822,6 +911,9 @@ static void handle_command(char *line)
 		return;
 	}
 	if (!strcmp(line, "RESETLOCKOUT")) {
+		/* the PIN was given: fingerprint again (last_lockout_uptime stays) */
+		ui_lockout_until = 0;
+		write_ui_state();
 		reply("OK");
 		return;
 	}
@@ -1019,6 +1111,8 @@ int main(int argc, char **argv, char **envp)
 		return 1;
 	}
 	chmod(socket_path, 0600);
+	/* a lockout from before a restart of the bridge still counts */
+	ui_last_lockout_uptime = latch_read();
 	write_ui_state();
 	say("r8q bridge: listening on %s", socket_path);
 

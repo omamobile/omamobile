@@ -8,7 +8,9 @@ arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT)
 backup=(etc/pam.d/omarchy-lock-fingerprint)
-depends=(bash python util-linux coreutils diffutils systemd kmod fprintd e2fsprogs)
+# omamobile-omarchy 0.1.61 ships strong-auth-check, which the lock's
+# fingerprint PAM file runs first on Omarchy 4.5 (lib/pam-strong-auth)
+depends=(bash python util-linux coreutils diffutils systemd kmod fprintd e2fsprogs 'omamobile-omarchy>=0.1.61')
 optdepends=('fprintd: fingerprint unlock and sudo through PAM'
             'libfprint: the Omamobile build, with the omamobile_udfps driver')
 install=omamobile-fingerprint.install
