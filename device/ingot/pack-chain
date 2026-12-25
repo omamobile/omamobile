@@ -1,0 +1,44 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Pack the Solana Saga (ingot) boot chain: tools/dodge-chain with the
+# Saga's stage 2 command line and DTB options.
+#
+#   device/ingot/pack-chain           (from the omamobile checkout)
+#
+# Environment (defaults are the gru build tree):
+#   BUILD    the directory holding linux-omamobile, out-ingot and live-fdt
+#   SERIAL   the phone whose live FDT gives stage 2 its memory map
+#   SRC_DIR  the Lineage tree (prebuilt clang and dtc)
+#
+# Stage 2 command line, for the Saga:
+#  - reboot=cold: a warm PSCI reset (SYSTEM_RESET2) leaves the Saga on a
+#    black screen, even from sysrq-b with no driver shutdown; a cold one
+#    reboots in about 70 s. The reboot reason lives in the PMIC SDAM, which
+#    a cold reset keeps, so reboot-to bootloader still reaches fastboot
+#    (6 s). The Pixels need reboot=warm for the opposite reason.
+#  - deferred_probe_timeout and fw_devlink.sync_state=strict keep the
+#    splash's clocks, regulators and interconnects until their consumers
+#    have probed.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+BUILD=${BUILD:-$(cd "$repo/.." && pwd)}
+SERIAL=${SERIAL:-O1N1XT172305792}
+SRC_DIR=${SRC_DIR:-/build/lineage/android}
+CLANG=${CLANG:-$SRC_DIR/prebuilts/clang/host/linux-x86/clang-r574158/bin}
+
+export PATH="$CLANG:$BUILD/out-ingot/scripts/dtc:$PATH"
+exec env -u IMAGE \
+  CHAINLOAD_DIR="$here/chainload" \
+  KERNEL_DIR="$BUILD/linux-omamobile" \
+  STAGE2_OUT="$BUILD/out-ingot" \
+  STAGE2_DTB_IN="$BUILD/out-ingot/arch/arm64/boot/dts/qcom/sm8475-osom-ingot.dtb" \
+  LIVE_DTB="$BUILD/live-fdt/ingot-$SERIAL.dtb" \
+  DTB_OPTS="ramoops rscpd" \
+  SLOT_SUFFIX=_b \
+  STAGE2_CMDLINE="rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused deferred_probe_timeout=600 fw_devlink.sync_state=strict panic=10 reboot=cold console=tty0 loglevel=7 fbcon=font:TER16x32" \
+  SRC_DIR="$SRC_DIR" \
+  ALPINE_DL="$BUILD/work/downloads/alpine" \
+  JOBS="${JOBS:-$(nproc)}" \
+  "$repo/tools/dodge-chain" pack
