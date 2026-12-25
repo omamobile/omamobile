@@ -3,6 +3,14 @@
     "title": "Settings",
     "rows": [
       {
+        "id": "ethernet",
+        "title": "Ethernet",
+        "detail": "Wired network through a USB adapter",
+        "icon": "ethernet",
+        "page": "ethernet",
+        "status": "ethernet"
+      },
+      {
         "id": "display",
         "title": "Display",
         "detail": "Brightness and refresh rate",
@@ -70,6 +78,10 @@
   },
   "accessibility": {
     "title": "Accessibility",
+    "rows": []
+  },
+  "ethernet": {
+    "title": "Ethernet",
     "rows": []
   }
 }

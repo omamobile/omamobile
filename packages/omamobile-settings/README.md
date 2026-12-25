@@ -47,7 +47,32 @@ Omarchy's own command: `omarchy-display-text-size` (the shell's font base-size, 
 terminals' font size) and `omarchy-hyprland-toggle no-animations` (also blur and shadows; Hyprland reloads). The page
 runs `backends/accessibility.sh`, which reads the size back from `~/.config/omarchy/shell.toml` and the animations from
 the running Hyprland, and puts the flag back when Hyprland didn't take it (with no running Hyprland it keeps the flag for the next start and says so). A control whose command is missing isn't shown.
-Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management and
+
+An Ethernet page is for a USB Ethernet adapter (an RTL8153 through
+r8152 on the Pixel 8 Pro, for one). Its row is always on the top level: dimmed
+and closed with "No cable / no adapter" while NetworkManager has no wired
+device, dimmed but open with an adapter and no cable, and otherwise showing
+"Connected, 1000 Mb/s" or "Disconnected". Settings reads it at start, on each
+return to the top level and every 5 s while the top level is on screen; the
+page reads it every 3 s while open, so plugging an adapter or a cable in or out
+shows. The page shows the link speed, the IPv4 and IPv6 addresses, gateways and
+DNS servers (the hardware address only after a tap), connects and disconnects
+the adapter, and sets IPv4 (Automatic or Manual: address/prefix, gateway, DNS
+servers), IPv6 (Automatic, Manual or Disabled), the MTU and whether the
+connection is metered. It runs `backends/ethernet.sh`, which calls `nmcli` and
+changes the profile the adapter is using, else a saved wired profile for it,
+else a new one named "Ethernet", and brings an active profile up again so the
+change applies. The backend checks every value first (Python's `ipaddress`:
+an address with its prefix, not the network or broadcast address, a gateway in
+the same subnet or, for IPv6, link-local, one to four DNS servers, an MTU of 0
+for automatic or 576 to 9000), and it never picks the USB gadget link to the
+computer (`usb*`, `rndis*`, a `g_*` driver). The runner lets only this tool
+pass addresses (`[a-zA-Z0-9.:/,-]`, "-" for an empty field) and the others
+keep their word-only arguments. The changes go through NetworkManager's own
+polkit rules for the session's user; Settings adds none. Without `nmcli` the
+row stays dimmed.
+
+Omarchy's existing tools continue to provide the other settings changes. Wi-Fi, wallpaper, app management and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.
 

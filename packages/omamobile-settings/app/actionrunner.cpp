@@ -18,6 +18,7 @@ struct ToolLimits {
     qsizetype maxOutput = 4096;    // bytes of stdout read; the rest is dropped
     int timeoutMs = 20000;         // killed after this
     QHash<QString, int> slowVerbs; // first argument -> its own timeout in ms
+    int wordArgs = 1000;           // arguments from this index on may be addresses (the value pattern in run())
 };
 
 const QHash<QString, ToolLimits> &toolLimits() {
@@ -25,6 +26,9 @@ const QHash<QString, ToolLimits> &toolLimits() {
         {"display", {}},
         {"charge", {}},
         {"accessibility", {}},
+        // a change can take two `connection up -w 10` (the change, then the old values put back), each under
+        // nmcli's own 15 s limit in the backend
+        {"ethernet", {5, 4096, 40000, {}, 2}},
     };
     return table;
 }
@@ -37,13 +41,17 @@ void ActionRunner::post(const QString &tool, const QVariantMap &result, int id) 
 
 int ActionRunner::run(const QString &tool, const QStringList &args) {
     static const QRegularExpression word("\\A[a-z0-9]{1,16}\\z");
+    // Ethernet takes addresses (192.168.1.20/24, fd00::1, a comma list of DNS servers, "-" for none); its backend
+    // checks every value again with Python's ipaddress before nmcli sees it.
+    static const QRegularExpression value("\\A[a-zA-Z0-9.:/,-]{1,200}\\z");
     const int id = ++m_next;
     auto fail = [this, &tool, id](const QString &why) { post(tool, {{"error", why}}, id); return id; };
     const auto row = toolLimits().constFind(tool);
     if (row == toolLimits().constEnd() || args.size() > row->maxArgs) return fail("unknown action");
     const ToolLimits &lim = *row;
     const int timeoutMs = args.isEmpty() ? lim.timeoutMs : lim.slowVerbs.value(args.first(), lim.timeoutMs);
-    for (const auto &a : args) if (!word.match(a).hasMatch()) return fail("bad argument");
+    for (int i = 0; i < args.size(); ++i)
+        if (!(i >= lim.wordArgs ? value : word).match(args[i]).hasMatch()) return fail("bad argument");
     auto *p = new QProcess(this);
     // bash would run a startup file named by these
     auto env = QProcessEnvironment::systemEnvironment();

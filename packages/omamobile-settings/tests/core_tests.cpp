@@ -25,6 +25,7 @@ private slots:
         QCoreApplication::setApplicationVersion("0.1.0");
         QVERIFY(m_stubs.isValid());
         const QMap<QString, QByteArray> answers{{"on", R"({"available":true,"limit":90})"}, {"off", R"({"available":false})"}};
+        // "on" also has an Ethernet adapter with a cable; "off" has no ethernet.sh at all (the probe fails: no adapter)
         for (auto it = answers.begin(); it != answers.end(); ++it) {
             QVERIFY(QDir(m_stubs.path()).mkpath(it.key()));
             QFile f(stubs(it.key()) + "/charge.sh");
@@ -36,6 +37,9 @@ private slots:
                 ? "printf '%s\\n' '{\"text\":{\"available\":true,\"size\":14,\"sizes\":[12,14,16,18]},\"animations\":{\"available\":true,\"on\":false}}'\n"
                 : "printf '%s\\n' '{\"text\":{\"available\":false},\"animations\":{\"available\":false}}'\n");
         }
+        QFile e(stubs("on") + "/ethernet.sh");
+        QVERIFY(e.open(QIODevice::WriteOnly));
+        e.write(R"(printf '%s\n' '{"available":true,"present":true,"device":"enu1u1","state":"connected","speed":1000,"mac":"00:00:5e:00:53:55","ipv4":["192.168.1.50/24"],"gateway4":"192.168.1.1","ipv6":[],"dns":["192.168.1.1"],"profile":true,"method4":"manual","addr4":"192.168.1.50/24","gw4":"192.168.1.1","dns4":"192.168.1.1","method6":"disabled","mtu":1400,"metered":"no"}')" "\n");
         // "rec": a charger that starts with no limit, takes every set, and logs each call's arguments
         QVERIFY(QDir(m_stubs.path()).mkpath("rec"));
         QFile rec(stubs("rec") + "/charge.sh");
@@ -47,22 +51,122 @@ private slots:
     void probeShowsTheBatteryRowOnlyWhenTheBackendSaysAvailable() {
         Backend on;
         on.setBackendDir(stubs("on"));
-        QCOMPARE(on.rows().size(), 3);
-        QTRY_COMPARE(on.rows().size(), 4);
+        QCOMPARE(on.rows().size(), 4);
+        QTRY_COMPARE(on.rows().size(), 5);
         Backend off;
         off.setBackendDir(stubs("off"));
         off.setToolAvailable("charge", true);
-        QTRY_COMPARE(off.rows().size(), 3); // the probe's answer clears it
+        QTRY_COMPARE(off.rows().size(), 4); // the probe's answer clears it
+    }
+    void ethernetRowIsAlwaysShownAndDimmedWithoutAnAdapter() {
+        auto ethernetRow = [](const Backend &b) {
+            for (const auto &r : b.rows()) if (r.toMap()["id"] == "ethernet") return r.toMap();
+            return QVariantMap{};
+        };
+        Backend off;
+        off.setBackendDir(stubs("off"));
+        QCOMPARE(ethernetRow(off)["title"].toString(), QString("Ethernet"));
+        QVERIFY(ethernetRow(off)["dimmed"].toBool());
+        QVERIFY(!ethernetRow(off)["enabled"].toBool());
+        QCOMPARE(ethernetRow(off)["detail"].toString(), QString("No cable / no adapter"));
+        Backend on;
+        on.setBackendDir(stubs("on"));
+        QTRY_COMPARE(ethernetRow(on)["detail"].toString(), QString("Connected, 1000 Mb/s"));
+        QVERIFY(!ethernetRow(on)["dimmed"].toBool());
+        QVERIFY(ethernetRow(on)["enabled"].toBool());
+        // an adapter without a cable: dimmed, still opens (to set a static address before plugging in)
+        on.setEthernetStatus({{"present", true}, {"state", "unavailable"}});
+        QVERIFY(ethernetRow(on)["dimmed"].toBool());
+        QVERIFY(ethernetRow(on)["enabled"].toBool());
+        QCOMPARE(ethernetRow(on)["detail"].toString(), QString("No cable"));
+        on.setEthernetStatus({{"present", true}, {"state", "disconnected"}});
+        QVERIFY(!ethernetRow(on)["dimmed"].toBool());
+        QCOMPARE(ethernetRow(on)["detail"].toString(), QString("Disconnected"));
+        // unplugged again: the timer's next probe (5 s) brings the stub's answer back; here set directly
+        on.setEthernetStatus({});
+        QCOMPARE(ethernetRow(on)["detail"].toString(), QString("No cable / no adapter"));
+        // search finds it, and with no adapter the row still lists
+        off.search("ethernet");
+        QCOMPARE(off.rows().size(), 1);
+        QVERIFY(off.navigate("ethernet"));
+        off.back();
+        QCOMPARE(off.page(), QString("root"));
+    }
+    void runnerTakesAddressesForEthernetOnly() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        QSignalSpy done(&runner, &ActionRunner::finished);
+        const int addr = runner.run("ethernet", {"ipv4", "manual", "192.168.1.20/24", "-", "1.1.1.1,fd00::1"});
+        const int chargeAddr = runner.run("charge", {"set", "limit", "1.1"});
+        const int shell = runner.run("ethernet", {"ipv4", "manual", "1.1.1.1/24;reboot", "-", "-"});
+        const int space = runner.run("ethernet", {"ipv4", "manual", "1.1.1.1/24 x", "-", "-"});
+        const int verb = runner.run("ethernet", {"ipv4", "Manual/x"});
+        const int many = runner.run("ethernet", {"a", "b", "c", "d", "e", "f"});
+        QTRY_COMPARE(done.count(), 6);
+        QMap<int, QString> errors;
+        for (const auto &call : done) errors[call.at(2).toInt()] = call.at(1).toMap()["error"].toString();
+        QCOMPARE(errors[addr], QString()); // the stub answered
+        QCOMPARE(errors[chargeAddr], QString("bad argument"));
+        QCOMPARE(errors[shell], QString("bad argument"));
+        QCOMPARE(errors[space], QString("bad argument"));
+        QCOMPARE(errors[verb], QString("bad argument"));
+        QCOMPARE(errors[many], QString("unknown action"));
+    }
+    void ethernetPageLoadsAndFillsTheForm() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        Backend backend;
+        backend.setBackendDir(stubs("on"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        QQmlComponent component(&engine, QUrl("qrc:/EthernetPage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        QTRY_VERIFY(!page->property("busy").toBool());
+        QVERIFY(page->property("present").toBool());
+        QVERIFY(page->property("connected").toBool());
+        QCOMPARE(page->property("method4").toString(), QString("manual"));
+        QCOMPARE(page->property("method6").toString(), QString("disabled"));
+        QVERIFY(!page->property("showMac").toBool()); // the hardware address waits for a tap
+        // a poll does not overwrite what is being typed; a direct answer does
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"present", true}, {"state", "connected"}, {"method4", "auto"}}), QVariant(true));
+        QCOMPARE(page->property("method4").toString(), QString("manual"));
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"present", true}, {"state", "connected"}, {"method4", "auto"}}), QVariant(false));
+        QCOMPARE(page->property("method4").toString(), QString("auto"));
+        // an MTU change refills only the MTU field; an IPv4 change shows a method the page cannot edit as it is
+        page->setProperty("reqSection", "mtu");
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"present", true}, {"state", "connected"}, {"method4", "shared"}}), QVariant(false));
+        QCOMPARE(page->property("method4").toString(), QString("auto"));
+        page->setProperty("reqSection", "ipv4");
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"present", true}, {"state", "connected"}, {"method4", "shared"}}), QVariant(false));
+        QCOMPARE(page->property("method4").toString(), QString("shared"));
+        QVERIFY(!page->property("editable4").toBool());
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"available", true}, {"present", false}}), QVariant(true));
+        QVERIFY(!page->property("present").toBool());
+        QVERIFY(page->property("status").toString().startsWith("No cable / no adapter"));
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"error", "bad gateway"}}), QVariant(false));
+        QCOMPARE(page->property("error").toString(), QString("bad gateway"));
+        // the 3 s poll does not wipe an action's error; the next action does
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"present", true}, {"state", "connected"}}), QVariant(true));
+        QCOMPARE(page->property("error").toString(), QString("bad gateway"));
+        QMetaObject::invokeMethod(page.get(), "run", QVariant(QVariantList{"get"}));
+        QCOMPARE(page->property("error").toString(), QString());
+        QVariant none;
+        QMetaObject::invokeMethod(page.get(), "orNone", Q_RETURN_ARG(QVariant, none), Q_ARG(QVariant, QVariant(" 1.1.1.1, 9.9.9.9 ")));
+        QCOMPARE(none.toString(), QString("1.1.1.1,9.9.9.9"));
+        QMetaObject::invokeMethod(page.get(), "orNone", Q_RETURN_ARG(QVariant, none), Q_ARG(QVariant, QVariant("  ")));
+        QCOMPARE(none.toString(), QString("-"));
     }
     void navigationRejectsUnknownAndHiddenActions() {
         Backend backend;
         backend.setBackendDir(stubs("off"));
         QVERIFY(backend.catalogProblems().isEmpty());
-        QCOMPARE(backend.rows().size(), 3); // the Battery row waits for the charge backend, absent here
+        QCOMPARE(backend.rows().size(), 4); // the Battery row waits for the charge backend, absent here
         backend.setToolAvailable("charge", true);
-        QCOMPARE(backend.rows().size(), 4);
+        QCOMPARE(backend.rows().size(), 5);
         backend.setToolAvailable("charge", false);
-        QCOMPARE(backend.rows().size(), 3);
+        QCOMPARE(backend.rows().size(), 4);
         QVERIFY(!backend.navigate("recording"));
         backend.activate("arbitrary-command");
         QCOMPARE(backend.page(), QString("root"));

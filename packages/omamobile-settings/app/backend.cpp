@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcessEnvironment>
@@ -31,7 +32,62 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     });
     reloadTheme();
     rebuild();
-    QTimer::singleShot(0, this, [this] { probe("charge"); });
+    connect(&m_ethernetProbe, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        const auto raw = m_ethernetProbe.readAllStandardOutput().left(8192);
+        m_ethernetProbe.readAllStandardError();
+        m_ethernetKill.stop();
+        const auto obj = QJsonDocument::fromJson(raw).object();
+        // a failed or killed probe keeps the last status (a slow nmcli should not blink the row to "no adapter")
+        if (code != 0 || status != QProcess::NormalExit || obj.isEmpty()) return;
+        setEthernetStatus(obj.toVariantMap());
+    });
+    m_ethernetKill.setSingleShot(true);
+    m_ethernetKill.setInterval(5000);
+    connect(&m_ethernetKill, &QTimer::timeout, this, [this] { if (m_ethernetProbe.state() != QProcess::NotRunning) m_ethernetProbe.kill(); });
+    m_ethernetTimer = new QTimer(this);
+    m_ethernetTimer->setInterval(5000);
+    // only while the app is in front: no nmcli every 5 s from a window in the background
+    connect(m_ethernetTimer, &QTimer::timeout, this, [this] { if (m_page == "root" && !searching() && appActive()) probeEthernet(); });
+    m_ethernetTimer->start();
+    if (auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+        connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive && m_page == "root" && !searching()) probeEthernet();
+        });
+    setEthernetStatus({});
+    QTimer::singleShot(0, this, [this] { probe("charge"); probeEthernet(); });
+}
+void Backend::probeEthernet() {
+    if (m_ethernetProbe.state() != QProcess::NotRunning) return;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.remove("BASH_ENV");
+    env.remove("ENV");
+    m_ethernetProbe.setProcessEnvironment(env);
+    m_ethernetProbe.start("/usr/bin/bash", {m_backendDir + "/ethernet.sh", "get"});
+    m_ethernetProbe.closeWriteChannel();
+    m_ethernetKill.start();
+}
+bool Backend::appActive() const {
+    return qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+           QGuiApplication::applicationState() == Qt::ApplicationActive;
+}
+void Backend::setEthernetStatus(const QVariantMap &status) {
+    QVariantMap row;
+    const bool present = status.value("present").toBool();
+    const auto state = status.value("state").toString();
+    row["enabled"] = present;
+    row["dimmed"] = !present || state == "unavailable";
+    if (!present) row["detail"] = tr("No cable / no adapter");
+    else if (state == "unavailable") row["detail"] = tr("No cable");
+    else if (state == "connected") {
+        const int speed = status.value("speed").toInt();
+        row["detail"] = speed > 0 ? tr("Connected, %1 Mb/s").arg(speed) : tr("Connected");
+    } else if (state == "connecting") row["detail"] = tr("Connecting...");
+    else row["detail"] = tr("Disconnected");
+    if (row == m_ethernetRow) return;
+    m_ethernetRow = row;
+    // the row is only shown on the top level; a late answer must not reset another page's list
+    // (going back to the top level rebuilds with the stored row)
+    if (m_page == "root" && !searching()) rebuild();
 }
 void Backend::probe(const QString &tool) {
     // The same fixed-argument call the page makes (actionrunner.cpp): bash, no startup file, one `get`.
@@ -65,6 +121,12 @@ Backend::~Backend() {
         m_chargeProbe.kill();
         m_chargeProbe.waitForFinished(1000);
     }
+    m_ethernetKill.stop();
+    m_ethernetProbe.disconnect(this);
+    if (m_ethernetProbe.state() != QProcess::NotRunning) {
+        m_ethernetProbe.kill();
+        m_ethernetProbe.waitForFinished(1000);
+    }
     m_roundingQuery.disconnect(this);
     if (m_roundingQuery.state() != QProcess::NotRunning) {
         m_roundingQuery.kill();
@@ -84,6 +146,7 @@ bool Backend::navigate(const QString &page) {
     m_query.clear();
     emit pageChanged();
     rebuild();
+    if (page == "root") probeEthernet();
     return true;
 }
 bool Backend::Open(const QString &page) {
@@ -108,18 +171,25 @@ void Backend::back() {
     m_page = m_history.takeLast();
     emit pageChanged();
     rebuild();
+    if (m_page == "root") probeEthernet();
+}
+QVariantMap Backend::withStatus(const QJsonObject &row) const {
+    auto map = row.toVariantMap();
+    if (row["status"].toString() == "ethernet")
+        for (auto it = m_ethernetRow.begin(); it != m_ethernetRow.end(); ++it) map[it.key()] = it.value();
+    return map;
 }
 void Backend::rebuild() {
     m_rows.clear();
     if (!searching()) {
         for (const auto &row : m_catalog[m_page].toObject()["rows"].toArray())
-            if (shown(row.toObject())) m_rows.append(row.toObject().toVariantMap());
+            if (shown(row.toObject())) m_rows.append(withStatus(row.toObject()));
     } else {
         for (const auto &page : m_catalog) {
             for (const auto &value : page.toObject()["rows"].toArray()) {
                 const auto row = value.toObject();
                 if (shown(row) && (row["title"].toString() + " " + row["detail"].toString()).contains(m_query, Qt::CaseInsensitive))
-                    m_rows.append(row.toVariantMap());
+                    m_rows.append(withStatus(row));
             }
         }
     }
