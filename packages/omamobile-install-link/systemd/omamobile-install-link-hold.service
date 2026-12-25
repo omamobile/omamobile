@@ -12,7 +12,7 @@
 # own unit before the display manager would hold nothing.
 [Unit]
 Description=Omamobile install link: no login screen before the phone has an account
-Documentation=https://github.com/derekross/omamobile/blob/main/docs/INSTALL-LINK-PLAN.md
+Documentation=https://github.com/omamobile/omamobile/blob/main/docs/INSTALL-LINK-PLAN.md
 ConditionPathExists=/etc/omamobile/install-link
 ConditionPathExists=!/var/lib/omamobile/firstboot/done
 After=omamobile-install-link.service

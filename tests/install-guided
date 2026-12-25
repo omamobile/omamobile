@@ -1201,7 +1201,7 @@ no_update_advice() {  # WHAT NEWEST|"": never told to update, and why
     says "Updating Android would not help: this is the newest build in the list" && says "update cannot be undone." || fail "$1: says that updating Android would not help"
   fi
   ! says "System update" && ! says "so update Android" && ! says "The newest build in the list has been tested" || fail "$1: not told to update Android"
-  says "Wait until a release of Omamobile has been tested with" && says "https://github.com/derekross/omamobile/issues" || fail "$1: to wait, or to ask in an issue"
+  says "Wait until a release of Omamobile has been tested with" && says "https://github.com/omamobile/omamobile/issues" || fail "$1: to wait, or to ask in an issue"
   says "Running this again will stop here again until then." && ! says "To go on from here, run:" || fail "$1: a rerun stops again"
 }
 for tested in true false; do

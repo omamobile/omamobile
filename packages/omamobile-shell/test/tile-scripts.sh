@@ -121,6 +121,37 @@ out=$(sit_state 'not json')
 grep -c '^data' <<<"$out" | grep -cx 1 >/dev/null || fail "an unreadable state prints only data= (got: $(tr '\n' ' ' <<<"$out"))"
 pass "tile-state.sh reports mobile data's signal and a status without network codes"
 
+# Mobile data switched on isn't yet a connection: the status says what sitd
+# reports about the bearer, also while systemd starts the service again.
+stub systemctl '[ "$*" = "is-active omamobile-sit-data.service" ] || exit 4
+cat '"$tmp"'/state/data-unit; grep -cx active '"$tmp"'/state/data-unit >/dev/null || exit 3'
+reg='"state":"registered","tech":"LTE","operator_name":"Example","signal":72'
+echo active >"$tmp/state/data-unit"
+out=$(sit_state '{"modem":{'"$reg"',"data":true,"data_available":true}}')
+expect "$out" "data=on" "mobile data is on while the bearer unit is active"
+expect "$out" "data_status=Example LTE" "a connected bearer shows the operator"
+out=$(sit_state '{"modem":{'"$reg"',"data":false,"data_available":true}}')
+expect "$out" "data_status=Connecting" "no bearer yet says so"
+expect "$out" "data_signal=72" "the signal stays while connecting"
+out=$(sit_state '{"modem":{'"$reg"',"data":false,"data_available":false}}')
+expect "$out" "data_status=No APN" "a SIM with no known APN says so"
+out=$(sit_state '{"modem":{'"$reg"'}}')
+expect "$out" "data_status=Example LTE" "a sitd that doesn't report the bearer keeps the operator"
+echo activating >"$tmp/state/data-unit"
+out=$(sit_state '{"modem":{'"$reg"',"data":false}}')
+expect "$out" "data=on" "mobile data stays on while the bearer unit is started again"
+expect "$out" "data_status=Connecting" "and says it is connecting"
+out=$(sit_state '{"modem":{'"$reg"',"data":true}}')
+expect "$out" "data_status=Connecting" "also when sitd still holds a bearer from a setup that timed out"
+for unit in inactive failed; do
+  echo "$unit" >"$tmp/state/data-unit"
+  out=$(sit_state '{"modem":{'"$reg"',"data":false,"data_available":false}}')
+  expect "$out" "data=off" "mobile data is off while the bearer unit is $unit"
+  expect "$out" "data_status=Example LTE" "data off ($unit) keeps the operator"
+done
+rm "$fake/systemctl"
+pass "tile-state.sh says Connecting or No APN while mobile data is on without a connection"
+
 # No modem: with no state file the tile has no backend (data=none), and the
 # one line omamobile-modem-start leaves when it refuses to start the modem
 # (/run/omamobile/modem-refused) becomes the status, cut to a tile's width;

@@ -20,7 +20,7 @@ mkdir -p "$root"
 eq "$(run get)" '{"available":false}'
 eq "$(run set limit 80)" '{"error":"this phone has no charge limit"}'
 
-# a charger with the threshold but no declaration (the Pixel 7 Pro on a kernel with #266): not available, no write
+# a charger with the threshold but no declaration (a MAX77759 phone whose device package declares none): not available, no write
 mkdir -p "$dir"; echo 100 > "$end"; echo 7 > "$start"
 eq "$(run get)" '{"available":false}'
 eq "$(run set limit 80)" '{"error":"this phone has no charge limit"}'
@@ -31,8 +31,10 @@ done
 declare_husky
 eq "$(run get)" '{"available":true,"limit":100}'
 eq "$(run set limit 80)" '{"available":true,"limit":80}'
-eq "$(run set limit 75)" '{"error":"bad value"}'
-eq "$(run set limit 101)" '{"error":"bad value"}'
+eq "$(run set limit 50)" '{"available":true,"limit":50}'
+eq "$(run set limit 75)" '{"available":true,"limit":75}'
+eq "$(run set limit 100)" '{"available":true,"limit":100}'
+for bad in 45 49 52 0 101 105 050; do eq "$(run set limit $bad)" '{"error":"bad value"}'; done
 eq "$(run set limit abc)" '{"error":"bad value"}'
 eq "$(run set level 80)" '{"error":"unknown key"}'
 eq "$(run nonsense)" '{"error":"usage: get|set"}'
@@ -51,8 +53,9 @@ eq "$(cat "$end")" 100
 echo 7 > "$start"
 bash "$helper" 85 >/dev/null
 eq "$(cat "$file")" 85; eq "$(cat "$end")" 85; eq "$(cat "$start")" 0
-for bad in 0 79 101 abc 8.5 '80;x'; do no "$bad"; done
+for bad in 0 45 49 52 79 101 050 abc 8.5 '80;x'; do no "$bad"; done
 eq "$(cat "$file")" 85; eq "$(cat "$end")" 85
+for good in 50 55 75 100 85; do bash "$helper" "$good" >/dev/null; eq "$(cat "$file")" "$good"; eq "$(cat "$end")" "$good"; done
 # boot: udev runs it with no argument, the saved value goes to the charger
 echo 100 > "$end"; echo 90 > "$file"
 bash "$helper" >/dev/null; eq "$(cat "$end")" 90
@@ -89,10 +92,10 @@ OMAMOBILE_CHARGE_ROOT=relative bash "$helper" 80 && { echo "FAIL: relative root 
 
 # the polkit rule, the unit and the udev rule
 v=$src/vendor
-grep -qF '/^omamobile-charge-limit@(80|85|90|95|100)\.service$/' "$v/polkit/50-omamobile-charge-limit.rules" &&
+grep -qF '/^omamobile-charge-limit@(50|55|60|65|70|75|80|85|90|95|100)\.service$/' "$v/polkit/50-omamobile-charge-limit.rules" &&
   grep -qF 'action.lookup("verb") == "start"' "$v/polkit/50-omamobile-charge-limit.rules" &&
   grep -qF 'subject.local && subject.active' "$v/polkit/50-omamobile-charge-limit.rules" ||
-  { echo "FAIL: polkit: the five charge-limit units, start only" >&2; exit 1; }
+  { echo "FAIL: polkit: the eleven charge-limit units (50 to 100 in steps of 5), start only" >&2; exit 1; }
 u=$v/systemd/system/omamobile-charge-limit@.service
 grep -qx 'ExecStart=/usr/lib/omamobile-settings/charge-limit %i' "$u" && grep -qx 'Type=oneshot' "$u" &&
   grep -qx 'StartLimitIntervalSec=0' "$u" && ! grep -q '^\[Install\]' "$u" ||

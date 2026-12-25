@@ -8,7 +8,7 @@ iio-sensor-proxy's D-Bus API, and rotates Hyprland with the phone.
 
 | File | What |
 |---|---|
-| `omamobile-sensor-proxy` (system service, enabled at boot after `omamobile-aoc.service`) | `net.hadess.SensorProxy` on the system bus: `HasAccelerometer`, `AccelerometerOrientation`, `AccelerometerTilt`, light (lux), proximity, compass; a sensor samples only while a client holds a claim. Loads the AoC's sensor registry once per AoC boot from `/usr/share/omamobile/sensors/registry` (Google's files from the phone's vendor partition, never shipped) and the factory calibration from `persist` (read-only, with debugfs) |
+| `omamobile-sensor-proxy` (system service, enabled at boot after `omamobile-aoc.service`) | `net.hadess.SensorProxy` on the system bus: `HasAccelerometer`, `AccelerometerOrientation`, `AccelerometerTilt`, light (lux), proximity, compass; a sensor samples only while a client holds a claim. Loads the AoC's sensor registry once per AoC boot from `/usr/share/omamobile/sensors/registry` (Google's files from the phone's vendor partition, never shipped) and the factory calibration from `persist` (read-only, with debugfs), then the owner's scripts from `/etc/omamobile/sensors/registry` (last, so they win: for a replacement display's proximity thresholds, see below) |
 | `omamobile-autorotate` (user service, turned on from the rotation lock tile) | claims the accelerometer and sets the monitor's and the touchscreen's transform through `hyprctl` (normal 0, left-up 1, bottom-up 2, right-up 3); `~/.local/state/omamobile/rotation-lock` locks it; while the screen is locked it holds portrait (the PIN pad), remembers the orientation and applies it on unlock |
 | `OMAMOBILE_PANEL_HZ` (proxy environment) | the refresh rate the proxy tells the AoC with the display state, which the light and proximity sensor under the panel times its conversions to: unset is 60 Hz (the 7 Pro), a number sets it, `drm` reads the mode of the CRTC driving the DSI panel from DRM's debugfs state. The 8 Pro's device package sets `drm`: its panel switches between 60 and 120 Hz, and told 60 while at 120 the sensor reads no light and no proximity. With `drm` the proxy reads that debugfs `state` file once a second while light or proximity is claimed and the screen is on, and DRM takes its locks for the dump: it's cheap, but it's a debugging interface, so if the screen stutters while light or proximity is claimed, look here first |
 | `omamobile-gyro` | test client of the gyroscope stream: samples, `--stats` (rate, jitter, latency, drops), `--integrate` (angle turned per axis) |
@@ -137,3 +137,35 @@ axes is the camera's side (its rotation in the device tree).
 
 Needs the AoC running (`omamobile-aoc.service` in omamobile-device-cheetah).
 Bring-up: `device/cheetah/AOC-PLAN.md`, stage C6.
+
+### Proximity behind a replacement display
+
+The TMD3719 sits under the panel and measures its own infrared through it. A
+panel that isn't Google's can reflect enough of it back that the sensor reads
+"near" all the time (a 7 Pro with an aftermarket OLED: about 130 with nothing in
+front and the screen off, 440-490 with the screen on, about 870 with a hand on
+it, against Google's thresholds of near 50 / far 30 and 60 / 40). Raise them
+for that phone with a script in `/etc/omamobile/sensors/registry`, loaded once
+per AoC boot after the factory calibration:
+
+```
++/dev/tmd3719/0/prox
+  pd0_near_threshold=600
+  pd0_far_threshold=300
+  pd1_near_threshold=600
+  pd1_far_threshold=300
+```
+
+`omamobile-usf --type 3 -v` prints the readings (the second and third values)
+to pick them for another panel: near above the screen-on reading with nothing
+in front, far below a hand's.
+
+The file name must end in `.reg`; any other name in the directory is skipped
+without a word. A script the AoC refuses (a typo, an unknown property) is
+logged with its name and skipped, and the stock values and the calibration
+still load, so a bad hand-written file leaves the sensors working on Google's
+defaults rather than off until the next boot; the proxy's journal names the
+file. A wrong proximity threshold decides whether the screen blanks during a
+call, once the in-call screen lock reads this sensor: too low and it reads
+"near" and blanks on a panel in front of nothing, too high and it won't blank
+against an ear.

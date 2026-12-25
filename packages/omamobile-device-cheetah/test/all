@@ -110,7 +110,8 @@ for f in usr/bin/omamobile-bootctl usr/bin/reboot-to usr/bin/omamobile-boot-succ
          usr/lib/udev/rules.d/72-omamobile-feedbackd.rules \
          usr/bin/omamobile-bt-addr usr/lib/systemd/system/omamobile-bt-addr@.service usr/lib/udev/rules.d/80-omamobile-bt-addr.rules \
          usr/lib/modprobe.d/omamobile-bluetooth.conf \
-         usr/bin/omamobile-wifi-start usr/lib/systemd/system/omamobile-wifi.service usr/lib/modprobe.d/omamobile-wifi.conf; do
+         usr/bin/omamobile-wifi-start usr/lib/systemd/system/omamobile-wifi.service usr/lib/modprobe.d/omamobile-wifi.conf \
+         usr/bin/omamobile-touch-watchdog usr/lib/systemd/system/omamobile-touch-watchdog.service; do
   [[ -e $tmp/root/$f ]] || fail "install stages $f"
 done
 # The Edge TPU's driver loads only from omamobile-tpu's stack, after Trusty and
@@ -118,6 +119,10 @@ done
 [[ -e $tmp/root/usr/lib/modprobe.d/omamobile-tpu.conf ]] || fail "install stages usr/lib/modprobe.d/omamobile-tpu.conf"
 grep -cx 'blacklist janeiro' "$tmp/root/usr/lib/modprobe.d/omamobile-tpu.conf" >/dev/null \
   || fail "janeiro is blacklisted so udev cannot race the TPU stack"
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-touch-watchdog.service") == ../omamobile-touch-watchdog.service ]] \
+  || fail "the touch watchdog is enabled by a vendor wants link"
+grep -qx 'ConditionPathExists=/etc/omamobile/touch-watchdog-enable' "$tmp/root/usr/lib/systemd/system/omamobile-touch-watchdog.service" \
+  || fail "the touch watchdog runs only when its owner enables it"
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-boot-success.service") == ../omamobile-boot-success.service ]] \
   || fail "the boot-success unit is enabled by a vendor wants link"
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-wifi.service") == ../omamobile-wifi.service ]] \
@@ -145,6 +150,28 @@ grep -qx '\[Login\]' "$power" || fail "the power-key drop-in needs a [Login] hea
 grep -qx 'HandlePowerKey=ignore' "$power" || fail "a short press must not power the phone off"
 grep -qx 'HandlePowerKeyLongPress=ignore' "$power" || fail "the long press stays the PMIC reset"
 pass "install stages the package"
+
+# The charge limit (0.1.63): the declaration omamobile-settings reads, the udev rule that wants the apply unit on
+# every event of the charger (Wants= is rebuilt per uevent), and a unit that runs once per charger add.
+grep -qx 'supply=max77759-charger' "$tmp/root/usr/share/omamobile/charge-limit.conf" \
+  || fail "the charge limit is declared on max77759-charger"
+rule=$tmp/root/usr/lib/udev/rules.d/75-omamobile-charge-limit.rules
+unit=$tmp/root/usr/lib/systemd/system/omamobile-charge-limit-apply.service
+[[ -f $rule && -f $unit ]] || fail "the charge limit's udev rule and apply unit are staged"
+[[ $(grep -v '^#' "$rule" | grep -c .) -eq 1 ]] \
+  && grep -qx 'SUBSYSTEM=="power_supply", KERNEL=="max77759-charger", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-charge-limit-apply.service"' "$rule" \
+  && ! grep -v '^#' "$rule" | grep -c -e ACTION -e RUN >/dev/null \
+  || fail "one rule, tag and SYSTEMD_WANTS on every event, no ACTION filter and no RUN"
+grep -qx 'ExecStart=/usr/lib/omamobile-settings/charge-limit' "$unit" && grep -qx 'Type=oneshot' "$unit" \
+  && grep -qx 'RemainAfterExit=yes' "$unit" && grep -qx 'StopWhenUnneeded=yes' "$unit" \
+  || fail "the apply unit runs the helper with no argument, once, and stops with the charger"
+! grep -q '^StartLimitIntervalSec=0' "$unit" || fail "systemd's start limit stays on for the apply unit"
+! grep -q '^\[Install\]' "$unit" && [[ -z $(find "$tmp/root/usr/lib/systemd" -name omamobile-charge-limit-apply.service -path '*.wants/*') ]] \
+  || fail "the apply unit is pulled in by udev, not enabled"
+grep -qx 'options max77759_charger default_ilim_ua=500000 temp_guard=1' vendor/modprobe.d/omamobile-charger.conf \
+  && ! grep -qx 'blacklist max77759_charger' vendor/modprobe.d/omamobile-max77759.conf \
+  || fail "the declared charger loads at boot, with the guard work that runs the thresholds"
+pass "the charge limit is declared on max77759-charger; udev applies the saved limit once per charger add"
 
 # The boot files (tools/stage-boot-files): installed where
 # omamobile-boot-update looks when staged and checked; without them the
@@ -515,3 +542,11 @@ assert m.has_key('1c000000000000 0', 116) and m.has_key('1c000000000000 0', 114)
 assert not m.has_key('1c000000000000 0', 113) and not m.has_key('0', 116) and not m.has_key('', 116)
 PY
 pass "off-mode charging: the panel off, a short press ignored, Power held restarts, unplugged powers off, nothing outside a charger boot or with the phone up"
+
+# The address unit is for a controller (DEVTYPE host) only: a connection to a
+# device is hciN:HANDLE in the same subsystem (DEVTYPE link), and its unit
+# failed ("not a controller") at every connect.
+r=vendor/udev/rules.d/80-omamobile-bt-addr.rules
+grep -c '^ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci\[0-9\]\*", ENV{DEVTYPE}=="host", .*omamobile-bt-addr@%k\.service"$' "$r" >/dev/null ||
+  fail "the Bluetooth address rule matches controllers only (DEVTYPE host), not their connections"
+pass "the Bluetooth address rule matches controllers only, not their connections"

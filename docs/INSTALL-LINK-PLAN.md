@@ -3,7 +3,7 @@
 
 Status (2026-11-12): **design accepted by the maintainer, with its twelve
 decisions (§12). Stage L1, the protocol crate, is built in the installer's
-repository as a draft pull request (derekross/omamobile-installer#4) and
+repository as a draft pull request (omamobile/omamobile-installer#4) and
 tested in memory only. This revision corrects the plan for what building
 it found: the crate's twenty-six differences from the plan (§15), seven
 design flaws (F1 to F7; §11.3 names each fix and the test that proves it)
@@ -1294,7 +1294,7 @@ approves every step, and results are recorded here with the date and
 
 | Stage | What | Tests, no phone | Needs |
 | --- | --- | --- | --- |
-| L1 | The protocol crate: frames, messages, limits, and both sides as state machines with no I/O. **Built** (derekross/omamobile-installer#4, a draft): in memory only, for the host, the web page's target and the desktop targets; not yet for the phone's | Golden frames; a loopback that drops, repeats, swaps and damages frames and cuts the link; every frame error; every message out of turn in every state; random walks of both machines | §16's changes, then the first tag |
+| L1 | The protocol crate: frames, messages, limits, and both sides as state machines with no I/O. **Built** (omamobile/omamobile-installer#4, a draft): in memory only, for the host, the web page's target and the desktop targets; not yet for the phone's | Golden frames; a loopback that drops, repeats, swaps and damages frames and cuts the link; every frame error; every message out of turn in every state; random walks of both machines | §16's changes, then the first tag |
 | L2 | `omamobile-linkd` (the daemon around the crate's phone machine) against a socket pair in place of the endpoint files, and a scratch root (as `OMAMOBILE_FIRSTBOOT_ROOT` and `NV_PHONE_ROOT` do today **[V]**); `omamobile-firstboot --check --porcelain`; the session agent and `omamobile-install-link status\|reopen`; the golden frames in this repository. The list below | The whole flow against stand-in partitions that are regular files; the read-only preconditions each refused; a pulled "cable" before every frame; the tests of §11.3 marked L2 | L1 tagged |
 | L3 | The daemon on real FunctionFS over `dummy_hcd`, on a laptop or VM kernel that has it (the phone's kernel does not: `CONFIG_USB_DUMMY_HCD` is not set **[V]**); `omamobile-link-gadget` against a fake configfs tree and against `dummy_hcd` | The descriptors as a host reads them; one frame per read; the pad rule at 64, 512 and 1024; unbind and bind; the OS descriptor requests; the hang marker; `SUSPEND` and `RESUME` changing nothing; the tests of §11.3 marked L3, `flow` first | L2 |
 | L4 | `omamobile-provision`: the tools packaged for aarch64, the whole-or-untouched install of §6.3, the result file, the optional step's one retry | The byte-for-byte comparison of §6.2 in the aarch64 container against the laptop's run, for each factory build the index lists; the existing `tests/extract-*` against the packaged copies; a kill of the worker between any two installs leaves every tree whole or untouched; §11.3's F5 | The maintainer's own factory images, never committed |

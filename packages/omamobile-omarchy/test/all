@@ -10,7 +10,7 @@ fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$1"; }
 
 for f in install omamobile-omarchy.install lib/update-bin/* lib/lock-pam lib/modules-cleanup lib/power-profile test/update.sh \
-         test/lock-pam.sh test/lock-glance test/sleep-lock.sh test/launch-shell-env.sh test/stranded-lock.sh test/modules-cleanup.sh test/zram.sh test/run-mode.sh test/power-profile.sh; do
+         test/lock-pam.sh test/lock-glance test/sleep-lock.sh test/launch-shell-env.sh test/stranded-lock.sh test/modules-cleanup.sh test/zram.sh test/firmware.sh test/run-mode.sh test/power-profile.sh; do
   bash -n "$f" || fail "$f parses"
 done
 for f in bin/omamobile-omarchy-patches bin/omamobile-update test/patches.py; do
@@ -62,8 +62,16 @@ if command -v systemd-analyze >/dev/null; then
     && fail "systemd-analyze verify"
 fi
 pass "install stages the module cleanup, its timer's wants link and the drop-in for Arch's"
+n=$t/stage/usr/lib/systemd/network/20-usb-gadget.network.d/10-omamobile.conf
+[[ $(grep -v '^#' "$n") == $'[Link]\nRequiredForOnline=no' ]] || fail "usb0 isn't required for the phone to be online"
+# the drop-in only counts under the name the device packages use
+for f in ../omamobile-device-*/vendor/systemd/network/*usb* ../omamobile-device-*/*usb*.network; do
+  [[ ! -e $f || ${f##*/} == 20-usb-gadget.network ]] || fail "the usb0 drop-in misses $f"
+done
+pass "an unplugged usb0 doesn't mark the phone offline"
 bash test/modules-cleanup.sh || fail "modules-cleanup"
 bash test/zram.sh || fail "zram drop-in"
+bash test/firmware.sh || fail "rtl_nic firmware"
 bash test/run-mode.sh || fail "the /run mode rule"
 [[ -x $t/stage/usr/lib/omamobile-omarchy/power-profile ]] || fail "power-profile staged executable"
 [[ $(readlink "$u/power-profiles-daemon.service.wants/omamobile-power-profile.service") == ../omamobile-power-profile.service ]] \

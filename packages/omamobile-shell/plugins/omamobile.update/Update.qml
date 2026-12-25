@@ -176,7 +176,7 @@ Item {
       root.checking = false
       var parsed = UpdateModel.parseJson(checkOut.text)
       if (parsed) root.info = parsed
-      else root.info = { ok: false, blockers: ["omamobile-update is not installed or failed (exit " + exitCode + ")"], update_count: 0 }
+      else root.info = { ok: false, blockers: ["omamobile-update is not installed or failed (exit " + exitCode + ")"], checked: false, update_count: 0 }
     }
   }
 
@@ -292,7 +292,7 @@ Item {
   // ---------------------------------------------------------------- surface
 
   property real reveal: opened ? 1 : 0
-  Behavior on reveal { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+  Behavior on reveal { NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
 
   PanelWindow {
     id: sheetWindow

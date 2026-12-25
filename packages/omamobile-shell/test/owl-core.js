@@ -348,6 +348,8 @@ test("phone actions and android.* answers, with mocks", () => {
   eq([cheetah.model, cheetah.codename, cheetah.soc, cheetah.display.height], ["Pixel 7 Pro", "cheetah", "gs201", 3120])
   const husky = P.boardFrom("Google Pixel 8 Pro\n@@\ngoogle,zuma-husky\ngoogle,zuma\n")
   eq([husky.model, husky.maker, husky.codename, husky.soc, husky.display], ["Pixel 8 Pro", "Google", "husky", "zuma", { width: 1344, height: 2992, hz: 120, dpi: 489 }])
+  const kodiak = P.boardFrom("Google Pixel 11 Pro XL\n@@\ngoogle,malibu-kodiak\ngoogle,malibu\n")
+  eq([kodiak.model, kodiak.maker, kodiak.codename, kodiak.soc, kodiak.display], ["Pixel 11 Pro XL", "Google", "kodiak", "malibu", { width: 1344, height: 2992, hz: 120, dpi: 487 }])
   const other = P.boardFrom("OnePlus 13\n@@\noneplus,sm8750-dodge\nqcom,sm8750\n")
   eq([other.model, other.maker, other.codename, other.soc, other.display], ["OnePlus 13", null, "dodge", "sm8750", null])
   eq([P.boardFrom("").model, P.boardFrom("").codename], [null, null])
