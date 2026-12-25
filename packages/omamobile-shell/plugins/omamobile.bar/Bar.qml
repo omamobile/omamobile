@@ -10,6 +10,7 @@ import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import "StatusModel.js" as StatusModel
+import "WakeLink.js" as WakeLink
 
 // Phone status bar, a full `bar` option that replaces omarchy.bar.
 //
@@ -98,8 +99,52 @@ Item {
 
   // ---------------------------------------------------------------- state
 
+  WakeLinkClient { id: wakeClient }
+
+  property bool sleepWatchStopped: false
+  property int sleepWatchFailures: 0
+
+  function parsePrepareForSleep(line) {
+    try {
+      var msg = JSON.parse(String(line || "").trim())
+      return !!(msg && Array.isArray(msg.data) && msg.data[0] === false)
+    } catch (e) {
+      return false
+    }
+  }
+
+  // Wait for logind PrepareForSleep(false) with zero polling during sleep
+  // and wake every registered SystemClock immediately on resume.
+  Process {
+    id: sleepWatch
+    command: ["busctl", "--system", "--json=short", "wait",
+              "org.freedesktop.login1", "/org/freedesktop/login1",
+              "org.freedesktop.login1.Manager", "PrepareForSleep"]
+    running: !root.sleepWatchStopped
+    stdout: SplitParser {
+      onRead: function(line) {
+        if (root.parsePrepareForSleep(line)) WakeLink.notify()
+      }
+    }
+    onExited: function(code) {
+      if (root.sleepWatchStopped) return
+      if (code === 0) {
+        root.sleepWatchFailures = 0
+        sleepWatchRestart.restart()
+        return
+      }
+      root.sleepWatchFailures += 1
+      if (root.sleepWatchFailures < 5) sleepWatchRetry.restart()
+    }
+  }
+  Timer { id: sleepWatchRestart; interval: 10; onTriggered: if (!root.sleepWatchStopped) sleepWatch.running = true }
+  Timer { id: sleepWatchRetry; interval: 30000; onTriggered: if (!root.sleepWatchStopped) sleepWatch.running = true }
+  Component.onDestruction: { sleepWatchStopped = true; sleepWatch.running = false }
+
   SystemClock {
     id: clock
+    objectName: "barClock"
+    enabled: !wakeClient.waking
     precision: SystemClock.Minutes
   }
 

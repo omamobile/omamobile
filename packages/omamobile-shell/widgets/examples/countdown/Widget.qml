@@ -13,11 +13,13 @@ Item {
   property var host: null
   property var settings: ({})
   property bool editing: false
+  property bool shown: true
   property int cellsWide: 1
   property int cellsHigh: 1
 
-  // Once an hour is plenty for a day count; nothing else ticks.
-  SystemClock { id: clock; precision: SystemClock.Hours }
+  // Once an hour is plenty for a day count; stopped while hidden and refreshed
+  // on wake when Home toggles `shown`.
+  SystemClock { id: clock; objectName: "countdownClock"; enabled: widget.shown; precision: SystemClock.Hours }
 
   readonly property var target: {
     var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(settings.date || ""))
