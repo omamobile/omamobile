@@ -32,6 +32,8 @@ install -Dm644 vendor/systemd/user/omamobile-geoclue-agent.service "$d/usr/lib/s
 # mask the unit systemd-xdg-autostart-generator makes of it (generator.late
 # comes after /usr/lib/systemd/user, so the mask wins; geoclue's file stays).
 ln -sfn /dev/null "$d/usr/lib/systemd/user/app-geoclue\x2ddemo\x2dagent@autostart.service"
+# NetworkManager runs only root-owned, executable plain files from here.
+install -Dm755 nm/dispatcher.d/90-omamobile-gnss-lto "$d/usr/lib/NetworkManager/dispatcher.d/90-omamobile-gnss-lto"
 install -Dm644 vendor/modprobe.d/omamobile-gnss.conf "$d/usr/lib/modprobe.d/omamobile-gnss.conf"
 install -Dm644 polkit/50-omamobile-gnss.rules "$d/usr/share/polkit-1/rules.d/50-omamobile-gnss.rules"
 install -Dm644 etc/geoclue/conf.d/90-omamobile-gnss.conf "$d/etc/geoclue/conf.d/90-omamobile-gnss.conf"

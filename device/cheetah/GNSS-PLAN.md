@@ -859,6 +859,45 @@ Ours (0.2.0):
   delay; no `WakeSystem`, so it never wakes a suspended phone). It is
   enabled and disabled with the Location switch. The profile runs the same
   script before gpsd starts (20 s limit, quiet when offline).
+- From 0.2.13 (2026-12-13): the script asks NetworkManager first and
+  downloads only at full connectivity (4); 0 (unknown, as at boot or a
+  resume before its check has run) skips too, and the dispatcher hook
+  catches the change to FULL. The download therefore follows
+  NetworkManager's connectivity check (`20-connectivity.conf`'s probe
+  host): on a network that blocks or captures that host it waits, even if
+  the orbit server would answer. Only when NetworkManager doesn't answer
+  does a default route stand in, as before. A route over a modem interface
+  (`rmnet*`, unmanaged by NetworkManager, so it reads 1 with Wi-Fi off and
+  mobile data up) goes by `LTO_CELLULAR` whatever NetworkManager says. The
+  USB link to the laptop (`usb0`) is not NetworkManager's either, so it
+  never counts as online, even when the laptop shares its connection: with
+  Wi-Fi off such a phone no longer refreshes the file. `usb0`'s DNS
+  servers answer only when the laptop forwards, which it usually doesn't:
+  every run that tried it from 11-28 to 12-08 failed on "Could not resolve
+  host" and still ended successfully (the 7 Pro's journal). The script now
+  exits 1 when a download was tried and failed (a curl error, an HTTP
+  status other than 200/304, an error page), so the service shows as
+  failed.
+- The timer uses wall-clock times (`OnCalendar=*-*-* 00/4:00:00`):
+  monotonic time stops in s2idle on the 7 Pro, so the 4 h
+  `OnUnitActiveSec` came round only after 4 h awake (one run in a 47 h
+  boot with 295 sleeps). Read with
+  `python3 -c 'import time; print(time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC))'`
+  (time spent asleep), `cat /sys/power/suspend_stats/success` (sleeps)
+  and `journalctl -b -u omamobile-gnss-lto` (runs); on 2026-12-13, on
+  `7.3.0-rc6-omamobile-g00860bdedea4`, they gave 33934 s asleep after 13
+  sleeps in 35440 s of uptime.
+- A NetworkManager dispatcher hook (`90-omamobile-gnss-lto`) starts the
+  service on a connectivity change to FULL while the timer is enabled. On
+  Wi-Fi that is nearly every resume: NetworkManager takes Wi-Fi down at
+  the sleep announcement and the reconnect ends in FULL, so expect a run
+  per resume (about six an hour on a phone that sleeps a lot). With a
+  fresh file a run only reads its age and logs one line.
+- Open question: a download started right after a resume can be cut by
+  the next sleep (`omamobile-sleepd` puts a dark wake behind a lock back
+  to sleep after about 5 s), and would then count as a failure. How often
+  is unmeasured; the runbook in 7.2.1 checks for it. If it happens, hold a
+  delay-mode sleep inhibitor around curl or treat such an error as a skip.
 - gpsd keeps doing RTO/RTI itself; the chroot's hosts file now lists only
   `gllto.glpals.com` for that. `ASSISTANCE=0` turns RTO, RTI and the LTO
   sync request off and downloads nothing.
@@ -888,6 +927,36 @@ stock):
   `supl.google.com:7275`); other public SUPL servers can be set there.
   Experimental: whether gpsd's SUPL works without the framework's data
   connection callbacks is unknown.
+
+#### 7.2.1 Runbook: omamobile-gnss 0.2.13 (orbit download)
+
+Risk: low: no slot, storage or radio path, nothing new at boot, no
+`WakeSystem`. Preconditions: Location on, Wi-Fi in reach.
+
+```sh
+# 1. install the package (the human's call), then read-only checks
+tools/phone-ssh 'pacman -Q omamobile-gnss; systemctl list-timers omamobile-gnss-lto.timer --no-pager;
+  ls -l /usr/lib/NetworkManager/dispatcher.d/90-omamobile-gnss-lto'
+#   expect: 0.2.13; the timer's next run on a 4 h wall-clock boundary; the hook -rwxr-xr-x root
+# 2. one run by hand, read-only on the network side when the file is fresh
+tools/phone-ssh 'systemctl start omamobile-gnss-lto.service; journalctl -u omamobile-gnss-lto -n 5 --no-pager'
+#   expect: "... h old ...; not downloading", or "downloaded N bytes via wlan0", exit 0
+# 3. a day of normal use (sleeps, Wi-Fi drops), then
+tools/phone-ssh 'journalctl -b -u omamobile-gnss-lto --no-pager | grep omamobile-gnss-lto:;
+  systemctl --failed --no-pager; ls -l --time-style=full-iso /var/lib/omamobile-vendor/gnss/data/vendor/gps/lto2.dat'
+#   pass: lto2.dat never older than LTO_MAX_AGE_HOURS plus about 4 h while Wi-Fi
+#   was up; no "via usb0" line; no stray "000" line; runs after resumes are one
+#   "not downloading" line each
+# 4. for each failed run, check it wasn't cut by a sleep
+tools/phone-ssh 'journalctl -b --no-pager | grep -E "omamobile-gnss-lto: download from|PM: suspend entry"'
+#   pass: no "PM: suspend entry" within 60 s after a "download from ... failed" line
+# stop condition: a curl attempt while lto2.dat is under LTO_MAX_AGE_HOURS, more
+#   than one download in 20 h, or a failed run that a sleep cut more than once a day
+# rollback: reinstall 0.2.12 (pacman -U), or remove
+#   /usr/lib/NetworkManager/dispatcher.d/90-omamobile-gnss-lto to stop only the hook
+```
+
+Results: not run yet (record the date and `uname -r` here).
 
 ### 7.3 Time and position injection
 

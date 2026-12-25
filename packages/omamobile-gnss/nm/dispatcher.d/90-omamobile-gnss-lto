@@ -1,0 +1,21 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# NetworkManager dispatcher hook: refresh the GNSS orbit file (lto2.dat) when
+# the phone gets full internet connectivity, so it doesn't wait for the next
+# timer run after a stretch offline. Only on connectivity-change to FULL, not
+# on "up": at "up" NetworkManager's check may not have run yet, and a
+# download tried before DNS works would fail and mark the service failed.
+# Does nothing while Location is off (the timer is disabled then). The
+# service's own checks (age under LTO_MAX_AGE_HOURS, not cellular) keep a
+# run cheap. On Wi-Fi a run follows nearly every resume: NetworkManager
+# takes Wi-Fi down at the sleep announcement, and the reconnect ends in
+# FULL again. With a fresh file such a run only reads its age and logs one
+# line ("... h old ...; not downloading").
+#   $1 interface, $2 action; CONNECTIVITY_STATE from NetworkManager
+set -u
+case ${2:-} in
+  connectivity-change) [[ ${CONNECTIVITY_STATE:-} == FULL ]] || exit 0 ;;
+  *) exit 0 ;;
+esac
+systemctl -q is-enabled omamobile-gnss-lto.timer 2>/dev/null || exit 0
+exec systemctl start --no-block omamobile-gnss-lto.service

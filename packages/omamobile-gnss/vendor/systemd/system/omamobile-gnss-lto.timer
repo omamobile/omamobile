@@ -2,12 +2,24 @@
 # Checks the orbit file every few hours while Location is on; the service
 # downloads only when the file is old and the network is not cellular.
 # Enabled by "omamobile-gnss on", disabled by "off".
+#
+# Wall-clock times, not OnUnitActiveSec: monotonic time stops in s2idle on
+# the 7 Pro (CLOCK_BOOTTIME ran 5160 s ahead of CLOCK_MONOTONIC after nine
+# sleeps on 2026-12-13), so a 4 h monotonic interval came round only after
+# 4 h awake, which a phone that sleeps between uses rarely reaches. A
+# calendar time that passed during a sleep fires at the resume, and
+# Persistent=yes (which applies only to OnCalendar) catches up after a
+# power-off. Such a catch-up can come before NetworkManager's check has
+# run (it reads 0, unknown): the service then skips quietly and the hook
+# below starts it at FULL. No WakeSystem: the timer never wakes the phone. The
+# NetworkManager dispatcher hook refreshes the file when the phone comes
+# online between these times.
 [Unit]
 Description=Omamobile GNSS orbit predictions (LTO), periodic check
 
 [Timer]
 OnBootSec=10min
-OnUnitActiveSec=4h
+OnCalendar=*-*-* 00/4:00:00
 RandomizedDelaySec=20min
 Persistent=yes
 

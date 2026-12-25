@@ -8,17 +8,39 @@
 #
 #   omamobile-gnss-lto [--max-age-hours N] [--timeout SECONDS] [--quiet-offline]
 #
-# Run by omamobile-gnss-lto.timer (enabled with the Location switch) and by
-# the gnss profile before gpsd starts. Downloads only when:
+# Run by omamobile-gnss-lto.timer (enabled with the Location switch), by the
+# NetworkManager dispatcher hook 90-omamobile-gnss-lto when the phone gets
+# full connectivity, and by the gnss profile before gpsd starts. Downloads
+# only when:
 #   - assistance is on (ASSISTANCE=1 in /etc/omamobile/gnss.conf),
 #   - the file is older than LTO_MAX_AGE_HOURS (default 20),
-#   - there is a default route, and it is not a cellular link unless
-#     LTO_CELLULAR=1 (Wi-Fi, USB or Ethernet are fine).
+#   - NetworkManager reports full connectivity (4); unknown, none, portal
+#     or limited (0-3) skips the download. So the download follows
+#     NetworkManager's connectivity check (20-connectivity.conf's probe
+#     host): on a network that blocks or captures that host it waits, even
+#     if the orbit server would answer. Only when NetworkManager doesn't
+#     answer (not running) does a default route stand in for it, and a
+#     route over a modem interface (unmanaged by NetworkManager) goes by the
+#     cellular rule below whatever NetworkManager says. The USB link to the
+#     laptop (usb0) is not NetworkManager's either, so it never counts as
+#     online, even when the laptop shares its connection: with Wi-Fi off,
+#     such a phone no longer refreshes the file. usb0's DNS servers answer
+#     only when the laptop forwards, which it usually doesn't, and every
+#     try over it from 11-28 to 12-08 failed on "Could not resolve host".
+#   - the link is not cellular unless LTO_CELLULAR=1 (Wi-Fi or Ethernet
+#     are fine): a modem interface name or NetworkManager's primary
+#     connection type gsm/cdma.
 # The request is a plain HTTP GET with curl's default headers and
 # If-Modified-Since; the file keeps the server's modification time (curl
 # -R), so its age is the age of the predictions. No account, no device
 # identifier. The server sees the phone's IP address and the time, as for
 # any download.
+#
+# Exit status: 0 when the file is fresh, nothing was to be done (assistance
+# off, offline, cellular), the server had nothing newer (304) or the file was
+# downloaded; 1 only when a download was tried and failed (a curl error, an
+# HTTP status other than 200 or 304, or a body that isn't an LTO file), so
+# the service shows as failed; 2 for a bad argument.
 set -euo pipefail
 
 LIB=${OMAMOBILE_VENDOR_LIB:-/usr/lib/omamobile-vendor}
@@ -61,30 +83,61 @@ if [[ -n $age ]] && ((age < max_age)); then
   exit 0
 fi
 
+# NetworkManager's view, over D-Bus with systemd's busctl (no extra
+# dependency). Prints the property's value, or nothing when it can't be read.
+nm_property() { # name -> value
+  local out
+  out=$(${OMAMOBILE_GNSS_BUSCTL:-busctl} get-property org.freedesktop.NetworkManager \
+    /org/freedesktop/NetworkManager org.freedesktop.NetworkManager "$1" 2>/dev/null) || return 0
+  out=${out#* }
+  out=${out#\"}
+  printf '%s\n' "${out%\"}"
+}
+conn=$(nm_property Connectivity)
+
 # The link the download would use. Cellular data costs money: skip it
-# unless allowed. Interface names of Linux modem drivers.
+# unless allowed. Interface names of Linux modem drivers, and the primary
+# connection type NetworkManager reports.
 dev=$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)
 if [[ -z $dev ]]; then
   ((quiet_offline)) || say "no network route; not downloading"
   exit 0
 fi
-case $dev in
-  wwan*|rmnet*|ccmni*|ppp*|cdc-wdm*)
-    if [[ $GNSS_CONF_LTO_CELLULAR != 1 ]]; then
-      say "the default route is cellular ($dev); not downloading (LTO_CELLULAR=0)"
-      exit 0
-    fi ;;
-esac
+modem=0
+case $dev in wwan*|rmnet*|ccmni*|ppp*|cdc-wdm*) modem=1 ;; esac
+# A modem link is not NetworkManager's on our phones (the 7 Pro's rmnet
+# links are unmanaged; omamobile-sit-data sets them up), so with Wi-Fi off
+# and mobile data up NetworkManager reports 1 (none): its verdict doesn't
+# cover that link and the cellular rule below decides. Otherwise, when
+# NetworkManager answers at all, anything but 4 (full) skips: 0 (unknown) is
+# what it reads at boot and at a resume before its check has run, and the
+# route then is usually the USB link to the laptop (usb0, kept without
+# carrier), where every try failed on "Could not resolve host". The
+# dispatcher hook starts the download once it reads FULL.
+if ((!modem)) && [[ -n $conn && $conn != 4 ]]; then
+  ((quiet_offline)) || say "NetworkManager reports no full connectivity ($conn: 0 unknown, 1 none, 2 portal, 3 limited); not downloading"
+  exit 0
+fi
+cellular=$modem
+[[ $conn == 4 ]] && case $(nm_property PrimaryConnectionType) in gsm|cdma) cellular=1 ;; esac
+if ((cellular)) && [[ $GNSS_CONF_LTO_CELLULAR != 1 ]]; then
+  say "the connection is cellular ($dev); not downloading (LTO_CELLULAR=0)"
+  exit 0
+fi
 
 mkdir -p "$DIR"
 tmp=$(mktemp "$DIR/.lto2.dat.XXXXXX")
-trap 'rm -f "$tmp"' EXIT
+err=$(mktemp "$DIR/.lto2.err.XXXXXX")
+trap 'rm -f "$tmp" "$err"' EXIT
 cond=()
 [[ -s $FILE ]] && cond=(-z "$FILE")
+# curl's message goes to its own file: with 2>&1 it ended up in $code and a
+# failure logged a stray "000" line.
 code=$(curl -sS -R --proto =http,https --max-time "$timeout" --max-filesize "$MAX_BYTES" \
-  -o "$tmp" -w '%{http_code}' "${cond[@]}" "$GNSS_CONF_LTO_URL" 2>&1) || {
-  say "download from $GNSS_CONF_LTO_URL failed via $dev: ${code:-curl error}"
-  exit 0
+  -o "$tmp" -w '%{http_code}' "${cond[@]}" "$GNSS_CONF_LTO_URL" 2>"$err") || {
+  msg=$(tr '\n' ' ' < "$err"); msg=${msg% }
+  say "download from $GNSS_CONF_LTO_URL failed via $dev: ${msg:-curl error}"
+  exit 1
 }
 case $code in
   304)
@@ -93,14 +146,15 @@ case $code in
   200) ;;
   *)
     say "download from $GNSS_CONF_LTO_URL: HTTP $code; $FILE kept"
-    exit 0 ;;
+    exit 1 ;;
 esac
 size=$(stat -c %s "$tmp")
 if ((size < MIN_BYTES)) || [[ $(head -c 1 "$tmp") == "<" ]]; then
   say "downloaded $size bytes that don't look like an LTO file; $FILE kept"
-  exit 0
+  exit 1
 fi
 chmod 0644 "$tmp"
 mv -f "$tmp" "$FILE"
+rm -f "$err"
 trap - EXIT
 say "downloaded $size bytes via $dev into $FILE"

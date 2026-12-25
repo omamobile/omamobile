@@ -6,7 +6,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for f in bin/omamobile-gnss lib/omamobile-vendor-chroot lib/omamobile-gnss-start lib/omamobile-gnss-lto \
-         lib/omamobile-gnss-conf install profiles/gnss.conf omamobile-gnss.install; do
+         lib/omamobile-gnss-conf install profiles/gnss.conf omamobile-gnss.install nm/dispatcher.d/90-omamobile-gnss-lto; do
   bash -n "$f" || fail "syntax: $f"
 done
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' lib/omamobile-gnss-nmea || fail "python: omamobile-gnss-nmea"
@@ -130,6 +130,123 @@ grep -qF "ln -sfn /dev/null \"\$d/usr/lib/systemd/user/$mask\"" install || fail 
 grep -qxF "ExecStartPre=-/usr/bin/systemctl --user stop ${mask//\\/\\\\}" vendor/systemd/user/omamobile-geoclue-agent.service ||
   fail "the agent unit must stop an autostart agent first (escaped once more for systemd's C escapes)"
 
+# The orbit download (omamobile-gnss-lto) against stand-in curl, ip, busctl
+# and systemctl: it asks NetworkManager first, and exits 1 only when a
+# download was tried and failed (the 7 Pro's journal, 11-28 to 12-08: every
+# failure was "Could not resolve host" over usb0, logged a stray "000" and
+# still ended "Deactivated successfully").
+l=$(mktemp -d); mkdir -p "$l/bin" "$l/gps"
+cat > "$l/bin/curl" <<'STUB'
+#!/bin/bash
+echo curl >> "$LTO_LOG"
+out=; while (($#)); do [[ $1 == -o ]] && out=$2; shift; done
+case $CURL_MODE in
+  fail) echo "curl: (6) Could not resolve host: gllto2.glpals.com" >&2; printf 000; exit 6 ;;
+  ok) head -c 120000 /dev/zero | tr '\0' 'x' > "$out"; printf 200 ;;
+  html) printf '<html>%0294d' 0 > "$out"; printf 200 ;;
+  500) printf 'oops' > "$out"; printf 500 ;;
+  304) : > "$out"; printf 304 ;;
+esac
+STUB
+printf '#!/bin/bash\n[[ -n $IP_DEV ]] && echo "1.1.1.1 via 10.0.0.1 dev $IP_DEV src 10.0.0.2 uid 0"\nexit 0\n' > "$l/bin/ip"
+cat > "$l/bin/busctl" <<'STUB'
+#!/bin/bash
+[[ $NM_CONN == fail ]] && { echo "Failed to get property" >&2; exit 1; }
+case ${!#} in Connectivity) echo "u $NM_CONN" ;; PrimaryConnectionType) echo "s \"$NM_TYPE\"" ;; esac
+STUB
+printf '#!/bin/bash\necho "systemctl $*" >> "$LTO_LOG"\n[[ $1 == -q && $2 == is-enabled ]] && exit "$TIMER_ENABLED"\nexit 0\n' > "$l/bin/systemctl"
+chmod +x "$l/bin/"*
+: > "$l/gnss.conf"
+LTO_ARGS=()
+lto() { # VAR=VALUE... (the script's own options in LTO_ARGS) -> exit status in $rc, stderr in $l/err, calls in $l/log
+  : > "$l/log"; rc=0
+  env -i PATH="$l/bin:$PATH" OMAMOBILE_VENDOR_LIB="$PWD/lib" OMAMOBILE_GNSS_LTO_DIR="$l/gps" \
+    OMAMOBILE_GNSS_CONF="$l/gnss.conf" LTO_LOG="$l/log" NM_CONN=4 NM_TYPE=802-11-wireless IP_DEV=wlan0 \
+    CURL_MODE=ok "$@" bash lib/omamobile-gnss-lto --timeout 5 "${LTO_ARGS[@]}" 2>"$l/err" || rc=$?
+}
+old() { rm -f "$l/gps/lto2.dat"; printf 'old%020000d' 0 > "$l/gps/lto2.dat"; touch -d '3 days ago' "$l/gps/lto2.dat"; }
+old; lto NM_CONN=1 IP_DEV=usb0
+((rc == 0)) || fail "lto: NetworkManager offline must exit 0 (rc $rc)"
+grep -c curl "$l/log" >/dev/null && fail "lto: NetworkManager offline (only usb0 up) must not try curl"
+grep -c 'no full connectivity' "$l/err" >/dev/null || fail "lto: offline must say so: $(cat "$l/err")"
+old; lto NM_CONN=3
+((rc == 0)) && ! grep -c curl "$l/log" >/dev/null || fail "lto: limited connectivity must skip the download"
+# --quiet-offline (the gnss profile's call before gpsd, at every start):
+# no message for 1-3, and still one without it. The option goes after the
+# script, not into env, which would take it for its command (exit 127).
+for c in 1 2 3; do
+  LTO_ARGS=(--quiet-offline); old; lto NM_CONN=$c; LTO_ARGS=()
+  ((rc == 0)) && ! grep -c curl "$l/log" >/dev/null || fail "lto: --quiet-offline at $c must skip the download (rc $rc)"
+  [[ ! -s $l/err ]] || fail "lto: --quiet-offline at $c must say nothing: $(cat "$l/err")"
+  old; lto NM_CONN=$c
+  [[ -s $l/err ]] || fail "lto: without --quiet-offline, $c must say why it skips"
+done
+LTO_ARGS=(--quiet-offline); old; lto IP_DEV=; LTO_ARGS=()
+((rc == 0)) && [[ ! -s $l/err ]] || fail "lto: --quiet-offline with no route must exit 0 silently (rc $rc): $(cat "$l/err")"
+old; lto
+((rc == 0)) || fail "lto: a good download must exit 0: $(cat "$l/err")"
+[[ $(stat -c %s "$l/gps/lto2.dat") == 120000 ]] || fail "lto: the downloaded file must replace the old one"
+[[ -z $(find "$l/gps" -name '.lto2*') ]] || fail "lto: temporary files left behind"
+lto
+((rc == 0)) && ! grep -c curl "$l/log" >/dev/null || fail "lto: a fresh file must not be downloaded again"
+old; lto CURL_MODE=fail
+((rc == 1)) || fail "lto: a curl error must exit 1 (rc $rc)"
+grep -c '^old' "$l/gps/lto2.dat" >/dev/null || fail "lto: a curl error must keep the old file"
+grep -c 'Could not resolve host' "$l/err" >/dev/null || fail "lto: curl's message must be logged: $(cat "$l/err")"
+grep -cx '000' "$l/err" >/dev/null && fail "lto: no stray 000 line on a curl error"
+[[ -z $(find "$l/gps" -name '.lto2*') ]] || fail "lto: temporary files left behind after a failure"
+old; lto CURL_MODE=500
+((rc == 1)) || fail "lto: HTTP 500 must exit 1 (rc $rc)"
+old; lto CURL_MODE=html
+((rc == 1)) && grep -c '^old' "$l/gps/lto2.dat" >/dev/null || fail "lto: an HTML page must exit 1 and keep the file (rc $rc)"
+old; lto CURL_MODE=304
+((rc == 0)) || fail "lto: 304 must exit 0 (rc $rc)"
+# NetworkManager not answering: the route decides, as before
+old; lto NM_CONN=fail IP_DEV=
+((rc == 0)) && ! grep -c curl "$l/log" >/dev/null || fail "lto: no NetworkManager and no route must exit 0 without curl"
+old; lto NM_CONN=fail
+((rc == 0)) && grep -c curl "$l/log" >/dev/null || fail "lto: no NetworkManager but a route must still download"
+# 0 (unknown) is what NetworkManager reads at boot or a resume before its
+# check: skip, even with usb0's always-present route (the hook comes later).
+for d in usb0 wlan0; do
+  old; lto NM_CONN=0 IP_DEV=$d
+  ((rc == 0)) && ! grep -c curl "$l/log" >/dev/null || fail "lto: connectivity unknown (0) via $d must skip without curl (rc $rc)"
+done
+# Mobile data over rmnet is not NetworkManager's: with Wi-Fi off it reads 1,
+# and the cellular rule decides.
+old; lto NM_CONN=1 IP_DEV=rmnet0 OMAMOBILE_GNSS_LTO_CELLULAR=1
+((rc == 0)) && grep -c curl "$l/log" >/dev/null || fail "lto: rmnet0 with NetworkManager at 1 and LTO_CELLULAR=1 must download (rc $rc)"
+old; lto NM_CONN=1 IP_DEV=rmnet0
+((rc == 0)) && ! grep -c curl "$l/log" >/dev/null || fail "lto: rmnet0 with LTO_CELLULAR=0 must not download"
+grep -c 'cellular (rmnet0)' "$l/err" >/dev/null || fail "lto: rmnet0 with LTO_CELLULAR=0 must say cellular: $(cat "$l/err")"
+# cellular: by NetworkManager's connection type or the modem's interface name
+for c in "NM_TYPE=gsm" "IP_DEV=rmnet0"; do
+  old; lto "$c"
+  ((rc == 0)) && ! grep -c curl "$l/log" >/dev/null || fail "lto: cellular ($c) with LTO_CELLULAR=0 must not download"
+done
+old; lto NM_TYPE=gsm OMAMOBILE_GNSS_LTO_CELLULAR=1
+grep -c curl "$l/log" >/dev/null || fail "lto: LTO_CELLULAR=1 must allow a cellular download"
+old; lto OMAMOBILE_GNSS_ASSISTANCE=0
+((rc == 0)) && ! grep -c curl "$l/log" >/dev/null || fail "lto: ASSISTANCE=0 must do nothing"
+# The dispatcher hook: only connectivity-change to FULL, only with Location on
+hook() { # action state timer-enabled -> calls in $l/log
+  : > "$l/log"
+  env -i PATH="$l/bin:$PATH" LTO_LOG="$l/log" CONNECTIVITY_STATE="$2" TIMER_ENABLED="$3" \
+    bash nm/dispatcher.d/90-omamobile-gnss-lto wlan0 "$1" || fail "hook: $1 $2 exited non-zero"
+}
+hook connectivity-change FULL 0
+grep -cxF 'systemctl start --no-block omamobile-gnss-lto.service' "$l/log" >/dev/null || fail "hook: FULL with Location on starts the download"
+for a in "connectivity-change FULL 1" "connectivity-change LIMITED 0" "connectivity-change NONE 0" "up FULL 0" "down NONE 0"; do
+  # shellcheck disable=SC2086
+  hook $a
+  grep -c 'start' "$l/log" >/dev/null && fail "hook: '$a' must start nothing"
+done
+rm -rf "$l"
+grep -qx 'OnCalendar=.*' vendor/systemd/system/omamobile-gnss-lto.timer || fail "the LTO timer needs a wall-clock trigger (monotonic time stops in s2idle)"
+grep -q '^OnUnitActiveSec' vendor/systemd/system/omamobile-gnss-lto.timer && fail "the LTO timer must not count only awake time"
+grep -q '^WakeSystem=yes' vendor/systemd/system/omamobile-gnss-lto.timer && fail "the LTO timer must never wake the phone"
+echo "ok - the orbit download asks NetworkManager and fails only on real download errors"
+
 # The bionic prebuilts are built on the computer with the Android toolchain
 # and never committed; a checkout without them (CI) checks the rest only.
 if [[ ! -f bionic/prebuilt/omamobile-fp-shim.so ]]; then
@@ -160,9 +277,11 @@ for f in usr/bin/omamobile-gnss usr/lib/omamobile-vendor/omamobile-vendor-chroot
          usr/lib/systemd/user/omamobile-geoclue-agent.service \
          usr/lib/omamobile-vendor/omamobile-gnss-lto usr/lib/omamobile-vendor/omamobile-gnss-conf \
          usr/lib/systemd/system/omamobile-gnss-lto.service usr/lib/systemd/system/omamobile-gnss-lto.timer \
-         etc/omamobile/gnss.conf; do
+         usr/lib/NetworkManager/dispatcher.d/90-omamobile-gnss-lto etc/omamobile/gnss.conf; do
   [[ -e $stage/$f ]] || fail "not staged: $f"
 done
+h=$stage/usr/lib/NetworkManager/dispatcher.d/90-omamobile-gnss-lto
+[[ -f $h && ! -L $h && $(stat -c %a "$h") == 755 ]] || fail "the dispatcher hook must be a plain 0755 file (NetworkManager skips others)"
 [[ $(readlink "$stage/usr/lib/systemd/user/$mask") == /dev/null ]] || fail "the autostart agent's mask not staged"
 # Default-off: nothing is enabled by a wants link, and the stack itself has no [Install].
 [[ -z $(find "$stage" -path '*.wants/*') ]] || fail "something is enabled by default"
