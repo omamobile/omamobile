@@ -84,6 +84,8 @@ Item {
   property string transcript: ""
   property string errorText: ""
   property int readTries: 0
+  // The transcript of the bar's own recording is being read.
+  property bool readPending: false
   // The live preview's words so far (omamobile-voice-preview), and the
   // final words shown for a moment once they are delivered.
   property string partial: ""
@@ -432,6 +434,7 @@ Item {
   }
 
   function reset() {
+    stopRead()
     phase = "idle"
     mine = false
     chooserOpen = false
@@ -473,19 +476,31 @@ Item {
     }
     if (was === "listening" && r.phase !== "listening") spoke = elapsed
     phase = r.phase
-    if (r.read) {
+    // step() says read on every look at an idle daemon, and the state is
+    // read twice a second: start only once, or the tries never run out.
+    if (!r.read) stopRead()
+    else if (!readPending) {
+      readPending = true
       readTries = 0
       readTimer.restart()
     }
   }
 
+  function stopRead() {
+    readPending = false
+    readTimer.stop()
+  }
+
   function applyTranscript(text) {
+    // Cancelled, or the daemon is busy again, while cat was running.
+    if (!readPending) return
     var r = VoiceModel.afterRead(dest, text, settings.confirmSend)
     if (r.phase === "error" && readTries < 4) {
       readTries++
       readTimer.restart()
       return
     }
+    readPending = false
     transcript = r.text
     editor.text = r.text
     errorText = r.error
