@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Build a RAM-only joyeuse probe: an initramfs in an aarch64 container, then an
+# Android v2 boot image (kernel + ramdisk + dtb, the geometry of the phone's
+# own stock boot header). Nothing here flashes or pushes to a phone.
+#
+# Needs: kernel built in $KERNEL_OUT, docker with arm64 emulation, and
+# SSH_PUBKEY. Uses the pinned mkbootimg (tools/fetch-toolchain).
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+
+KERNEL_DIR=${KERNEL_DIR:-$HOME/omamobile-kernel/linux}
+KERNEL_OUT=${KERNEL_OUT:-$HOME/omamobile-kernel/out}
+OUT=${OUT:-$repo/out/joyeuse}
+die() { echo "error: $*" >&2; exit 1; }
+: "${SSH_PUBKEY:?set SSH_PUBKEY to your authorized public key}"
+ALPINE=${ALPINE:-alpine:3.22}
+DOCKER_DNS=${DOCKER_DNS:-}   # e.g. 192.168.100.1 when the container has no resolver
+
+[[ -d $KERNEL_DIR && -d $KERNEL_OUT ]] || die "set KERNEL_DIR and KERNEL_OUT"
+image=$KERNEL_OUT/arch/arm64/boot/Image.gz
+dtb=$KERNEL_OUT/arch/arm64/boot/dts/qcom/sm7125-xiaomi-joyeuse.dtb
+[[ -f $image ]] || die "no $image -- build the kernel first"
+[[ -f $dtb ]] || die "no $dtb -- build qcom/sm7125-xiaomi-joyeuse.dtb first"
+[[ -r $SSH_PUBKEY ]] || die "no SSH public key at $SSH_PUBKEY"
+grep -q '^ssh-' "$SSH_PUBKEY" || die "$SSH_PUBKEY is not an OpenSSH public key"
+command -v docker >/dev/null || die "docker is needed for the aarch64 initramfs"
+
+release=$(cat "$KERNEL_OUT/include/config/kernel.release")
+echo "kernel release: $release"
+
+umask 077
+mkdir -p "$OUT"; chmod 700 "$OUT"
+
+# Module names in load order: DRM/MSM + display clocks + backlight + panel +
+# touch, with their dependencies. Read by the shared init's load_modules
+# (order file) through /usr/local/bin/module-load-once.
+modules=(drm_exec drm_gpuvm gpu_sched mdt_loader ocmem ubwc_config llcc_qcom \
+  cec drm_display_helper drm_dp_aux_bus qcom_refgen_regulator dispcc_sc7180 gpucc_sc7180 \
+         backlight qcom_wled \
+  msm panel_huaxing_ft8756 ft8756)
+mods=$OUT/modules
+rm -rf "$mods"; mkdir -p "$mods"
+for m in "${modules[@]}"; do
+  ko=$(find "$KERNEL_OUT" -path "$KERNEL_OUT/modules-staging" -prune -o -name "*.ko" -print |
+       awk -v m="$m" -F/ '{n=$NF; sub(/\.ko$/, "", n); gsub(/-/, "_", n); if (n==m) print; }' | sed -n 1p)
+  [[ -n $ko ]] || die "no module $m.ko in $KERNEL_OUT"
+  cp "$ko" "$mods/$m.ko"
+done
+fw_dir=${FIRMWARE_DIR:-}
+if [[ -n $fw_dir && -d $fw_dir ]]; then
+  mkdir -p "$mods/firmware"; cp -a "$fw_dir/." "$mods/firmware/"
+fi
+
+dns=()
+[[ -n $DOCKER_DNS ]] && dns=(--dns "$DOCKER_DNS")
+echo "building the initramfs in $ALPINE (linux/arm64)"
+docker run --rm --platform linux/arm64 "${dns[@]}" \
+  -v "$repo/initramfs/init:/input/init:ro" \
+  -v "$here/patch-init.py:/input/patch-init.py:ro" \
+  -v "$here/initramfs-inside.sh:/input/initramfs-inside.sh:ro" \
+  -v "$repo/tools/module-load-once.c:/input/module-load-once.c:ro" \
+  -v "$repo/packages/omamobile-device-cheetah/src/reboot-to.c:/input/reboot-to.c:ro" \
+  -v "$SSH_PUBKEY:/input/key.pub:ro" \
+  -v "$mods:/modules:ro" \
+  -v "$OUT:/out" \
+  -e "KERNEL_RELEASE=$release" -e "OUT_UID=$(id -u)" -e "OUT_GID=$(id -g)" \
+  "$ALPINE" sh /input/initramfs-inside.sh
+
+# Stock joyeuse boot header (read from the boot partition): v2, page 4096,
+# base 0, kernel 0x8000, ramdisk 0x1000000, tags 0x100, dtb 0x1f00000,
+# header_size 1660. Same geometry so ABL loads the image it already knows.
+mkbootimg=${MKBOOTIMG:-$HOME/.cache/omamobile/toolchain/mkbootimg/mkbootimg.py}
+[[ -r $mkbootimg ]] || mkbootimg=$repo/../../android/omamobile/system/tools/mkbootimg/mkbootimg.py
+[[ -r $mkbootimg ]] || die "no mkbootimg.py (set MKBOOTIMG)"
+rm -f "$OUT/boot.img"
+python3 "$mkbootimg" \
+  --header_version 2 --pagesize 4096 --base 0 \
+  --kernel_offset 0x00008000 --ramdisk_offset 0x01000000 \
+  --tags_offset 0x00000100 --dtb_offset 0x01f00000 \
+  --kernel "$image" --ramdisk "$OUT/initramfs.cpio.gz" --dtb "$dtb" \
+  --cmdline "console=tty0 earlycon=msm_geni_serial,0xa88000 rdinit=/init panic=10 printk.devkmsg=on" \
+  -o "$OUT/boot.img"
+
+( cd "$OUT" && sha256sum boot.img initramfs.cpio.gz > SHA256SUMS )
+
+echo
+echo "artefacts in $OUT:"
+ls -l "$OUT"
+cat <<'NOTE'
+
+To try it without writing to the phone (nothing persists):
+
+    adb reboot bootloader          # or Volume Down + Power
+    fastboot getvar product        # expect: joyeuse
+    fastboot boot boot.img
+
+Do not flash. joyeuse has no second slot.
+NOTE
