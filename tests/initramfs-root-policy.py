@@ -3,6 +3,7 @@
 """Check descriptor packing, legacy handover and fail-closed development modes."""
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -102,11 +103,18 @@ mount() { echo mount >> "$LOG"; return 1; }
 '''
 
     # boot_arch takes userdata from LUN 0, found by its SCSI address
-    # (ufs_lun_name), whatever name the kernel gave the disk.
-    def disk(root, name, lun, parts):
+    # (ufs_lun_name) on the UFS host, whatever name the kernel gave the disk.
+    # The UFS host is the one SCSI host whose proc_name is ufshcd (ufs_host).
+    def scsi_host(root, host, driver='ufshcd'):
+        h = root / 'sys/class/scsi_host' / ('host%d' % host)
+        h.mkdir(parents=True, exist_ok=True)
+        (h / 'proc_name').write_text(driver + '\n')
+
+    def disk(root, name, lun, parts, host=0, driver='ufshcd'):
+        scsi_host(root, host, driver)
         d = root / 'sys/block' / name
         d.mkdir(parents=True)
-        (d / 'device').symlink_to('../../../0:0:0:%d' % lun)
+        (d / 'device').symlink_to('../../../%d:0:0:%d' % (host, lun))
         for n, part in parts:
             s = d / ('%s%d' % (name, n))
             s.mkdir()
@@ -114,8 +122,10 @@ mount() { echo mount >> "$LOG"; return 1; }
             (s / 'ro').write_text('0\n')
 
     def run_arch(root):
-        script = function('ufs_lun_name') + function('boot_arch')
+        script = function('ufs_host') + function('ufs_lun_name') + function('boot_arch')
         script = script.replace('/sys/block/', str(root / 'sys/block') + '/')
+        script = script.replace('/sys/class/', str(root / 'sys/class') + '/')
+        assert not re.search(r'(?<![\w./-])/sys/', script), 'boot_arch would read the host\'s own sysfs'
         script = script.replace('/proc/cmdline', str(p / 'cmdline'))
         script = script.replace('/etc/omamobile-root-label', str(p / 'absent-label'))
         script = script.replace('/etc/omamobile-root-mode', str(p / 'absent-mode'))
@@ -150,3 +160,27 @@ mount() { echo mount >> "$LOG"; return 1; }
     assert result.returncode == 1 and not result.stdout
     assert calls == [], calls
     print('ok - userdata on a LUN other than LUN 0 is not handed over to, whatever its name')
+
+    # kodiak, 2026-12: a UFS host probed again during boot came back as SCSI
+    # host 2. The UFS host is found by its driver, not by its number.
+    reprobed = p / 'reprobed'
+    disk(reprobed, 'sda', 0, [(27, 'userdata')], host=2)
+    disk(reprobed, 'sdb', 1, [(1, 'bl1_a')], host=2)
+    result, calls = run_arch(reprobed)
+    assert result.returncode == 1 and not result.stdout
+    assert calls == ['fsck', 'grow', 'mount'], calls
+    print('ok - userdata on LUN 0 of a UFS host numbered 2 is handed over to')
+
+    # No single UFS host: a second SCSI host named ufshcd, or LUN 0 of a host
+    # with another driver (a USB stick) while the UFS host has no disks
+    two_hosts = p / 'two-hosts'
+    disk(two_hosts, 'sda', 0, [(27, 'userdata')])
+    scsi_host(two_hosts, 1)
+    usb = p / 'usb'
+    scsi_host(usb, 0)
+    disk(usb, 'sda', 0, [(27, 'userdata')], host=1, driver='usb-storage')
+    for root in two_hosts, usb:
+        result, calls = run_arch(root)
+        assert result.returncode == 1 and not result.stdout
+        assert calls == [], (root.name, calls)
+    print('ok - with two UFS hosts, or userdata on a USB disk, nothing is handed over to')

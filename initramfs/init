@@ -59,9 +59,14 @@ ufs_ro_log() { echo "omamobile: ufs-ro: $*" > /dev/kmsg; }
 # the kernel names disks in the order their probes finish, and those run in
 # parallel: on enchilada LUN 0 once came up as sdb and LUN 1 as sda
 # (2026-12-12). So every decision goes by the disk's SCSI address on the UFS
-# host (0:0:0:<LUN>, ufs_lun_name), never by the name the kernel gave it; a
+# host (H:0:0:<LUN>, ufs_lun_name), never by the name the kernel gave it; a
 # disk with another address, or one whose address can't be read, is guarded
-# as an unlisted LUN: read-only at the disk level.
+# as an unlisted LUN: read-only at the disk level. The UFS host is found by
+# its driver, not by its number (ufs_host): it was SCSI host 0 on every
+# phone that reported (enchilada, cheetah, husky, kodiak), but a UFS host
+# probed again while its old number is still held comes back under the
+# next one (a local UFS driver on kodiak, 2026-12: host 2). With no UFS
+# host, or more than one, every disk is unlisted.
 # The allowlist is the descriptor's UFS_RW, which bin/omamobile initramfs
 # checks and packs into /etc/omamobile-ufs-rw. It fails closed: a missing,
 # empty or malformed file leaves every partition read-only, so Arch does not
@@ -77,17 +82,33 @@ ufs_ro_log() { echo "omamobile: ufs-ro: $*" > /dev/kmsg; }
 # say this init maps the list so; any other content in it closes the guard.
 UFS_RW=""
 UFS_RW_LUNS=""
+# The UFS host's SCSI host number: the one host whose proc_name is ufshcd,
+# the name the UFS core gives every UFS host. Prints nothing when no host,
+# or more than one, has that name.
+ufs_host() {
+  local f p h="" n=0
+  for f in /sys/class/scsi_host/host*/proc_name; do
+    [ -r "$f" ] && read -r p < "$f" && [ "$p" = ufshcd ] || continue
+    n=$((n + 1)); f=${f%/proc_name}; h=${f##*/host}
+  done
+  [ "$n" = 1 ] || return 0
+  case "$h" in ''|*[!0-9]*) return 0 ;; esac
+  echo "$h"
+}
 # The LUN name of disk $1 (the kernel's name, such as sdb): sd plus the
-# LUN's letter, from the SCSI address /sys/block/$1/device points to. Prints
-# nothing for a partition, for an address off the UFS host (0:0:0), for a LUN
-# past 25 (the UFS well-known LUNs) and when the link can't be read.
+# LUN's letter, from the SCSI address /sys/block/$1/device points to
+# (H:0:0:<LUN>, H the UFS host). Prints nothing for a partition, for an
+# address on another host or target, for a LUN past 25 (the UFS well-known
+# LUNs), when there is no single UFS host and when the link can't be read.
 ufs_lun_name() {
-  local a
+  local a h
   a=$(readlink "/sys/block/$1/device" 2>/dev/null) || return 0
   a=${a##*/}
-  case "$a" in 0:0:0:[0-9]|0:0:0:1[0-9]|0:0:0:2[0-5]) ;; *) return 0 ;; esac
+  h=$(ufs_host)
+  [ -n "$h" ] || return 0
+  case "$a" in "$h":0:0:[0-9]|"$h":0:0:1[0-9]|"$h":0:0:2[0-5]) ;; *) return 0 ;; esac
   set -- a b c d e f g h i j k l m n o p q r s t u v w x y z
-  shift "${a#0:0:0:}"
+  shift "${a##*:}"
   echo "sd$1"
 }
 # Is disk $1 (the kernel's name) a LUN that holds allowlisted partitions?
@@ -209,7 +230,9 @@ ufs_ro_pass() {
     if [ "$s" = "/sys/block/$name" ] && [ ! -e "/run/ufs-ro/$name.lun" ]; then
       : > "/run/ufs-ro/$name.lun"
       lun=$(ufs_lun_name "$name")
-      if [ -z "$lun" ]; then
+      if [ -z "$lun" ] && [ -z "$(ufs_host)" ]; then
+        ufs_ro_log "/dev/$name: no single UFS host (proc_name ufshcd), guarded as an unlisted LUN"
+      elif [ -z "$lun" ]; then
         ufs_ro_log "/dev/$name: no UFS LUN address, guarded as an unlisted LUN"
       elif [ "$lun" != "$name" ]; then
         ufs_ro_log "/dev/$name is the LUN named $lun (disks came up out of LUN order)"

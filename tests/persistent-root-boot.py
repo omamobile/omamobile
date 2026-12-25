@@ -4,6 +4,7 @@
 from pathlib import Path
 import os
 import json
+import re
 import subprocess
 import tempfile
 
@@ -13,13 +14,16 @@ def function(name):
     return name + '() {' + source.split(name + '() {', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
 
 
-# boot_arch finds userdata on LUN 0 by its SCSI address (ufs_lun_name)
-body = function('ufs_lun_name') + function('boot_arch')
+# boot_arch finds userdata on LUN 0 by its SCSI address (ufs_lun_name) on
+# the UFS host, the SCSI host whose proc_name is ufshcd (ufs_host)
+body = function('ufs_host') + function('ufs_lun_name') + function('boot_arch')
 for stale, guard_fault in ((False, False), (False, True), (True, False)):
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp)
         (p / 'sys/block/sda/sda48').mkdir(parents=True)
         (p / 'sys/block/sda/device').symlink_to('../../../0:0:0:0')
+        (p / 'sys/class/scsi_host/host0').mkdir(parents=True)
+        (p / 'sys/class/scsi_host/host0/proc_name').write_text('ufshcd\n')
         (p / 'sys/block/sda/sda48/uevent').write_text('PARTNAME=userdata\n')
         (p / 'sys/block/sda/sda48/ro').write_text('0\n')
         (p / 'cmdline').write_text('rdinit=/init\n')
@@ -34,7 +38,8 @@ for stale, guard_fault in ((False, False), (False, True), (True, False)):
         pending.parent.mkdir(parents=True)
         if stale:
             pending.write_text('previous-boot\n')
-        script = body.replace('/etc/omamobile-root-label', str(p / 'policy')).replace('/sys/block/', str(p / 'sys/block') + '/').replace('/proc/cmdline', str(p / 'cmdline')).replace('/etc/omamobile-root-mode', str(p / 'mode')).replace('/newroot', str(root))
+        script = body.replace('/etc/omamobile-root-label', str(p / 'policy')).replace('/sys/block/', str(p / 'sys/block') + '/').replace('/sys/class/', str(p / 'sys/class') + '/').replace('/proc/cmdline', str(p / 'cmdline')).replace('/etc/omamobile-root-mode', str(p / 'mode')).replace('/newroot', str(root))
+        assert not re.search(r'(?<![\w./-])/sys/', script), "boot_arch would read the host's own sysfs"
         # Stop immediately before process quiescing; never execute kill/switch_root.
         stop = '  kill -9 -1 2>/dev/null'
         assert script.count(stop) == 1
