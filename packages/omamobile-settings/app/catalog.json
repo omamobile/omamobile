@@ -25,6 +25,13 @@
         "page": "accessibility"
       },
       {
+        "id": "pin",
+        "title": "Change PIN",
+        "detail": "The lock screen PIN",
+        "icon": "pin",
+        "page": "pin"
+      },
+      {
         "id": "about",
         "title": "About this device",
         "detail": "System, software and storage",
@@ -70,6 +77,10 @@
   },
   "accessibility": {
     "title": "Accessibility",
+    "rows": []
+  },
+  "pin": {
+    "title": "Change PIN",
     "rows": []
   }
 }
