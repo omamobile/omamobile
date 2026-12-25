@@ -25,6 +25,13 @@
         "page": "accessibility"
       },
       {
+        "id": "security",
+        "title": "Security & privacy",
+        "detail": "What protects this phone",
+        "icon": "pin",
+        "page": "security"
+      },
+      {
         "id": "about",
         "title": "About this device",
         "detail": "System, software and storage",
@@ -70,6 +77,22 @@
   },
   "accessibility": {
     "title": "Accessibility",
+    "rows": []
+  },
+  "security": {
+    "title": "Security & privacy",
+    "rows": [
+      {
+        "id": "firewall",
+        "title": "Firewall & SSH",
+        "detail": "Firewall on or off, who may connect over SSH",
+        "icon": "pin",
+        "page": "firewall"
+      }
+    ]
+  },
+  "firewall": {
+    "title": "Firewall & SSH",
     "rows": []
   }
 }

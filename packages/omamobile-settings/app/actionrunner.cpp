@@ -25,6 +25,9 @@ const QHash<QString, ToolLimits> &toolLimits() {
         {"display", {}},
         {"charge", {}},
         {"accessibility", {}},
+        // the firewall switch: up to three reads (10 s each at worst) and systemctl start, which waits for the owner's
+        // PIN (cut at 122 s: systemd's 25 s for the PIN and the unit's 60 s limit): 152 s, so 160 s
+        {"security", {3, 4096, 20000, {{"set", 160000}}}},
     };
     return table;
 }

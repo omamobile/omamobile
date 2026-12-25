@@ -47,6 +47,22 @@ Omarchy's own command: `omarchy-display-text-size` (the shell's font base-size, 
 terminals' font size) and `omarchy-hyprland-toggle no-animations` (also blur and shadows; Hyprland reloads). The page
 runs `backends/accessibility.sh`, which reads the size back from `~/.config/omarchy/shell.toml` and the animations from
 the running Hyprland, and puts the flag back when Hyprland didn't take it (with no running Hyprland it keeps the flag for the next start and says so). A control whose command is missing isn't shown.
+A Firewall & SSH page (under Security & privacy) turns the UFW firewall on or off and shows the SSH server. The page runs
+`backends/security.sh`, which reads `ENABLED=` in `/etc/ufw/ufw.conf`, the port 22 rules in `/etc/ufw/user.rules` and
+`user6.rules` (read only; `ufw status` needs root and is not called) and `systemctl is-active|is-enabled` for
+`sshd.service` and `omamobile-hotspot.service`. A switch starts `omamobile-firewall@on|off.service`, which runs
+`libexec/firewall` (installed as `/usr/lib/omamobile-settings/firewall`) as root: `ufw --force enable` or `ufw disable`,
+then reads `ufw.conf` back. The polkit rule `50-omamobile-firewall.rules` lets the active local user start those two
+instances only, and both On and Off ask for the PIN through the shell's polkit prompt (`auth_admin`, every time), so
+no other process in the session can switch the firewall without the owner. A cancelled PIN, or none within 25 s
+(systemd's limit; a later one does nothing), leaves the firewall as it was and the page says so. On is refused, by
+the backend and again by the root helper, while `sshd.service` or `sshd.socket` is running or enabled (or its state
+can't be read) and no rule lets port 22 in on `usb0` ahead of any rule that could drop it (ufw is first match; IPv4,
+and IPv6 when ufw uses it, read from `IPV6=` in `/etc/default/ufw` and then `/etc/ufw/ufw.conf` as ufw does), since
+that could cut SSH over USB, and while `omamobile-hotspot.service` is running or starting. Only port 22 is checked: an
+SSH server on another port isn't. A `ufw limit` rule for SSH on `usb0` doesn't count as the USB allow (On is
+refused), and neither does a usb0 allow behind a deny with any source, a `!` or a port name. "On" means `ENABLED=yes` in `ufw.conf`. Off asks first and is never refused. The
+UFW rules are never changed. SSH is shown, not switched.
 Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.
