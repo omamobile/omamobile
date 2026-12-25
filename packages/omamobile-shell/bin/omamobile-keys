@@ -168,6 +168,20 @@ chord() {
   ) >/dev/null 2>&1 &
 }
 
+# The lock turns secure a moment after omarchy-system-lock returns. Wait up
+# to 3 s for it by the clock, not only by a count of polls: 30 polls of 0.1 s
+# took 3 s natively but about 5 s when lock status answers slowly (qemu), and
+# that held the press lock past the next press's 5 s wait, which dropped it.
+# The 30 polls stay as a cap, for a clock that steps back or a failing date.
+wait_secure() {
+  local deadline=$(($(now) + 3000))
+  for _ in $(seq 30); do
+    omarchy-shell lock status 2>/dev/null | grep -q '"secure":true' && return 0
+    (($(now) < deadline)) || return 0
+    sleep 0.1
+  done
+}
+
 # The locked screen is going dark: the lock goes back to its glance view, so
 # whatever wakes it next finds the glance, and the touch that wakes it only
 # wakes it (patches/omarchy/0023). An older lock without the call ignores it.
@@ -325,10 +339,7 @@ short_press() {
       brightnessctl -q -d "$device" set 0
     fi
     omarchy-system-lock
-    for _ in $(seq 30); do
-      omarchy-shell lock status 2>/dev/null | grep -q '"secure":true' && break
-      sleep 0.1
-    done
+    wait_secure
     back_on && return 0
     lock_dark
     omarchy-brightness-display off
@@ -424,10 +435,7 @@ short_press() {
       brightnessctl -q -d "$device" set 0
     fi
     omarchy-system-lock
-    for _ in $(seq 30); do
-      omarchy-shell lock status 2>/dev/null | grep -q '"secure":true' && break
-      sleep 0.1
-    done
+    wait_secure
     lock_dark
     omarchy-brightness-display off
     # The brightness the next wake lights up with: the saved level, or 40 % when

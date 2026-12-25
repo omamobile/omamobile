@@ -7,10 +7,10 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/bin" "$t/run"
 export XDG_RUNTIME_DIR="$t/run" T="$t"
 # Under qemu-user (arm64 builds on x86, where this shell's cmdline starts with
-# qemu-aarch64) the first press's 30 lock-status polls take about 5 s instead of
-# 3 s (measured), so it held the press lock 7.8 s and the second press's 5 s wait
-# gave up. There the stand-in lock reports secure once the lock has run, so the
-# polls stop at once. Native runs keep polling the full 3 s.
+# qemu-aarch64) every step of the key script is several times slower. The lock
+# wait is bounded by the clock (3 s), but the first press can still come close
+# to the second press's 5 s wait, so there the stand-in lock reports secure once
+# the lock has run and the polls stop at once. Native runs keep polling 3 s.
 QEMU_SECURE=
 [[ $(tr '\0' ' ' 2>/dev/null </proc/$$/cmdline) =~ ^/[^\ ]*/qemu-aarch64(-static)?\  ]] && QEMU_SECURE=1
 export QEMU_SECURE
@@ -22,6 +22,7 @@ STUB
 cat >"$t/bin/omarchy-shell" <<'STUB'
 #!/bin/bash
 [[ $2 == isLocked ]] && echo false
+[[ $1 == lock && $2 == status ]] && sleep "${STATUS_DELAY:-0}"
 [[ $1 == lock && $2 == status && -n $QEMU_SECURE && -e $T/locking ]] && echo '{"secure":true}'
 exit 0
 STUB
@@ -108,3 +109,24 @@ keys power-down; sleep 0.1; keys power-up
   echo 'not ok - power key failed to recover after lock release' >&2; exit 1;
 }
 echo 'ok - blocked press is dropped after five seconds; next press works after release'
+
+# A slow lock status must not stretch the wait for a secure lock: it is
+# bounded by the clock (3 s), not by 30 polls (30 x 0.4 s here = 12 s).
+rm -rf "$t/run/omamobile-keys"
+echo 512 >"$t/brightness"; echo true >"$t/dpms"
+# The qemu shortcut above would end the wait at the first poll: off here.
+qemu=$QEMU_SECURE
+export LOCK_DELAY=0 STATUS_DELAY=0.3 QEMU_SECURE=
+keys power-down; sleep 0.1
+start=$(ms)
+keys power-up
+elapsed=$(( $(ms) - start ))
+unset LOCK_DELAY STATUS_DELAY
+export QEMU_SECURE=$qemu
+# Under qemu each poll is slower, so only the lower bound holds there.
+max=7000; [[ -n $qemu ]] && max=60000
+if [[ $elapsed -lt 3000 || $elapsed -ge $max || $(cat "$t/dpms") != false ]]; then
+  echo "not ok - lock wait with a slow status took ${elapsed} ms" >&2
+  exit 1
+fi
+echo 'ok - the wait for a secure lock is bounded by the clock when lock status is slow'
