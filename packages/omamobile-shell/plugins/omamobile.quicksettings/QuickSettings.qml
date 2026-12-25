@@ -720,6 +720,28 @@ Item {
     onStartRequested: function(audio) { screenRecord.start(audio) }
   }
 
+  // The Wi-Fi and Bluetooth pages scan while they are open, and a lock (the
+  // power key, idle) doesn't close them. The lock service isn't one a
+  // third-party plugin can bind to, so its state is asked while one is open.
+  Process {
+    id: pageLockCheck
+    command: ["omarchy-shell", "lock", "isLocked"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        if (String(line).trim() !== "true") return
+        wifiPicker.close()
+        bluetoothPanelItem.close()
+      }
+    }
+  }
+  Timer {
+    id: pageLockTimer
+    interval: 5000
+    repeat: true
+    running: wifiPicker.opened || bluetoothPanelItem.opened
+    onTriggered: if (!pageLockCheck.running) pageLockCheck.running = true
+  }
+
   // A page's back glyph: close it and bring the sheet back.
   function backToSheet(page) {
     page.close()

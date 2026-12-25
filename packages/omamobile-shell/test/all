@@ -504,6 +504,17 @@ elif [[ $rc != 0 ]]; then
 else
   pass "the Bluetooth panel: pairing on only while visible or pairing, off at the window's end, at close and when the helper exits"
 fi
+# A lock closes the pages that scan.
+rc=0
+out=$(python3 -B test/quicksettings-lock.py 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "the Wi-Fi and Bluetooth pages close on a lock # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^PASS' >&2
+  fail "the Wi-Fi and Bluetooth pages close on a lock (test/quicksettings-lock.py)"
+else
+  pass "a lock closes the Wi-Fi and Bluetooth pages"
+fi
 
 # The fingerprint enrollment helper likewise (fprintd over D-Bus).
 python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-fp-enroll || fail "omamobile-fp-enroll parses"

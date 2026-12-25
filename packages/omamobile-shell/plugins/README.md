@@ -301,7 +301,8 @@ long-press opens the panel, the back glyph returns to quick settings.
 * **Paired devices**: connected first, then by name, with battery when BlueZ
   has it. **Available devices**: what discovery finds, named devices strongest
   first; address-only devices fold behind "Show N unnamed devices". Discovery
-  runs only while the panel is open; the refresh glyph restarts it.
+  runs only while the panel is open, and a lock closes it (asked every 5
+  seconds); the refresh glyph restarts it.
 * Icons come from the LE appearance, then the class of device, then BlueZ's
   icon name: headphones, speaker, keyboard, mouse, gamepad, phone, computer,
   watch, or a plain Bluetooth glyph.
