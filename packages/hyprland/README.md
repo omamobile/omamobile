@@ -2,7 +2,7 @@
 # hyprland (Omamobile build)
 
 This is Omarchy's Hyprland 0.57.0-2 recipe (`hyprland` and `hyprpm`), built
-for aarch64 with three changes. Hyprland gave up on a refused DPMS commit after
+for aarch64 with four changes. Hyprland gave up on a refused DPMS commit after
 a single retry, and aquamarine refuses commits while a page flip is in
 flight. So when a client kept rendering, DPMS off was lost: Hyprland
 reported the screen off, but the CRTC never turned off. See
@@ -15,6 +15,7 @@ reported the screen off, but the CRTC never turned off. See
 | `0001-dpms-keep-retrying-a-refused-dpms-commit.patch` | The Omamobile change to `src/output/Monitor.cpp` |
 | `0002-render-hold-the-last-frame-across-a-rotation.patch` | The Omamobile change to `src/render/Renderer.cpp` and `src/render/OpenGL.cpp` (the rotation hold, below) |
 | `0003-session-lock-configure-the-lock-surface-on-a-turn.patch` | The Omamobile change to `src/protocols/SessionLock.cpp` and `SessionLock.hpp` (a turned monitor configures its lock surface, below) |
+| `0004-input-honor-popup-input-regions.patch` | Upstream's `e537b2f` ([hyprwm/Hyprland#17083](https://github.com/hyprwm/Hyprland/pull/17083)), unchanged: `src/desktop/state/ViewHitTester.cpp`, `src/desktop/view/Popup.cpp` and `src/desktop/view/surfaceTree/PopupOwner.cpp` (popup input regions, below) |
 
 ## What differs from Omarchy's `hyprland` 0.57.0-2
 
@@ -48,6 +49,21 @@ reported the screen off, but the CRTC never turned off. See
   no longer the one it was last told. A turn made while the display is off
   is applied by Hyprland at the next wake, and the lock surface is
   configured then. Hyprland's main branch had the same gap on 2026-11-13.
+- Popup input regions (0004). Hyprland 0.57 gives a touch or click to a
+  window's popup anywhere inside the popup's box, even where the popup's
+  input region says it takes none (popups of layer surfaces already went by
+  the region). GTK 4's text cursor handle is a popup with an empty input
+  region: GTK takes the drag on the window under it. The touch went to the
+  handle's own surface, where GTK has nothing listening, so the cursor
+  couldn't be dragged with a finger in any GTK 4 app. The patch is
+  upstream's, merged on 2026-11-26 and not in 0.57.2. It also moves the
+  pointer's focus to what is under it when the popup it was on closes; that
+  part does nothing with no pointer device connected. Not included:
+  upstream's follow-up
+  [#17131](https://github.com/hyprwm/Hyprland/pull/17131), for a popup that
+  draws in a subsurface and leaves its own input region empty (upstream
+  names Odin2's menus in REAPER). With 0004 alone such a popup gets no
+  input.
 - `pkgrel=3.4`: the higher of Omarchy's (0.57.0-2) and Arch Linux ARM's
   (`extra/hyprland` 0.57.0-3, a rebuild for aquamarine 0.16.0 and
   hyprgraphics 0.6.0) release, plus `.1`, so it sorts above both; `.2` for
@@ -61,7 +77,8 @@ reported the screen off, but the CRTC never turned off. See
   (Pinning, below), not because of the version; `.5` for the lock surface
   (0003), since 3.4 is published; `.7` a rebuild, with no source change,
   against hyprgraphics 0.8.0 (`libhyprgraphics.so=7`, built 2026-12-06),
-  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302).
+  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302); `.8` for
+  the popup input regions (0004).
 - `arch=(aarch64)` only.
 - `build()` runs the two cmake steps of `make release` itself:
   - with Arch's `-DCMAKE_SKIP_RPATH=ON` (Arch's PKGBUILD seds it into the
@@ -79,6 +96,22 @@ of hyprwm/Hyprland#16343. 0.57.0 includes that change
 Omarchy dropped the patch, so it is gone here too.
 
 ## Status
+
+**0.57.0-3.8: 3.7 with 0004 (popup input regions).** Not built for aarch64
+and not run on a phone yet. The PKGBUILD's `prepare()` applies all seven
+patches with `--fuzz=0`, and its `build()` compiles them for x86_64 in an
+Arch Linux container (hyprgraphics 0.8.0, aquamarine 0.16.0, 2026-12-25). That
+build and the same one without 0004 each ran in a VM (virtio-gpu, no GPU,
+a uinput touchscreen) with a small GTK 4.24.2 app. A tap put the cursor at 7
+in a text entry, then the handle was dragged 70 px to the right:
+
+| hyprland | The touch on the handle goes to | The cursor after the drag |
+| --- | --- | --- |
+| without 0004 | the handle's own surface | 7, three of three |
+| with 0004 | the window | 15, three of three |
+
+A drop-down's list still took its taps, and Hyprland kept running when the app was
+killed with its popups open and a mouse connected, with and without 0004.
 
 **0.57.0-3.7: 3.5 rebuilt against hyprgraphics 0.8.0 (2026-12-07), no
 source change.** Built in an Arch Linux ARM container (qemu aarch64) on a
@@ -283,7 +316,8 @@ rebuilds:
    hyprgraphics, hyprutils, ...), even with no new Hyprland: our build
    pins the old one, and `extra` drops it.
 
-Drop the DPMS patch once upstream retries refused DPMS commits, and 0003
+Drop 0004 once the release we build has it (`e537b2f`), the DPMS patch once
+upstream retries refused DPMS commits, and 0003
 once upstream configures a lock surface when its monitor is only turned
 (`tools/lock-turn-test` passes without it then). #785's patch
 (`output-send-the-whole-state-with-done`) is the same cause one protocol
