@@ -78,6 +78,7 @@ fp_device() {
   c=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null || true)
   case $c in
     *google,zumapro-tegu*) echo tegu ;;
+    *google,zumapro-komodo*) echo komodo ;;
     *google,zuma-husky*) echo husky ;;
     *google,zumapro-stallion*) echo stallion ;;
     *google,gs201-panther*) echo panther ;;
@@ -96,6 +97,11 @@ fi
 # Our touchscreen driver's input device name (synaptics_tcm); panther's
 # case replaces it.
 TOUCH_NAME="Synaptics TouchComm Touchscreen"
+# The sensor side: the Goodix HAL, its node and module, and the name its TA's
+# port has for omamobile-tipc-probe; komodo's case replaces them. LAST_STAGE
+# is the furthest stage the phone's stack supports yet.
+HAL=/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.goodix
+FP_NODES=(goodix_fp) FP_MODULE=goodix_fp TA_PORT=goodix LAST_STAGE=bridge
 case $DEVICE in
   cheetah)
     TA=g7.app
@@ -148,7 +154,19 @@ case $DEVICE in
     PANEL=1344x2992 PANEL_HZ=120 PANEL_STATE="On: 1344x2992@120" LHBM_FIRST=1
     PANEL_NAME=google-hk3.20800a MAP_STORES=0
     TOUCH_NAME="SALIXP Touchscreen" ;;
-  *) echo "omamobile-fp: unknown device '$DEVICE' (cheetah, tegu, stallion, panther, husky)" >&2; exit 1 ;;
+  komodo)
+    # the Pixel 9 Pro XL: Qualcomm's ultrasonic sensor, not Goodix. Its TA
+    # (qfs.app) owns the sensor's SPI bus; the AP side is our qcom-qbt
+    # driver (/dev/qbt_fd, /dev/qbt_ipc) and the vendor service is
+    # qfp-daemon. Trusty's stores as block devices, as on the 9a (same
+    # SoC). The ultrasonic sensor needs no local high brightness mode.
+    TA=qfs.app
+    KEYMINT=/vendor/bin/hw/android.hardware.security.keymint-service.rust.trusty
+    PANEL=1344x2992 PANEL_HZ=120 PANEL_STATE="On: 1344x2992@120" LHBM_FIRST=0
+    PANEL_NAME=google-km4.20a8a00a MAP_STORES=1
+    HAL=/vendor/bin/hw/qfp-daemon
+    FP_NODES=(qbt_fd qbt_ipc) FP_MODULE=qcom_qbt TA_PORT=qfs LAST_STAGE=bridge ;;
+  *) echo "omamobile-fp: unknown device '$DEVICE' (cheetah, tegu, stallion, panther, husky, komodo)" >&2; exit 1 ;;
 esac
 PANEL_NAME=${OMAMOBILE_FP_PANEL_NAME:-$PANEL_NAME}
 PROPS_DEVICE=${OMAMOBILE_FP_PROPS_DEVICE:-/usr/lib/omamobile-fp/props-$DEVICE.conf}
@@ -265,6 +283,12 @@ rpmb_sg() {
   done
 }
 
+# All of the sensor's nodes are there
+fp_nodes_present() {
+  local n
+  for n in "${FP_NODES[@]}"; do [[ -c /dev/$n ]] || return 1; done
+}
+
 touch_event() {
   local d
   for d in /sys/class/input/event*; do
@@ -276,11 +300,11 @@ check() {
   local ok=1 sg
   [[ $EUID -eq 0 ]] || die "run as root"
   [[ -x $CHROOT_BIN ]] || { say "no chroot(1) on the host (coreutils)"; ok=0; }
-  [[ -f $IMAGE/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.goodix ]] ||
+  [[ -f $IMAGE$HAL ]] ||
     { say "no vendor image in $IMAGE (tools/extract-fingerprint-vendor)"; ok=0; }
   [[ -f $SHIM ]] || { say "no shim at $SHIM (fingerprint/Makefile)"; ok=0; }
   [[ -c /dev/trusty-ipc-dev0 ]] || { say "no /dev/trusty-ipc-dev0 (trusty_ipc loaded?)"; ok=0; }
-  [[ -c /dev/goodix_fp ]] || say "no /dev/goodix_fp: only stages before 'hal' can run"
+  fp_nodes_present || say "no /dev/${FP_NODES[*]}: only stages before 'hal' can run"
   # trusty_apploader hands g7.app to Trusty in a dma-buf from this heap
   [[ -c /dev/dma_heap/system ]] ||
     say "no /dev/dma_heap/system (modprobe system_heap): only 'storage' can run"
@@ -560,7 +584,9 @@ setup_dev() {
   ev=$(touch_event)
   [[ -n $ev ]] && bind "/dev/input/$ev" "$dev/input/touchscreen" ro
   [[ -c /dev/trusty-log0 ]] && bind /dev/trusty-log0 "$dev/trusty-log0"
-  [[ -c /dev/goodix_fp ]] && bind /dev/goodix_fp "$dev/goodix_fp"
+  for n in "${FP_NODES[@]}"; do
+    [[ -c /dev/$n ]] && bind "/dev/$n" "$dev/$n"
+  done
   # RPMB only: no other SCSI generic node enters the chroot
   bind "/dev/$sg" "$dev/sg-rpmb"
   mkdir -p "$dev/socket" "$dev/binderfs" "$dev/block/by-name"
@@ -634,6 +660,16 @@ setup_data() {
   # A mapped store needs its link in place before storageproxyd starts, as
   # on stock: without it storageproxyd answers "pending symlink" and Trusty
   # reads the store as empty.
+  # Qualcomm's daemon: its templates and log in data/vendor/misc/qti_fp, and
+  # its persist/qti_fp as an empty Linux-owned directory: the daemon looks
+  # there, but runs without factory files, and the phone's persist partition
+  # never enters the chroot
+  if [[ $DEVICE == komodo ]]; then
+    mkdir -p "$STATE/data/vendor/misc/qti_fp/debuglite" "$STATE/data/vendor/misc/qti_fp/template" \
+      "$STATE/persist-qti_fp"
+    chmod 0700 "$STATE/persist-qti_fp"
+    bind "$STATE/persist-qti_fp" "$ROOT/mnt/vendor/persist/qti_fp"
+  fi
   if ((MAP_STORES)); then
     [[ -f $STATE/td.img ]] && link_store /dev/block/ss-td "$STATE/data/vendor/ss/0"
     [[ -f $STATE/tdp.img ]] && link_store /dev/block/ss-tdp "$STATE/persist-ss/0"
@@ -694,6 +730,12 @@ declare -A PIDS=()
 start() {
   local stage=${1:-bridge} sg
   case $stage in storage|apploader|keys|hal|bridge) ;; *) die "unknown stage $stage" ;; esac
+  local stages=(storage apploader keys hal bridge) i want=0 last=0
+  for i in "${!stages[@]}"; do
+    [[ ${stages[i]} == "$stage" ]] && want=$i
+    [[ ${stages[i]} == "$LAST_STAGE" ]] && last=$i
+  done
+  ((want <= last)) || die "$DEVICE runs only up to '$LAST_STAGE' yet"
   if [[ -n ${OMAMOBILE_FP_IN_NS:-} ]]; then
     # Only after this boot's preflight: its marker carries the token it
     # handed down, so OMAMOBILE_FP_IN_NS=1 alone can't skip the checks.
@@ -705,10 +747,14 @@ start() {
   if [[ -z ${OMAMOBILE_FP_IN_NS:-} ]]; then
     [[ -n $(rpmb_sg) ]] || modprobe sg || true
     [[ $stage == storage || -c /dev/dma_heap/system ]] || modprobe system_heap || true
-    [[ $stage == hal || $stage == bridge ]] && [[ ! -c /dev/goodix_fp ]] &&
-      { modprobe goodix_fp || true; }
+    [[ $stage == hal || $stage == bridge ]] && ! fp_nodes_present &&
+      { modprobe "$FP_MODULE" || true; }
     udevadm settle -t 5 || true
   fi
+  # komodo's sensor driver is not in every kernel yet: without its nodes
+  # stop here, before preflight, so storageproxyd never starts for nothing.
+  [[ $DEVICE == komodo && ( $stage == hal || $stage == bridge ) ]] && ! fp_nodes_present &&
+    die "no /dev/${FP_NODES[*]}: not starting the storage proxy"
   check
   sg=$(rpmb_sg)
   [[ $stage == storage || -c /dev/dma_heap/system ]] ||
@@ -760,7 +806,7 @@ start() {
     # Loaded apps stay until reboot, and a request that timed out here may
     # still complete inside Trusty: a second load then fails with "port
     # already registered". So look for the app's port first.
-    if [[ -x $PROBE ]] && "$PROBE" goodix >/dev/null 2>&1; then
+    if [[ -x $PROBE ]] && "$PROBE" "$TA_PORT" >/dev/null 2>&1; then
       say "$TA already loaded (its port answers)"
     else
       say "loading $TA"
@@ -779,15 +825,19 @@ start() {
   fi
 
   if [[ $stage == hal || $stage == bridge ]]; then
-    [[ -c $ROOT/dev/goodix_fp ]] || die "no /dev/goodix_fp in the chroot"
-    spawn fingerprint vendor /vendor/bin/hw/android.hardware.biometrics.fingerprint-service.goodix
+    for n in "${FP_NODES[@]}"; do
+      [[ -c $ROOT/dev/$n ]] || die "no /dev/$n in the chroot"
+    done
+    spawn fingerprint vendor "$HAL"
   fi
 
   # The bridge links libbinder_ndk like the HALs, with the vendor search
   # order, so it reaches them on the same binder (vndbinder, through the
   # vendor libbinder) and vndservicemanager.
   if [[ $stage == bridge ]]; then
-    spawn bridge vendor /omamobile/omamobile-fp-bridge \
+    local -a bridge_args=()
+    if [[ $DEVICE == komodo ]]; then bridge_args=(--komodo 1); fi
+    spawn bridge vendor /omamobile/omamobile-fp-bridge "${bridge_args[@]}" \
       --socket /dev/socket/omamobile-fp/bridge.sock --touch /dev/input/touchscreen \
       --ui-state /dev/socket/omamobile-fp-ui/state.json \
       --inhibit /dev/socket/omamobile-fp-ui/inhibit --panel "$PANEL" \

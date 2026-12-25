@@ -31,6 +31,8 @@ KNOWN = {
     "keymint": "com.android.trusty.keymaster",
     "gatekeeper": "com.android.trusty.gatekeeper",
     "goodix": "com.goodix.fingerprint.test",
+    # the Pixel 9 family's Qualcomm ultrasonic TA (qfs.app)
+    "qfs": "com.android.trusty.qfs",
 }
 
 

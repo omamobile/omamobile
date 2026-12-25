@@ -234,7 +234,7 @@ static const char *inhibit_dir;		/* --inhibit: off unless given */
  * would do, an idle panel may run at 10 Hz. Tuned in FINGERPRINT-PLAN F8. */
 static int lhbm_settle_ms = 120;
 /* --lhbm-first 1: light the circle before onPointerDown (the 9a) */
-static bool lhbm_first;
+static bool lhbm_first, komodo;
 /* The panel driver turns LHBM off after at most 3 s; refresh it meanwhile. */
 #define LHBM_REFRESH_MS	2000
 /* Sensor defaults (stock cheetah); getSensorProps() replaces them. */
@@ -927,6 +927,8 @@ static bool lhbm_lit;
 
 static void lhbm(bool on)
 {
+	if (komodo)
+		return; /* ultrasonic */
 	int fd = open(lhbm_path, O_WRONLY | O_CLOEXEC);
 	bool ok = fd >= 0 && write(fd, on ? "1" : "0", 1) == 1;
 
@@ -1112,7 +1114,7 @@ static void touch_events(bool capturing)
 
 /* --- operations --- */
 
-enum op { OP_NONE, OP_ENROLL, OP_AUTH, OP_LIST, OP_DELETE };
+enum op { OP_NONE, OP_PRE, OP_ENROLL, OP_AUTH, OP_LIST, OP_DELETE };
 static enum op op;
 static bool op_ending;		/* cancel sent, waiting for the HAL's end */
 static bool ending_reply;	/* report the end as ERROR 5 (CANCEL asked) */
@@ -1189,6 +1191,12 @@ static void op_done(void)
 /* Cancel a capture; REPORT: answer ERROR 5 when it has ended. */
 static void end_capture(bool report)
 {
+	if (op == OP_PRE) {
+		op_done();
+		if (report)
+			reply("ERROR %d", ERR_CANCELED);
+		return;
+	}
 	if (op != OP_ENROLL && op != OP_AUTH)
 		return;
 	ending_reply = ending_reply || report;
@@ -1197,6 +1205,82 @@ static void end_capture(bool report)
 	cancel_operation();
 	op_ending = true;
 	op_ending_since = now_ms();
+}
+
+/* Komodo, fingerprint-ext V3. Keep the bridge responsive to CANCEL and
+ * disconnect while the vendor service prepares the sensor. A late callback
+ * must never start enrollment on a different request. */
+#define EXT_PREFIX "com.google.hardware.biometrics.fingerprint."
+#define EXT_HASH "fb35cef863421d4bb91eb447fcaf7717460c5e6c"
+#define PRE_RESULT 0x10001
+binder_status_t AIBinder_getExtension(AIBinder *, AIBinder **);
+void *AIBinder_getUserData(AIBinder *);
+static uintptr_t pre_seq;
+static int64_t pre_deadline;
+static void *pre_data(void *arg) { return arg; }
+
+static binder_status_t pre_callback(AIBinder *binder, transaction_code_t code,
+				    const AParcel *in, AParcel *out)
+{
+	struct event e = { .code = PRE_RESULT, .c = (uintptr_t)AIBinder_getUserData(binder) };
+	if (code == GET_INTERFACE_VERSION || code == GET_INTERFACE_HASH) {
+		AStatus *ok = AStatus_newOk();
+		AParcel_writeStatusHeader(out, ok);
+		AStatus_delete(ok);
+		if (code == GET_INTERFACE_VERSION)
+			return AParcel_writeInt32(out, 3);
+		return AParcel_writeString(out, EXT_HASH, sizeof(EXT_HASH) - 1);
+	}
+	if (code == 2)
+		return STATUS_OK; /* started */
+	if (code != 1 && code != 3)
+		return STATUS_UNKNOWN_TRANSACTION;
+	e.a = code;
+	if (AParcel_readInt32(in, &e.b) != STATUS_OK)
+		e.a = 1;
+	post(&e);
+	return STATUS_OK;
+}
+
+static void pre_enroll(void)
+{
+	static AIBinder_Class *ext_class, *pre_class;
+	AIBinder *fp = find(FINGERPRINT "/default", fingerprint_class);
+	AIBinder *ext = NULL, *cb = NULL;
+	AParcel *in = NULL, *out = NULL;
+	bool ok = false;
+
+	if (!ext_class)
+		ext_class = AIBinder_Class_define(EXT_PREFIX "IFingerprintExt",
+						  no_data, no_destroy, not_local);
+	if (!pre_class)
+		pre_class = AIBinder_Class_define(EXT_PREFIX "ICalibrationCallback",
+						  pre_data, no_destroy, pre_callback);
+	if (ext_class && pre_class && AIBinder_getExtension(fp, &ext) == STATUS_OK &&
+	    ext && AIBinder_associateClass(ext, ext_class)) {
+		cb = AIBinder_new(pre_class, (void *)++pre_seq);
+		if (cb) {
+			AIBinder_markVintfStability(cb);
+			in = begin(ext);
+			ok = AParcel_writeStrongBinder(in, cb) == STATUS_OK &&
+			     AIBinder_transact(ext, 7, &in, &out, FLAG_ONEWAY) == STATUS_OK;
+		}
+	}
+	if (in)
+		AParcel_delete(in);
+	if (out)
+		AParcel_delete(out);
+	if (cb)
+		AIBinder_decStrong(cb);
+	if (ext)
+		AIBinder_decStrong(ext);
+	AIBinder_decStrong(fp);
+	if (!ok) {
+		reply("ERROR %d", ERR_UNABLE_TO_PROCESS);
+		return;
+	}
+	op = OP_PRE;
+	pre_deadline = now_ms() + 180000;
 }
 
 static void start_enroll(void)
@@ -1287,7 +1371,7 @@ static void command(const char *line)
 	say("<- %s", line);
 	if (!strcmp(line, "CANCEL")) {
 		pending[0] = '\0';
-		if (op == OP_ENROLL || op == OP_AUTH)
+		if (op == OP_ENROLL || op == OP_AUTH || op == OP_PRE)
 			end_capture(true);
 		else if (op == OP_NONE)
 			reply("ERROR %d", ERR_CANCELED);
@@ -1302,7 +1386,10 @@ static void command(const char *line)
 		return;
 	}
 	if (!strcmp(line, "ENROLL")) {
-		start_enroll();
+		if (komodo)
+			pre_enroll();
+		else
+			start_enroll();
 	} else if (!strcmp(line, "AUTH")) {
 		start_auth();
 	} else if (!strcmp(line, "LIST")) {
@@ -1335,6 +1422,16 @@ static void hal_event(const struct event *e)
 	size_t n = 0;
 
 	switch (e->code) {
+	case PRE_RESULT:
+		if (op != OP_PRE || (uintptr_t)e->c != pre_seq)
+			return;
+		say("onPreEnroll callback %d result %d", e->a, e->b);
+		op_done();
+		if (e->a == 3 && e->b == 0 && now_ms() <= pre_deadline)
+			start_enroll();
+		else
+			reply("ERROR %d", ERR_UNABLE_TO_PROCESS);
+		return;
 	case CB_ACQUIRED:
 		if (capturing())
 			reply("ACQUIRED %d %d", e->a, e->b);
@@ -1490,7 +1587,7 @@ static void usage(void)
 {
 	say("usage: omamobile-fp-bridge [--socket PATH] [--state DIR] [--touch EVDEV]\n"
 	    "                           [--lhbm PATH] [--settle MS] [--ui-state PATH]\n"
-	    "                           [--inhibit DIR] [--panel WxH] [--lhbm-first 0|1]");
+	    "                           [--inhibit DIR] [--panel WxH] [--lhbm-first 0|1] [--komodo 1]");
 	exit(2);
 }
 
@@ -1512,6 +1609,8 @@ int main(int argc, char **argv, char **envp)
 			lhbm_path = v;
 		else if (!strcmp(argv[i], "--settle"))
 			lhbm_settle_ms = atoi(v);
+		else if (!strcmp(argv[i], "--komodo") && !strcmp(v, "1"))
+			komodo = true;
 		else if (!strcmp(argv[i], "--lhbm-first"))
 			lhbm_first = atoi(v) != 0;
 		else if (!strcmp(argv[i], "--ui-state"))
@@ -1582,6 +1681,10 @@ int main(int argc, char **argv, char **envp)
 		/* the finger still down: keep the circle lit past the panel's cap */
 		if (finger && lhbm_lit && now_ms() - lhbm_at > LHBM_REFRESH_MS)
 			lhbm(true);
+		if (op == OP_PRE && now_ms() > pre_deadline) {
+			reply("ERROR %d", ERR_TIMEOUT);
+			op_done();
+		}
 		/* a cancel the HAL never answered */
 		if (op_ending && now_ms() - op_ending_since > 3000) {
 			say("no answer to cancel");
