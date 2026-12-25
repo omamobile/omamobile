@@ -3,7 +3,7 @@
 pkgname=omamobile-device-ingot
 pkgver=$(cat "${startdir:-.}/version")
 pkgrel=1
-pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking, A/B boot success, loudspeakers, a Bluetooth address, the modem and firmware dependencies"
+pkgdesc="Omamobile support for the Solana Saga (ingot): reboot-to-fastboot, USB networking, A/B boot success, loudspeakers, a Bluetooth address, the modem, the sensors and firmware dependencies"
 arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT)
@@ -15,8 +15,12 @@ license=(MIT)
 # bluez-utils: btmgmt, for the Bluetooth address (omamobile-bt-addr).
 # rmtfs, tqftpserv, qrtr, modemmanager: the modem (omamobile-ingot-modem);
 # libqmi: qmicli, which sets it online and activates the SIM session.
+# hexagonrpc, libssc, iio-sensor-proxy: the sensors on the SLPI;
+# e2fsprogs (debugfs) and util-linux (losetup): omamobile-ingot-sensors reads
+# the sensor tree from the phone's own partitions, read only.
 depends=(alsa-ucm-conf bash bluez-utils python systemd linux-firmware-qcom linux-firmware-atheros
-         rmtfs tqftpserv qrtr modemmanager libqmi)
+         rmtfs tqftpserv qrtr modemmanager libqmi
+         hexagonrpc libssc iio-sensor-proxy e2fsprogs util-linux)
 makedepends=(alsa-utils m4)
 # AudioReach topology macros (BSD-3-Clause) for the loudspeaker topology,
 # which is the SM8450 HDK one: same WSA macro and WSA883x amplifiers.
@@ -85,6 +89,16 @@ package() {
   for u in omamobile-ingot-modem-efs omamobile-ingot-rmtfs omamobile-ingot-modem; do
     install -Dm644 "$startdir/$u.service" "$pkgdir/usr/lib/systemd/system/$u.service"
   done
+  # Sensors: the SLPI's tree (built once on the phone), hexagonrpcd serving
+  # it, and iio-sensor-proxy's sensor types on fastrpc-sdsp.
+  install -Dm755 "$startdir/omamobile-ingot-sensors" "$pkgdir/usr/bin/omamobile-ingot-sensors"
+  install -Dm644 "$startdir/79-omamobile-ingot-mm.rules" "$pkgdir/usr/lib/udev/rules.d/79-omamobile-ingot-mm.rules"
+  install -Dm644 "$startdir/omamobile-ingot-sensors.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-ingot-sensors.service"
+  install -Dm644 "$startdir/hexagonrpcd-sdsp-ingot.conf" \
+    "$pkgdir/usr/lib/systemd/system/hexagonrpcd-sdsp.service.d/ingot.conf"
+  install -Dm644 "$startdir/81-omamobile-ingot-sensors.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/81-omamobile-ingot-sensors.rules"
   install -Dm644 "$startdir/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   # Enable sshd, networkd and the boot-success mark.
@@ -95,4 +109,5 @@ package() {
   ln -s ../omamobile-qcom-boot-success.service "$wants/omamobile-qcom-boot-success.service"
   ln -s ../omamobile-ingot-modem.service "$wants/omamobile-ingot-modem.service"
   ln -s ../ModemManager.service "$wants/ModemManager.service"
+  ln -s ../omamobile-ingot-sensors.service "$wants/omamobile-ingot-sensors.service"
 }

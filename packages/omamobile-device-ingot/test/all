@@ -37,6 +37,22 @@ grep -q "^TimeoutStartSec=" omamobile-ingot-modem.service
 grep -q "^present_pins=(133 137)$" omamobile-ingot-modem
 grep -qF -- "--dms-set-operating-mode=online" omamobile-ingot-modem
 grep -qF "session-type=primary-gw-provisioning,activate=yes" omamobile-ingot-modem
-grep -q "libqmi)" PKGBUILD
+grep -qE "modemmanager libqmi$" PKGBUILD
+grep -qF "hexagonrpc libssc iio-sensor-proxy e2fsprogs util-linux)" PKGBUILD
+for f in efs_init present_pullup first_usim sim modem_rproc start; do grep -q "^$f() {\$" omamobile-ingot-modem; done
+grep -qF "ENV{ID_MM_PORT_IGNORE}=\"1\"" 79-omamobile-ingot-mm.rules
+grep -qF "\$startdir/79-omamobile-ingot-mm.rules" PKGBUILD
 echo ok modem
+bash -n omamobile-ingot-sensors
+! ./omamobile-ingot-sensors bogus 2> /dev/null
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-sensors init\$" omamobile-ingot-sensors.service
+grep -q "ConditionPathExists=!/etc/omamobile/sensors.disable" omamobile-ingot-sensors.service
+grep -q "^ExecStart=/usr/bin/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -s -R /var/lib/omamobile/sensors/ingot\$" hexagonrpcd-sdsp-ingot.conf
+grep -q "^ExecStart=\$" hexagonrpcd-sdsp-ingot.conf
+grep -qF "losetup -r -f --show" omamobile-ingot-sensors
+! grep -qE "debugfs -w|losetup -f --show -o" omamobile-ingot-sensors
+grep -qF "ssc-accel ssc-light ssc-proximity ssc-compass" 81-omamobile-ingot-sensors.rules
+grep -qF "hexagonrpcd-sdsp.service" 81-omamobile-ingot-sensors.rules
+for f in omamobile-ingot-sensors omamobile-ingot-sensors.service hexagonrpcd-sdsp-ingot.conf 81-omamobile-ingot-sensors.rules; do grep -qF "\$startdir/$f" PKGBUILD; done
+echo ok sensors
 echo ok sources

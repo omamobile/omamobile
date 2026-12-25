@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# The Saga's sensors are all on the SLPI (fastrpc-sdsp): start hexagonrpcd
+# when its FastRPC node appears (the unit's own path condition is checked
+# before the SLPI is up), and have iio-sensor-proxy read the accelerometer,
+# light, proximity and compass through libssc there, not on the ADSP.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp", TAG+="systemd", ENV{SYSTEMD_WANTS}+="hexagonrpcd-sdsp.service"
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp", ENV{IIO_SENSOR_PROXY_TYPE}="ssc-accel ssc-light ssc-proximity ssc-compass"
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", ENV{IIO_SENSOR_PROXY_TYPE}=""
