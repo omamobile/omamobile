@@ -45,6 +45,7 @@ cat >"$fake/systemd-run" <<EOF
 #!/bin/bash
 echo "systemd-run \$*" >>"$calls"
 while [[ \$1 != -- ]]; do shift; done; shift
+if [[ -e "$t/steal" ]]; then flock "$XDG_RUNTIME_DIR/omamobile-update/run.lock" sleep 12 >/dev/null 2>&1 & sleep 0.5; fi
 setsid "\$@" </dev/null >"$t/unit.out" 2>&1 &
 EOF
 printf '#!/bin/bash\nexit 3\n' >"$fake/systemctl"
@@ -76,6 +77,7 @@ omarchy-snapshot create; echo "snapshot rc \$?" >>"$calls"
 echo -e "\e[32m\nUpdate system packages\e[0m"
 printf 'downloading 10%%\rdownloading 50%%\rdownloading 100%%\n'
 sudo env OMARCHY_UPDATE_PACMAN=1 pacman -Syu --noconfirm || exit 1
+while [[ -e "$t/hold" ]]; do sleep 0.1; done
 omarchy-migrate
 omarchy-update-aur-pkgs
 omarchy-update-orphan-pkgs
@@ -404,6 +406,38 @@ printf '1234\n' | python3 -I "$U" start >/dev/null; wait_done
 ok "reboot-required: the result asks for a restart" 'python3 -c "import json; d=json.load(open(\"$last\")); assert d[\"needs_reboot\"] and d[\"reasons\"] == [\"Omarchy asked for a restart\"]"'
 ok "restart-*-required services are restarted" 'grep -c "^restart-waybar$" "$calls" >/dev/null'
 rm -f "$HOME/.local/state/omarchy/reboot-required"
+
+# "omarchy update" in a terminal while the sheet's update is going on
+rm -f "$t/sudo-ok"; : >"$calls"; touch "$t/hold"
+printf '1234\n' | python3 -I "$U" start >/dev/null
+for _ in $(seq 100); do grep -c "^pacman -Syu" "$calls" >/dev/null && break; sleep 0.1; done
+run=$XDG_RUNTIME_DIR/omamobile-update
+echo kept >"$run/held"
+files() { (cd "$run" && cat state pid held; cat "$last"; stat -c %i "$last"; head -c 40 "${last%/*}/update.log") | sha256sum; }
+before=$(files)
+rc=0; out=$(timeout 10 python3 -I "$U" run </dev/null 2>&1) || rc=$?
+ok "a second run: refused (exit $rc, '$out')" '[[ $rc == 4 && $out == *"already running"* ]]'
+ok "a second run: the first one's files are untouched" '[[ $(files) == "$before" && -s ${last%/*}/update.log ]]'
+ok "a second run: status still says running" 'python3 -I "$U" status --json | python3 -c "import json,sys; assert json.load(sys.stdin)[\"running\"]"'
+rm -f "$run/held" "$t/hold"; wait_done
+ok "a second run: the first one finishes ok" 'python3 -c "import json; d=json.load(open(\"$last\")); assert d[\"result\"] == \"ok\", d" && [[ $(grep -c "^omarchy-update -y" "$calls") == 1 ]]'
+# A run in a terminal that gets in just before the sheet's own
+rm -f "$t/sudo-ok"; touch "$t/steal"; SECONDS=0
+rc=0; out=$(printf '1234\n' | timeout 30 python3 -I "$U" start) || rc=$?
+ok "a terminal's run was faster: the sheet hears it at once (exit $rc, '$out', $SECONDS s)" '[[ $rc == 4 && $out == running ]]'
+rm -f "$t/steal"; flock "$run/run.lock" true
+# The lock goes with its run when that one is killed: no child keeps it
+rm -f "$t/sudo-ok"; : >"$calls"; touch "$t/hold"
+printf '1234\n' | python3 -I "$U" start >/dev/null
+for _ in $(seq 100); do grep -c "^pacman -Syu" "$calls" >/dev/null && break; sleep 0.1; done
+ok "a run holds the lock" '! flock -n "$run/run.lock" true'
+kill -9 "$(<"$run/pid")"; sleep 0.3
+ok "a killed run: the lock is free" 'flock -n "$run/run.lock" true'
+# In a container whose PID 1 reaps nothing the killed run stays a zombie, which
+# still counts as a live pid; systemd reaps it on a phone
+echo done >"$run/state"
+rm -f "$t/hold"
+for _ in $(seq 100); do pgrep -f "$run/auth" >/dev/null || break; sleep 0.1; done
 
 # Patches failed after the update: reported as such
 echo '{"result": "failed", "failed": {"patch": "0003-x.patch"}, "log": "/var/log/omamobile/omarchy-patches.log"}' >"$t/patch-status.json"

@@ -86,6 +86,7 @@ needs every repository's index, so Omarchy's and Arch's updates wait with it.
 Any other failure (offline, a server error, a custom Server line) stays one.
 """
 import datetime
+import fcntl
 import glob
 import json
 import os
@@ -674,6 +675,22 @@ def write_result(result, events=None):
         pass
 
 
+def only_run():
+    """The lock one run holds until it exits (no child inherits it), or None
+    when another run is going on."""
+    lock = open(os.path.join(RUNTIME, "run.lock"), "w")
+    for _ in range(50):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            if running():
+                break
+            time.sleep(0.1)  # just starting, or done and about to exit
+    lock.close()
+    return None
+
+
 def run(args):
     """The update itself, in a terminal or as the sheet's user unit."""
     auth_fifo = None
@@ -694,6 +711,13 @@ def run(args):
             return 2
     sheet = auth_fifo is not None
     private_dir(RUNTIME)
+    # Before any file of a run that is going on is touched
+    lock = only_run()
+    if lock is None:
+        print("omamobile-update: an update is already running")
+        if sheet:
+            open(auth_fifo + ".busy", "w").close()  # start() waits for an answer
+        return 4
     os.makedirs(STATE, exist_ok=True)
     events_path = os.path.join(RUNTIME, "events") if sheet else None
     if sheet:
@@ -880,14 +904,20 @@ def start(args):
         print("no password")
         return 3
     private_dir(RUNTIME)
+    lock = only_run()
+    if lock is None:
+        print("running")
+        return 4
     fifo = os.path.join(RUNTIME, "auth")
-    try:
-        os.unlink(fifo)
-    except OSError:
-        pass
+    for leftover in (fifo, fifo + ".busy"):
+        try:
+            os.unlink(leftover)
+        except OSError:
+            pass
     os.mkfifo(fifo, 0o600)
     events = os.path.join(RUNTIME, "events")
     open(events, "w").close()
+    lock.close()  # the unit's run takes it
     # Read-write, so opening never blocks and the line waits in the pipe
     # until the run reads it; closed (and removed) once sudo has answered.
     fd = os.open(fifo, os.O_RDWR)
@@ -903,6 +933,9 @@ def start(args):
             return 1
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
+            if os.path.exists(fifo + ".busy"):  # a terminal's run was faster
+                print("running")
+                return 4
             with open(events) as f:
                 text = f.read()
             if "\nauth\tok" in "\n" + text:
