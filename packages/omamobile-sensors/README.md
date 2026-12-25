@@ -25,7 +25,8 @@ For the camera's video stabilisation: every gyroscope sample, at up to
 that, so a claim returns a socket and the samples come through it.
 
 Object `/net/hadess/SensorProxy/Gyro` on `net.hadess.SensorProxy` (system
-bus; any local user may call it, like the rest of the proxy):
+bus; any local user may call it, like the rest of the proxy, but it sends
+nothing while the phone is locked, see below):
 
 | Member | |
 |---|---|
@@ -36,6 +37,17 @@ bus; any local user may call it, like the rest of the proxy):
 A claim also ends when the client closes its socket or leaves the bus, and
 the gyroscope stops with the last claim: it draws no power while nobody
 reads it.
+
+**While the phone is locked the stream is silent** and the gyroscope is off:
+raw motion can give away what is typed on the screen, the PIN included. The
+claim stays, and the records go on after the unlock (`seq` without a gap, the
+timestamps with one). The proxy asks Hyprland (`j/locked` on its request
+socket) every 250 ms while a stream is claimed, and takes no answer, or one it
+can't read, for locked: without a running Hyprland there is no stream. Up to
+about 250 ms of motion can still go out after the screen locks. The udev rule
+keeps `/dev/acd-com.google.usf` for root, which the AoC driver opens to
+everyone, so `omamobile-usf` needs root. This is not a wall against a program
+that runs as the phone's user and sets out to fake the compositor's socket.
 
 Each packet holds one or more whole 24-byte records (at most 64, so a 4 KiB
 read buffer always gets whole packets), little-endian:
