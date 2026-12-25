@@ -104,6 +104,10 @@ assert.deepStrictEqual(M.parseCutout('{"left": "56", "right": -4}'), {}, "only p
 assert.deepStrictEqual(M.parseCutout("not json"), {})
 assert.deepStrictEqual(M.parseCutout(""), {}, "no device file")
 console.log("ok - status model: battery styles, icon switches, the bolt, cutout insets")
+assert.strictEqual(M.recChip(0, 5000), "")
+assert.strictEqual(M.recChip(100, 165000), "1:05")
+assert.strictEqual(M.recChip(100, 50000), "0:00", "clock behind the start")
+console.log("ok - status model: screen recording chip")
 
 const WIFI = 1, WIRED = 2
 const awareUnmanaged = { type: WIFI, connected: false, nmManaged: false, name: "aware_nmi0" }
