@@ -90,6 +90,9 @@ for f in usr/bin/reboot-to \
          usr/lib/udev/rules.d/80-omamobile-bt-addr.rules \
          usr/bin/omamobile-wlan-mac usr/lib/udev/rules.d/80-omamobile-wlan-mac.rules \
          usr/lib/udev/rules.d/80-omamobile-husky-sensors.rules \
+         usr/lib/udev/rules.d/72-omamobile-feedbackd.rules \
+         usr/share/feedbackd/themes/google,zuma-husky.json \
+         usr/share/glib-2.0/schemas/50_omamobile-device-husky.gschema.override \
          usr/share/omamobile/device.conf \
          usr/share/omamobile/charge-limit.conf \
          usr/lib/udev/rules.d/75-omamobile-charge-limit.rules \
@@ -528,6 +531,32 @@ grep -q 'chosen/config/bt_addr' bin/omamobile-bt-addr || fail "the Bluetooth add
 grep -q 'DRIVERS=="hci_uart_bcm"' vendor/udev/rules.d/80-omamobile-bt-addr.rules || fail "the rule matches the BCM UART controller only"
 grep -A4 'rfkill\*/state' bin/omamobile-bt-addr | grep -c 'exit 0' > /dev/null || fail "Bluetooth blocked by rfkill is not a failed unit (it would stop the slot-B mark)"
 pass "the Bluetooth address is read at run time, with the 9a's script"
+# Haptics: feedbackd may drive the motor, with the other Pixels' rule, but
+# only together with the cap: without it the default theme's rumbles go up to
+# full strength. The theme changes the key events only, in "quiet": that is
+# where the default theme has its key vibration, and themes merge per profile
+# and event, so an entry in "full" would leave the default's 0.2 tick in place.
+if [[ -d ../omamobile-device-cheetah ]]; then
+  cmp -s vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+    ../omamobile-device-cheetah/vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+    || fail "the feedbackd rule drifted from the cheetah package"
+fi
+grep -q 'ATTRS{name}=="cs40l26_vibra"' vendor/udev/rules.d/72-omamobile-feedbackd.rules || fail "feedbackd gets the CS40L26 haptics"
+python3 -I - vendor/feedbackd/themes/google,zuma-husky.json vendor/glib-2.0/schemas/50_omamobile-device-husky.gschema.override <<'PY' || fail "the haptics theme or its cap"
+import configparser, json, sys
+t = json.load(open(sys.argv[1]))
+assert (t["name"], t["parent-name"]) == ("$device", "default")
+assert [p["name"] for p in t["profiles"]] == ["quiet"]
+f = {x["event-name"]: x for x in t["profiles"][0]["feedbacks"]}
+assert sorted(f) == ["button-pressed", "button-released", "key-pressed", "key-released"]
+for e in ("button-pressed", "key-pressed"):
+    assert f[e]["type"] == "VibraPattern" and f[e]["magnitudes"] == [0.015] and f[e]["durations"] == [15]
+for e in ("button-released", "key-released"):
+    assert f[e]["type"] == "Dummy"
+c = configparser.ConfigParser(); c.read(sys.argv[2])
+assert 0 < float(c["org.sigxcpu.feedbackd"]["max-haptic-strength"]) <= 0.2
+PY
+pass "haptics: feedbackd drives the motor, a light key tick, every effect capped at 0.2"
 # The sensor proxy rule: the USF node pulls in the proxy, nothing else.
 sr=vendor/udev/rules.d/80-omamobile-husky-sensors.rules
 grep -qx 'ACTION!="remove", KERNEL=="acd-com.google.usf", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-sensor-proxy.service"' "$sr" \

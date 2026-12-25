@@ -52,6 +52,14 @@ install -Dm644 vendor/systemd/system/omamobile-bt-addr@.service \
   "$destination/usr/lib/systemd/system/omamobile-bt-addr@.service"
 install -Dm644 vendor/udev/rules.d/80-omamobile-bt-addr.rules \
   "$destination/usr/lib/udev/rules.d/80-omamobile-bt-addr.rules"
+# Haptics: the rule lets feedbackd drive the motor, the device theme sets a
+# light key tick, the override caps every effect.
+install -Dm644 vendor/udev/rules.d/72-omamobile-feedbackd.rules \
+  "$destination/usr/lib/udev/rules.d/72-omamobile-feedbackd.rules"
+install -Dm644 vendor/feedbackd/themes/google,zuma-husky.json \
+  "$destination/usr/share/feedbackd/themes/google,zuma-husky.json"
+install -Dm644 vendor/glib-2.0/schemas/50_omamobile-device-husky.gschema.override \
+  "$destination/usr/share/glib-2.0/schemas/50_omamobile-device-husky.gschema.override"
 install -Dm755 bin/omamobile-wlan-mac "$destination/usr/bin/omamobile-wlan-mac"
 install -Dm644 vendor/udev/rules.d/80-omamobile-wlan-mac.rules \
   "$destination/usr/lib/udev/rules.d/80-omamobile-wlan-mac.rules"
