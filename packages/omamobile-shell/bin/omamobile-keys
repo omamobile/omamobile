@@ -483,11 +483,17 @@ case "${1:-}" in
     # Power held: the voice chord, when it is turned on.
     elif [[ -f $state/power ]] && voice_ptt_enabled; then
       start_ptt
-    elif camera_in_front; then
-      # One photo per press: key repeat while held takes no more.
-      ((press - previous < 700)) || omacam --remote shutter
     else
-      omarchy-audio-output-volume raise
+      # Power's release bind won't fire after this key: forget the press, or
+      # it opens the system menu and turns the next volume down into the
+      # screenshot chord.
+      rm -f "$state/power"
+      if camera_in_front; then
+        # One photo per press: key repeat while held takes no more.
+        ((press - previous < 700)) || omacam --remote shutter
+      else
+        omarchy-audio-output-volume raise
+      fi
     fi
     ;;
   volume-down)

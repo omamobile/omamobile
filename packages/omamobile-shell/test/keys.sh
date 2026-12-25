@@ -414,3 +414,23 @@ keys power-down; keys volume-down; sleep 0.7
 grep -q "screenshot" "$log" && fail "screenshot chord skips while panel is going off"
 
 echo "ok - screenshot chord: captures when lit, skips when dpms off, bl_power off, or going-off"
+
+# Power + Volume Up with push-to-talk off: Hyprland drops power's release
+# after the second key, so power-up never comes. No system menu, and the next
+# volume down is a plain one.
+cat >"$t/bin/omarchy-menu" <<STUB
+#!/bin/bash
+echo "omarchy-menu \$*" >>"$log"
+STUB
+chmod +x "$t/bin/omarchy-menu"
+rm -f "$t/config/omamobile/voice.json"
+echo true >"$t/dpms"
+echo foot >"$t/class"
+reset; keys power-down; keys volume-up; keys volume-up-release; sleep 0.8
+grep -c "volume raise" "$log" >/dev/null || fail "power + volume up raises the volume"
+grep -q "omarchy-menu" "$log" && fail "power + volume up, let go: no system menu"
+keys volume-down; sleep "$shot_wait"
+grep -q "screenshot" "$log" && fail "the next volume down takes no screenshot"
+grep -c "volume lower" "$log" >/dev/null || fail "the next volume down lowers the volume"
+
+echo "ok - power + volume up without push-to-talk leaves no power press behind"
