@@ -121,11 +121,24 @@ Item {
   }
 
   onOpenRefreshMovingChanged: resumeOpenRefresh()
-  onOpenedChanged: { if (!opened) cancelOpenRefresh() }
+  onOpenedChanged: { connectingReads = 0; if (!opened) cancelOpenRefresh() }
   Timer {
     id: openRefreshTimer
     interval: 48
     onTriggered: root.runOpenRefresh()
+  }
+
+  // "Connecting" on the Mobile data tile ends by itself, so read again while
+  // it shows. The sheet stays open when the screen goes off: give up after
+  // 20 reads, about a minute, until it is opened again.
+  readonly property bool dataConnecting: probed.data === "on" && probed.data_status === "Connecting"
+  property int connectingReads: 0
+  onDataConnectingChanged: connectingReads = 0
+  Timer {
+    interval: 3000
+    repeat: true
+    running: root.opened && !root.openRefreshMoving && root.dataConnecting && root.connectingReads < 20
+    onTriggered: { root.connectingReads++; if (!probeProc.running) root.refreshProbe() }
   }
 
   // Host-initiated close (`shell hide`).
@@ -392,8 +405,12 @@ Item {
     return decodeURIComponent(String(Qt.resolvedUrl(name)).replace(/^file:\/\//, ""))
   }
 
+  // A read already running may have looked before the change this one is
+  // for: read once more after it, and keep the taps until then.
+  property bool probeAgain: false
   function refreshProbe() {
-    if (!probeProc.running) probeProc.running = true
+    if (probeProc.running) probeAgain = true
+    else probeProc.running = true
   }
 
   function probedOn(id, key) {
@@ -437,9 +454,10 @@ Item {
       waitForEnd: true
       onStreamFinished: {
         root.probed = TilesModel.parseProbe(text)
-        if (root.actionQueue.length === 0 && !actionProc.running) root.optimistic = ({})
+        if (!root.probeAgain && !probeLater.running && root.actionQueue.length === 0 && !actionProc.running) root.optimistic = ({})
       }
     }
+    onExited: if (root.probeAgain) { root.probeAgain = false; running = true }
   }
 
   Process {
@@ -451,7 +469,7 @@ Item {
   Timer {
     id: probeLater
     interval: 1500
-    onTriggered: { root.optimistic = ({}); root.refreshProbe() }
+    onTriggered: root.refreshProbe()
   }
 
   // Airplane mode: Wi-Fi, Bluetooth and WWAN rfkill switches together.
