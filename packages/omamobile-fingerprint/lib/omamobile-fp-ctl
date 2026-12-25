@@ -5,7 +5,16 @@
     omamobile-fp-ctl [--socket PATH] [--timeout S] COMMAND [ARG]
 
 COMMAND is one of the bridge's: ENROLL, AUTH, LIST, DELETE <id>,
-RESETLOCKOUT, STATUS (case does not matter). Prints every line the bridge
+RESETLOCKOUT, STATUS (case does not matter).
+
+    omamobile-fp-ctl consent --i-understand-rpmb-is-permanent
+
+writes /var/lib/omamobile-fp/rpmb-consent (root only): on every phone but
+the 7 Pro and the 9a, omamobile-fp-chroot starts nothing without it, because every start runs storageproxyd and
+Trusty's secure storage writes the phone's RPMB, permanently, shared with
+the stock OS. Without the flag it only explains this and exits 1.
+
+For the bridge commands: Prints every line the bridge
 sends until the command's last one, then exits 0 for a success (ENROLLED,
 MATCH, LIST, DELETED, OK) and 1 otherwise. Ctrl-C or the timeout sends
 CANCEL, prints the bridge's final line and exits 1 (2 if the bridge does
@@ -13,6 +22,8 @@ not answer the CANCEL within 5 s). Root only, like the socket. While it
 is connected, fprintd's driver cannot use the bridge (one client at a
 time).
 """
+import datetime
+import os
 import socket
 import sys
 import time
@@ -89,7 +100,48 @@ def cancel(io, why):
             return 1
 
 
+CONSENT_FLAG = "--i-understand-rpmb-is-permanent"
+
+
+def consent(args):
+    """Write the RPMB consent file after the explicit flag; 0 on success."""
+    state = "/var/lib/omamobile-fp"
+    # only the tests may point it elsewhere, like the runner's overrides
+    if os.environ.get("OMAMOBILE_FP_TEST") == "1":
+        state = os.environ.get("OMAMOBILE_FP_STATE", state)
+    path = os.path.join(state, "rpmb-consent")
+    if args != [CONSENT_FLAG]:
+        print("Fingerprint's secure storage (Trusty, through storageproxyd) writes the\n"
+              "phone's RPMB. Those writes are permanent and shared with the stock OS\n"
+              "on the other slot; they cannot be undone.\n"
+              f"To allow it: omamobile-fp-ctl consent {CONSENT_FLAG}", file=sys.stderr)
+        return 1
+    # the tests set OMAMOBILE_FP_EUID to check this refusal
+    euid = os.geteuid()
+    if os.environ.get("OMAMOBILE_FP_TEST") == "1":
+        euid = int(os.environ.get("OMAMOBILE_FP_EUID", "0"))
+    if euid != 0:
+        print("consent: run as root", file=sys.stderr)
+        return 1
+    os.makedirs(state, mode=0o700, exist_ok=True)
+    if os.path.islink(path):
+        os.unlink(path)
+    stamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"{stamp} consent given with omamobile-fp-ctl (uid {os.geteuid()})\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    print(f"RPMB consent written to {path}; omamobile-fp can start now "
+          "(systemctl start omamobile-fp, or reboot)")
+    return 0
+
+
 def main(argv):
+    if argv[:1] == ["consent"]:
+        return consent(argv[1:])
     path, timeout, words = SOCKET, 60.0, []
     args = iter(argv)
     for a in args:

@@ -106,6 +106,25 @@ bash -n test/preflight || fail "syntax: test/preflight"
 test/preflight || fail "the runner's preflight"
 # start runs it before the namespace, for every stage
 sed -n '/^start() {/,/^}/p' lib/omamobile-fp-chroot | grep -c '^    preflight$' >/dev/null || fail "start runs preflight"
+# and preflight checks the RPMB consent before anything else
+[[ $(sed -n '/^preflight() {/,/^}/p' lib/omamobile-fp-chroot | grep -v '^ *#' | sed -n 2p) == '  [[ $AUTO_START == 1 ]] || [[ -f $CONSENT && ! -L $CONSENT ]] ||' ]] ||
+  fail "preflight checks the RPMB consent first"
+# the outer start runs preflight before the namespace (exec unshare)
+awk '/^start\(\) \{/{f=1} f&&/^    preflight$/{p=NR} f&&/exec unshare/{u=NR} f&&/^}/{exit} END{exit !(p && u && p < u)}' lib/omamobile-fp-chroot ||
+  fail "start runs preflight (the consent check) before unshare"
+# the consent is the runner's per-board call, not the unit's: a unit
+# condition would stop the 7 Pro and the 9a too
+grep -c '^ConditionPathExists=/var/lib/omamobile-fp/rpmb-consent' vendor/systemd/system/omamobile-fp.service >/dev/null &&
+  fail "the unit has no consent condition (the runner decides per board)"
+# the automatic list: the 7 Pro and the 9a, nothing else
+[[ $(grep -v '^ *#' lib/omamobile-fp-chroot | grep -c 'AUTO_START=1') == 1 ]] && grep -qx '  cheetah|tegu) AUTO_START=1 ;;' lib/omamobile-fp-chroot &&
+  grep -qx '  \*) AUTO_START=0 ;;' lib/omamobile-fp-chroot && grep -qx 'case \$BOARD in' lib/omamobile-fp-chroot ||
+  fail "only cheetah and tegu are on the automatic list, from the board's own compatible"
+[[ $(grep -v '^ *#' lib/omamobile-fp-chroot | grep 'OMAMOBILE_FP_DEVICE') == '[[ ${OMAMOBILE_FP_TEST:-} == 1 ]] && DEVICE=${OMAMOBILE_FP_DEVICE:-$DEVICE}' ]] ||
+  fail "OMAMOBILE_FP_DEVICE sets DEVICE only, never BOARD"
+# the outer start checks consent first: before the modprobes, check and preflight
+awk '/^start\(\) \{/{f=1} f&&/consent_ok/&&!c{c=NR} f&&/modprobe/&&!m{m=NR} f&&/^  check$/&&!k{k=NR} f&&/^}/{exit} END{exit !(c && m && k && c < m && c < k)}' lib/omamobile-fp-chroot ||
+  fail "start checks the RPMB consent before loading or checking anything"
 # One start per boot: no automatic restart, the runner signalled alone
 u=vendor/systemd/system/omamobile-fp.service
 grep -c '^Restart=no$' "$u" >/dev/null || fail "the unit never restarts the stack"
