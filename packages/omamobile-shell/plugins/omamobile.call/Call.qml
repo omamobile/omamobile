@@ -136,6 +136,8 @@ Item {
     onTriggered: {
       root.nowMs = Date.now()
       lockCheck.check()
+      // The swipe that answers crosses the fingerprint sensor on some phones.
+      if (root.ringingCall) root.run(["omarchy-shell", "lock", "holdFingerprint"])
     }
   }
 
