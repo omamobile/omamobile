@@ -53,6 +53,8 @@ package() {
     "$pkgdir/usr/lib/systemd/network/20-usb-gadget.network"
   install -Dm644 "$startdir/10-omamobile-usb.conf" \
     "$pkgdir/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+  install -Dm644 "$startdir/70-ingot-libcamera.conf" \
+    "$pkgdir/usr/lib/environment.d/70-ingot-libcamera.conf"
   install -Dm644 "$startdir/sshd-omamobile.conf" \
     "$pkgdir/etc/ssh/sshd_config.d/omamobile.conf"
   install -Dm644 "$startdir/sshd.sysusers" \
