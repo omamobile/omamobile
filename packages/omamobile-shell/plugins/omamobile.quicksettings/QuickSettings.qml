@@ -504,6 +504,10 @@ Item {
     function toggle() { if (available) root.runTileAction("dark-theme", !enabled) }
     function openDetails() {
       root.dismiss()
+      if (Commons.IpcRegistry && typeof Commons.IpcRegistry.call === "function") {
+        var r = Commons.IpcRegistry.call("shell", "summon", ["omarchy.image-picker", "{\"source\":\"themes\"}"])
+        if (r && r.ran) return
+      }
       Quickshell.execDetached(["omarchy-theme-switcher"])
     }
   }
@@ -791,9 +795,9 @@ Item {
   // ---------------------------------------------------------------- do not disturb
 
   // A panel plugin gets no handle on omarchy.notifications (the host only
-  // proxies it to full bars), so read and set DND through the notification
-  // service's own IPC target on this shell instance. Quickshell.shellDir and
-  // the inherited WAYLAND_DISPLAY pin the call to this shell, never the desktop's.
+  // proxies it to full bars), so read and set DND in-process through Omarchy's
+  // Commons.IpcRegistry (shell/Commons/IpcRegistry.qml), which invokes the
+  // active notifications IPC handler directly and returns { ran, output }.
   QtObject {
     id: dnd
 
@@ -804,28 +808,19 @@ Item {
 
     function toggle() {
       enabled = !enabled
-      dndProc.command = ["qs", "ipc", "-p", Quickshell.shellDir, "call", "notifications", "setDnd", enabled ? "on" : "off"]
-      dndProc.running = true
+      if (Commons.IpcRegistry && typeof Commons.IpcRegistry.call === "function")
+        Commons.IpcRegistry.call("notifications", "setDnd", [enabled ? "on" : "off"])
     }
   }
 
   function refreshDnd() {
-    if (dndProc.running) return
-    // Omarchy 4.5 calls the read isDnd; 4.0 called it dndState, and each
-    // answers "Function not found" to the other's name. Ask 4.5's first.
-    dndProc.command = ["sh", "-c", "for m in isDnd dndState; do v=$(qs ipc -p \"$1\" call notifications $m 2>/dev/null); case $v in on|off) echo $v; exit 0;; esac; done", "sh", Quickshell.shellDir]
-    dndProc.running = true
-  }
-
-  Process {
-    id: dndProc
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var value = String(text || "").trim()
-        if (value === "on" || value === "off") dnd.enabled = value === "on"
-      }
-    }
+    if (!Commons.IpcRegistry || typeof Commons.IpcRegistry.call !== "function") return
+    // Omarchy 4.5 calls the read isDnd; 4.0 called it dndState, and IpcRegistry
+    // returns { ran: false } when a method is absent. Ask 4.5's first.
+    var r = Commons.IpcRegistry.call("notifications", "isDnd", [])
+    if (!r || !r.ran) r = Commons.IpcRegistry.call("notifications", "dndState", [])
+    var v = r && r.ran ? String(r.output || "").trim() : ""
+    if (v === "on" || v === "off") dnd.enabled = v === "on"
   }
 
   // ---------------------------------------------------------------- notifications
@@ -884,7 +879,20 @@ Item {
   }
 
   function runForget() {
-    if (forgetProc.running || forgetQueue.length === 0) return
+    if (forgetQueue.length === 0) return
+    if (Commons.IpcRegistry && typeof Commons.IpcRegistry.call === "function") {
+      var remaining = []
+      var ranAny = false
+      for (var i = 0; i < forgetQueue.length; i++) {
+        var r = Commons.IpcRegistry.call("notifications", "forget", [String(forgetQueue[i])])
+        if (r && r.ran) ranAny = true
+        else remaining.push(forgetQueue[i])
+      }
+      forgetQueue = remaining
+      if (ranAny) notificationsLater.restart()
+      if (remaining.length === 0) return
+    }
+    if (forgetProc.running) return
     forgetProc.command = ["sh", "-c",
       "dir=$1; shift; for name; do qs ipc -p \"$dir\" call notifications forget \"$name\"; done; exit 0",
       "sh", Quickshell.shellDir].concat(forgetQueue)
@@ -969,7 +977,26 @@ Item {
   }
 
   function clearAllNotifications() {
+    var files = notificationFiles.slice()
     notifications = []
+    if (Commons.IpcRegistry && typeof Commons.IpcRegistry.call === "function") {
+      var dismissed = Commons.IpcRegistry.call("notifications", "dismissAll", [])
+      if (dismissed && dismissed.ran) {
+        var cleared = true
+        if (files.length > 0) {
+          for (var i = 0; i < files.length; i++) {
+            var forgotten = Commons.IpcRegistry.call("notifications", "forget", [String(files[i])])
+            if (!forgotten || !forgotten.ran) { cleared = false; break }
+          }
+        } else {
+          Commons.IpcRegistry.call("notifications", "clear", [])
+        }
+        if (cleared) {
+          notificationsLater.restart()
+          return
+        }
+      }
+    }
     if (clearProc.running) return
     clearProc.command = ["sh", "-c",
       "if [ -e \"$2/history.json\" ]; then shell=$1; shift 2; qs ipc -p \"$shell\" call notifications dismissAll; "
