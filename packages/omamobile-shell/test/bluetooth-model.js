@@ -144,6 +144,8 @@ test("BlueZ errors read as people would say them", () => {
   assert.strictEqual(M.errorMessage("connect", "", ""), "Couldn't connect")
   assert.strictEqual(M.isHarmless("org.bluez.Error.AlreadyExists"), true)
   assert.strictEqual(M.isHarmless("org.bluez.Error.Failed"), false)
+  assert.strictEqual(M.isHarmless("org.bluez.Error.NotConnected"), true)
+  assert.strictEqual(M.errorMessage("disconnect", "org.bluez.Error.Failed", ""), "Couldn't disconnect")
 })
 
 test("helper lines parse, junk doesn't", () => {
@@ -219,6 +221,16 @@ test("pairing state machine: declining, BlueZ cancel, harmless errors, reset", (
   s = M.pairingStep(null, { event: "request", id: 3, type: "authorize", address: "CC" })
   assert.strictEqual(s.phase, "prompt")
   assert.strictEqual(s.address, "CC")
+})
+
+test("pairing is wanted only while the owner pairs, or while visible with the helper's agent", () => {
+  assert.strictEqual(M.pairableWanted(null), false)
+  assert.strictEqual(M.pairableWanted({ opened: true }), false, "an open panel alone")
+  assert.strictEqual(M.pairableWanted({ opened: true, visible: true, helper: true }), true)
+  assert.strictEqual(M.pairableWanted({ opened: true, visible: true, helper: false }), false, "no agent to answer")
+  assert.strictEqual(M.pairableWanted({ opened: true, pairing: true }), true, "the owner's own pairing, helper or not")
+  assert.strictEqual(M.pairableWanted({ opened: true, pairing: true, helper: true }), true)
+  assert.strictEqual(M.pairableWanted({ opened: false, visible: true, pairing: true, helper: true }), false, "never while closed")
 })
 
 let failed = 0

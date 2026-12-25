@@ -121,6 +121,37 @@ out=$(sit_state 'not json')
 grep -c '^data' <<<"$out" | grep -cx 1 >/dev/null || fail "an unreadable state prints only data= (got: $(tr '\n' ' ' <<<"$out"))"
 pass "tile-state.sh reports mobile data's signal and a status without network codes"
 
+# Mobile data switched on isn't yet a connection: the status says what sitd
+# reports about the bearer, also while systemd starts the service again.
+stub systemctl '[ "$*" = "is-active omamobile-sit-data.service" ] || exit 4
+cat '"$tmp"'/state/data-unit; grep -cx active '"$tmp"'/state/data-unit >/dev/null || exit 3'
+reg='"state":"registered","tech":"LTE","operator_name":"Example","signal":72'
+echo active >"$tmp/state/data-unit"
+out=$(sit_state '{"modem":{'"$reg"',"data":true,"data_available":true}}')
+expect "$out" "data=on" "mobile data is on while the bearer unit is active"
+expect "$out" "data_status=Example LTE" "a connected bearer shows the operator"
+out=$(sit_state '{"modem":{'"$reg"',"data":false,"data_available":true}}')
+expect "$out" "data_status=Connecting" "no bearer yet says so"
+expect "$out" "data_signal=72" "the signal stays while connecting"
+out=$(sit_state '{"modem":{'"$reg"',"data":false,"data_available":false}}')
+expect "$out" "data_status=No APN" "a SIM with no known APN says so"
+out=$(sit_state '{"modem":{'"$reg"'}}')
+expect "$out" "data_status=Example LTE" "a sitd that doesn't report the bearer keeps the operator"
+echo activating >"$tmp/state/data-unit"
+out=$(sit_state '{"modem":{'"$reg"',"data":false}}')
+expect "$out" "data=on" "mobile data stays on while the bearer unit is started again"
+expect "$out" "data_status=Connecting" "and says it is connecting"
+out=$(sit_state '{"modem":{'"$reg"',"data":true}}')
+expect "$out" "data_status=Connecting" "also when sitd still holds a bearer from a setup that timed out"
+for unit in inactive failed; do
+  echo "$unit" >"$tmp/state/data-unit"
+  out=$(sit_state '{"modem":{'"$reg"',"data":false,"data_available":false}}')
+  expect "$out" "data=off" "mobile data is off while the bearer unit is $unit"
+  expect "$out" "data_status=Example LTE" "data off ($unit) keeps the operator"
+done
+rm "$fake/systemctl"
+pass "tile-state.sh says Connecting or No APN while mobile data is on without a connection"
+
 # No modem: with no state file the tile has no backend (data=none), and the
 # one line omamobile-modem-start leaves when it refuses to start the modem
 # (/run/omamobile/modem-refused) becomes the status, cut to a tile's width;
@@ -138,6 +169,30 @@ expect "$out" "data_status=Off after a hang or reset" "the start script's reason
 printf '%s\n' "$(printf 'x%.0s' $(seq 60))" > "$tmp/state/refused"
 out=$(no_modem)
 expect "$out" "data_status=$(printf 'x%.0s' $(seq 48))" "the reason is cut to 48 characters"
+# The modem switched off for this boot on the Mobile network page: still
+# no modem for the tile, but data_switch=off keeps the chevron to the page
+# that turns it back on, and the status says so. A switch that reports the
+# modem running, not available, or nothing readable adds nothing.
+rm -f "$tmp/state/refused"
+mkdir -p "$tmp/switch"
+switch_says() { printf '#!/bin/sh\necho %s\n' "'$1'" > "$tmp/switch/omamobile-modem-switch"; chmod +x "$tmp/switch/omamobile-modem-switch"; }
+switched() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_SIT_STATE="$tmp/state/missing.json" \
+  OMAMOBILE_MODEM_REFUSED="$tmp/state/refused" OMAMOBILE_MODEM_SWITCH="$tmp/switch/omamobile-modem-switch" \
+  PATH="$fake:$basic" sh "$dir/tile-state.sh"; }
+switch_says '{"available": true, "enabled": false, "running": false, "started": false}'
+out=$(switched)
+expect "$out" "data=none" "a modem switched off is still no modem for the tile"
+expect "$out" "data_switch=off" "a modem switched off keeps the page's chevron"
+expect "$out" "data_status=Modem off" "a modem switched off says so"
+printf 'Off after a hang or reset\n' > "$tmp/state/refused"
+out=$(switched)
+expect "$out" "data_status=Off after a hang or reset" "a refused start's reason wins over the switch's"
+rm -f "$tmp/state/refused"
+for says in '{"available": true, "running": true}' '{"available": false, "running": false}' 'not json'; do
+  switch_says "$says"
+  out=$(switched)
+  [[ $(grep -c '^data_' <<<"$out") -eq 0 ]] || fail "the switch saying $says adds nothing (got: $(tr '\n' ' ' <<<"$out"))"
+done
 : > "$tmp/state/refused"
 out=$(no_modem)
 [[ $(grep -c '^data_' <<<"$out") -eq 0 ]] || fail "an empty reason file prints no status (got: $(tr '\n' ' ' <<<"$out"))"

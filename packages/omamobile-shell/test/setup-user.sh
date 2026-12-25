@@ -26,7 +26,14 @@ if [[ $1 == list-keys && $2 == org.gnome.nautilus.preferences ]]; then
   printf "default-folder-viewer\n"; [[ -n ${GSETTINGS_NO_CLICK_POLICY:-} ]] || printf "click-policy\n"
 fi'
 # systemctl: logs calls; fails while $HOME/systemctl-fails exists (no user manager)
-fake systemctl 'echo "systemctl $*" >>"$HOME/calls"; [[ ! -e $HOME/systemctl-fails ]]'
+# `show -p DropInPaths` prints $HOME/drop-ins; `is-active` is true while
+# $HOME/active-<unit> exists
+fake systemctl 'echo "systemctl $*" >>"$HOME/calls"; [[ ! -e $HOME/systemctl-fails ]] || exit 1
+if [[ $2 == show ]]; then [[ -e $HOME/drop-ins ]] && cat "$HOME/drop-ins"; exit 0; fi
+if [[ $2 == is-active ]]; then [[ -e $HOME/active-${4:-} ]]; exit; fi
+exit 0'
+ln -s "$pkg/bin/omamobile-browser-setup" "$F/omamobile-browser-setup"
+fake hyprctl 'exit 1'
 fake chromium 'echo "Chromium 153.0.0.0"'
 fake omamobile-keyboard-theme 'echo "omamobile-keyboard-theme $*" >>"$HOME/calls"'
 for f in monitors looknfeel autostart; do echo "-- $f" >"$H/.config/hypr/$f.lua"; done
@@ -73,15 +80,64 @@ run() {
     OMAMOBILE_SQUEEKBOARD_SHARE="$pkg/squeekboard/keyboards" \
     GSETTINGS_NO_CLICK_POLICY="${GSETTINGS_NO_CLICK_POLICY:-}" \
     OMAMOBILE_VOICE_MODELS="${RUN_VOICE_MODELS:-$t/no-voice-models}" OMAMOBILE_VOXTYPE="${RUN_VOXTYPE:-voxtype}" \
-    OMARCHY_PATH="${RUN_OMARCHY_PATH:-$t/omarchy}" \
+    OMARCHY_PATH="${RUN_OMARCHY_PATH:-$t/omarchy}" OMAMOBILE_SDDM_CONF_D="$t/sddm" \
     OMAMOBILE_USER_UNITS="${RUN_USER_UNITS:-$t/no-user-units}" \
+    OMAMOBILE_AUTO_SLEEP_DEFAULT="${RUN_AUTO_SLEEP:-$t/no-auto-sleep-default}" \
+    OMAMOBILE_PORTALS_CONF="$pkg/portal/hyprland-portals.conf" \
     bash bin/omamobile-setup-user "$@" >"$t/out" 2>&1 || { cat "$t/out"; fail "omamobile-setup-user runs"; }
 }
 run
-# A user who wants Logout back gives the row their own entry
+# Logout: Omarchy's row, carried whole, shown only where SDDM logs in again
 ext=$H/.config/omarchy/extensions/omarchy-menu.jsonc
-sed -i 's|^  "system.logout": {"when": "false"},$|  "system.logout": {"when": "true"},|' "$ext"
+when='grep -qsx Relogin=true '"$t"'/sddm/*.conf'
+row=$(python3 -I - "$ext" <<'PY3'
+import json, re, sys
+text = open(sys.argv[1]).read()
+text = re.sub(r'^\s*//.*$', '', text, flags=re.M)
+text = re.sub(r',(\s*[}\]])', r'\1', text)
+r = json.loads(text)["system.logout"]
+print(r["icon"] == "\U000f0343", r["label"], r["action"], r["when"], sep="|")
+PY3
+) || fail "the menu extension file with the Logout row stays valid JSONC"
+[[ $row == "True|Logout|omarchy-system logout|$when" ]] || fail "the Logout row is Omarchy's, shown on a condition ($row)"
+[[ $(grep -c '"system.logout"' "$ext") == 1 ]] || fail "the Logout row is named once"
+mkdir -p "$t/sddm"
+bash -c "$when" && fail "Logout is hidden without an SDDM drop-in"
+printf '[Autologin]\nUser=u\nSession=omarchy.desktop\n' >"$t/sddm/autologin.conf"
+bash -c "$when" && fail "Logout is hidden when autologin has no Relogin"
+printf '[Autologin]\nUser=u\nSession=omarchy.desktop\nRelogin=true\n' >"$t/sddm/autologin.conf"
+bash -c "$when" || fail "Logout shows when SDDM logs in again (Relogin=true)"
+# A user who set the row themselves keeps it at the next login
+sed -i 's|^  "system.logout": {.*},$|  "system.logout": {"when": "true"},|' "$ext"
 run
+# An older setup's hidden Logout row (and its comment) is replaced once
+LH=$t/home-logout; lext=$LH/.config/omarchy/extensions/omarchy-menu.jsonc
+mkdir -p "$LH/.config/omarchy/extensions" "$LH/.config/hypr"
+cp "$H"/.config/hypr/*.lua "$LH/.config/hypr/"
+printf '{\n  // Omamobile: no logout on a phone\n  "system.logout": {"when": "false"},\n  "x.mine": {"when": "false"},\n}\n' >"$lext"
+RUN_HOME=$LH run
+! grep -q 'no logout on a phone\|"system.logout": {"when": "false"}' "$lext" || fail "an older setup's hidden Logout row is replaced"
+[[ $(grep -c '"system.logout"' "$lext") == 1 ]] && grep -qF "\"when\": \"$when\"" "$lext" ||
+  fail "an older setup gets the conditional Logout row, once"
+grep -qF '"x.mine": {"when": "false"},' "$lext" || fail "the user's other rows stay when the Logout row is replaced"
+python3 -I -c 'import json,re,sys; t=open(sys.argv[1]).read(); t=re.sub(r"^\s*//.*$","",t,flags=re.M); json.loads(re.sub(r",(\s*[}\]])",r"\1",t))' "$lext" ||
+  fail "the migrated extension file stays valid JSONC"
+cp "$lext" "$t/lext.1"; RUN_HOME=$LH run
+cmp -s "$lext" "$t/lext.1" || fail "a second login changes nothing in the migrated file"
+# A hide line the user puts back after the migration stays
+sed -i 's|^  "system.logout": {.*},$|  "system.logout": {"when": "false"},|' "$lext"
+RUN_HOME=$LH run
+grep -qx '  "system.logout": {"when": "false"},' "$lext" && [[ $(grep -c '"system.logout"' "$lext") == 1 ]] ||
+  fail "a hide line the user put back after the migration stays"
+# One not yet migrated, where the user had set the row themselves: kept
+LO=$t/home-own; oext=$LO/.config/omarchy/extensions/omarchy-menu.jsonc
+mkdir -p "$LO/.config/omarchy/extensions" "$LO/.config/hypr"
+cp "$H"/.config/hypr/*.lua "$LO/.config/hypr/"
+printf '{\n  "system.logout": {"when": "true"},\n}\n' >"$oext"
+RUN_HOME=$LO run
+grep -qx '  "system.logout": {"when": "true"},' "$oext" && [[ $(grep -c '"system.logout"' "$oext") == 1 ]] ||
+  fail "a Logout row the user set before the migration is kept"
+pass "Logout: Omarchy's row, only where SDDM logs in again; older hide lines replaced once"
 
 # The extension file as the menu reads it: JSONC with trailing commas
 menu=$(python3 -I - "$ext" <<'PY'
@@ -98,15 +154,36 @@ for id in update.channel update.channel.stable update.channel.rc update.channel.
           learn.keybindings learn.tmux-keybindings learn.herdr-keybindings \
           style.bar.position.left style.bar.position.right style.bar.position.bottom \
           trigger.toggle.top-bar trigger.toggle.one-window-ratio trigger.toggle.workspace-layout \
+          appearance.top-bar.position.left appearance.top-bar.position.right appearance.top-bar.position.bottom \
+          appearance.top-bar.hide appearance.top-bar.show appearance.windows.one-window-ratio-on \
+          appearance.windows.one-window-ratio-off appearance.workspace-layout appearance.workspace-layout.floating \
+          appearance.unlock appearance.dock appearance.dock.position.left update.kernel \
           install.windows install.browser.chrome install.gaming.steam; do
   grep -qx "$id false" <<<"$menu" || fail "Menu row $id is hidden"
   [[ $(grep -c "\"$id\"" "$ext") == 1 ]] || fail "Menu row $id is named once after two logins"
 done
 grep -qx 'system.logout true' <<<"$menu" || fail "a row the user set is left as they set it"
-for id in style.bar.position.top update.omarchy install.gaming.retroarch; do
+# Typing shows only while fcitx5 is on, and a reused id replaces Omarchy's
+# entry, so each row carries its own label, icon and action
+typing=$(python3 -I - "$ext" <<'PY2'
+import json, re, sys
+text = open(sys.argv[1]).read()
+text = re.sub(r'^\s*//.*$', '', text, flags=re.M)
+text = re.sub(r',(\s*[}\]])', r'\1', text)
+for key, value in json.loads(text).items():
+    if key.startswith("setup.typing"):
+        print(key, value["icon"] == "\uf11c", value["label"], value.get("action", "-"), value["when"], sep="|")
+PY2
+)
+[[ $typing == $'setup.typing|True|Typing|-|test -e ~/.config/omamobile/fcitx5\nsetup.typing.keyboard|True|Keyboard Layouts|omarchy-setup-keyboard|test -e ~/.config/omamobile/fcitx5\nsetup.typing.input|True|Input Methods|omarchy-setup-input|test -e ~/.config/omamobile/fcitx5' ]] ||
+  fail "Setup > Typing shows only with fcitx5 on, with its label, icon and action: $typing"
+for id in setup.typing setup.typing.keyboard setup.typing.input; do
+  [[ $(grep -c "\"$id\"" "$ext") == 1 ]] || fail "Menu row $id is named once after two logins"
+done
+for id in style.bar.position.top appearance.top-bar.position.top appearance.top-bar.indicators update.omarchy install.gaming.retroarch; do
   grep -q "^$id false" <<<"$menu" && fail "Menu row $id stays"
 done
-pass "menu rows that break the phone are hidden once, by content, and a user's own entry is kept"
+pass "menu rows that break the phone are hidden once, by content, Typing only without fcitx5, and a user's own entry is kept"
 
 U=$H/.local/share/applications
 for id in org.gnome.DiskUtility org.gnome.Evince cups; do
@@ -191,12 +268,19 @@ grep -cx 'pad=6x6' "$foot" >/dev/null && ! grep -c '^pad=14x14' "$foot" >/dev/nu
 grep -cx 'multiplier=3.0' "$foot" >/dev/null || fail "foot's scrollback multiplier is 3"
 [[ $(grep -c '^\[touch\]$' "$foot") == 1 && $(grep -cx 'long-press-delay=300' "$foot") == 1 ]] || fail "foot's [touch] long press is 300 ms, once"
 grep -cx 'style=block' "$foot" >/dev/null || fail "the rest of foot.ini is kept"
+[[ $(grep -cx 'selection-target=both' "$foot") == 1 ]] || fail "foot's selection goes to the clipboard too, once"
+[[ $(sed -n '/^\[main\]$/{n;p;q}' "$foot") == selection-target=both ]] || fail "selection-target is in [main]"
 # Chromium's input method flags (TOUCH-PLAN 3.1), once each
 flags=$H/.config/chromium-flags.conf
 for flag in --enable-wayland-ime --wayland-text-input-version=3 --force-device-scale-factor=0.83; do
   [[ $(grep -cx -- "$flag" "$flags") == 1 ]] || fail "chromium-flags.conf has $flag once"
 done
-grep -c '^"--user-agent=.*Mobile Safari/537.36"$' "$flags" >/dev/null || fail "the mobile user agent stays quoted on its line"
+python3 - "$flags" <<'PYUA' || fail "the mobile user agent parses as one argument"
+import shlex, sys
+flags = shlex.split(open(sys.argv[1]).read(), comments=True)
+ua = [f for f in flags if f.startswith("--user-agent=")]
+assert len(ua) == 1 and ua[0].endswith("Chrome/153.0.0.0 Mobile Safari/537.36"), ua
+PYUA
 # Grok Bot's flags: the 7 Pro's factor, once, after two logins
 gflags=$H/.config/grok-bot-flags.conf
 [[ $(grep -cx -- --force-device-scale-factor=0.83 "$gflags") == 1 ]] || fail "grok-bot-flags.conf has the 7 Pro's factor once"
@@ -218,7 +302,35 @@ printf '[main]\npad=10x10\n\n[scrollback]\nmultiplier=5.0\n\n[touch]\nlong-press
 cp "$h/.config/foot/foot.ini" "$t/custom-foot.ini"
 RUN_HOME=$h run
 grep -cx 'local omarchy_gdk_scale = 2' "$h/.config/hypr/monitors.lua" >/dev/null || fail "GDK_SCALE stays with a user's own monitor scale"
-cmp -s "$h/.config/foot/foot.ini" "$t/custom-foot.ini" || fail "a user's own foot values stay theirs"
+grep -v '^selection-target=both$' "$h/.config/foot/foot.ini" | cmp -s - "$t/custom-foot.ini" || fail "a user's own foot values stay theirs"
+# selection-target: an existing one (spaces allowed) is kept, a file without [main] gets one on top
+for c in 'selection-target = primary' '  selection-target=primary'; do
+  hs=$t/home-sel; rm -rf "$hs"; mkdir -p "$hs/.config/hypr" "$hs/.config/omarchy" "$hs/.config/foot"
+  cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$hs/.config/hypr/"; printf '[main]\n%s\n' "$c" >"$hs/.config/foot/foot.ini"
+  RUN_HOME=$hs run
+  [[ $(grep -c 'selection-target' "$hs/.config/foot/foot.ini") == 1 ]] || fail "an existing selection-target ($c) is kept alone"
+done
+hs=$t/home-sel; rm -rf "$hs"; mkdir -p "$hs/.config/hypr" "$hs/.config/omarchy" "$hs/.config/foot"
+cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$hs/.config/hypr/"; printf 'font=x:size=9\n\n[colors]\nalpha=1\n' >"$hs/.config/foot/foot.ini"
+RUN_HOME=$hs run
+[[ $(head -2 "$hs/.config/foot/foot.ini") == $'[main]\nselection-target=both' ]] && grep -cx 'font=x:size=9' "$hs/.config/foot/foot.ini" >/dev/null || fail "a foot.ini without [main] gets one on top and keeps its keys"
+
+# A foot.ini in a read-only directory (sed -i and mktemp can't make their temp file), with
+# and without [main]: nothing is written, the marker is taken back and the login goes on
+if [[ $(id -u) != 0 ]]; then
+  for c in '[main]\nfont=x:size=9\n' 'font=x:size=9\n'; do
+    hs=$t/home-sel; chmod -R u+w "$hs" 2>/dev/null || true; rm -rf "$hs"
+    mkdir -p "$hs/.config/hypr" "$hs/.config/omarchy" "$hs/.config/foot" "$hs/.local/state/omarchy/done"
+    cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$hs/.config/hypr/"; printf "$c" >"$hs/.config/foot/foot.ini"
+    : >"$hs/.local/state/omarchy/done/omamobile-screensaver"; : >"$hs/.local/state/omarchy/done/omamobile-foot-touch"
+    cp "$hs/.config/foot/foot.ini" "$t/ro-foot.ini"; chmod a-w "$hs/.config/foot"
+    RUN_HOME=$hs run || fail "a read-only foot directory doesn't stop the login ($c)"
+    chmod u+w "$hs/.config/foot"
+    cmp -s "$hs/.config/foot/foot.ini" "$t/ro-foot.ini" || fail "a failed foot write leaves foot.ini as it was ($c)"
+    [[ ! -e $hs/.local/state/omarchy/done/omamobile-foot-selection ]] || fail "a failed foot write leaves the step for the next login ($c)"
+    [[ -z $(find "$hs/.config/foot" -name '.foot.ini.*') ]] || fail "a failed foot write leaves no temp file ($c)"
+  done
+fi
 [[ -e $h/.local/state/omarchy/done/omamobile-foot-touch ]] || fail "the foot step runs once foot.ini is there"
 [[ $(grep -cx -- --enable-wayland-ime "$h/.config/chromium-flags.conf") == 1 ]] || fail "a flag the user has isn't added twice"
 grep -cx -- --wayland-text-input-version=3 "$h/.config/chromium-flags.conf" >/dev/null || fail "the missing flag is added"
@@ -240,15 +352,45 @@ grep -cx -- --force-device-scale-factor=0.70 "$h9/.config/grok-bot-flags.conf" >
 pass "the Pixel 9a's scale: 8 / 3, GDK_SCALE left at 2, Grok Bot at 0.70"
 
 # Grok Bot's factor follows the panel: 0.62 for a 1080 px panel at scale 3
-# (360 px), and 0.83 when no panel mode can be read
-for c in 1080x2400:0.62 none:0.83; do
+# (360 px); no geometry defers only scale, keeping Chromium's other defaults
+for c in 1080x2400:0.62; do
   hg=$t/grok-${c%%:*}; mkdir -p "$hg/.config/hypr" "$hg/.config/omarchy/extensions"
   cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$hg/.config/hypr/"
   RUN_HOME=$hg RUN_DRM=$t/drm-${c%%:*} run
   grep -cx -- "--force-device-scale-factor=${c#*:}" "$hg/.config/grok-bot-flags.conf" >/dev/null \
     || fail "Grok Bot's factor with panel ${c%%:*} is ${c#*:}"
 done
+hg=$t/grok-none; mkdir -p "$hg/.config/hypr" "$hg/.config/omarchy/extensions"
+cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$hg/.config/hypr/"
+RUN_HOME=$hg RUN_DRM=$t/drm-none run
+[[ ! -e $hg/.config/grok-bot-flags.conf ]] || fail "no panel defers Grok's scale"
+python3 - "$hg/.config/chromium-flags.conf" <<'PYDEFAULTS'
+import shlex, sys
+flags = shlex.split(open(sys.argv[1]).read(), comments=True)
+assert '--no-first-run' in flags and '--enable-wayland-ime' in flags
+assert '--wayland-text-input-version=3' in flags
+assert len([f for f in flags if f.startswith('--user-agent=')]) == 1
+assert not any(f.startswith('--force-device-scale-factor=') for f in flags)
+PYDEFAULTS
+RUN_HOME=$hg RUN_DRM=$t/drm-1080x2400 run
+for app in grok-bot chromium; do
+  grep -cx -- --force-device-scale-factor=0.62 "$hg/.config/$app-flags.conf" >/dev/null || fail "$app retries with geometry"
+done
 pass "Grok Bot's scale factor gives about 578 px of layout width on any panel"
+
+# 1Password: when installed, omamobile-browser-setup fits its 640 px minimum
+# width via a user .desktop override and systemd autostart drop-in, once.
+printf '[Desktop Entry]\nName=1Password\nExec=/opt/1Password/1password --force-device-scale-factor=1 %%U\nType=Application\n' >"$A/1password.desktop"
+h1p=$t/onepass; mkdir -p "$h1p/.config/hypr" "$h1p/.config/omarchy/extensions"
+cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$h1p/.config/hypr/"
+RUN_HOME=$h1p run
+grep -cx 'Exec=/opt/1Password/1password --force-device-scale-factor=0\.75 --enable-wayland-ime --wayland-text-input-version=3 %U' \
+  "$h1p/.local/share/applications/1password.desktop" >/dev/null || fail "1Password .desktop fits 480 px at 0.75"
+grep -cx 'ExecStart=:/opt/1Password/1password --force-device-scale-factor=0\.75 --enable-wayland-ime --wayland-text-input-version=3 --silent' \
+  "$h1p/.config/systemd/user/app-com.onepassword.OnePassword@autostart.service.d/omamobile.conf" >/dev/null \
+  || fail "1Password autostart drop-in fits 480 px at 0.75"
+rm "$A/1password.desktop"
+pass "1Password: fitted to 640 px via .desktop override and systemd autostart drop-in"
 
 # Voxtype (phase 3): base.en stays the model, and Whisper's context is cut to
 # the clip (context_window_optimization) once; 0.2.58-0.2.62's tiny.en is
@@ -317,6 +459,7 @@ vc "$hn" | grep -cx 'model = "base.en"' >/dev/null || fail "Omarchy's Voxtype co
 vc "$hn" | grep -cx 'context_window_optimization = true' >/dev/null || fail "the new config gets the context cut too"
 [[ $(grep -cx 'systemctl --user enable voxtype.service' "$hn/calls") == 1 ]] || fail "voxtype.service is enabled once"
 [[ -e $hn/.local/state/omarchy/done/voxtype-install-invitation ]] || fail "Omarchy's Install Dictation invitation is marked done"
+[[ $(cat "$hn/.config/omarchy/defaults/dictation") == voxtype ]] || fail "Voxtype is recorded as the dictation default (Omarchy 4.5 asks)"
 if grep -c '^voxtype ' "$hn/calls" >/dev/null 2>&1; then fail "nothing is downloaded (no voxtype setup)"; fi
 rm "$hn/.local/share/voxtype/models/ggml-base.en.bin"
 RUN_HOME=$hn RUN_VOICE_MODELS=$VM run
@@ -324,10 +467,15 @@ RUN_HOME=$hn RUN_VOICE_MODELS=$VM run
 [[ $(grep -cx 'systemctl --user enable voxtype.service' "$hn/calls") == 1 ]] || fail "voxtype.service is enabled only once"
 # A user with Voxtype set up already: config and downloaded model stay
 ho=$t/voice-own; vhome "$ho"; echo own >"$ho/.local/share/voxtype/models/ggml-base.en.bin"
+mkdir -p "$ho/.config/omarchy/defaults"; echo superwhisper >"$ho/.config/omarchy/defaults/dictation"
 printf '[whisper]\nmodel = "tiny.en"\n' >"$ho/.config/voxtype/config.toml"
 RUN_HOME=$ho RUN_VOICE_MODELS=$VM run
 [[ ! -L $ho/.local/share/voxtype/models/ggml-base.en.bin && $(cat "$ho/.local/share/voxtype/models/ggml-base.en.bin") == own ]] || fail "a downloaded model stays"
 vc "$ho" | grep -cx 'model = "tiny.en"' >/dev/null || fail "the user's Voxtype config stays"
+[[ $(cat "$ho/.config/omarchy/defaults/dictation") == superwhisper ]] || fail "a dictation default the owner chose stays"
+rm "$hn/.config/omarchy/defaults/dictation"
+RUN_HOME=$hn RUN_VOICE_MODELS=$VM run
+[[ ! -e $hn/.config/omarchy/defaults/dictation ]] || fail "a dictation default the owner removed is not written again"
 # A failed enable (firstboot without a user manager) is tried again at the
 # next login, and only until it works; the once-only parts don't repeat
 hr=$t/voice-retry; vhome "$hr"; rm -rf "$hr/.config/voxtype" "$hr/.local/share/voxtype"; touch "$hr/systemctl-fails"
@@ -354,6 +502,7 @@ for case in novox nomodel; do
   if [[ $case == novox ]]; then RUN_HOME=$hx RUN_VOICE_MODELS=$VM RUN_VOXTYPE=$t/no-voxtype run; else RUN_HOME=$hx run; fi
   [[ ! -e $hx/.local/share/voxtype && ! -e $hx/.config/voxtype && ! -e $hx/.local/state/omarchy/done/omamobile-voxtype-setup ]] ||
     fail "$case: Voxtype is left alone"
+  [[ ! -e $hx/.config/omarchy/defaults/dictation ]] || fail "$case: no dictation default is recorded"
   if grep -c 'enable voxtype' "$hx/calls" >/dev/null 2>&1; then fail "$case: voxtype.service isn't enabled"; fi
 done
 rm "$F/voxtype"
@@ -362,7 +511,7 @@ pass "voice out of the box: Omarchy's config and the shipped base.en once, the d
 # The keyboard: every layout the package carries linked (the terminal's, and
 # each language's from squeekboard/generate), the theme written at every
 # login, its gtk.css import and theme-set hook added once (H ran three times).
-for layout in terminal/us.yaml terminal/us_wide.yaml us.yaml us_wide.yaml de.yaml fr_wide.yaml url/us.yaml terminal/de.yaml; do
+for layout in terminal/us.yaml terminal/us_wide.yaml terminal/gr.yaml terminal/gr_wide.yaml terminal/ru.yaml terminal/ru_wide.yaml us.yaml us_wide.yaml de.yaml fr_wide.yaml url/us.yaml terminal/de.yaml; do
   [[ $(readlink "$H/.local/share/squeekboard/keyboards/$layout") == "/usr/share/omamobile/squeekboard/keyboards/$layout" ]] \
     || fail "the $layout layout is linked"
 done
@@ -373,6 +522,99 @@ done
 [[ $(readlink "$H/.config/omarchy/hooks/theme-set.d/50-omamobile-keyboard") == "$pkg/hooks/theme-set-keyboard" ]] \
   || fail "the keyboard's theme-set hook is linked"
 pass "the keyboard: every layout, the theme at each login, its import and hook once"
+
+# Which keyboard: the start line runs omamobile-osk (the owner's choice), once, and squeekboard where
+# omamobile-osk is gone (an older omamobile-shell installed over this one)
+osk_line="o.launch_on_start(\"sh -c 'command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard'\")"
+[[ $(grep -cxF "$osk_line" "$H/.config/hypr/autostart.lua") == 1 ]] || fail "a new user's session starts the chosen keyboard, once"
+if grep -c 'launch_on_start("squeekboard")' "$H/.config/hypr/autostart.lua" >/dev/null; then fail "a new user's start line names no keyboard"; fi
+# What the line runs, with omamobile-osk there and gone (sh as Hyprland's exec gives it). Only
+# the fakes and sh are on PATH: a machine with this package installed has /usr/bin/omamobile-osk,
+# and with Tactus chosen there it would start the real keyboard and never return.
+lt=$t/osk-line; mkdir -p "$lt/with" "$lt/without"
+for d in with without; do
+  printf '#!/bin/sh\necho squeekboard\n' >"$lt/$d/squeekboard"; chmod +x "$lt/$d/squeekboard"
+  ln -s "$(command -v sh)" "$lt/$d/sh"
+done
+printf '#!/bin/sh\necho omamobile-osk\n' >"$lt/with/omamobile-osk"; chmod +x "$lt/with/omamobile-osk"
+cmd=$(sed -E 's/^o\.launch_on_start\("(.*)"\)$/\1/' <<<"$osk_line")
+[[ $(PATH="$lt/with" "$lt/with/sh" -c "$cmd") == omamobile-osk && $(PATH="$lt/without" "$lt/without/sh" -c "$cmd") == squeekboard ]] \
+  || fail "the start line runs omamobile-osk, and squeekboard without it"
+python3 -I - "$H/.config/omarchy/extensions/omarchy-menu.jsonc" <<'PY' || fail "Setup > Keyboard offers the keyboards"
+import json, re, sys
+text = open(sys.argv[1]).read()
+text = re.sub(r"(?m)^\s*//.*$", "", text)
+text = re.sub(r",(\s*[}\]])", r"\1", text)
+menu = json.loads(text)
+top = menu["setup.keyboard"]
+assert top["label"] == "Keyboard" and top["icon"] == "\U000f030c" and top["when"] == "command -v tactus", top
+assert "action" not in top, top
+for name, label in (("squeekboard", "Standard"), ("tactus", "Tactus")):
+    row = menu["setup.keyboard." + name]
+    assert row["label"] == label and row["action"] == "omamobile-osk use " + name, row
+    assert row["checked"] == "[[ $(omamobile-osk which) == %s ]]" % name, row
+PY
+[[ $(grep -c '"setup.keyboard"' "$H/.config/omarchy/extensions/omarchy-menu.jsonc") == 1 ]] || fail "Setup > Keyboard is added once"
+# A user from before 0.2.134: the line this script wrote is changed once, a line of their own is not
+ho2=$t/keyboard-old; mkdir -p "$ho2/.config/hypr" "$ho2/.config/omarchy/extensions" "$ho2/.local/state/omarchy/done"
+cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$ho2/.config/hypr/"
+printf -- '-- autostart\n\n-- Omarchy Mobile: on-screen keyboard\no.launch_on_start("squeekboard")\no.launch_on_start("squeekboard --mine")\n' >"$ho2/.config/hypr/autostart.lua"
+touch "$ho2/.local/state/omarchy/done/omamobile-osk"
+RUN_HOME=$ho2 run
+[[ $(grep -cxF "$osk_line" "$ho2/.config/hypr/autostart.lua") == 1 ]] || fail "the old start line now runs the chosen keyboard"
+grep -cx 'o.launch_on_start("squeekboard --mine")' "$ho2/.config/hypr/autostart.lua" >/dev/null || fail "a start line of the user's own is kept"
+printf 'o.launch_on_start("squeekboard")\n' >>"$ho2/.config/hypr/autostart.lua"
+RUN_HOME=$ho2 run
+grep -cx 'o.launch_on_start("squeekboard")' "$ho2/.config/hypr/autostart.lua" >/dev/null || fail "the start line is changed once: put back by the user, it stays"
+# An autostart file that is a link (a dotfile setup): left a link, unchanged, with a line saying what to change
+ho3=$t/keyboard-linked; mkdir -p "$ho3/.config/hypr" "$ho3/.config/omarchy/extensions" "$ho3/.local/state/omarchy/done" "$ho3/dotfiles"
+cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$ho3/.config/hypr/"
+printf -- '-- autostart\n\n-- Omarchy Mobile: on-screen keyboard\no.launch_on_start("squeekboard")\n' >"$ho3/dotfiles/autostart.lua"
+ln -s "$ho3/dotfiles/autostart.lua" "$ho3/.config/hypr/autostart.lua"
+touch "$ho3/.local/state/omarchy/done/omamobile-osk"
+before=$(sha256sum <"$ho3/dotfiles/autostart.lua")
+RUN_HOME=$ho3 run
+[[ -L $ho3/.config/hypr/autostart.lua && $(sha256sum <"$ho3/dotfiles/autostart.lua") == "$before" ]] || fail "a linked autostart file is left as it is"
+grep -c 'autostart.lua is a link, left as it is' "$t/out" >/dev/null || fail "the setup says what a linked autostart file needs"
+# One whose new copy can't be written (a folder in the way, so as root too): said, the setup goes
+# on to its end, and the next login tries again
+ho4=$t/keyboard-ro; mkdir -p "$ho4/.config/hypr/autostart.lua.new" "$ho4/.config/omarchy/extensions" "$ho4/.local/state/omarchy/done"
+cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$ho4/.config/hypr/"
+printf -- '-- autostart\n\n-- Omarchy Mobile: on-screen keyboard\no.launch_on_start("squeekboard")\n' >"$ho4/.config/hypr/autostart.lua"
+touch "$ho4/.local/state/omarchy/done/omamobile-osk"
+RUN_HOME=$ho4 run
+grep -c "could not change the keyboard's start line" "$t/out" >/dev/null || fail "an autostart file that can't be written is reported"
+grep -cx 'o.launch_on_start("squeekboard")' "$ho4/.config/hypr/autostart.lua" >/dev/null || fail "nothing is half-written there"
+[[ -f $ho4/.local/state/omarchy/done/omamobile-menu-keyboard ]] || fail "the setup goes on past it"
+rmdir "$ho4/.config/hypr/autostart.lua.new"
+RUN_HOME=$ho4 run
+[[ $(grep -cxF "$osk_line" "$ho4/.config/hypr/autostart.lua") == 1 ]] || fail "the next login changes the line"
+# A start line the owner changed (here: one that logs squeekboard's output): left alone, and the setup
+# says once that the choice in Setup > Keyboard won't start at login with it. A file that starts no
+# keyboard at all gets no such line.
+ho5=$t/keyboard-own-line; mkdir -p "$ho5/.config/hypr" "$ho5/.config/omarchy/extensions" "$ho5/.local/state/omarchy/done"
+cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$ho5/.config/hypr/"
+printf -- '-- autostart\no.launch_on_start([[sh -c '"'"'exec squeekboard >"$HOME/.cache/squeekboard.log" 2>&1'"'"']])\n' >"$ho5/.config/hypr/autostart.lua"
+touch "$ho5/.local/state/omarchy/done/omamobile-osk"
+before=$(sha256sum <"$ho5/.config/hypr/autostart.lua")
+RUN_HOME=$ho5 run
+[[ $(sha256sum <"$ho5/.config/hypr/autostart.lua") == "$before" ]] || fail "a start line the owner changed is left as it is"
+grep -c 'starts squeekboard with a line of its own, left as it is' "$t/out" >/dev/null || fail "the setup says that the owner's own start line keeps squeekboard"
+RUN_HOME=$ho5 run
+if grep -c 'starts squeekboard with a line of its own' "$t/out" >/dev/null; then fail "that is said once, not at every login"; fi
+ho6=$t/keyboard-none; mkdir -p "$ho6/.config/hypr" "$ho6/.config/omarchy/extensions" "$ho6/.local/state/omarchy/done"
+cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$ho6/.config/hypr/"
+printf -- '-- autostart\n' >"$ho6/.config/hypr/autostart.lua"
+touch "$ho6/.local/state/omarchy/done/omamobile-osk"
+RUN_HOME=$ho6 run
+if grep -c 'starts squeekboard with a line of its own' "$t/out" >/dev/null; then fail "a file that starts no keyboard gets no line about one"; fi
+ho7=$t/keyboard-commented; mkdir -p "$ho7/.config/hypr" "$ho7/.config/omarchy/extensions" "$ho7/.local/state/omarchy/done"
+cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$ho7/.config/hypr/"
+printf -- '-- autostart\n-- o.launch_on_start([[sh -c '"'"'exec squeekboard >/dev/null'"'"']])\n' >"$ho7/.config/hypr/autostart.lua"
+touch "$ho7/.local/state/omarchy/done/omamobile-osk"
+RUN_HOME=$ho7 run
+if grep -c 'starts squeekboard with a line of its own' "$t/out" >/dev/null; then fail "a commented-out squeekboard line gets no line about it"; fi
+pass "which keyboard: the session starts the owner's choice, an older start line is changed once (a linked file left as it is, an unwritable one tried again, the owner's own line left and named), Setup > Keyboard"
 
 # A layout of the user's own stays theirs
 hk=$t/keyboard-own; mkdir -p "$hk/.config/hypr" "$hk/.config/omarchy/extensions" "$hk/.local/share/squeekboard/keyboards"
@@ -400,6 +642,34 @@ grep -c 'could not enable omatel-agent.service' "$t/out" >/dev/null || fail "a f
 rm "$hm/systemctl-fails"
 if grep -c 'omatel-agent' "$H/calls" >/dev/null 2>&1; then fail "nothing is enabled without the agent's unit"; fi
 pass "the Phone and Messages agent is enabled and started at each login where its unit is installed"
+
+# Omarchy's auto-accepting bt-agent.service: the package's drop-in holds it
+# off; a user manager that hasn't read the drop-in yet is reloaded, and a
+# running agent stopped, at each login. The owner's opt-in file leaves it
+# alone, and the unit's enabled state is never touched.
+Ub=$t/user-units-bt; mkdir -p "$Ub"; touch "$Ub/bt-agent.service"
+hb=$t/home-bt; mkdir -p "$hb/.config/hypr" "$hb/.config/omarchy/extensions"
+cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$hb/.config/hypr/"
+touch "$hb/active-bt-agent.service"
+RUN_HOME=$hb RUN_USER_UNITS=$Ub run
+grep -cx 'systemctl --user daemon-reload' "$hb/calls" >/dev/null || fail "a user manager without the bt-agent drop-in is reloaded"
+grep -cx 'systemctl --user stop bt-agent.service' "$hb/calls" >/dev/null || fail "a running bt-agent is stopped"
+if grep -E 'systemctl --user (enable|disable|mask)[^|]*bt-agent' "$hb/calls" >/dev/null; then fail "bt-agent's enabled state is left alone"; fi
+# Drop-in read and the agent stopped: nothing more at the next login.
+rm "$hb/active-bt-agent.service" "$hb/calls"
+echo /usr/lib/systemd/user/bt-agent.service.d/omamobile.conf >"$hb/drop-ins"
+RUN_HOME=$hb RUN_USER_UNITS=$Ub run
+if grep -E 'daemon-reload|stop bt-agent' "$hb/calls" >/dev/null; then fail "nothing more once the drop-in is read and the agent is off"; fi
+# The owner's opt-in: no reload, no stop.
+rm "$hb/calls" "$hb/drop-ins"; touch "$hb/active-bt-agent.service"; mkdir -p "$hb/.config/omamobile"; touch "$hb/.config/omamobile/bt-agent"
+RUN_HOME=$hb RUN_USER_UNITS=$Ub run
+if grep -E 'daemon-reload|stop bt-agent' "$hb/calls" >/dev/null; then fail "the owner's ~/.config/omamobile/bt-agent keeps bt-agent running"; fi
+# No user manager (firstboot): not fatal.
+rm -f "$hb/.config/omamobile/bt-agent"; touch "$hb/systemctl-fails"
+RUN_HOME=$hb RUN_USER_UNITS=$Ub run || fail "setup-user survives a login without a user manager (bt-agent step)"
+rm "$hb/systemctl-fails"
+if grep -c 'bt-agent' "$H/calls" >/dev/null 2>&1; then fail "nothing about bt-agent without its unit"; fi
+pass "Omarchy's bt-agent: reloaded and stopped where the drop-in isn't in effect yet, kept for the owner's opt-in"
 
 # --adopt: a user set up by hand, with no markers, keeps the files the
 # overwriting steps would change (shell.json, the scale, the cursor and
@@ -454,3 +724,159 @@ he=$t/no-keyring-step; mkdir -p "$he/.config/hypr" "$t/empty-omarchy"; cp "$H"/.
 RUN_HOME=$he RUN_OMARCHY_PATH=$t/empty-omarchy run
 [[ ! -e $he/.local/share/keyrings/default ]] || fail "no keyring is made without Omarchy's step"
 pass "without Omarchy's keyring step the setup still succeeds"
+
+# Omarchy's remote-session service (a gliff remote desktop, probed at every
+# screencast event): off on every phone, once, gliff installed or not
+off() { python3 -I -c 'import json, sys; print(" ".join(json.load(open(sys.argv[1])).get("disabledPlugins", [])))' "$1/.config/omarchy/shell.json"; }
+[[ $(off "$H") == omarchy.remote-session ]] || fail "a new user's disabledPlugins has omarchy.remote-session once, after several logins"
+python3 -I -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["disabledPlugins"] = []; json.dump(d, open(p, "w"))' "$H/.config/omarchy/shell.json"
+run
+[[ -z $(off "$H") ]] || fail "a user who takes the remote session out of disabledPlugins keeps it on"
+for gliff in no yes; do
+  hg=$t/remote-$gliff; mkdir -p "$hg/.config/hypr" "$hg/.config/omarchy/extensions" "$hg/.local/state/omarchy/done"
+  cp "$H"/.config/hypr/*.lua "$hg/.config/hypr/"
+  touch "$hg/.local/state/omarchy/done/omamobile-shell-profile"
+  echo '{"version": 1, "plugins": [], "disabledPlugins": ["mine"]}' >"$hg/.config/omarchy/shell.json"
+  rm -f "$F/gliff-server"; [[ $gliff == no ]] || fake gliff-server 'exit 0'
+  RUN_HOME=$hg run; RUN_HOME=$hg run
+  [[ $(off "$hg") == 'mine omarchy.remote-session' ]] || fail "an earlier user gets the remote session off once, and keeps their own entries (gliff-server: $gliff)"
+done
+rm -f "$F/gliff-server"
+pass "Omarchy's remote session is off on every phone, once, with or without gliff, and a user can turn it back on"
+
+# Auto-sleep: on once where the device package says suspend is verified;
+# off by default elsewhere; a user who turns it off keeps it off.
+ha=$t/auto-sleep; mkdir -p "$ha/.config/hypr" "$ha/.local/state/omarchy/done"
+cp "$H"/.config/hypr/*.lua "$ha/.config/hypr/"
+touch "$ha/.local/state/omarchy/done/omamobile-shell-profile"
+RUN_HOME=$ha run
+[[ ! -e $ha/.local/state/omarchy/toggles/omamobile-sleep ]] || fail "no device flag: auto-sleep stays off"
+touch "$t/auto-sleep-default"
+RUN_HOME=$ha RUN_AUTO_SLEEP=$t/auto-sleep-default run
+[[ -e $ha/.local/state/omarchy/toggles/omamobile-sleep ]] || fail "the device flag turns auto-sleep on"
+rm "$ha/.local/state/omarchy/toggles/omamobile-sleep"
+RUN_HOME=$ha RUN_AUTO_SLEEP=$t/auto-sleep-default run
+[[ ! -e $ha/.local/state/omarchy/toggles/omamobile-sleep ]] || fail "a user who turns auto-sleep off keeps it off"
+pass "auto-sleep: on once where the device says suspend is verified, a user's off kept"
+
+# Power profiles: a source with nothing saved gets Balanced at every login;
+# an owner's saved choice stays. Then Omarchy's own
+# omarchy-powerprofiles-set, when its package is at hand, run on AC with a
+# daemon that offers all three (omamobile-omarchy's fake driver): with no
+# state it picks Performance, after this step Balanced.
+hp=$t/power; mkdir -p "$hp/.config/hypr" "$hp/.local/state/omarchy/done"
+cp "$H"/.config/hypr/*.lua "$hp/.config/hypr/"
+touch "$hp/.local/state/omarchy/done/omamobile-shell-profile"
+RUN_HOME=$hp run
+pps=$hp/.local/state/omarchy/powerprofiles
+[[ $(cat "$pps/ac") == balanced && $(cat "$pps/battery") == balanced ]] || fail "no saved profile: both sources start on Balanced"
+echo power-saver >"$pps/battery"
+RUN_HOME=$hp run
+[[ $(cat "$pps/battery") == power-saver ]] || fail "a profile picked later stays"
+rm "$pps/ac"
+RUN_HOME=$hp run
+[[ $(cat "$pps/ac") == balanced ]] || fail "a source whose choice is gone gets Balanced again at the next login"
+ho=$t/power-owner; mkdir -p "$ho/.config/hypr" "$ho/.local/state/omarchy/done" "$ho/.local/state/omarchy/powerprofiles"
+cp "$H"/.config/hypr/*.lua "$ho/.config/hypr/"
+touch "$ho/.local/state/omarchy/done/omamobile-shell-profile"
+echo performance >"$ho/.local/state/omarchy/powerprofiles/ac"
+RUN_HOME=$ho run
+[[ $(cat "$ho/.local/state/omarchy/powerprofiles/ac") == performance ]] || fail "an owner's saved AC choice is kept"
+[[ $(cat "$ho/.local/state/omarchy/powerprofiles/battery") == balanced ]] || fail "the source with nothing saved starts on Balanced"
+pass "power profiles: a source with nothing saved gets Balanced at every login, an owner's choice kept"
+opkg=${OMARCHY_PKG:-$(ls ~/.cache/omamobile-rootfs/pkg/omarchy-[0-9]*-aarch64.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | sort | tail -1 || true)}
+if [[ -n $opkg ]] && command -v bsdtar >/dev/null &&
+   bsdtar -xf "$opkg" -C "$t" usr/bin/omarchy-powerprofiles-set 2>/dev/null; then
+  P=$t/pp-fakes; mkdir -p "$P"
+  printf '#!/bin/bash\nprintf "power-saver\\nbalanced\\nperformance\\n"\n' >"$P/omarchy-powerprofiles-list"
+  printf '#!/bin/bash\necho "b false"\n' >"$P/busctl" # on AC
+  printf '#!/bin/bash\necho "$*" >>"$HOME/powerprofilesctl"\n' >"$P/powerprofilesctl"
+  printf '#!/bin/bash\nexit 0\n' >"$P/omarchy-shell"
+  chmod +x "$P"/*
+  ppset() { env -i HOME="$1" PATH="$P:/usr/bin:/bin" bash "$t/usr/bin/omarchy-powerprofiles-set" autodetect; }
+  hn=$t/power-none; mkdir -p "$hn"
+  ppset "$hn"; [[ $(cat "$hn/powerprofilesctl") == "set performance" ]] || fail "Omarchy with no state picks Performance on AC: $(cat "$hn/powerprofilesctl")"
+  hs=$t/power-step; mkdir -p "$hs/.config/hypr" "$hs/.local/state/omarchy/done"
+  cp "$H"/.config/hypr/*.lua "$hs/.config/hypr/"
+  touch "$hs/.local/state/omarchy/done/omamobile-shell-profile"
+  RUN_HOME=$hs run
+  ppset "$hs"; [[ $(cat "$hs/powerprofilesctl") == "set balanced" ]] || fail "after the step Omarchy starts on Balanced on AC: $(cat "$hs/powerprofilesctl")"
+  pass "a session that starts on AC: Omarchy's own omarchy-powerprofiles-set picks Balanced after the step, Performance without it"
+else
+  pass "a session that starts on AC, against Omarchy's omarchy-powerprofiles-set # SKIP no omarchy package or bsdtar"
+fi
+
+# Browser setup is optional: a broken helper must not skip later login steps.
+rm "$F/omamobile-browser-setup"
+fake omamobile-browser-setup 'exit 1'
+rm -f "$H/.local/state/omarchy/done/omamobile-menu-hide-unlock"
+run
+grep -q 'browser setup failed; continuing' "$t/out" || fail "browser helper failure is reported"
+[[ -f $H/.local/state/omarchy/done/omamobile-menu-hide-unlock ]] || fail "user setup continues after browser helper failure"
+pass "browser helper failure does not stop later user setup"
+
+# Omarchy's Secret-portal migration writes the user's own hyprland-portals.conf,
+# which hides the phone's in /etc. Each login adds the phone's lines the file
+# doesn't name yet, once, restarts the portal only then, and keeps the user's own.
+hp=$t/portals; mkdir -p "$hp/.config/hypr" "$hp/.config/xdg-desktop-portal"; cp "$H"/.config/hypr/*.lua "$hp/.config/hypr/"
+up=$hp/.config/xdg-desktop-portal/hyprland-portals.conf
+printf '[preferred]\ndefault=hyprland;gtk\norg.freedesktop.impl.portal.Secret=gnome-keyring\n' >"$up"
+RUN_HOME=$hp run; RUN_HOME=$hp run
+grep -qx 'org.freedesktop.impl.portal.FileChooser=gnome;gtk' "$up" || fail "the user's portals file gets the phone's file chooser"
+grep -qx 'org.freedesktop.impl.portal.Access=omamobile;gtk' "$up" || fail "the user's portals file gets the phone's permission sheet"
+grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' "$up" || fail "Omarchy's Secret line stays"
+[[ $(grep -c '^org.freedesktop.impl.portal.FileChooser=' "$up") == 1 ]] || fail "two logins add the file chooser once"
+[[ $(grep -c 'try-restart xdg-desktop-portal' "$hp/calls") == 1 ]] || fail "the portal restarts once, when lines were added"
+sed -i 's|^org.freedesktop.impl.portal.FileChooser=.*|org.freedesktop.impl.portal.FileChooser=gtk|' "$up"
+RUN_HOME=$hp run
+grep -qx 'org.freedesktop.impl.portal.FileChooser=gtk' "$up" || fail "a file chooser the user picked stays"
+[[ $(grep -c '^org.freedesktop.impl.portal.FileChooser=' "$up") == 1 ]] || fail "a user's own file chooser line isn't joined by the phone's"
+[[ ! -e $H/.config/xdg-desktop-portal/hyprland-portals.conf ]] || fail "without a user portals file none is made"
+# A user's line written with blanks around the = counts as theirs, and a dot
+# in the key isn't a wildcard (an "orgXfreedesktop" line doesn't count).
+printf '[preferred]\ndefault=hyprland;gtk\norg.freedesktop.impl.portal.FileChooser = kde\norgXfreedesktopXimplXportalXAccess=gtk\n' >"$up"
+RUN_HOME=$hp run
+[[ $(grep -c 'portal.FileChooser' "$up") == 1 ]] || fail "a user's 'FileChooser = kde' isn't joined by the phone's line"
+grep -qx 'org.freedesktop.impl.portal.Access=omamobile;gtk' "$up" || fail "a key with other characters in place of the dots doesn't hide the phone's line"
+# The lines go at the end, so only while [preferred] is the last group.
+printf '[preferred]\ndefault=hyprland;gtk\n[other]\nkey=value\n' >"$up"
+cp "$up" "$t/portals-other.conf"
+RUN_HOME=$hp run
+cmp -s "$up" "$t/portals-other.conf" || fail "a file whose last group isn't [preferred] is left alone"
+grep -q "doesn't end in its \[preferred\] group" "$t/out" || fail "a file left alone for its last group says so"
+# A symlinked file (dotfiles) or a read-only one is left alone, and the login goes on.
+printf '[preferred]\ndefault=hyprland;gtk\n' >"$t/dotfiles-portals.conf"
+rm "$up"; ln -s "$t/dotfiles-portals.conf" "$up"
+RUN_HOME=$hp run
+[[ -L $up ]] || fail "the symlink stays a symlink"
+[[ $(cat "$t/dotfiles-portals.conf") == $'[preferred]\ndefault=hyprland;gtk' ]] || fail "nothing is written through a symlinked portals file"
+grep -q 'is a symlink or not writable' "$t/out" || fail "a symlinked portals file left alone says so"
+rm "$up"; printf '[preferred]\ndefault=hyprland;gtk\n' >"$up"; chmod a-w "$up"
+RUN_HOME=$hp run
+[[ $(grep -c '^org.freedesktop.impl.portal.' "$up") == 0 ]] || fail "a read-only portals file is left alone"
+grep -q 'is a symlink or not writable' "$t/out" || fail "a read-only portals file left alone says so"
+chmod u+w "$up"
+pass "the user's portals file (Omarchy's Secret migration) gets the phone's file chooser and permission sheet, once, and a symlinked, read-only or other-group file is left alone"
+
+# A plugin folder that is the user's own copy (a real directory, which the
+# shell loads in place of the package's) stays as it is. `ln -sfn` onto a
+# directory puts the link inside it: none is put there, the one an earlier
+# login left is taken back, a file of the user's by that name is not, and the
+# plugins without a copy are still linked.
+hc=$t/home-copy; pc=$hc/.config/omarchy/plugins
+mkdir -p "$hc/.config/hypr" "$pc/omamobile.bar" "$pc/omamobile.call" "$pc/omamobile.back"
+cp "$H"/.config/hypr/*.lua "$hc/.config/hypr/"
+for p in bar call back; do echo mine >"$pc/omamobile.$p/manifest.json"; done
+ln -s "$pkg/plugins/omamobile.bar" "$pc/omamobile.bar/omamobile.bar"      # an earlier login's
+echo mine >"$pc/omamobile.call/omamobile.call"                             # the user's own file
+ln -s "$t/elsewhere" "$pc/omamobile.back/omamobile.back"                   # the user's own link
+copy_state() { (cd "$pc" && find omamobile.bar omamobile.call omamobile.back -printf '%p %y %l\n' | sort; cat omamobile.bar/manifest.json omamobile.call/manifest.json omamobile.back/manifest.json omamobile.call/omamobile.call); }
+RUN_HOME=$hc run
+want=$(printf '%s\n' 'omamobile.back d ' "omamobile.back/manifest.json f " "omamobile.back/omamobile.back l $t/elsewhere" \
+  'omamobile.bar d ' 'omamobile.bar/manifest.json f ' 'omamobile.call d ' 'omamobile.call/manifest.json f ' \
+  'omamobile.call/omamobile.call f ' mine mine mine mine)
+[[ $(copy_state) == "$want" ]] || { copy_state; fail "a user's own copy of a plugin is left as it is, but for an earlier login's link inside it"; }
+[[ -L $pc/omamobile.home && $(readlink "$pc/omamobile.home") == "$pkg/plugins/omamobile.home" ]] || fail "a plugin without a copy is linked"
+RUN_HOME=$hc run
+[[ $(copy_state) == "$want" ]] || { copy_state; fail "a second login leaves a user's own copy of a plugin as it is"; }
+pass "a user's own copy of a plugin stays as it is: no link inside it, an earlier login's taken back, the other plugins linked"

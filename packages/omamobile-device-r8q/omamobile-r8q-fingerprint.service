@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# r8q: load the fingerprint stack's modules after boot (see
+# r8q-fingerprint-modprobe). Harmless with the fingerprint overlays off.
+[Unit]
+Description=Omamobile: r8q fingerprint modules
+After=local-fs.target
+Before=omamobile-fp.service
+ConditionPathExists=/etc/omamobile/fp-qsee-enable
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/omamobile/r8q-fingerprint-modprobe
+
+[Install]
+WantedBy=multi-user.target

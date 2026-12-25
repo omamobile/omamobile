@@ -15,15 +15,20 @@
 #   nightlight    on while hyprsunset runs warmer than identity
 #   stayawake     on while Omarchy's stay-awake indicator exists
 #   record        on while omamobile-screenrecord (wf-recorder) records
-#   data          on while omamobile-sit-data.service is active; none
-#                 without omamobile-sitd running
+#   data          on while omamobile-sit-data.service is active or being
+#                 started again; none without omamobile-sitd running
 #   data_status   the operator's name (never a bare network code) and the
-#                 technology when registered, else "No signal"; with no
-#                 modem, the one line omamobile-modem-start left in
+#                 technology when registered, else "No signal"; with data
+#                 on, "No APN" or "Connecting" while no connection is up;
+#                 with no modem, the one line omamobile-modem-start left in
 #                 /run/omamobile/modem-refused when it refused to start
 #                 the modem this boot (a stale marker from a hang, a phone
 #                 not yet provisioned), so the tile can say why
 #   data_signal   the signal, 0-100, while registered; -1 otherwise
+#   data_switch   off when the modem's switch (omamobile-modem-switch, the
+#                 Mobile network page) has the modem off for this boot: the
+#                 tile stays dimmed but keeps its chevron, so the page that
+#                 turns it back on can be reached; absent otherwise
 #   dictation     voxtype: on while recording, busy while transcribing, off
 #                 when idle; down when its user service isn't running, none
 #                 without voxtype (in the root image; Remove > Dictation
@@ -113,7 +118,14 @@ fi
 # out and the technology stands alone.
 state=${OMAMOBILE_SIT_STATE:-/run/omamobile-sit/state.json}
 if have omamobile-sit && [ -r "$state" ] && have python3; then
-  if systemctl is-active --quiet omamobile-sit-data.service 2>/dev/null; then echo "data=on"; else echo "data=off"; fi
+  # With no bearer the service ends and systemd starts it again 10 s later
+  # ("activating"): mobile data is still switched on then.
+  unit=$(t systemctl is-active omamobile-sit-data.service)
+  case $unit in
+    active | activating) data=on ;;
+    *) data=off ;;
+  esac
+  echo "data=$data"
   python3 -I -c '
 import json, sys
 try:
@@ -131,17 +143,43 @@ try:
 except (TypeError, ValueError):
     signal = 0
 print("data_signal=%d" % signal)
+# Switched on is not connected: sitd says whether it holds an internet
+# bearer, and a service being started again has no link, whatever sitd says.
+unit = sys.argv[2]
+if unit in ("active", "activating"):
+    if m.get("data_available", True) is False:
+        print("data_status=No APN")
+        sys.exit(0)
+    if unit == "activating" or m.get("data", True) is False:
+        print("data_status=Connecting")
+        sys.exit(0)
 name = str(m.get("operator_name", m.get("operator")) or "").strip()
 if name.replace(" ", "").isdigit():
     name = ""
 words = [w for w in (name, str(m.get("tech") or "").strip()) if w]
 print("data_status=" + " ".join(words))
-' "$state"
+' "$state" "$unit"
 else
   echo "data=none"
   refused=${OMAMOBILE_MODEM_REFUSED:-/run/omamobile/modem-refused}
+  why=
   if [ -r "$refused" ]; then
     why=$(head -n1 "$refused" 2>/dev/null | head -c 48)
-    if [ -n "$why" ]; then echo "data_status=$why"; fi
   fi
+  # A modem the owner switched off is not "no modem": its page has the
+  # switch that turns it back on, so the tile keeps its chevron.
+  switch=${OMAMOBILE_MODEM_SWITCH:-/usr/lib/omamobile-vendor/omamobile-modem-switch}
+  if [ -x "$switch" ] && have python3 &&
+     "$switch" status 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if isinstance(s, dict) and s.get("available") and not s.get("running") else 1)
+'; then
+    echo "data_switch=off"
+    [ -n "$why" ] || why="Modem off"
+  fi
+  if [ -n "$why" ]; then echo "data_status=$why"; fi
 fi

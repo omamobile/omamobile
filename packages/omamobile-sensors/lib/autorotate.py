@@ -49,7 +49,12 @@ def lock_path():
 
 
 def hyprctl(*args):
-    return subprocess.run(['hyprctl', *args], capture_output=True, text=True)
+    # A hung or missing hyprctl must not stall the rotate loop: give up after
+    # 5 s and hand back a failed result instead of raising.
+    try:
+        return subprocess.run(['hyprctl', *args], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(['hyprctl', *args], 1, '', str(e))
 
 
 def shell_locked(dry_run=False):

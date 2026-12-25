@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Santiago <santiago@omamobile.local>
+pkgname=omamobile-device-r8q
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile support for Samsung Galaxy S20 FE (r8q): reboot-to, USB networking, liveness watchdog, overlays, and UCM2 audio"
+arch=(aarch64)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+depends=(bash pd-mapper systemd zram-generator)
+makedepends=(gcc cargo)
+optdepends=('libqmi: qmicli for the r8q SDX55M WDA (QMAPv5) helper'
+            'hexagonrpc: SLPI FastRPC reverse-tunnel daemon for sensors'
+            'iio-sensor-proxy: D-Bus sensor proxy via libssc'
+            'omamobile-ai: on-device AI with lazy llama-server management')
+backup=(etc/pacman.d/omamobile-mirrorlist etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf)
+install=omamobile-device-r8q.install
+
+build() {
+  # Same syscall as device/r8q/initramfs/reboot-to.c. No libc.
+  gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+    -fno-asynchronous-unwind-tables -Oz \
+    -o "$srcdir/reboot-to" "$startdir/reboot-to.c"
+
+  # Per-CPU liveness heartbeat (see r8q-liveness-monitor for the design):
+  # static so the monitor does not add dynamic-loader dependencies to the
+  # thing that reboots the phone.
+  gcc -static -O2 -o "$srcdir/r8q-liveness-heartbeat" \
+    "$startdir/r8q-liveness-heartbeat.c"
+
+  # Build r8q-preflight (hardware/DT/boot verification for the S20 FE).
+  command -v cargo >/dev/null 2>&1 || { echo "PKGBUILD: cargo missing in build image" >&2; exit 1; }
+  cargo build --manifest-path "$startdir/rust/r8q-preflight/Cargo.toml" --release --target-dir "$srcdir/cargo-target"
+  cp "$srcdir/cargo-target/release/r8q-preflight" "$srcdir/r8q-preflight"
+}
+
+package() {
+  install -Dm755 "$srcdir/reboot-to" "$pkgdir/usr/bin/reboot-to"
+  install -Dm755 "$srcdir/r8q-preflight" "$pkgdir/usr/bin/r8q-preflight"
+  # The per-CPU liveness net: a wedged core stops ticking and no kernel
+  # watchdog can fire on it (bus-level hang, the r8q crash class); the
+  # monitor reboots the phone from a live core (see the monitor).
+  install -Dm755 "$srcdir/r8q-liveness-heartbeat" \
+    "$pkgdir/usr/lib/omamobile/r8q-liveness-heartbeat"
+  install -Dm755 "$startdir/r8q-liveness-monitor" \
+    "$pkgdir/usr/lib/omamobile/r8q-liveness-monitor"
+  install -Dm644 "$startdir/omamobile-r8q-liveness.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-liveness.service"
+  # Battery & charger telemetry (M6.1): the MAX77705/MAX17042 drivers stay
+  # modules (built-in freezes early boot); this loads them after early boot.
+  install -Dm755 "$startdir/r8q-battery-modprobe" \
+    "$pkgdir/usr/lib/omamobile/r8q-battery-modprobe"
+  install -Dm644 "$startdir/omamobile-r8q-battery.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-battery.service"
+  install -Dm644 "$startdir/20-usb-gadget.network" \
+    "$pkgdir/usr/lib/systemd/network/20-usb-gadget.network"
+  install -Dm644 "$startdir/10-omamobile-usb.conf" \
+    "$pkgdir/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+  install -Dm644 "$startdir/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf" \
+    "$pkgdir/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf"
+  install -Dm644 "$startdir/sshd-omamobile.conf" \
+    "$pkgdir/etc/ssh/sshd_config.d/omamobile.conf"
+  install -Dm644 "$startdir/sshd.sysusers" \
+    "$pkgdir/usr/lib/sysusers.d/sshd.conf"
+  install -Dm644 "$startdir/omamobile-mirrorlist" \
+    "$pkgdir/etc/pacman.d/omamobile-mirrorlist"
+  install -Dm644 "$startdir/90-r8q-vm.conf" \
+    "$pkgdir/usr/lib/sysctl.d/90-r8q-vm.conf"
+  install -Dm644 "$startdir/91-r8q-zram.conf" \
+    "$pkgdir/usr/lib/systemd/zram-generator.conf.d/91-r8q-zram.conf"
+  install -Dm644 "$startdir/80-r8q-mglru.conf" \
+    "$pkgdir/usr/lib/tmpfiles.d/80-r8q-mglru.conf"
+  install -Dm644 "$startdir/80-r8q-gpu.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/80-r8q-gpu.rules"
+  install -Dm644 "$startdir/hyprland-r8q.conf" \
+    "$pkgdir/usr/share/omamobile/hypr/r8q.conf"
+  # `uwsm start` returns after the compositor is up, so SDDM sees the
+  # autologin session end; the firstboot's Relogin=true then starts a new one
+  # every second (logind/journald spin, 80+ C). One autologin, no retry.
+  install -Dm644 "$startdir/zz-r8q-relogin.conf" \
+    "$pkgdir/etc/sddm.conf.d/zz-r8q-relogin.conf"
+  # Suspend never wakes on this port: logind refuses it, the seat never idles
+  # into it, and the targets are masked for anything that calls them directly
+  # (README-suspend.md). The kernel command line masks them too, so even a
+  # broken userspace cannot reach the freezer.
+  install -Dm644 "$startdir/10-r8q-no-suspend.conf" \
+    "$pkgdir/usr/lib/systemd/sleep.conf.d/10-r8q-no-suspend.conf"
+  install -Dm644 "$startdir/10-r8q-no-idle.conf" \
+    "$pkgdir/usr/lib/systemd/logind.conf.d/10-r8q-no-idle.conf"
+  install -Dm644 "$startdir/README-suspend.md" \
+    "$pkgdir/usr/share/doc/$pkgname/README-suspend.md"
+  # A wedged userspace reboots the phone instead of needing a hard reset.
+  install -Dm644 "$startdir/10-r8q-watchdog.conf" \
+    "$pkgdir/usr/lib/systemd/system.conf.d/10-r8q-watchdog.conf"
+  # msm stays unbound until the Adreno firmware/path is ready (see the file).
+  install -Dm644 "$startdir/50-r8q-gpu-blacklist.conf" \
+    "$pkgdir/usr/lib/modprobe.d/50-r8q-gpu-blacklist.conf"
+  # The fingerprint stack's modules (goodix_gw9558, qcom_qseecom_user, sg);
+  # inert until the fingerprint overlays enable their DT nodes.
+  install -Dm755 "$startdir/r8q-fingerprint-modprobe" \
+    "$pkgdir/usr/lib/omamobile/r8q-fingerprint-modprobe"
+  install -Dm644 "$startdir/omamobile-r8q-fingerprint.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-fingerprint.service"
+  install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  ln -sfn ../omamobile-r8q-fingerprint.service \
+    "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/omamobile-r8q-fingerprint.service"
+  # The UFS link must not auto-hibernate: a failed hibern8 exit wedges every
+  # process that touches the disk (README-suspend.md, "UFS").
+  install -Dm755 "$startdir/ufs-no-autohibern8" \
+    "$pkgdir/usr/lib/omamobile/ufs-no-autohibern8"
+  install -Dm644 "$startdir/omamobile-r8q-ufs.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-ufs.service"
+  # A core sometimes never returns from a PSCI deep idle state (RCU stall,
+  # NMI timeout, watchdog reboot minutes later): only WFI stays enabled.
+  install -Dm755 "$startdir/cpuidle-no-deep-sleep" \
+    "$pkgdir/usr/lib/omamobile/cpuidle-no-deep-sleep"
+  install -Dm755 "$startdir/cpufreq-no-dvfs" \
+    "$pkgdir/usr/lib/omamobile/cpufreq-no-dvfs"
+  install -Dm644 "$startdir/omamobile-r8q-cpuidle.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-cpuidle.service"
+  # fbcon blanks the console after 10 minutes and the panel stays black: keep
+  # it unblanked (see the service for why the timer repeats it).
+  install -Dm644 "$startdir/omamobile-r8q-panel.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-panel.service"
+  install -Dm644 "$startdir/omamobile-r8q-panel.timer" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-panel.timer"
+  # The PMIC RTC resets on every reboot: carry the wall clock in a file.
+  install -Dm755 "$startdir/r8q-rtc-epoch" \
+    "$pkgdir/usr/lib/omamobile/r8q-rtc-epoch"
+  install -Dm644 "$startdir/omamobile-r8q-rtc.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-rtc.service"
+  # Quiet the QCA6390 ASPM correctable-error flood once Wi-Fi is up.
+  install -Dm755 "$startdir/r8q-wifi-aspm" \
+    "$pkgdir/usr/lib/omamobile/r8q-wifi-aspm"
+  install -Dm644 "$startdir/omamobile-r8q-wifi.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-wifi.service"
+  install -Dm644 "$startdir/ucm2/conf.d/kona-mtp-snd-card/kona-mtp-snd-card.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/conf.d/kona-mtp-snd-card/kona-mtp-snd-card.conf"
+  install -Dm644 "$startdir/ucm2/conf.d/sm8250/Samsung-Galaxy-S20-FE.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/conf.d/sm8250/Samsung-Galaxy-S20-FE.conf"
+  install -Dm644 "$startdir/ucm2/Samsung/r8q/HiFi.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/Samsung/r8q/HiFi.conf"
+  install -Dm644 "$startdir/50-r8q-audio.conf" \
+    "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/50-r8q-audio.conf"
+  # SLPI sensors (P4): point hexagonrpcd-sdsp at r8q's sensor root and tag
+  # /dev/fastrpc-sdsp* with ssc-accel ahead of 80-iio-sensor-proxy.rules.
+  install -Dm644 "$startdir/10-r8q-hexagonrpcd.conf" \
+    "$pkgdir/usr/lib/systemd/system/hexagonrpcd-sdsp.service.d/10-r8q.conf"
+  install -Dm644 "$startdir/79-r8q-iio-sensor-proxy.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/79-r8q-iio-sensor-proxy.rules"
+  install -Dm644 "$startdir/70-omamobile-dma-heap.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/70-omamobile-dma-heap.rules"
+  install -Dm644 "$startdir/20-r8q-torch.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/20-r8q-torch.rules"
+  install -Dm644 "$startdir/99-r8q-udisks-ignore.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/99-r8q-udisks-ignore.rules"
+  install -Dm644 "$startdir/10-omamobile-storage.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+  # External SDX55M modem opt-in support (mdm-05): keep ModemManager off
+  # Sahara channels, advertise QRTR TFTP version 3 for Samsung modem_pr
+  # fetches, and ship opt-in Sahara/EFS listener units (unenabled).
+  install -Dm644 "$startdir/77-mm-r8q-ignore.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/77-mm-r8q-ignore.rules"
+  install -Dm644 "$startdir/10-r8q-tqftpserv.conf" \
+    "$pkgdir/usr/lib/systemd/system/tqftpserv.service.d/10-r8q.conf"
+  install -Dm755 "$startdir/r8q-sahara" \
+    "$pkgdir/usr/lib/omamobile/r8q/r8q-sahara"
+  install -Dm755 "$startdir/run17_diag.py" \
+    "$pkgdir/usr/lib/omamobile/r8q/run17_diag.py"
+  install -Dm644 "$startdir/omamobile-r8q-modem-sahara.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-modem-sahara.service"
+  install -Dm644 "$startdir/omamobile-r8q-modem-efs.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-modem-efs.service"
+  # SDX55M PCIe2 QMAPv5 data-path setup (IP_HW0 / ER4-ER5): configure pcie/4
+  # WDA data format on QMI port arrival and request QMAP multiplexing in
+  # ModemManager so NetworkManager cellular bearers bind to pcie/4.
+  install -Dm755 "$startdir/r8q-modem-wda" \
+    "$pkgdir/usr/lib/omamobile/r8q/r8q-modem-wda"
+  install -Dm644 "$startdir/omamobile-r8q-modem-wda.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-r8q-modem-wda.service"
+  install -Dm644 "$startdir/10-r8q-modemmanager.conf" \
+    "$pkgdir/usr/lib/systemd/system/ModemManager.service.d/10-r8q.conf"
+  install -Dm644 "$startdir/70-r8q-libcamera.conf" \
+    "$pkgdir/usr/lib/environment.d/70-r8q-libcamera.conf"
+  install -Dm644 "$startdir/omacam-lenses.toml" \
+    "$pkgdir/usr/share/omamobile/device/r8q/omacam-lenses.toml"
+  install -Dm644 "$startdir/omacam-lenses.toml" \
+    "$pkgdir/etc/skel/.config/omacam/lenses.toml"
+  # Bring-up overlays (device/r8q/overlays/): enable nodes disabled in the
+  # base DTB one boot at a time. Each overlay is self-contained and can be
+  # tested independently via tools/r8q-boot --overlay NAME.
+  install -d "$pkgdir/usr/share/omamobile/device/r8q/overlays"
+  for ov in "$startdir"/../../device/r8q/overlays/*.dtso; do
+    [ -f "$ov" ] || continue
+    install -Dm644 "$ov" "$pkgdir/usr/share/omamobile/device/r8q/overlays/$(basename "$ov")"
+  done
+  install -Dm644 "$startdir/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # Enable sshd and networkd. The USB serial console stays off by default.
+  local wants="$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  local sysinit_wants="$pkgdir/usr/lib/systemd/system/sysinit.target.wants"
+  install -d "$wants" "$sysinit_wants"
+  ln -s ../systemd-networkd.service "$wants/systemd-networkd.service"
+  ln -s ../sshd.service "$wants/sshd.service"
+  ln -s ../omamobile-r8q-ufs.service "$wants/omamobile-r8q-ufs.service"
+  ln -s ../omamobile-r8q-cpuidle.service "$wants/omamobile-r8q-cpuidle.service"
+  ln -s ../omamobile-r8q-panel.timer "$wants/omamobile-r8q-panel.timer"
+  ln -s ../omamobile-r8q-rtc.service "$sysinit_wants/omamobile-r8q-rtc.service"
+  ln -s ../omamobile-r8q-wifi.service "$wants/omamobile-r8q-wifi.service"
+  ln -s ../omamobile-r8q-liveness.service "$wants/omamobile-r8q-liveness.service"
+  ln -s ../omamobile-r8q-battery.service "$wants/omamobile-r8q-battery.service"
+  ln -s ../hexagonrpcd-sdsp.service "$wants/hexagonrpcd-sdsp.service"
+  ln -s ../pd-mapper.service "$wants/pd-mapper.service"
+}

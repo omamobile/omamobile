@@ -27,6 +27,9 @@ for f in usr/bin/omamobile-waydroid usr/lib/omamobile-waydroid/omamobile-waydroi
   [[ -e $t/stage/$f ]] || fail "not staged: $f"
 done
 grep -q 'lxc-omamobile.conf' lib/omamobile-waydroid-harden || fail "harden does not include lxc-omamobile.conf"
+# the project neither ships nor sets up Google apps: init accepts VANILLA and FOSS only
+grep -q 'case $SYSTEM_TYPE in VANILLA|FOSS) ;;' bin/omamobile-waydroid || fail "init does not limit SYSTEM_TYPE to VANILLA and FOSS"
+if grep -qi 'gapps' bin/omamobile-waydroid etc/omamobile/waydroid.conf; then fail "GAPPS is offered"; fi
 grep -qx 'lxc.cgroup2.devices.deny = b \*:\* rwm' lib/lxc-omamobile.conf || fail "block devices not denied"
 # LXC 7 allows nothing when there is only a deny rule, so the file carries an
 # allow list. Block devices stay out because no rule allows a "b" device; the
@@ -80,6 +83,60 @@ if CONFIG_FILE=$t/config LXC_CONF=lib/lxc-omamobile.conf RENDER_RDEV=226:129 lib
   fail "check passes when the render node is not the allowed one"
 fi
 grep -q '^MISS  render node 226:129 is not allowed' "$t/binder.log" || fail "check does not name the render node that is not allowed"
+# The render node against a fake /sys (SYSFS_ROOT): the check's verdict and
+# lines, and render_driver() in bin/omamobile-waydroid, which decides whether
+# "omamobile-waydroid mesa" patches the vendor Mesa.
+# fake_sys DIR DRIVER [adreno]: renderD128 (226:128) bound to DRIVER, and with
+# "adreno" an Adreno GPU bound to the adreno platform driver
+fake_sys() {
+  local s=$1 drv=$2
+  mkdir -p "$s/bus/platform/drivers/$drv" "$s/devices/platform/gpu" "$s/class/drm/renderD128"
+  ln -s "../../../bus/platform/drivers/$drv" "$s/devices/platform/gpu/driver"
+  ln -s ../../../devices/platform/gpu "$s/class/drm/renderD128/device"
+  echo 226:128 > "$s/class/drm/renderD128/dev"
+  if [[ ${3:-} == adreno ]]; then
+    mkdir -p "$s/bus/platform/drivers/adreno"
+    ln -s ../../../../devices/platform/gpu "$s/bus/platform/drivers/adreno/2c00000.gpu"
+  fi
+}
+eval "$(sed -n '/^render_driver() {$/,/^}$/p' bin/omamobile-waydroid)"
+declare -F render_driver >/dev/null || fail "render_driver() not found in bin/omamobile-waydroid"
+# render_case NAME DRIVER [adreno] EXPECTED_RC EXPECTED_LINES
+render_case() {
+  local name=$1 drv=$2 adreno= rc=0
+  shift 2
+  [[ $1 == adreno ]] && { adreno=adreno; shift; }
+  local want_rc=$1 want=$2 s=$t/sys-$name
+  fake_sys "$s" "$drv" $adreno
+  SYSFS_ROOT=$s CONFIG_FILE=$t/config LXC_CONF=lib/lxc-omamobile.conf lib/omamobile-waydroid-check > "$t/$name.log" || rc=$?
+  [[ $rc == "$want_rc" ]] || { cat "$t/$name.log"; fail "render $name: exit $rc, expected $want_rc"; }
+  [[ $(grep -E 'render|/dev/dri' "$t/$name.log") == "$want" ]] \
+    || fail "render $name: got
+$(grep -E 'render|/dev/dri' "$t/$name.log")
+expected
+$want"
+  [[ $(SYSFS_ROOT=$s render_driver) == "$drv" ]] || fail "render $name: render_driver() says '$(SYSFS_ROOT=$s render_driver)', not $drv"
+}
+# panthor (the Pixels): the lines and the verdict as before the msm branch
+render_case panthor panthor 0 "ok    /dev/dri/renderD128 is panthor
+ok    render node 226:128 is allowed in lxc-omamobile.conf"
+# msm_dpu (the OnePlus 7T Pro) with an Adreno bound
+render_case msm-adreno msm_dpu adreno 0 "ok    /dev/dri/renderD128 is msm_dpu with an Adreno bound (freedreno)
+ok    render node 226:128 is allowed in lxc-omamobile.conf"
+# msm_dpu with no Adreno bound: the node has no GPU behind it
+render_case msm-no-adreno msm_dpu 1 "MISS  /dev/dri/renderD128 is msm_dpu but no Adreno GPU is bound
+ok    render node 226:128 is allowed in lxc-omamobile.conf"
+# any other driver: refused as before
+render_case other vc4 1 "MISS  no panthor render node (GPU-PLAN.md)"
+# a panthor node is still found behind another driver's first node
+s=$t/sys-second
+fake_sys "$s" msm_dpu adreno
+mkdir -p "$s/bus/platform/drivers/panthor" "$s/devices/platform/mali" "$s/class/drm/renderD129"
+ln -s ../../../bus/platform/drivers/panthor "$s/devices/platform/mali/driver"
+ln -s ../../../devices/platform/mali "$s/class/drm/renderD129/device"
+echo 226:129 > "$s/class/drm/renderD129/dev"
+SYSFS_ROOT=$s CONFIG_FILE=$t/config lib/omamobile-waydroid-check | grep -cx 'ok    /dev/dri/renderD129 is panthor' >/dev/null \
+  || fail "check does not prefer a panthor node over the first one"
 grep -v '^CONFIG_NETFILTER_XTABLES_LEGACY=' "$t/config" > "$t/bad"
 if CONFIG_FILE=$t/bad lib/omamobile-waydroid-check > "$t/bad.log"; then fail "check accepts a config without legacy xtables"; fi
 grep -q '^MISS  NETFILTER_XTABLES_LEGACY=unset' "$t/bad.log" || fail "check does not name the missing option"
@@ -126,6 +183,41 @@ python3 -I $h config "$r" > /dev/null || fail "config"
 python3 -I $h config "$r" > /dev/null || fail "config, second run"
 python3 -I $h verify "$r" > /dev/null || fail "verify after hardening"
 [[ $(grep -c 'lxc-omamobile.conf' "$r/var/lib/waydroid/lxc/waydroid/config") == 1 ]] || fail "include added twice"
+# A hand-opened config fails closed: Waydroid writes no device allow rule in
+# its generated files, so any uncommented one refuses the start, whatever its
+# value (the "allow = a" of #465, a block device, "c *:*", an absolute path,
+# a value in quotes as LXC's parser accepts it, or a harmless-looking one),
+# wherever the line sits.
+lx=$r/var/lib/waydroid/lxc/waydroid
+for f in config config_nodes config_session; do
+  [[ -e $lx/$f ]] || : > "$lx/$f"
+  for rule in 'a' 'a *:* rwm' 'b *:* rwm' 'b 7:0 rwm' 'b' 'c *:* rwm' 'c  *:*  rwm' '  c *:* rwm' '/dev/sda rwm' '/dev/sda' '/dev/null rwm' '/dev/binderfs/binder rwm' '"a"' "'a'" "'/dev/sda rwm'" "'b 8:0 rwm'" '"c *:* rwm"' 'c 1:1 rwm' 'c 10:200 rwm' 'c 5:* rwm'; do
+    cp "$lx/$f" "$t/saved"
+    printf 'lxc.cgroup2.devices.allow = %s\n' "$rule" >> "$lx/$f"
+    if python3 -I $h verify "$r" > "$t/open.log"; then fail "verify accepts '$rule' in $f"; fi
+    grep -q "FAIL .*$f:[0-9]*: a device allow rule" "$t/open.log" || fail "verify does not name '$rule' in $f: $(cat "$t/open.log")"
+    cp "$t/saved" "$lx/$f"
+  done
+done
+cp "$lx/config" "$t/config.good"
+printf 'lxc.cgroup.devices.allow=a\n' >> "$lx/config"
+if python3 -I $h verify "$r" > "$t/open.log"; then fail "verify accepts the older allow spelling"; fi
+grep -q 'a device allow rule' "$t/open.log" || fail "verify does not name the older allow spelling"
+cp "$t/config.good" "$lx/config"
+# ... and one placed before our include, not only after it
+sed -i '/^lxc.include = \/usr\/share\/omamobile-waydroid\//i lxc.cgroup2.devices.allow = a' "$lx/config"
+grep -qx 'lxc.cgroup2.devices.allow = a' "$lx/config" || fail "test setup: the allow went in"
+if python3 -I $h verify "$r" > "$t/open.log"; then fail "verify accepts an allow = a placed before the include"; fi
+grep -q 'a device allow rule' "$t/open.log" || fail "verify does not name an allow = a before the include: $(cat "$t/open.log")"
+cp "$t/config.good" "$lx/config"
+python3 -I $h verify "$r" > /dev/null || fail "verify fails after the test rules are removed"
+# what stays accepted: commented-out rules and a deny rule
+printf '# lxc.cgroup2.devices.allow = a\n' >> "$lx/config_nodes"
+printf '  # lxc.cgroup2.devices.allow = /dev/sda rwm\n' >> "$lx/config_session"
+printf 'lxc.cgroup2.devices.deny = b *:* rwm\n' >> "$lx/config_session"
+python3 -I $h verify "$r" > /dev/null || fail "verify refuses a commented-out allow or a deny rule"
+: > "$lx/config_session"
+python3 -I $h verify "$r" > /dev/null || fail "verify fails after removing the test rules"
 grep -q 'dev/null' "$r/var/lib/waydroid/lxc/waydroid/config_nodes" || fail "dropped a harmless node"
 grep -q 'renderD128' "$r/var/lib/waydroid/lxc/waydroid/config_nodes" || fail "dropped the render node"
 if grep -Eq 'video|fb0|kernel/debug' "$r/var/lib/waydroid/lxc/waydroid/config_nodes"; then fail "hardware binds left"; fi
@@ -146,4 +238,110 @@ m = importlib.util.module_from_spec(spec); loader.exec_module(m)
 assert m.G610 == bytes.fromhex("000007a800000fff"), m.G610.hex()
 assert m.G710 == bytes.fromhex("000002a800000fff"), m.G710.hex()
 PY
+
+# Bounded host resolver preflight (--wait-resolver)
+grep -qx 'ExecStartPre=/usr/lib/omamobile-waydroid/omamobile-waydroid-check --wait-resolver' \
+  systemd/waydroid-container-omamobile.conf \
+  || fail "systemd drop-in does not run omamobile-waydroid-check --wait-resolver"
+printf '# empty resolver\n# nameserver 192.0.2.1\n' > "$t/empty-resolv.conf"
+printf 'nameserver 127.0.0.53\noptions edns0 trust-ad\n' > "$t/stub-resolv.conf"
+RESOLV_CONF=$t/empty-resolv.conf UPSTREAM_RESOLV_CONF=$t/missing-upstream RESOLV_WAIT_SECONDS=0 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" 2>&1 \
+  || fail "--wait-resolver blocks offline startup on empty resolver"
+grep -q 'WARN  no upstream nameserver after 0s' "$t/res.log" \
+  || fail "--wait-resolver did not log offline warning: $(cat "$t/res.log")"
+# A systemd-resolved 127.0.0.53 stub alone without upstreams must NOT pass early
+RESOLV_CONF=$t/stub-resolv.conf UPSTREAM_RESOLV_CONF=$t/empty-resolv.conf RESOLV_WAIT_SECONDS=0 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" 2>&1 \
+  || fail "--wait-resolver failed on offline stub"
+grep -q 'WARN  no upstream nameserver after 0s' "$t/res.log" \
+  || fail "--wait-resolver treated 127.0.0.53 stub as upstream DNS: $(cat "$t/res.log")"
+printf 'nameserver 192.0.2.53\n' > "$t/good-resolv.conf"
+RESOLV_CONF=$t/stub-resolv.conf UPSTREAM_RESOLV_CONF=$t/good-resolv.conf RESOLV_WAIT_SECONDS=0 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" \
+  || fail "--wait-resolver rejects resolved upstream nameserver"
+grep -q '^ok    resolved has an upstream nameserver:' "$t/res.log" \
+  || fail "--wait-resolver did not log resolved upstream: $(cat "$t/res.log")"
+RESOLV_CONF=$t/good-resolv.conf UPSTREAM_RESOLV_CONF="" RESOLV_WAIT_SECONDS=0 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" \
+  || fail "--wait-resolver rejects direct non-loopback nameserver"
+grep -q '^ok    resolver has a nameserver:' "$t/res.log" \
+  || fail "--wait-resolver did not log ok: $(cat "$t/res.log")"
+cp "$t/empty-resolv.conf" "$t/delayed-upstream.conf"
+(sleep 0.6; printf 'nameserver 192.0.2.53\n' >> "$t/delayed-upstream.conf") &
+delay_pid=$!
+RESOLV_CONF=$t/stub-resolv.conf UPSTREAM_RESOLV_CONF=$t/delayed-upstream.conf RESOLV_WAIT_SECONDS=3 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" \
+  || { wait "$delay_pid" 2>/dev/null || true; fail "--wait-resolver did not detect delayed upstream nameserver"; }
+wait "$delay_pid"
+cat > "$t/fake-resolvectl" <<'EOF'
+#!/bin/sh
+echo "Global:"
+echo "Link 2 (wlan0): 192.0.2.53"
+EOF
+chmod +x "$t/fake-resolvectl"
+RESOLV_CONF=$t/stub-resolv.conf UPSTREAM_RESOLV_CONF=$t/empty-resolv.conf RESOLVECTL_BIN=$t/fake-resolvectl RESOLV_WAIT_SECONDS=0 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" \
+  || fail "--wait-resolver did not accept resolvectl upstream"
+grep -q '^ok    resolvectl reports an upstream nameserver' "$t/res.log" \
+  || fail "--wait-resolver did not log resolvectl ok: $(cat "$t/res.log")"
+cat > "$t/fake-resolvectl-empty" <<'EOF'
+#!/bin/sh
+echo "Global:"
+echo "Link 2 (wlan0):"
+EOF
+cat > "$t/fake-resolvectl-fail" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+printf 'nameserver 1.1.1.1#cloudflare-dns.com\nnameserver 9.9.9.9#dns.quad9.net\n' > "$t/fallback-resolv.conf"
+cat > "$t/fake-nm-online-ok" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" > "${NM_ONLINE_ARGS_LOG:?}"
+for a in "$@"; do
+  if [ "$a" = "-s" ]; then
+    exit 99
+  fi
+done
+exit 0
+EOF
+cat > "$t/fake-nm-online-off" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "$t/fake-resolvectl-empty" "$t/fake-resolvectl-fail" "$t/fake-nm-online-ok" "$t/fake-nm-online-off"
+# Compiled-in FallbackDNS in /run/systemd/resolve/resolv.conf must NOT trigger early ok when resolvectl dns is empty
+RESOLV_CONF=$t/stub-resolv.conf UPSTREAM_RESOLV_CONF=$t/fallback-resolv.conf RESOLVECTL_BIN=$t/fake-resolvectl-empty NM_ONLINE_BIN=$t/fake-nm-online-off RESOLV_WAIT_SECONDS=0 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" 2>&1 \
+  || fail "--wait-resolver failed on FallbackDNS-only empty resolvectl state"
+grep -q 'WARN  no upstream nameserver after 0s' "$t/res.log" \
+  || fail "--wait-resolver treated FallbackDNS as configured DNS when resolvectl dns is empty: $(cat "$t/res.log")"
+# If resolvectl fails (e.g. systemd-resolved down), UPSTREAM_RESOLV_CONF fallback still works
+RESOLV_CONF=$t/stub-resolv.conf UPSTREAM_RESOLV_CONF=$t/good-resolv.conf RESOLVECTL_BIN=$t/fake-resolvectl-fail RESOLV_WAIT_SECONDS=0 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" \
+  || fail "--wait-resolver failed when resolvectl failed with valid upstream resolv.conf"
+grep -q '^ok    resolved has an upstream nameserver:' "$t/res.log" \
+  || fail "--wait-resolver did not fall back to UPSTREAM_RESOLV_CONF on resolvectl failure: $(cat "$t/res.log")"
+NM_ONLINE_ARGS_LOG=$t/nm-online.args \
+  RESOLV_CONF=$t/stub-resolv.conf UPSTREAM_RESOLV_CONF=$t/empty-resolv.conf NM_ONLINE_BIN=$t/fake-nm-online-ok RESOLV_WAIT_SECONDS=0 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" \
+  || fail "--wait-resolver did not accept nm-online fallback"
+grep -q '^ok    NetworkManager reports online' "$t/res.log" \
+  || fail "--wait-resolver did not log nm-online ok: $(cat "$t/res.log")"
+[[ "$(cat "$t/nm-online.args")" == "-q -t 0" ]] \
+  || fail "nm-online invoked with unexpected args (expected '-q -t 0' without -s): $(cat "$t/nm-online.args")"
+RESOLV_CONF=$t/stub-resolv.conf UPSTREAM_RESOLV_CONF=$t/empty-resolv.conf NM_ONLINE_BIN=$t/fake-nm-online-off RESOLV_WAIT_SECONDS=0 \
+  lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" 2>&1 \
+  || fail "--wait-resolver did not exit 0 when offline with nm-online=1"
+grep -q 'WARN  no upstream nameserver after 0s' "$t/res.log" \
+  || fail "--wait-resolver did not warn on offline nm-online timeout: $(cat "$t/res.log")"
+for bad_wait in abc 61; do
+  rc=0
+  RESOLV_CONF=$t/good-resolv.conf RESOLV_WAIT_SECONDS=$bad_wait lib/omamobile-waydroid-check --wait-resolver >"$t/res.log" 2>&1 || rc=$?
+  [[ $rc == 2 ]] || fail "--wait-resolver wait=$bad_wait returned $rc, expected 2"
+done
+if lib/omamobile-waydroid-check --unknown-flag >"$t/res.log" 2>&1; then
+  fail "omamobile-waydroid-check accepts unknown flag"
+fi
+
 echo "omamobile-waydroid: all tests passed"

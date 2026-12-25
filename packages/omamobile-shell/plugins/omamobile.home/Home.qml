@@ -616,16 +616,23 @@ Item {
   // The covering surfaces mapped now, from Hyprland's openlayer and
   // closelayer events ({ namespace: count }).
   property var coveringLayers: ({})
+  // Anything mapped over the home screen that isn't part of the screen
+  // (HomeModel.overAfter): while there is, Back isn't the home screen's.
+  property var layersOver: ({})
   Connections {
     target: Hyprland
     function onRawEvent(event) {
-      if (event && (event.name === "openlayer" || event.name === "closelayer"))
+      if (event && (event.name === "openlayer" || event.name === "closelayer")) {
         root.coveringLayers = HomeModel.layersAfter(root.coveringLayers, event.name, event.data)
+        root.layersOver = HomeModel.overAfter(root.layersOver, event.name, event.data)
+      }
     }
   }
-  // The app drawer covers it once fully open (its surface is always mapped,
-  // so it has no openlayer event to go by; drawerProgress below).
+  // The app drawer covers it once fully open (on GPU backends its surface
+  // stays mapped, while under software rendering it maps on warm/gesture;
+  // either way it has no openlayer event to go by; drawerProgress below).
   readonly property bool homeShown: HomeModel.homeShown(owlPanelOff, appOnScreen, coveringLayers) && drawerProgress < 1
+  onHomeShownChanged: if (softwareRender && homeShown) refreshWallpaper()
   readonly property bool owlPaused: !homeShown
   // The app drawer (omamobile.launcher's root, through its DrawerLink.js,
   // which DrawerLinkClient.qml beside it imports), for the swipe up and for
@@ -687,6 +694,23 @@ Item {
     return !!found && pageShown(found.page)
   }
 
+  readonly property bool softwareRender: Quickshell.env("QT_QUICK_BACKEND") === "software"
+  property string wallpaperPath: wallpaperLink
+  readonly property string wallpaperLink: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/current/background"
+  function refreshWallpaper() { if (softwareRender && !wallpaperProc.running) wallpaperProc.running = true }
+  Process {
+    id: wallpaperProc
+    command: ["readlink", "-f", root.wallpaperLink]
+    running: root.softwareRender
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var resolved = String(text || "").trim()
+        root.wallpaperPath = /\.(mp4|webm|mkv|mov|avi|m4v|gif)$/i.test(resolved) ? "" : resolved
+      }
+    }
+  }
+
   // The palette OWL names resolve to: the Omarchy theme, with the names that
   // must read on our card taken from the shell (plan §4.1).
   property var owlThemeColors: ({})
@@ -695,7 +719,10 @@ Item {
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: root.owlThemeColors = OwlPhone.parseColorsToml(text())
+    onLoaded: {
+      root.owlThemeColors = OwlPhone.parseColorsToml(text())
+      if (root.softwareRender) root.refreshWallpaper()
+    }
   }
   function argbOf(c) {
     return ((Math.round(c.a * 255) << 24) | (Math.round(c.r * 255) << 16) | (Math.round(c.g * 255) << 8) | Math.round(c.b * 255)) >>> 0
@@ -717,7 +744,9 @@ Item {
   // Not readonly: the offscreen renders (test/home-render.qml) put a host
   // that answers from fixtures in its place, so no widget runs a command.
   property var owlHost: owlHostObject
-  Owl.OwlScheduler { id: owlSchedulerObject; paused: root.owlPaused }
+  // Under software rendering, off panel -> no clock at all (OwlScheduler.stopped);
+  // GPU backends keep main's paused-only behavior.
+  Owl.OwlScheduler { id: owlSchedulerObject; paused: root.owlPaused; stopped: root.softwareRender && root.owlPanelOff }
   readonly property var owlScheduler: owlSchedulerObject
 
   // ---------- the Store tab (omamobile-owl-widgets, plan §5.1)
@@ -940,6 +969,33 @@ Item {
     if (pager) pager.goTo(i, animate)
   }
 
+  // Back (omamobile.back's BackLink.js). Most of the home screen never takes
+  // the keyboard, so Escape reached nothing: edit mode and the Widgets,
+  // Pages and OWL sheets had no Back, and neither had a page beside the home
+  // page. One level at a time (HomeModel.backLevel): a sheet goes back or
+  // closes (HomeSheets.back: a widget's unsaved settings are asked about
+  // first), then edit mode ends, then the pages go to the home page, as on
+  // Android. Only while the home screen shows with nothing open over it
+  // (HomeModel.homeTakesBack): under an app, the drawer, quick settings or
+  // any other sheet, Back is theirs.
+  readonly property string backLevel: HomeModel.backLevel(sheet, editing, currentPage, layout.home)
+  function backOneLevel() {
+    switch (backLevel) {
+    case "sheet": return homeSheets.back()
+    case "edit": setEditing(false); return true
+    case "page": goToPage(layout.home, true); return true
+    }
+    return false
+  }
+  Loader {
+    source: Qt.resolvedUrl("../omamobile.back/BackLinkClient.qml")
+    onLoaded: {
+      item.name = "home screen"
+      item.handler = function() { return root.backOneLevel() }
+      item.active = Qt.binding(function() { return HomeModel.homeTakesBack(root.homeShown, root.backLevel, root.layersOver) })
+    }
+  }
+
   function setEditing(on) {
     editing = !!on && !landscape
     if (!editing) { sheet = ""; settingsId = "" }
@@ -1139,7 +1195,11 @@ Item {
     anchors { top: true; bottom: true; left: true; right: true }
     // Normal: between the bar and the dock, which reserve their space.
     exclusionMode: ExclusionMode.Normal
-    color: "transparent"
+    // Under QT_QUICK_BACKEND=software, a full-output PanelWindow created with
+    // alpha < 1 allocates an ARGB32 Wayland SHM buffer and triggers a ~4.5 Hz
+    // repaint loop; keep the surface opaque from creation and draw the still
+    // wallpaper directly behind the home items. GPU backends keep transparent.
+    color: root.softwareRender ? Qt.rgba(Commons.Color.background.r, Commons.Color.background.g, Commons.Color.background.b, 1) : "transparent"
     WlrLayershell.namespace: "omamobile-home"
     // Bottom: above the wallpaper, below every window.
     WlrLayershell.layer: WlrLayer.Bottom
@@ -1152,6 +1212,22 @@ Item {
     // the Pixel 7 Pro); coming back from an app re-mapped the dock and hid
     // it. Nothing here draws or takes touches below dockInset anyway.
     mask: Region { item: touchArea }
+
+    Image {
+      id: homeWallpaper
+      visible: root.softwareRender
+      x: 0
+      y: surface.screen && surface.screen.height ? -(surface.screen.height - surface.height) : 0
+      width: parent.width
+      height: surface.screen && surface.screen.height ? surface.screen.height : parent.height
+      fillMode: Image.PreserveAspectCrop
+      asynchronous: true
+      cache: false
+      sourceSize.width: width > 0 && surface.screen && surface.screen.devicePixelRatio ? Math.ceil(width * surface.screen.devicePixelRatio) : 0
+      sourceSize.height: height > 0 && surface.screen && surface.screen.devicePixelRatio ? Math.ceil(height * surface.screen.devicePixelRatio) : 0
+      source: root.softwareRender && root.wallpaperPath ? ("file://" + root.wallpaperPath) : ""
+      z: -1
+    }
 
     Item {
       id: touchArea
@@ -1166,10 +1242,8 @@ Item {
       focus: true
       onWidthChanged: root.owlScreenWidth = width
       onHeightChanged: root.owlScreenHeight = height
-      Keys.onEscapePressed: {
-        if (root.sheet) root.sheet = ""
-        else root.setEditing(false)
-      }
+      // A keyboard's Escape goes the way Back does (backOneLevel).
+      Keys.onEscapePressed: root.backOneLevel()
 
       // ---------- pages
       // HomePager: the ListView's drag (1:1 under the finger), and a short
@@ -1376,6 +1450,7 @@ Item {
 
       // ---------- sheets
       HomeSheets {
+        id: homeSheets
         z: 100
         anchors.fill: parent
         anchors.bottomMargin: root.dockInset

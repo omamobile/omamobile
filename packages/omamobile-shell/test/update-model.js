@@ -55,6 +55,12 @@ test("overview: packages only, up to date, blocked, not checked yet", () => {
   assert.strictEqual(blocked.canUpdate, false)
   assert.deepStrictEqual(blocked.blockers, ["Battery at 12%"])
   assert.strictEqual(M.overview(null).canUpdate, false)
+  const failed = M.overview({ ok: false, checked: false, omarchy: "4.0.4-2", update_count: 0, blockers: ["could not check for updates (offline?)"] })
+  assert.strictEqual(failed.title, "Couldn't check for updates")
+  assert.ok(!failed.body.includes("current"), failed.body)
+  assert.strictEqual(failed.canUpdate, false)
+  assert.strictEqual(M.overview({ ok: false, checked: false, blockers: ["not installed"] }).body, "")
+  assert.strictEqual(failed.upToDate, false)
 })
 
 test("battery line", () => {
@@ -105,7 +111,7 @@ test("start's exit codes", () => {
 test("commands: omamobile-update's, the PIN never in argv", () => {
   assert.deepStrictEqual(M.START_ARGV, ["omamobile-update", "start"])
   assert.deepStrictEqual(M.CHECK_ARGV, ["omamobile-update", "check", "--json"])
-  assert.deepStrictEqual(M.REBOOT_ARGV, ["omarchy-system-reboot"])
+  assert.deepStrictEqual(M.REBOOT_ARGV, ["omamobile-reboot"])
 })
 
 let failed = 0

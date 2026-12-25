@@ -135,6 +135,12 @@ def summary(item):
 # carrier profile's settings): recorded so that sitd's ownership checks know
 # them, and never deactivated or claimed (no ownership record, no release).
 MODEM_OWNED = RUN / 'modem-owned-bearers.json'
+# The device omamobile-sit-data found carrying the internet bearer, and the
+# kernel's view of the network devices. Names of their own, so the tests can
+# point them away from the host: on a phone with the modem up, rmnet0 is up,
+# and a package build there ran deactivate() against it.
+DATA_INTERFACE = RUN / 'data-interface'
+NET = Path('/sys/class/net')
 
 
 def modem_owned_ids():
@@ -579,11 +585,10 @@ def deactivate(client, cid=None):
     # rmnet<CID - 1>, and the device omamobile-sit-data found carrying it
     # (data_network.find_device), while that configuration exists.
     devices = {f"rmnet{owned['cid'] - 1}"}
-    recorded = RUN / 'data-interface'
-    if cid != IMS_CID and recorded.exists():
-        devices.add(recorded.read_text().strip())
+    if cid != IMS_CID and DATA_INTERFACE.exists():
+        devices.add(DATA_INTERFACE.read_text().strip())
     for dev in devices:
-        flags = Path(f'/sys/class/net/{dev}/flags')
+        flags = NET / dev / 'flags'
         if flags.exists() and int(flags.read_text(), 16) & 1:
             raise RuntimeError('remove host data configuration first')
     # Stock BuildDeactDataCall: CID and normal-release reason.
@@ -596,6 +601,17 @@ def deactivate(client, cid=None):
         client.request(0x061b, struct.pack('<i', owned['session']))
     state_path.unlink()
     response_path.unlink(missing_ok=True)
-    if calls - modem_owned_ids() != owned_ids():
-        raise RuntimeError('unexpected remaining data-call ownership')
+    # The release has happened (the CID is no longer listed, its record is
+    # gone). A list that still doesn't match sitd's records is about the
+    # other bearers: the network may keep a bearer of its own, or have ended
+    # the IMS bearer together with this one (#1170). Raising here turned
+    # every such release into a failed reconnect with a 15 s backoff; name
+    # the CIDs instead and leave them to the caller (the reconnect clears a
+    # stale IMS record, and activate() still refuses an unowned bearer).
+    listed = calls - modem_owned_ids()
+    owned = owned_ids()
+    if listed != owned:
+        print('owned data bearer released; the modem\'s list differs from sitd\'s records:',
+              'listed but not owned', sorted(listed - owned) or 'none',
+              'owned but not listed', sorted(owned - listed) or 'none', flush=True)
     print('owned data bearer deactivated', flush=True)

@@ -7,17 +7,32 @@
 
 var ICONS = ["󰤯", "󰤟", "󰤢", "󰤥", "󰤨"]
 
-// The Wi-Fi device by type, never by name: a connected one wins.
+// The Wi-Fi device by type: a connected one wins, then a managed primary
+// interface (skipping auxiliary virtual radios such as aware_nmi0 or p2p-*).
+function isAuxiliaryDevice(device) {
+  var name = String((device && device.name) || "")
+  return /^(?:aware_|p2p-)/.test(name)
+}
+
 function findDevice(devices, wifiType) {
   var list = devices || []
+  var managedPrimary = null
+  var managedFallback = null
   var fallback = null
   for (var i = 0; i < list.length; i++) {
     var device = list[i]
     if (!device || device.type !== wifiType) continue
     if (device.connected) return device
-    if (!fallback) fallback = device
+    var managed = device.nmManaged !== false
+    if (managed && !isAuxiliaryDevice(device)) {
+      if (!managedPrimary) managedPrimary = device
+    } else if (managed) {
+      if (!managedFallback) managedFallback = device
+    } else if (!fallback) {
+      fallback = device
+    }
   }
-  return fallback
+  return managedPrimary || managedFallback || fallback
 }
 
 // WifiNetwork.signalStrength is 0..1; rows carry a whole percentage.

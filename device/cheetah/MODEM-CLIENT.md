@@ -27,7 +27,7 @@ Two packages:
 | Package | What |
 |---|---|
 | `packages/omamobile-modem` 0.1.0 (new) | The runtime: `omamobile-modem.service` loads CPIF and runs the `modem` vendor-chroot profile (rfsd, then a one-shot cbd, on RAM copies of NV); `omamobile-modem-cp` (CP state, crash record, power-off for the unit's stop, the baseband version, the stock NV checksum); the M0.5 read-only udev rule |
-| `packages/omamobile-modem-sit` 0.3.3 | The RIL: `omamobile-sitd` (registration, calls, SMS), `omamobile-sit-data` (the cellular route), `omamobile-sit` (CLI) |
+| `packages/omamobile-modem-sit` 0.3.3 | The RIL: `omamobile-sitd` (registration, calls, SMS), `omamobile-sit-data` (the cellular route), `omamobile-sit` (CLI); from 0.3.55 `omamobile-esim` (lpac on the eUICC, with sitd off its stack) |
 
 `omamobile-modem-sit/lib/` (installed to `/usr/lib/omamobile-sit/`):
 
@@ -149,6 +149,7 @@ registration indication), unless `ims_required = yes`.
 | Carrier values | The IMS hidden-menu items and IMS PDN layout are the ones that registered on a T-Mobile-network MVNO; other carriers may need different values |
 | Suspend with the modem on | Not handled (CPIF's suspend refusal, the pull on cp2ap-wakeup, the receive-ring check after link wake: MODEM-PLAN 6) |
 | SIM PIN entry, the eSIM | None: take the PIN lock off in another phone; the RIL speaks only to the physical slot (`umts_ipc0`; `umts_ipc1` is the eSIM's) |
+| The eSIM's profiles | `omamobile-esim` (lpac through SIT logical channels to the ISD-R) downloads, enables (with lpac's refresh flag the modem sees the USIM at once), disables and deletes profiles and sends their notifications ([NOTES](NOTES.md) 2026-12-07, with a test profile). A profile gives service only once sitd's stack carries the eUICC (the slot mapping) |
 
 ### 1.4 Which SIM for the first test
 

@@ -1,0 +1,57 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Auto-rotate for the Galaxy Tab A7 Lite: omamobile-sensors' rotator, but the
+screen is never turned while the lock screen is up.
+
+The phone rule ("the lock screen is always portrait": turn back to transform 0
+the moment the shell locks) breaks here: on this tablet's software renderer the
+lock surface keeps the landscape height when the output turns under it, so the
+lock is drawn 640x640 in the top of an 640x1072 screen, the rest is garbage and
+the swipe-up / PIN pad cannot be reached (seen 2026-12-04).
+A tablet's lock works in either orientation, so: the lock comes up in whatever
+orientation the tablet has, nothing turns while it is locked, and the newest
+orientation is applied right after the unlock.
+"""
+import sys
+import time
+
+sys.path.insert(0, '/usr/lib/omamobile-sensors')
+import autorotate as base  # noqa: E402
+
+
+START = time.monotonic()
+GRACE = 20  # s after the session starts: the lock-after-boot comes up in this window
+
+
+class TabletRotator(base.Rotator):
+    def _held(self):
+        """True while the screen must not turn: locked, or the lock-after-boot may be about to appear."""
+        if not self.args.dry_run and time.monotonic() - START < GRACE:
+            return True
+        return base.shell_locked(self.args.dry_run)
+
+    def _rotate(self, orientation):
+        t = base.TRANSFORMS.get(orientation)
+        if t is None:
+            return
+        if self.current is None:
+            self.current = 0    # the session starts unrotated
+        self.wanted = t
+        if t == self.current:
+            return
+        if self._held():
+            self._poll_lock()   # apply it once the shell is unlocked
+            return
+        self._apply(t)
+
+    def _lock_tick(self):
+        if self._held():
+            return True
+        if self.wanted is not None and self.wanted != self.current:
+            self._apply(self.wanted)
+        self.lock_poll = 0
+        return False
+
+
+base.Rotator = TabletRotator
+sys.exit(base.main())

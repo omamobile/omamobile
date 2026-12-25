@@ -8,7 +8,7 @@ var START_ARGV = ["omamobile-update", "start"]
 var STATUS_ARGV = ["omamobile-update", "status", "--json"]
 var ACK_ARGV = ["omamobile-update", "ack"]
 var NOTIFY_ARGV = ["omamobile-update", "notify-check"]
-var REBOOT_ARGV = ["omarchy-system-reboot"]
+var REBOOT_ARGV = ["omamobile-reboot"]
 var MAX_DETAIL_LINES = 400
 
 function parseJson(text) {
@@ -56,6 +56,10 @@ function overview(info) {
   } else if ((info.update_count || 0) > 0) {
     title = plural(info.update_count, "package update", "package updates")
     body = "Omarchy " + (info.omarchy || "") + " stays; the system packages update."
+  } else if (info.checked === false) {
+    // omamobile-omarchy 0.1.68 and later: no list came back
+    title = "Couldn't check for updates"
+    body = info.omarchy ? "Omarchy " + info.omarchy + " is installed." : ""
   } else {
     title = "Up to date"
     body = "Omarchy " + (info.omarchy || "") + " and its packages are current."

@@ -349,12 +349,15 @@ def start(service, settings, stopped=lambda: False):
     previous = None
     locked = None
     last = b''
+    sim_already_ready = False
 
     def usim_ready():
-        nonlocal previous, locked, last
+        nonlocal previous, locked, last, sim_already_ready
         payload = client.request(0x0200)
         ready = sim_ready(payload)
         last = payload
+        if previous is None and ready:
+            sim_already_ready = True
         # Card state and application type/state only: never AIDs or labels.
         state = (payload[0], tuple((payload[i], payload[i + 1])
                  for i in range(3, 3 + payload[2] * 63, 63)))
@@ -430,7 +433,26 @@ def start(service, settings, stopped=lambda: False):
         provision_profiles(client, profiles)
     lte = net.get('nr', 'off') == 'off'
     nr_after_radio = False
-    if lte:
+    try:
+        after_on = net.getboolean('nr_after_radio_on', False)
+    except ValueError:
+        # A mistyped value keeps today's order rather than stopping the
+        # start after the attach settings were sent.
+        print(f"nr_after_radio_on = {net.get('nr_after_radio_on')!r} isn't yes or no; "
+              'the NR mode is set as by default', flush=True)
+        after_on = False
+    if lte and not already_on and after_on:
+        # [network] nr_after_radio_on = yes: never with the radio off. On a
+        # second Pixel 7 Pro this modem sometimes accepted SET_NR_MODE with
+        # the radio off (reading 0) instead of refusing it, put the mode back
+        # to 1 itself at radio on, and never reported packet registration
+        # (state 20) until the deadline: a race with sitd's start-up speed,
+        # in every boot there once energy-aware scheduling ran sitd on the
+        # little cores. Set right after radio on, it held. Off by default:
+        # the reference 7 Pro registers with the order below.
+        nr_after_radio = True
+        print('NR mode: set right after radio on (nr_after_radio_on)', flush=True)
+    elif lte:
         # Before radio on, as stock sets its network type: changed after
         # registration it made the CP register again. This modem refuses
         # SET_NR_MODE with the radio off (error 2, 2026-11-02), so then it is
@@ -444,7 +466,8 @@ def start(service, settings, stopped=lambda: False):
             nr_after_radio = True
             print(f'NR mode refused with the radio off ({error}); setting it after radio on', flush=True)
     service.pump()
-    if not already_on and net.get('carrier_manifest', '').strip():
+    carrier_manifest_set = bool(net.get('carrier_manifest', '').strip())
+    if not already_on and carrier_manifest_set:
         # Stock applies the carrier profile before the radio comes on; with
         # the radio switched on first (2026-11-02) the modem confirmed the
         # profile 11 s later and then stopped searching. Wait for its status
@@ -455,8 +478,19 @@ def start(service, settings, stopped=lambda: False):
             print('Radio on after carrier config: status', service.carrier_status[0],
                   'cause', service.carrier_status[1], flush=True)
         except TimeoutError:
-            print('Radio on without carrier config status after', limit, 's;',
-                  'manifest sent' if service.manifest_sent else 'no request from the modem seen', flush=True)
+            if service.manifest_sent:
+                print('Radio on without carrier config status after', limit, 's; manifest sent', flush=True)
+            elif sim_already_ready:
+                print('Radio on without carrier config status after', limit,
+                      's; no request from the modem seen and the SIM was already ready when sitd '
+                      "started (sitd likely started after CP ONLINE and missed the modem's "
+                      'one-shot carrier-config window; if it does not register, reboot so sitd '
+                      'starts with the modem)', flush=True)
+            else:
+                print('Radio on without carrier config status after', limit, 's; no request from the '
+                      "modem seen (if sitd started after CP ONLINE, it may have missed the modem's "
+                      'one-shot carrier-config window; reboot so sitd starts with the modem)',
+                      flush=True)
     if not already_on:
         radio(True)
         began = time.monotonic()
@@ -476,7 +510,20 @@ def start(service, settings, stopped=lambda: False):
                   + ('start-up began (the radio was already on)' if already_on else 'radio on')
                   + f', RAT {state[3]}', flush=True)
         return packet_registered(state, lte=lte)
-    wait_for(service, registered, timeout, stopped)
+    try:
+        wait_for(service, registered, timeout, stopped)
+    except TimeoutError as error:
+        if carrier_manifest_set and not service.manifest_sent:
+            detail = (
+                'no carrier-config request from the modem was seen and the SIM was already ready '
+                "when sitd started; sitd likely started after CP ONLINE and missed the modem's "
+                'one-shot carrier-config window — reboot so sitd starts with the modem'
+                if sim_already_ready else
+                'no carrier-config request from the modem was seen; if sitd started after '
+                'CP ONLINE, reboot so sitd starts with the modem'
+            )
+            raise TimeoutError(f'{error} ({detail})') from None
+        raise
     registered_at = time.monotonic()
     data_snapshot(client, 'at registration')
     attach = None
@@ -489,6 +536,7 @@ def start(service, settings, stopped=lambda: False):
     ims_first = net.getboolean('ims', True) and chosen['ims_first']
     if not ims_first and apn:
         service.stage('data')
+        service.internet_setup = dict(apn=apn, ip_type=ip_type)
         activate(client, apn, ip_type=ip_type, on_event=service.event)
         service.pump()
     if not net.getboolean('ims', True):
@@ -508,11 +556,12 @@ def start(service, settings, stopped=lambda: False):
         if internet_up or not apn:
             return
         service.stage('data')
+        service.internet_setup = dict(apn=apn, ip_type=ip_type)
         activate(client, apn, ip_type=ip_type, on_event=service.event)
         service.pump()
         internet_up = True
     try:
-        if net.get('carrier_manifest', '').strip():
+        if carrier_manifest_set:
             # As stock's IMS service: no stack start while the modem applies
             # its carrier profile. The modem's 0x4602 arrives on its own after
             # the SIM loads; service.event answers it and records the 0x4601.
@@ -522,9 +571,11 @@ def start(service, settings, stopped=lambda: False):
                 print('IMS stack start released (after carrier config: status',
                       service.carrier_status[0], 'cause', service.carrier_status[1], ')', flush=True)
             except TimeoutError:
+                detail = ('manifest sent' if service.manifest_sent else
+                          'no request from the modem seen (if sitd started after CP ONLINE, reboot so '
+                          'sitd starts with the modem)')
                 print('IMS stack start released (timeout: no carrier config status in', limit, 's;',
-                      'manifest sent' if service.manifest_sent else 'no request from the modem seen', ')',
-                      flush=True)
+                      detail, ')', flush=True)
         start_stack(client)
         if attach is None:
             # One more look (no wait): an attach bearer listed by now with

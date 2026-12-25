@@ -6,6 +6,14 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/bin" "$t/run"
 export XDG_RUNTIME_DIR="$t/run" T="$t"
+# Under qemu-user (arm64 builds on x86, where this shell's cmdline starts with
+# qemu-aarch64) the first press's 30 lock-status polls take about 5 s instead of
+# 3 s (measured), so it held the press lock 7.8 s and the second press's 5 s wait
+# gave up. There the stand-in lock reports secure once the lock has run, so the
+# polls stop at once. Native runs keep polling the full 3 s.
+QEMU_SECURE=
+[[ $(tr '\0' ' ' 2>/dev/null </proc/$$/cmdline) =~ ^/[^\ ]*/qemu-aarch64(-static)?\  ]] && QEMU_SECURE=1
+export QEMU_SECURE
 echo 512 >"$t/brightness"; echo true >"$t/dpms"
 cat >"$t/bin/hyprctl" <<'STUB'
 #!/bin/bash
@@ -14,6 +22,7 @@ STUB
 cat >"$t/bin/omarchy-shell" <<'STUB'
 #!/bin/bash
 [[ $2 == isLocked ]] && echo false
+[[ $1 == lock && $2 == status && -n $QEMU_SECURE && -e $T/locking ]] && echo '{"secure":true}'
 exit 0
 STUB
 cat >"$t/bin/omarchy-hw-display" <<'STUB'
@@ -78,10 +87,11 @@ done
 [[ -e $t/locking ]] || { echo 'not ok - slow action never started' >&2; exit 1; }
 last=$(cat "$t/run/omamobile-keys/last-press")
 keys power-down; sleep 0.1
-start=$(date +%s%3N)
+ms() { local t; t=$(date +%s%N); echo $((t / 1000000)); }   # not %3N: uutils' date gets it wrong (bin/omamobile-keys)
+start=$(ms)
 rc=0
 timeout 7 bash "$here/bin/omamobile-keys" power-up 2>"$t/timeout-log" || rc=$?
-elapsed=$(( $(date +%s%3N) - start ))
+elapsed=$(( $(ms) - start ))
 if [[ $rc != 0 || $elapsed -lt 4500 || $elapsed -ge 7000 ]] ||
    ! grep -q 'short-press lock wait failed; dropping press' "$t/timeout-log" ||
    [[ $(cat "$t/run/omamobile-keys/last-press") != "$last" ||
