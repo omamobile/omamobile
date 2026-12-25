@@ -73,8 +73,9 @@ Item {
       anchors.fill: parent
       property real startY: 0
       property real offset: 0
-      onPressed: function(mouse) { startY = mouse.y; offset = 0 }
-      onPositionChanged: function(mouse) { offset = Math.max(0, mouse.y - startY) }
+      // Scene y: the card follows the finger, so its own y would halve it.
+      onPressed: function(mouse) { startY = mapToItem(null, mouse.x, mouse.y).y; offset = 0 }
+      onPositionChanged: function(mouse) { offset = Math.max(0, mapToItem(null, mouse.x, mouse.y).y - startY) }
       onReleased: {
         if (offset > Style.space(60)) sheet.dismissed()
         else offset = 0

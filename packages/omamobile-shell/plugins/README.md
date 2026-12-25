@@ -268,6 +268,7 @@ between the status bar and the on-screen keyboard. The back glyph, and Back
   strongest first, with a signal glyph and a lock on secured networks. Saved
   profiles show "Saved"; saved profiles out of range get their own section.
 * **Rescans** on open, from the refresh glyph, and on a pull-down of the list.
+  A pull down in the empty space under a short list closes the page.
 * **Tap** an open or saved network to connect; a secured new one asks for the
   password in a sheet (masked, with show/hide, Connect/Cancel, Enter submits)
   above the on-screen keyboard. Failures show in a banner and on the row; a

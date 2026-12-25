@@ -589,12 +589,13 @@ Item {
     Rectangle {
       anchors.fill: parent
       color: Commons.Color.menu.scrim
-      opacity: root.reveal
+      // Lightens as the panel is swiped down.
+      opacity: root.reveal * (1 - Math.min(1, panelSwipe.offset / Math.max(1, panel.height)))
     }
 
-    MouseArea {
+    ScrimTap {
       anchors.fill: parent
-      onClicked: root.close()
+      onTapped: root.close()
     }
 
     BorderSurface {
@@ -603,8 +604,14 @@ Item {
       x: Style.gapsOut
       width: parent.width - Style.gapsOut * 2
       height: parent.height - Style.gapsOut * 2
-      y: Style.gapsOut + Math.round((1 - root.reveal) * Style.space(60))
+      y: Style.gapsOut + Math.round((1 - root.reveal) * Style.space(60)) + panelSwipe.offset
       opacity: root.reveal
+      // Drawn as one layer so the fade does not let the rows, sheet and
+      // border show through each other. On for as long as the panel shows:
+      // turned on and off only at opacity 0, so the texture is never set up
+      // or dropped on a visible frame (no flash at the start of a close or
+      // the end of an open).
+      layer.enabled: root.reveal > 0
       color: Commons.Color.popups.background
       borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
       radius: Style.cornerRadius
@@ -618,11 +625,23 @@ Item {
         else root.backRequested()
       }
 
-      // Swallow taps so they don't reach the scrim.
-      MouseArea { anchors.fill: parent }
+      // Swallow taps so they don't reach the scrim; a swipe down closes
+      // the panel.
+      SwipeDismiss {
+        id: panelSwipe
+        // A closing swipe leaves its offset; drop it when the panel opens again.
+        property bool shown: root.opened
+        onShownChanged: if (shown) reset()
+        anchors.fill: parent
+        // Not beside an open sheet, nor while a pairing runs: closing ends it.
+        allowed: root.activeSheet === "" && root.actionKind !== "pair"
+        onDismissed: root.close()
+      }
 
       Item {
         id: body
+        // A sheet swiped down stays inside the panel's border.
+        clip: true
         anchors.fill: parent
         anchors.topMargin: panel.contentTopInset
         anchors.rightMargin: panel.contentRightInset
@@ -761,7 +780,9 @@ Item {
           anchors.topMargin: Style.spacing.lg
           anchors.left: parent.left
           anchors.right: parent.right
-          anchors.bottom: parent.bottom
+          // Only as tall as its rows, so the empty space under them takes
+          // the swipe that closes the panel (SwipeDismiss).
+          height: Math.max(0, Math.min(contentHeight, parent.height - y))
           clip: true
           model: root.entries
           boundsBehavior: Flickable.DragOverBounds
@@ -910,10 +931,11 @@ Item {
           anchors.fill: parent
           visible: root.activeSheet !== ""
           color: Commons.Color.menu.scrim
+          opacity: 1 - Math.min(1, sheetSwipe.offset / Math.max(1, sheetCard.height))
 
-          MouseArea {
+          ScrimTap {
             anchors.fill: parent
-            onClicked: root.cancelSheet()
+            onTapped: root.cancelSheet()
           }
         }
 
@@ -923,13 +945,32 @@ Item {
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: parent.bottom
+          anchors.bottomMargin: -sheetSwipe.offset
           height: sheetContent.implicitHeight + sheetCard.contentTopInset + sheetCard.contentBottomInset
           color: Commons.Color.popups.background
           borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
           radius: Style.cornerRadius
           padding: root.pad
 
-          MouseArea { anchors.fill: parent }
+          // A swipe down closes the sheet, as a tap on the scrim.
+          SwipeDismiss {
+            id: sheetSwipe
+            anchors.fill: parent
+            slideOut: sheetCard.height
+            // A new sheet (or the one under a finished pairing request)
+            // starts in place, not where the last swipe left it. The request
+            // counts too: one that replaces another mid-slide must not be
+            // turned down by a swipe on the old one. A code to type on the
+            // other device always has id 0, so its type and address as well.
+            property string which: root.activeSheet + ":" + (root.pairing.request
+              ? [root.pairing.request.id, root.pairing.request.type, root.pairing.request.address].join(" ") : "")
+            onWhichChanged: reset()
+            // Not over a half-typed name or pairing code: a stray swipe
+            // would lose it, and turn the pairing down.
+            allowed: root.agentSheet ? !(root.agentSheet.input !== "" && codeField.text.length > 0)
+              : !(root.sheet === "rename" && renameField.text !== root.sheetLabel)
+            onDismissed: root.cancelSheet()
+          }
 
           Column {
             id: sheetContent

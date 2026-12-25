@@ -280,6 +280,34 @@ grep -c 'Component.onCompleted: DrawerLink.publish(root)' "$l" >/dev/null || fai
 grep -c 'source: Qt.resolvedUrl("../omamobile.launcher/DrawerLinkClient.qml")' plugins/omamobile.home/Home.qml >/dev/null || fail "the home screen reaches the drawer through the launcher's DrawerLinkClient.qml"
 grep -c '^import "DrawerLink.js" as DrawerLink$' plugins/omamobile.launcher/DrawerLinkClient.qml >/dev/null || fail "DrawerLinkClient.qml imports the launcher's DrawerLink.js"
 head -3 plugins/omamobile.launcher/DrawerLink.js | grep -c '^\.pragma library$' >/dev/null || fail "DrawerLink.js is one instance per engine (.pragma library)"
+# The Wi-Fi, Bluetooth and record panels (and their bottom sheets) close
+# on a swipe down, through the shared SwipeDismiss.qml.
+for p in BluetoothPanel WifiPanel RecordPanel; do
+  grep -c 'onDismissed: root.close()' plugins/omamobile.quicksettings/$p.qml >/dev/null || fail "$p closes on a swipe down"
+  grep -c '+ panelSwipe.offset$' plugins/omamobile.quicksettings/$p.qml >/dev/null || fail "$p follows the finger"
+done
+for p in BluetoothPanel WifiPanel; do
+  grep -c 'onDismissed: root.cancelSheet()' plugins/omamobile.quicksettings/$p.qml >/dev/null || fail "$p's sheet closes on a swipe down"
+done
+grep -c '? \[root.pairing.request.id, root.pairing.request.type, root.pairing.request.address\]' plugins/omamobile.quicksettings/BluetoothPanel.qml >/dev/null || fail "a new pairing request resets the sheet's swipe"
+grep -c 'allowed: root.activeSheet === "" && root.actionKind !== "pair"' plugins/omamobile.quicksettings/BluetoothPanel.qml >/dev/null || fail "a swipe down doesn't end a pairing"
+grep -c 'allowed: root.agentSheet ? !(root.agentSheet.input !== "" && codeField.text.length > 0)' plugins/omamobile.quicksettings/BluetoothPanel.qml >/dev/null || fail "a typed pairing code keeps its sheet from a swipe"
+grep -c ': !(root.sheet === "rename" && renameField.text !== root.sheetLabel)' plugins/omamobile.quicksettings/BluetoothPanel.qml >/dev/null || fail "a half-typed name keeps its sheet from a swipe"
+for p in BluetoothPanel WifiPanel; do
+  grep -c 'onTapped: root.cancelSheet()' plugins/omamobile.quicksettings/$p.qml >/dev/null || fail "$p: only a tap beside a sheet closes it"
+done
+for p in BluetoothPanel WifiPanel RecordPanel; do
+  grep -c 'onTapped: root.close()' plugins/omamobile.quicksettings/$p.qml >/dev/null || fail "$p: only a tap beside the panel closes it"
+done
+[[ $(grep -c 'allowed: !(root.sheet === "password" && passwordField.text.length > 0)' plugins/omamobile.quicksettings/WifiPanel.qml) == 2 ]] || fail "a typed Wi-Fi password keeps the panel and its sheet from a swipe"
+rc=0; out=$(bash test/sheet-swipe 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "panel swipe-down close # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^(PASS|QDEBUG)' >&2; fail "panel swipe-down close (test/sheet-swipe)"
+else
+  pass "panel swipe-down close: a long swipe closes, a short or upward one and a tap don't, a list keeps its drag"
+fi
 rc=0; out=$(bash test/drawer-touch 2>&1) || rc=$?
 if [[ $rc == 77 ]]; then
   pass "the drawer under touch # SKIP no qmltestrunner"

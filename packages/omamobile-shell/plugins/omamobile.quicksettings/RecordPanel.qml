@@ -52,12 +52,13 @@ Item {
     Rectangle {
       anchors.fill: parent
       color: Commons.Color.menu.scrim
-      opacity: root.reveal
+      // Lightens as the panel is swiped down.
+      opacity: root.reveal * (1 - Math.min(1, panelSwipe.offset / Math.max(1, panel.height)))
     }
 
-    MouseArea {
+    ScrimTap {
       anchors.fill: parent
-      onClicked: root.close()
+      onTapped: root.close()
     }
 
     BorderSurface {
@@ -66,8 +67,14 @@ Item {
       x: Style.gapsOut
       width: parent.width - Style.gapsOut * 2
       height: parent.height - Style.gapsOut * 2
-      y: Style.gapsOut + Math.round((1 - root.reveal) * Style.space(60))
+      y: Style.gapsOut + Math.round((1 - root.reveal) * Style.space(60)) + panelSwipe.offset
       opacity: root.reveal
+      // Drawn as one layer so the fade does not let the rows and the
+      // border show through each other. On for as long as the panel shows:
+      // turned on and off only at opacity 0, so the texture is never set up
+      // or dropped on a visible frame (no flash at the start of a close or
+      // the end of an open).
+      layer.enabled: root.reveal > 0
       color: Commons.Color.popups.background
       borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
       radius: Style.cornerRadius
@@ -77,8 +84,16 @@ Item {
       // Back to quick settings, as the header's back button.
       Keys.onEscapePressed: root.backRequested()
 
-      // Swallow taps so they don't reach the scrim.
-      MouseArea { anchors.fill: parent }
+      // Swallow taps so they don't reach the scrim; a swipe down closes
+      // the panel.
+      SwipeDismiss {
+        id: panelSwipe
+        // A closing swipe leaves its offset; drop it when the panel opens again.
+        property bool shown: root.opened
+        onShownChanged: if (shown) reset()
+        anchors.fill: parent
+        onDismissed: root.close()
+      }
 
       Item {
         id: body
