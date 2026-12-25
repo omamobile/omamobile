@@ -4,6 +4,13 @@
 Runs the device's vendor fingerprint HAL and storage proxy inside a mount and
 PID namespace chroot, bridged to `fprintd`'s `omamobile_udfps` driver.
 
+## Pixel 7a (lynx)
+
+The lynx profile selects the Goodix G7, Berlin touchscreen and 1080 × 2400
+S6E3FC5 panel at 60 Hz. It requires the matching kernel, display support
+and the owner's own vendor files. Installing the profile alone does not
+provision the reader. Never reuse another device's secure storage.
+
 ## Prebuilt Bionic helpers
 
 The Pixel prebuilts (`prebuilt/omamobile-fp-shim.so` and
