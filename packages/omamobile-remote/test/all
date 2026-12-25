@@ -14,8 +14,8 @@ check() { local what=$1; shift; if "$@"; then pass "$what"; else fail "$what"; f
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # an empty /proc for the scripts, so a real process with the fake pgrep's pid on a build machine is never read
-mkdir -p "$tmp/noproc"
-export OMAMOBILE_REMOTE_PROC=$tmp/noproc
+mkdir -p "$tmp/noproc" "$tmp/nosys"
+export OMAMOBILE_REMOTE_PROC=$tmp/noproc OMAMOBILE_REMOTE_SYSFS=$tmp/nosys
 
 # --- the printed version matches the version file
 check "omamobile-remote version prints the version file" \
@@ -84,9 +84,20 @@ OMAMOBILE_REMOTE_SHOT_TIMEOUT=3 $R shot "$tmp/d.png" >/dev/null
 check "shot wakes a display that is off, then captures" bash -c "grep -q 'hl.dsp.dpms' '$FAKE_LOG' && [[ \$(cat '$FAKE_STATE/dpms') == 1 && -s '$tmp/d.png' ]]"
 echo 0 > "$FAKE_STATE/dpms"; : > "$FAKE_LOG"
 $R wake
-check "wake asks Hyprland once and the display comes on" bash -c "[[ \$(grep -c 'hl.dsp.dpms' '$FAKE_LOG') == 1 && \$(cat '$FAKE_STATE/dpms') == 1 ]]"
+check "wake switches the display on via omarchy-brightness-display" bash -c "grep -q '^omarchy-brightness-display on$' '$FAKE_LOG' && [[ \$(grep -c 'hl.dsp.dpms' '$FAKE_LOG') == 1 && \$(cat '$FAKE_STATE/dpms') == 1 ]]"
 : > "$FAKE_LOG"; $R wake
-check "wake on a display that is already on still asks when forced" grep -q "hl.dsp.dpms" "$FAKE_LOG"
+check "wake on a display that is already on still asks when forced" grep -q "omarchy-brightness-display on" "$FAKE_LOG"
+mkdir -p "$tmp/nofakebright"
+for f in "$here"/test/fake/*; do
+  [[ $(basename "$f") == omarchy-brightness-display ]] && continue
+  ln -s "$f" "$tmp/nofakebright/$(basename "$f")"
+done
+for cmd in awk cat cut date dirname env find grep head id ls mkdir rm sed sleep sort stat tail timeout tr wc; do
+  p=$(command -v "$cmd") && ln -s "$p" "$tmp/nofakebright/$cmd"
+done
+echo 0 > "$FAKE_STATE/dpms"; : > "$FAKE_LOG"
+PATH="$tmp/nofakebright:$here/bin" OMAMOBILE_REMOTE_SHOT_TIMEOUT=3 $R shot "$tmp/d_fallback.png" >/dev/null
+check "wake falls back to hyprctl when omarchy-brightness-display is absent" bash -c "grep -q 'hl.dsp.dpms' '$FAKE_LOG' && ! grep -q 'omarchy-brightness-display' '$FAKE_LOG' && [[ \$(cat '$FAKE_STATE/dpms') == 1 && -s '$tmp/d_fallback.png' ]]"
 check "waking never types: no wtype call at all" bash -c "! grep -q '^wtype' '$FAKE_LOG'"
 echo 1 > "$FAKE_STATE/dpms"; : > "$FAKE_LOG"; touch "$FAKE_STATE/grim-hang"
 OMAMOBILE_REMOTE_SHOT_TIMEOUT=2 $R shot "$tmp/e.png" >/dev/null
@@ -94,6 +105,34 @@ check "a grim that hangs once is killed, the display woken, and the capture retr
 touch "$FAKE_STATE/grim-hang-always"
 check "a grim that never finishes ends in an error, not a hang" bash -c "! OMAMOBILE_REMOTE_SHOT_TIMEOUT=1 timeout 20 omamobile-remote shot '$tmp/f.png' >/dev/null 2>&1"
 rm -f "$FAKE_STATE/grim-hang-always"
+echo 0 > "$FAKE_STATE/dpms"; touch "$FAKE_STATE/dpms-stuck"; : > "$FAKE_LOG"
+check "shot refuses grim when DPMS stays off after wake" bash -c "! OMAMOBILE_REMOTE_SHOT_TIMEOUT=1 $R shot '$tmp/g.png' >/dev/null 2>&1 && ! grep -q '^grim' '$FAKE_LOG'"
+rm -f "$FAKE_STATE/dpms-stuck"; echo 1 > "$FAKE_STATE/dpms"
+mkdir -p "$tmp/nosys/class/backlight/panel0"; echo 4 > "$tmp/nosys/class/backlight/panel0/bl_power"; : > "$FAKE_LOG"
+OMAMOBILE_REMOTE_SHOT_TIMEOUT=3 $R shot "$tmp/h_wake.png" >/dev/null
+check "shot wakes a panel off by bl_power=4 via omarchy-brightness-display, then captures" bash -c "grep -q '^omarchy-brightness-display on$' '$FAKE_LOG' && [[ \$(cat '$tmp/nosys/class/backlight/panel0/bl_power') == 0 && -s '$tmp/h_wake.png' ]]"
+touch "$FAKE_STATE/bl_power-stuck"
+echo 4 > "$tmp/nosys/class/backlight/panel0/bl_power"; : > "$FAKE_LOG"
+check "shot refuses grim when backlight bl_power stays off" bash -c "! OMAMOBILE_REMOTE_SHOT_TIMEOUT=1 $R shot '$tmp/h.png' >/dev/null 2>&1 && ! grep -q '^grim' '$FAKE_LOG'"
+printf '4' > "$tmp/nosys/class/backlight/panel0/bl_power"; : > "$FAKE_LOG"
+check "shot refuses grim on newline-less nonzero bl_power" bash -c "! OMAMOBILE_REMOTE_SHOT_TIMEOUT=1 $R shot '$tmp/h2.png' >/dev/null 2>&1 && ! grep -q '^grim' '$FAKE_LOG'"
+printf ' \n' > "$tmp/nosys/class/backlight/panel0/bl_power"
+check "shot ignores whitespace-only bl_power" $R shot "$tmp/h3.png" >/dev/null
+mkdir -p "$tmp/nosys/class/backlight/panel1" "$tmp/fakebin"
+echo 4 > "$tmp/nosys/class/backlight/panel0/bl_power"
+echo 0 > "$tmp/nosys/class/backlight/panel1/bl_power"
+cat > "$tmp/fakebin/omarchy-hw-display" <<'SH'
+#!/bin/bash
+echo "${FAKE_BACKLIGHT:-panel1}"
+SH
+chmod +x "$tmp/fakebin/omarchy-hw-display"
+check "shot uses active omarchy-hw-display backlight over inactive panel" bash -c "PATH=\"$tmp/fakebin:$PATH\" $R shot '$tmp/h4.png' >/dev/null"
+: > "$FAKE_LOG"
+check "shot refuses grim when active omarchy-hw-display backlight is off" bash -c "! PATH=\"$tmp/fakebin:$PATH\" FAKE_BACKLIGHT=panel0 OMAMOBILE_REMOTE_SHOT_TIMEOUT=1 $R shot '$tmp/h5.png' >/dev/null 2>&1 && ! grep -q '^grim' '$FAKE_LOG'"
+rm -rf "$tmp/fakebin" "$FAKE_STATE/bl_power-stuck"
+echo 0 > "$tmp/nosys/class/backlight/panel0/bl_power"
+check "shot succeeds once backlight bl_power is 0" $R shot "$tmp/i.png" >/dev/null
+rm -rf "$tmp/nosys/class"
 check "osk box prints the layer rectangle" bash -c '[[ $(omamobile-remote osk box) == "0 695 420 196" ]]'
 
 # --- locking

@@ -1,0 +1,16 @@
+#!/bin/bash
+echo "omarchy-brightness-display $*" >> "$FAKE_LOG"
+if [[ ${1:-} == on ]]; then
+  if [[ ! -f $FAKE_STATE/bl_power-stuck && -n ${OMAMOBILE_REMOTE_SYSFS:-} ]]; then
+    device=$(omarchy-hw-display 2>/dev/null || true)
+    if [[ -n $device && -e $OMAMOBILE_REMOTE_SYSFS/class/backlight/$device/bl_power ]]; then
+      bl="$OMAMOBILE_REMOTE_SYSFS/class/backlight/$device/bl_power"
+      [[ -w $bl ]] && echo 0 > "$bl"
+    else
+      for bl in "$OMAMOBILE_REMOTE_SYSFS"/class/backlight/*/bl_power; do
+        [[ -w $bl ]] && echo 0 > "$bl"
+      done
+    fi
+  fi
+  hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })' >/dev/null
+fi

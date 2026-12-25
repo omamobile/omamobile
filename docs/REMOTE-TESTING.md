@@ -14,7 +14,7 @@ It is opt-in. `omamobile-remote` and the patched `wlrctl` are in `packages/`, no
 On the phone, from the repository built by `tools/build-packages`:
 
 ```
-pacman -U wlrctl-0.2.2-1-aarch64.pkg.tar.* omamobile-remote-0.1.2-1-any.pkg.tar.*
+pacman -U wlrctl-0.2.2-1-aarch64.pkg.tar.* omamobile-remote-0.1.4-1-any.pkg.tar.*
 ```
 
 From your computer, an ssh key to the phone's user (USB networking is the easy way: `ssh user@172.16.42.1` on the images that have it). Every command below is run as that user:
@@ -144,7 +144,7 @@ Scroll needs the same steps (scroll up gave button 64, down gave 65). `packages/
 
 The shell locks after the idle time in `~/.config/omarchy/shell.json` (60 s on the test phone). `keep-awake` creates the file `~/.local/state/omarchy/indicators/stay-awake` that the shell's "stay awake" toggle uses, runs your command, and removes it again, unless it was already there. A TERM, HUP or Ctrl-C sent to `keep-awake` is passed on to your command, and the file is removed once the command has ended (the test suite checks TERM and HUP; Ctrl-C needs a real terminal). Only SIGKILL leaves the file behind: remove it with `omarchy-toggle-idle allow-idle`. The shell watches the file, so locking stops at once and starts again when it is removed. It does not unlock a locked phone and it does not switch the display on.
 
-The display is a separate matter. On this phone hardware keys do not wake it (`key_press_enables_dpms` is off, as on Android), so a key sent over ssh does nothing to a dark screen, and `grim` waits for a frame that never comes. `shot` therefore checks the display, switches it on with `hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'` (the same dispatcher the phone uses to switch it off), and waits at most 10 s for `grim` on each of two tries.
+The display is a separate matter. On this phone hardware keys do not wake it (`key_press_enables_dpms` is off, as on Android), so a key sent over ssh does nothing to a dark screen, and calling `grim` on a powered-off panel can abort Hyprland (`#1238`). `shot` therefore checks both `hyprctl monitors` (`dpmsStatus`) and backlight `bl_power`, switches the display on with `omarchy-brightness-display on` (falling back to `hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'` when `omarchy-brightness-display` is absent) when off, refuses `grim` if either still reports the display off, and waits at most 10 s for `grim` on each of two tries.
 
 ```
 ssh user@phone omamobile-remote keep-awake ./my-test.sh
@@ -199,7 +199,7 @@ Not tested: other phones. The scale, the keyboard rectangle and the home-screen 
 
 | Symptom | Cause and fix |
 |---|---|
-| `shot` says "grim did not finish" | the display is off and `wake` did not help; check `hyprctl monitors` shows `dpmsStatus: 1` |
+| `shot` says "display is off" or "grim did not finish" | the display (`dpmsStatus` or backlight `bl_power`) stayed off and `wake` did not help; check `hyprctl monitors` shows `dpmsStatus: 1` and `/sys/class/backlight/*/bl_power` is `0` |
 | `shot` warns the screenshot looks blank | taken while the screen was waking; run it again |
 | `locked` exits 2 | the shell cannot be asked: it is not running, or `omarchy-shell` is missing |
 | `unlock` says "still locked" | wrong PIN or the lock screen did not open; do not retry in a loop |
