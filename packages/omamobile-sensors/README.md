@@ -84,9 +84,11 @@ brighter or dimmer preference carries over to darker and brighter rooms,
 while daylight stays at the maximum. The point is kept in
 `~/.local/state/omamobile/autobrightness.json`
 (`omamobile-toggle-autobrightness reset` forgets it). A manual change
-at the lux floor is held without learning unless the sensor has
-continuously reported the floor for at least a minute; a hand covering
-the sensor should not bend the curve for future dark rooms.
+is held without learning after a tenfold drop in light within the last
+minute, or at the lux floor unless the floor has lasted a full minute.
+A hand covering the sensor should not bend the curve for future dark
+rooms. Sustained low light can still teach a preference, and the recent
+light history is cleared when the screen turns off.
 
 Changes that come from the power key or the lock teach nothing: a brightness
 of 0, a change from 0 (`omamobile-keys` puts 40 % back when a wake finds the

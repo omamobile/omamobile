@@ -417,8 +417,8 @@ grep -cF 'autoBrightnessWrite.command = ["omamobile-toggle-autobrightness", enab
   fail "the switch goes through omamobile-toggle-autobrightness"
 grep -cF 'command -v omamobile-toggle-autobrightness >/dev/null || { echo '"'"'{\"installed\":false}'"'"'; exit 0; }; omamobile-toggle-autobrightness status' "$qs" >/dev/null ||
   fail "the tile reads the toggle's status"
-grep -cF 'readonly property string status: !installed ? "Not installed" : !available ? "No sensor"' "$qs" >/dev/null ||
-  fail "the tile says Not installed without the toggle, No sensor without a sensor"
+grep -cF 'readonly property string status: !installed ? "Not installed" : !available ? "Not on this phone"' "$qs" >/dev/null ||
+  fail "the tile says Not installed without the toggle, Not on this phone when unavailable"
 grep -cF '"auto-brightness": autoBrightness' "$qs" >/dev/null || fail "the Auto brightness tile has its backend"
 awk '/id: brightness$/,/^  }$/' "$qs" | grep -c 'autoBrightness' >/dev/null && fail "the slider writes the backlight as before, auto or not"
 node -e 'const M = require("./plugins/omamobile.quicksettings/TilesModel.js"); process.exit(M.known("auto-brightness") && !M.DEFAULT_LAYOUT.includes("auto-brightness") ? 0 : 1)' ||

@@ -65,7 +65,8 @@ import time
 NAME = 'net.hadess.SensorProxy'
 PATH = '/net/hadess/SensorProxy'
 
-FLOOR_LEARN_S = 60.0    # sustained darkness, not a brief hand over the sensor
+SHADE_LEARN_S = 60.0    # sustained darkness, not a brief hand over the sensor
+SHADE_DROP = 1.0        # one decade in the filter's log10 lux domain
 LUX_FLOOR = 1.0          # lux below this reads as this (the curve is flat there)
 # (lux, nits): a dark room, a dim room, a living room, an office or an
 # overcast window, daylight. Above the last point: the panel's maximum.
@@ -372,6 +373,7 @@ class Controller:
         self.grace_until = 0.0
         self.fast_next = True
         self.floor_since = None   # continuous readings at the lux floor
+        self.recent_light = {}    # per-second maxima of previous median readings
         self.maybe = None        # a level whose write failed, and may still land
         self.retry_at = None     # when to try again after a failed write
 
@@ -391,6 +393,7 @@ class Controller:
             self.sensor.release()
             self.filter.reset()
             self.floor_since = None
+            self.recent_light.clear()
             self._stop_ramp()
             self.settle_at = self.retry_at = self.maybe = None
 
@@ -402,7 +405,7 @@ class Controller:
                 self.floor_since = now
         else:
             self.floor_since = None
-        moved = self.filter.update(now, value)
+        moved = self._update_filter(now, value)
         if self.trace:
             f = self.filter
             self.trace(f'{value:.1f} lux: median {10 ** f.x:.1f}, average {10 ** f.smooth:.1f}, '
@@ -449,7 +452,7 @@ class Controller:
                 waits.append(self.settle_at - now)
         due = self.filter.next_due()
         if due is not None and now >= due - 1e-6:
-            if self.filter.update(now):
+            if self._update_filter(now):
                 self._retarget(now)
             due = self.filter.next_due()
         if due is not None:
@@ -467,6 +470,31 @@ class Controller:
         return min(waits) if waits else None
 
     # ------------------------------------------------------------ internals
+    def _prune_light(self, now):
+        self.recent_light = {second: (t, level)
+                             for second, (t, level) in self.recent_light.items()
+                             if now - t < SHADE_LEARN_S}
+
+    def _update_filter(self, now, value=None):
+        # The proxy sends changes, not a stream of repeated values. Record
+        # the outgoing median at the transition so a long quiet bright room
+        # is still evidence of a sudden drop. One peak per second bounds the
+        # history, even during a fast burst of sensor signals.
+        previous = self.filter.x
+        moved = self.filter.update(now, value)
+        self._prune_light(now)
+        if previous is not None and previous != self.filter.x:
+            second = int(now)
+            peak = self.recent_light.get(second)
+            self.recent_light[second] = (now, max(previous, peak[1]) if peak else previous)
+        return moved
+
+    def _recent_shade(self, now):
+        self._prune_light(now)
+        current = min(self.filter.x, self.filter.accepted)
+        return any(peak - current >= SHADE_DROP - 1e-9
+                   for _, peak in self.recent_light.values())
+
     def _stop_ramp(self):
         self.ramp_u = None
 
@@ -521,12 +549,14 @@ class Controller:
         lux = self.filter.lux
         if lux is None:
             return
-        # A short spell at the floor can be a hand over the sensor. Keep
-        # the slider's choice at this light, but do not bend the saved curve.
-        if lux <= LUX_FLOOR and (self.floor_since is None
-                                or now - self.floor_since < FLOOR_LEARN_S):
+        # A short spell at the floor, or a tenfold drop in the last minute,
+        # can be a hand over the sensor. Keep the slider's choice at this
+        # light, but do not bend the saved curve for other rooms.
+        brief_floor = lux <= LUX_FLOOR and (self.floor_since is None
+                                            or now - self.floor_since < SHADE_LEARN_S)
+        if brief_floor or self._recent_shade(now):
             self.target = value
-            self.log('brief darkness: keeping the manual level without learning it')
+            self.log('brief shade: keeping the manual level without learning it')
             return
         nits = self.panel.nits(value)
         self.curve = self.curve.adjusted(lux, nits)

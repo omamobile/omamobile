@@ -1390,8 +1390,8 @@ Item {
   // stays live while it runs: a level set there becomes its point on the
   // curve instead of being undone. The brightness row's icon and the Auto
   // brightness tile switch it through omamobile-toggle-autobrightness: "Not
-  // installed" without that command (omamobile-sensors 0.2.2), "No sensor"
-  // without a light sensor or a backlight.
+  // installed" without that command (omamobile-sensors 0.2.2), "Not on
+  // this phone" without a light sensor, backlight or calibrated panel.
   QtObject {
     id: autoBrightness
 
@@ -1399,7 +1399,7 @@ Item {
     property bool available: false
     property bool enabled: false
     readonly property string icon: enabled ? "󰃡" : "󰃠"
-    readonly property string status: !installed ? "Not installed" : !available ? "No sensor" : enabled ? "On" : "Off"
+    readonly property string status: !installed ? "Not installed" : !available ? "Not on this phone" : enabled ? "On" : "Off"
 
     function refresh() {
       if (!autoBrightnessRead.running) autoBrightnessRead.running = true

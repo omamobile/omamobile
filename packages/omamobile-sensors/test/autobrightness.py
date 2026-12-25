@@ -467,7 +467,8 @@ def a_manual_level_becomes_the_users_point():
     s.run(10, 1000)
     assert s.bl.value > BASE.level(1000), (s.bl.value, BASE.level(1000))
     # a dragged slider (several levels in a row) teaches its last one
-    s.run(10, 85)
+    # after a sustained return to the darker room
+    s.run(65, 85)
     for level in (700, 600, 500, 450):
         s.user_sets(level)
         s.run(0.3, 85)
@@ -494,6 +495,68 @@ def brief_floor_light_does_not_teach_but_sustained_darkness_can():
 
 
 @test
+def brief_tenfold_drop_above_floor_does_not_teach():
+    s = Sim(level=BASE.level(85))
+    s.screen(True)
+    s.run(10, 85)
+    s.run(25, 3)
+    s.user_sets(800)
+    s.run(3, 3)
+    assert s.bl.value == 800
+    s.run(15, 85)
+    assert s.bl.value == BASE.level(85), s.bl.value
+    assert not s.store.saved
+
+
+@test
+def recent_shade_remembers_a_quiet_bright_room_and_is_bounded():
+    s = Sim(level=BASE.level(85))
+    s.screen(True)
+    s.ctl.lux(0, 85)
+    # No new signals in the bright room for two minutes: the old level
+    # should be recorded when the median finally changes.
+    for t in (120, 121, 122):
+        s.ctl.lux(t, 3)
+    assert s.ctl._recent_shade(125)
+    assert not s.ctl._recent_shade(185)
+    for i in range(1200):
+        s.ctl.lux(185 + i / 10, 3 if i % 2 else 85)
+    assert len(s.ctl.recent_light) <= 61
+
+
+@test
+def sustained_low_light_and_modest_changes_can_teach():
+    s = Sim(level=BASE.level(85))
+    s.screen(True)
+    s.run(10, 85)
+    s.run(65, 3)
+    s.user_sets(80)
+    s.run(3, 3)
+    assert s.store.saved and abs(s.store.saved[-1]['lux'] - 3) < 0.01
+    s.run(10, 30)
+    s.run(25, 15)
+    s.user_sets(100)
+    s.run(3, 15)
+    assert abs(s.store.saved[-1]['lux'] - 15) < 0.01
+
+
+@test
+def shade_history_resets_on_screen_off():
+    s = Sim(level=BASE.level(85))
+    s.screen(True)
+    s.run(10, 85)
+    s.run(25, 3)
+    assert s.ctl.recent_light
+    s.screen(False)
+    assert not s.ctl.recent_light
+    s.screen(True)
+    s.run(5, 3)
+    s.user_sets(80)
+    s.run(3, 3)
+    assert s.store.saved and abs(s.store.saved[-1]['lux'] - 3) < 0.01
+
+
+@test
 def unsupported_board_is_unavailable():
     assert ab.supported_board('google,gs201-cheetah')
     assert not ab.supported_board('google,gs201-raven')
@@ -506,13 +569,13 @@ def the_slider_during_a_ramp_wins_at_once():
     s.screen(True)
     s.run(10, 1000)
     while s.bl.value == BASE.level(1000):   # until the slow ramp down starts
-        s.run(0.25, 85)
+        s.run(0.25, 150)
         assert s.t < 40
-    s.run(0.5, 85)
-    assert BASE.level(85) < s.bl.value < BASE.level(1000), s.bl.value
+    s.run(0.5, 150)
+    assert BASE.level(150) < s.bl.value < BASE.level(1000), s.bl.value
     s.user_sets(1500)
     n = len(s.bl.writes)
-    s.run(5, 85)
+    s.run(5, 150)
     assert len(s.bl.writes) == n and s.bl.value == 1500
     assert s.store.saved
 
@@ -547,11 +610,11 @@ def a_level_changed_without_a_notice_is_still_the_users():
     s.screen(True)
     s.run(10, 1000)
     while s.bl.value == BASE.level(1000):
-        s.run(0.25, 85)
+        s.run(0.25, 150)
         assert s.t < 40
     s.bl.value = 1600                   # no backlight_changed() call
     n = len(s.bl.writes)
-    s.run(5, 85)
+    s.run(5, 150)
     assert len(s.bl.writes) == n and s.bl.value == 1600
     assert s.store.saved and s.store.saved[-1]['nits'] == round(PANEL.nits(1600), 3)
 
