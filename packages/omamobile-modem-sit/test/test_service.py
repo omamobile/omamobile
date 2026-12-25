@@ -5,7 +5,10 @@ import os
 from pathlib import Path
 import struct
 import socket
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, MagicMock, patch
 import paths
@@ -96,10 +99,90 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(self.service.audio)
 
     def test_tegu_route_is_reported_as_speakerphone(self):
+        self.assertFalse(self.service.status()['audio']['speaker'])
+        self.assertFalse(self.service.status()['audio']['speaker_available'])
         self.service.audio = MagicMock(tegu=True)
         self.assertTrue(self.service.status()['audio']['speaker'])
+        self.assertFalse(self.service.status()['audio']['speaker_available'])
         self.service.audio.tegu = False
         self.assertFalse(self.service.status()['audio']['speaker'])
+        self.assertFalse(self.service.status()['audio']['speaker_available'])
+
+    def test_switchable_route_reports_speaker_state_and_handles_audio_commands(self):
+        with self.assertRaisesRegex(RuntimeError, 'No call audio is running'):
+            self.service.dispatch(dict(action='audio', what='speaker', value='on'))
+        audio = MagicMock(tegu=False, earpiece_cmd='/usr/bin/omamobile-speaker-protection',
+                          speaker_available=True, speaker=False)
+        def toggle(on):
+            audio.speaker = on
+            return on
+        audio.set_speaker.side_effect = toggle
+        self.service.audio = audio
+
+        status = self.service.status()['audio']
+        self.assertFalse(status['speaker'])
+        self.assertTrue(status['speaker_available'])
+
+        res = self.service.dispatch(dict(action='audio', what='speaker', value='on'))
+        audio.set_speaker.assert_called_once_with(True)
+        self.assertTrue(res['speaker'])
+        self.assertTrue(res['speaker_available'])
+
+        res = self.service.dispatch(dict(action='audio', what='speaker', value='off'))
+        self.assertEqual(audio.set_speaker.call_args_list[-1].args, (False,))
+        self.assertFalse(res['speaker'])
+        self.assertTrue(res['speaker_available'])
+
+        for bad in (dict(action='audio', what='speaker', value='maybe'),
+                    dict(action='audio', what='speaker'),
+                    dict(action='audio', what='other', value='on')):
+            with self.assertRaises(ValueError):
+                self.service.dispatch(bad)
+
+        audio.set_speaker.side_effect = subprocess.TimeoutExpired(['systemctl'], 90)
+        mine, theirs = socket.socketpair()
+        self.addCleanup(mine.close)
+        self.addCleanup(theirs.close)
+        theirs.sendall(b'{"action":"audio","what":"speaker","value":"on"}\n')
+        self.assertFalse(app_service.serve_one(self.service, mine, {os.getuid()}))
+        reply = json.loads(theirs.recv(4096))
+        self.assertFalse(reply['ok'])
+        self.assertIn('timed out', reply['error'])
+
+    def test_cli_speaker_command_sends_audio_requests(self):
+        cli = Path(__file__).resolve().parent.parent / 'bin' / 'omamobile-sit'
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(self.root / 'socket'))
+        server.listen(4)
+        self.addCleanup(server.close)
+        seen = []
+        replies = [dict(ok=True, result=dict(speaker=True)),
+                   dict(ok=True, result=dict(speaker=False)),
+                   dict(ok=False, error='Speakerphone routing is not switchable on this route')]
+        def serve():
+            for rep in replies:
+                conn, _ = server.accept()
+                seen.append(json.loads(conn.recv(4096)))
+                conn.sendall(json.dumps(rep).encode() + b'\n')
+                conn.close()
+        t = threading.Thread(target=serve)
+        t.start()
+        env = dict(os.environ, OMAMOBILE_SIT_RUN=str(self.root))
+        for arg, expected_rc in (('on', 0), ('off', 0), ('on', 1)):
+            proc = subprocess.run([sys.executable, str(cli), 'speaker', arg],
+                                  env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, expected_rc, proc.stderr)
+            if expected_rc:
+                self.assertIn('not switchable', proc.stderr)
+        t.join(timeout=5)
+        self.assertEqual(seen, [
+            dict(action='audio', what='speaker', value='on'),
+            dict(action='audio', what='speaker', value='off'),
+            dict(action='audio', what='speaker', value='on'),
+        ])
+        bad = subprocess.run([sys.executable, str(cli), 'speaker', 'maybe'],
+                             env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(bad.returncode, 2)
 
     def test_failed_radio_off_still_requires_reboot_without_claiming_release(self):
         self.client.request.side_effect = TimeoutError()

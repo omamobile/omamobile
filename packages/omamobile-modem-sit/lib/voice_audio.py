@@ -39,6 +39,15 @@ CEILINGS = (('Top Analog PCM Volume', 6), ('Bottom Analog PCM Volume', 10),
 # matters: the top is at the earpiece level and the bottom carries nothing.
 EARPIECE_CEILINGS = (('Top Analog PCM Volume', 6), ('Top Digital PCM Volume', 737),
                      ('Bottom Digital PCM Volume', 0))
+# Verified speaker-mode ceilings per protection stage (omamobile-speaker-protection).
+SPEAKER_CEILINGS = {
+    'c8': (('Top Analog PCM Volume', 6), ('Bottom Analog PCM Volume', 10),
+           ('Top Digital PCM Volume', 657), ('Bottom Digital PCM Volume', 657)),
+    'media': (('Top Analog PCM Volume', 10), ('Bottom Analog PCM Volume', 10),
+              ('Top Digital PCM Volume', 737), ('Bottom Digital PCM Volume', 737)),
+    'c9': (('Top Analog PCM Volume', 17), ('Bottom Analog PCM Volume', 17),
+           ('Top Digital PCM Volume', 817), ('Bottom Digital PCM Volume', 817)),
+}
 EARPIECE_COMMAND = 'omamobile-speaker-protection'
 # The mode is switched through omamobile-earpiece@on|off.service, which run
 # the command with /etc/omamobile/speaker.conf's environment (the stage):
@@ -105,6 +114,13 @@ class VoiceAudio:
     # the protection service's earpiece command, None when the route runs
     # without earpiece mode (no service installed, or [audio] earpiece = no)
     earpiece_cmd = None
+    tegu = False
+    speaker = False
+    sink_muted = False
+
+    @property
+    def speaker_available(self):
+        return not getattr(self, 'tegu', False) and bool(self.earpiece_cmd)
 
     def __init__(self, *, mic_boost_db=6, card=None, earpiece=True):
         if mic_boost_db not in (0, 6):
@@ -169,25 +185,67 @@ class VoiceAudio:
                                if (result.stdout + result.stderr).strip() else
                                'earpiece mode ' + ('on' if on else 'off') + ' failed')
 
-    def check_levels(self):
+    def check_levels(self, mode=None):
         """Refuse call audio unless the amplifiers are under protection and
-        within the earpiece and media ceilings: in the service's earpiece
-        mode (any stage) the top at the earpiece level and the bottom
-        muted, otherwise stage media or c8 within every ceiling. Reads only."""
+        within the mode's ceilings: in earpiece mode (any stage) the top at
+        the earpiece level and the bottom muted; in speaker mode at stage
+        media, c8 or c9 within that stage's ceilings; otherwise stage media
+        or c8 within the earpiece and media ceilings. Reads only."""
         try:
             status = PROTECTION.read_text().strip()
         except OSError:
             status = ''
-        earpiece = status.startswith('ok: stage ') and ', mode earpiece:' in status
-        if not earpiece and not any(status.startswith(f'ok: stage {stage},') for stage in STAGES):
-            raise RuntimeError('call audio refused: speaker protection is not running at stage media or c8')
-        for name, ceiling in (EARPIECE_CEILINGS if earpiece else CEILINGS):
-            match = re.search(r'^\s*: values=([0-9,]+)$', self.mixer('cget', name), re.M)
-            if match is None:
+        match = re.match(r'^ok: stage ([^,]+),', status)
+        stage = match[1] if match else ''
+        earpiece = bool(stage) and ', mode earpiece:' in status
+        if mode == 'speaker':
+            if earpiece or stage not in SPEAKER_CEILINGS:
+                raise RuntimeError('call audio refused: speaker protection is not running in speaker mode')
+            ceilings = SPEAKER_CEILINGS[stage]
+        elif mode == 'earpiece':
+            if not earpiece:
+                raise RuntimeError('call audio refused: speaker protection is not running in earpiece mode')
+            ceilings = EARPIECE_CEILINGS
+        else:
+            if not earpiece and stage not in STAGES:
+                raise RuntimeError('call audio refused: speaker protection is not running at stage media or c8')
+            ceilings = EARPIECE_CEILINGS if earpiece else CEILINGS
+        for name, ceiling in ceilings:
+            m = re.search(r'^\s*: values=([0-9,]+)$', self.mixer('cget', name), re.M)
+            if m is None:
                 raise RuntimeError('call audio refused: cannot read ' + name)
-            if max(int(v) for v in match[1].split(',')) > ceiling:
-                raise RuntimeError(f'call audio refused: {name} is above {ceiling} '
-                                   '(the earpiece ceiling needs the top amplifier at analog 6 or less)')
+            if max(int(v) for v in m[1].split(',')) > ceiling:
+                suffix = (' (the earpiece ceiling needs the top amplifier at analog 6 or less)'
+                          if mode != 'speaker' else '')
+                raise RuntimeError(f'call audio refused: {name} is above {ceiling}{suffix}')
+
+    def set_speaker(self, on):
+        """Switch a protection-managed CS35L41 call route between earpiece
+        and speakerphone while keeping the downlink muted across the change."""
+        if type(on) is not bool:
+            raise ValueError('speaker mode must be boolean')
+        if not self.speaker_available:
+            raise RuntimeError('Speakerphone routing is not switchable on this route')
+        if not self.pcms:
+            raise RuntimeError('No call audio is running')
+        if on == self.speaker and not getattr(self, 'sink_muted', False):
+            return self.speaker
+        prev = self.speaker
+        self.mixer('cset', 'Incall Sink Mute', '1')
+        self.sink_muted = True
+        try:
+            self.earpiece(not on)
+            self.check_levels(mode='speaker' if on else 'earpiece')
+        except BaseException:
+            try:
+                self.earpiece(not prev)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                pass
+            raise
+        self.speaker = on
+        self.mixer('cset', 'Incall Sink Mute', '0')
+        self.sink_muted = False
+        return self.speaker
 
     def __enter__(self):
         if getattr(self, 'tegu', False):
@@ -295,6 +353,7 @@ class VoiceAudio:
                 if gain != TEGU_GAIN:
                     raise AudioRefused('tegu call audio refused: TAS gain read-back mismatch')
             self.mixer('cset', 'Incall Sink Mute', '0')
+            self.speaker = True
             print('AoC tegu speakerphone prepared at conservative TAS gain', flush=True)
             return self
         except BaseException:
@@ -327,6 +386,8 @@ class VoiceAudio:
                 self.earpiece(False)
             except (OSError, RuntimeError, subprocess.TimeoutExpired):
                 failures.append('earpiece mode off')
+        self.speaker = False
+        self.sink_muted = False
         if failures:
             raise RuntimeError('voice cleanup failed: '+', '.join(failures))
         print('AoC call routes restored', flush=True)

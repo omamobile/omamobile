@@ -12,7 +12,7 @@ it. No radio, NV, SIM or raw-request command is exposed.
   {"action": "dial", "number": "+1..."}     an IMS voice call
   {"action": "accept"|"hangup"|"delete-call", "id": "..."}
   {"action": "dtmf", "id": "...", "keys": "12#"}
-  {"action": "audio", "what": "mute", "value": "on"|"off"}
+  {"action": "audio", "what": "mute"|"speaker", "value": "on"|"off"}
   {"action": "sms-send", "request_id": <32 hex>, "number": "...", "text": "..."}
   {"action": "sms-status", "request_id": ...} | {"action": "sms-list"}
   {"action": "sms-delete", "id": "..."}
@@ -806,9 +806,16 @@ class Service:
             unread = self.db.execute('SELECT COUNT(*) FROM received WHERE consumed=0').fetchone()[0]
             return dict(modem=modem, calls=calls, sms=dict(unread=unread), updated=int(time.time()))
         received = [r[0] for r in self.db.execute('SELECT id FROM received WHERE consumed=0 ORDER BY rowid')]
+        tegu = getattr(self.audio, 'tegu', False) is True
+        speaker = tegu or (getattr(self.audio, 'speaker', False) is True)
+        speaker_available = (
+            self.audio is not None and not tegu and (
+                getattr(self.audio, 'speaker_available', False) is True
+                or (isinstance(getattr(self.audio, 'earpiece_cmd', None), str)
+                    and bool(self.audio.earpiece_cmd))))
         return dict(modem=modem, calls=calls, sms=dict(received=['sit:' + i for i in received]),
                     audio=dict(available=True, running=self.audio is not None, mute=self.muted,
-                               speaker=getattr(self.audio, 'tegu', False) is True, speaker_available=False, error=self.audio_error))
+                               speaker=speaker, speaker_available=speaker_available, error=self.audio_error))
 
     def subscribe(self, connection):
         """Keep an authorised connection for status events; refuse beyond
@@ -1036,9 +1043,15 @@ class Service:
         if action == 'audio':
             if self.audio is None:
                 raise RuntimeError('No call audio is running')
+            if request.get('value') not in ('on', 'off'):
+                raise ValueError('Invalid audio command')
             if request.get('what') == 'speaker':
-                raise RuntimeError('Speakerphone routing is not configured yet')
-            if request.get('what') != 'mute' or request.get('value') not in ('on', 'off'):
+                try:
+                    self.audio.set_speaker(request['value'] == 'on')
+                except subprocess.TimeoutExpired as error:
+                    raise RuntimeError('Speakerphone switch timed out') from error
+                return self.status()['audio']
+            if request.get('what') != 'mute':
                 raise ValueError('Invalid audio command')
             self.muted = request['value'] == 'on'
             self.audio.mixer('cset', 'Incall Mic Mute', '1' if self.muted else '0')

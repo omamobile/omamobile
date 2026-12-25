@@ -450,3 +450,221 @@ class EarpieceUnitTests(unittest.TestCase):
             self.assertEqual(audio.earpiece_argv(False), ['systemctl', 'start', 'omamobile-earpiece@off.service'])
         with patch.object(voice_audio.os.path, 'exists', return_value=False):
             self.assertEqual(audio.earpiece_argv(True), [audio.earpiece_cmd, 'earpiece', 'on'])
+
+
+class SpeakerphoneSwitchTests(unittest.TestCase):
+    def setUp(self):
+        with open(STATUS, 'w') as f:
+            f.write('ok: stage media, protection firmware with factory calibration, digital/analog 737/6\n')
+        patcher = patch.object(voice_audio, 'PROTECTION', voice_audio.Path(STATUS))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def switchable_fixture(self, *, stage='c9', speaker_levels=None, earpiece_levels=None,
+                           fail_mode=None, timeout_mode=None, force_status=None):
+        earpiece_defaults = {
+            'Top Analog PCM Volume': '6',
+            'Top Digital PCM Volume': '657',
+            'Bottom Digital PCM Volume': '0',
+            'Bottom Analog PCM Volume': '10',
+        }
+        if earpiece_levels:
+            earpiece_defaults.update(earpiece_levels)
+        speaker_defaults = {
+            'c8': {'Top Analog PCM Volume': '6', 'Bottom Analog PCM Volume': '10',
+                   'Top Digital PCM Volume': '657', 'Bottom Digital PCM Volume': '657'},
+            'media': {'Top Analog PCM Volume': '10', 'Bottom Analog PCM Volume': '10',
+                      'Top Digital PCM Volume': '737', 'Bottom Digital PCM Volume': '737'},
+            'c9': {'Top Analog PCM Volume': '11', 'Bottom Analog PCM Volume': '14',
+                   'Top Digital PCM Volume': '817', 'Bottom Digital PCM Volume': '817'},
+        }[stage]
+        if speaker_levels:
+            speaker_defaults.update(speaker_levels)
+
+        controls = dict(earpiece_defaults)
+        controls['Incall Sink Mute'] = '0'
+        events = []
+
+        class Alsa:
+            opened = 0
+            closed = []
+            def snd_pcm_open(self, pointer, *args):
+                self.opened += 1
+                pointer._obj.value = self.opened
+                return 0
+            def snd_pcm_set_params(self, pcm, *args):
+                return 0
+            def snd_pcm_prepare(self, pcm):
+                return 0
+            def snd_pcm_state(self, pcm):
+                return 2
+            def snd_pcm_start(self, pcm):
+                return 0
+            def snd_pcm_drop(self, pcm):
+                return 0
+            def snd_pcm_close(self, pcm):
+                self.closed.append(pcm.value)
+                return 0
+
+        audio = VoiceAudio.__new__(VoiceAudio)
+        audio.saved = []
+        audio.pcms = []
+        audio.mic_boost_db = 0
+        audio.earpiece_cmd = '/usr/bin/omamobile-speaker-protection'
+        audio.alsa = Alsa()
+
+        def mixer(action, name, value=None):
+            events.append((action, name, value))
+            if action == 'cget':
+                return '  : values=%s\n' % controls.get(name, '0')
+            controls[name] = value
+            return ''
+
+        def run(args, **kwargs):
+            mode = args[-1].replace('omamobile-earpiece@', '').replace('.service', '')
+            events.append(('earpiece', mode))
+            if timeout_mode == mode:
+                raise voice_audio.subprocess.TimeoutExpired(args, kwargs.get('timeout', 90))
+            if fail_mode == mode:
+                class Failed:
+                    returncode = 1
+                    stdout = f'earpiece {mode} failed\n'
+                    stderr = ''
+                return Failed()
+            if force_status is not None and mode == 'off':
+                status_line = force_status
+            elif mode == 'on':
+                controls.update(earpiece_defaults)
+                status_line = (f'ok: stage {stage}, mode earpiece: Top 657/6 through PCM Source ASP; '
+                               'Bottom muted (Digital PCM Volume 0)\n')
+            else:
+                controls.update(speaker_defaults)
+                status_line = f'ok: stage {stage}, protection firmware with factory calibration\n'
+            with open(STATUS, 'w') as f:
+                f.write(status_line)
+            class Ok:
+                returncode = 0
+                stdout = stderr = ''
+            return Ok()
+
+        audio.mixer = mixer
+        return audio, events, controls, run
+
+    def test_speaker_toggle_mutes_verifies_ceilings_and_unmutes_across_stages(self):
+        for stage in ('media', 'c8', 'c9'):
+            with self.subTest(stage=stage):
+                audio, events, controls, run = self.switchable_fixture(stage=stage)
+                with patch.object(voice_audio.subprocess, 'run', run):
+                    with audio:
+                        self.assertTrue(audio.speaker_available)
+                        self.assertFalse(audio.speaker)
+                        events.clear()
+
+                        self.assertTrue(audio.set_speaker(True))
+                        self.assertTrue(audio.speaker)
+                        self.assertEqual(controls['Incall Sink Mute'], '0')
+                        mute_idx = events.index(('cset', 'Incall Sink Mute', '1'))
+                        ear_off_idx = events.index(('earpiece', 'off'))
+                        cget_idx = next(i for i, e in enumerate(events) if e[0] == 'cget')
+                        unmute_idx = events.index(('cset', 'Incall Sink Mute', '0'))
+                        self.assertLess(mute_idx, ear_off_idx)
+                        self.assertLess(ear_off_idx, cget_idx)
+                        self.assertLess(cget_idx, unmute_idx)
+
+                        # Idempotent call does not re-mute or invoke systemd again.
+                        count = len(events)
+                        self.assertTrue(audio.set_speaker(True))
+                        self.assertEqual(len(events), count)
+
+                        events.clear()
+                        self.assertFalse(audio.set_speaker(False))
+                        self.assertFalse(audio.speaker)
+                        self.assertEqual(controls['Incall Sink Mute'], '0')
+                        self.assertLess(events.index(('cset', 'Incall Sink Mute', '1')),
+                                        events.index(('earpiece', 'on')))
+                        self.assertLess(events.index(('earpiece', 'on')),
+                                        events.index(('cset', 'Incall Sink Mute', '0')))
+                self.assertFalse(audio.speaker)
+                self.assertEqual(events[-1], ('earpiece', 'off'))
+
+    def test_ending_call_from_speakerphone_restores_cleanly(self):
+        audio, events, controls, run = self.switchable_fixture(stage='c9')
+        with patch.object(voice_audio.subprocess, 'run', run):
+            with audio:
+                audio.set_speaker(True)
+                self.assertTrue(audio.speaker)
+            self.assertFalse(audio.speaker)
+            self.assertEqual(controls['Incall Sink Mute'], '0')
+            self.assertEqual(events[-1], ('earpiece', 'off'))
+
+    def test_speaker_ceilings_refuse_and_keep_sink_muted_then_earpiece_recovers(self):
+        bad_cases = (
+            ('media', {'Top Analog PCM Volume': '11'}, 'Top Analog PCM Volume is above 10'),
+            ('media', {'Top Digital PCM Volume': '738'}, 'Top Digital PCM Volume is above 737'),
+            ('c8', {'Top Analog PCM Volume': '7'}, 'Top Analog PCM Volume is above 6'),
+            ('c8', {'Bottom Digital PCM Volume': '658'}, 'Bottom Digital PCM Volume is above 657'),
+            ('c9', {'Top Analog PCM Volume': '18'}, 'Top Analog PCM Volume is above 17'),
+            ('c9', {'Bottom Analog PCM Volume': '18'}, 'Bottom Analog PCM Volume is above 17'),
+            ('c9', {'Top Digital PCM Volume': '818'}, 'Top Digital PCM Volume is above 817'),
+        )
+        for stage, overrides, reason in bad_cases:
+            with self.subTest(stage=stage, overrides=overrides):
+                audio, events, controls, run = self.switchable_fixture(stage=stage, speaker_levels=overrides)
+                with patch.object(voice_audio.subprocess, 'run', run):
+                    with audio:
+                        events.clear()
+                        with self.assertRaisesRegex(RuntimeError, reason):
+                            audio.set_speaker(True)
+                        self.assertFalse(audio.speaker)
+                        self.assertEqual(controls['Incall Sink Mute'], '1')
+                        self.assertNotIn(('cset', 'Incall Sink Mute', '0'), events)
+                        self.assertEqual([e for e in events if e[0] == 'earpiece'],
+                                         [('earpiece', 'off'), ('earpiece', 'on')])
+                        # Switching explicitly back to earpiece recovers and unmutes.
+                        self.assertFalse(audio.set_speaker(False))
+                        self.assertEqual(controls['Incall Sink Mute'], '0')
+
+    def test_speaker_refuses_wrong_protection_status_and_earpiece_switch_failure(self):
+        for status_line in ('muted: watchdog tripped\n',
+                            'ok: stage c9, mode earpiece: Top 657/6\n', ''):
+            with self.subTest(status_line=status_line):
+                audio, events, controls, run = self.switchable_fixture(
+                    stage='c9', force_status=status_line)
+                with patch.object(voice_audio.subprocess, 'run', run):
+                    with audio:
+                        with self.assertRaisesRegex(RuntimeError, 'not running in speaker mode'):
+                            audio.set_speaker(True)
+                        self.assertFalse(audio.speaker)
+                        self.assertEqual(controls['Incall Sink Mute'], '1')
+
+        for kw in ({'fail_mode': 'off'}, {'timeout_mode': 'off'}):
+            with self.subTest(kw=kw):
+                audio, events, controls, run = self.switchable_fixture(stage='c9', **kw)
+                with patch.object(voice_audio.subprocess, 'run', run):
+                    audio.__enter__()
+                    events.clear()
+                    with self.assertRaises((RuntimeError, voice_audio.subprocess.TimeoutExpired)):
+                        audio.set_speaker(True)
+                    self.assertFalse(audio.speaker)
+                    self.assertEqual(controls['Incall Sink Mute'], '1')
+                    self.assertEqual([e for e in events if e[0] == 'earpiece'],
+                                     [('earpiece', 'off'), ('earpiece', 'on')])
+                    with self.assertRaisesRegex(RuntimeError, 'earpiece mode off'):
+                        audio.__exit__(None, None, None)
+
+    def test_speaker_switch_guards(self):
+        audio, _, _, _ = self.switchable_fixture()
+        with self.assertRaisesRegex(RuntimeError, 'No call audio is running'):
+            audio.set_speaker(True)
+        audio.pcms = [1]
+        with self.assertRaises(ValueError):
+            audio.set_speaker('on')
+        audio.earpiece_cmd = None
+        self.assertFalse(audio.speaker_available)
+        with self.assertRaisesRegex(RuntimeError, 'not switchable'):
+            audio.set_speaker(True)
+        audio.earpiece_cmd = '/usr/bin/omamobile-speaker-protection'
+        audio.tegu = True
+        self.assertFalse(audio.speaker_available)
+        with self.assertRaisesRegex(RuntimeError, 'not switchable'):
+            audio.set_speaker(True)

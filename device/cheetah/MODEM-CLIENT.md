@@ -140,7 +140,7 @@ registration indication), unless `ims_required = yes`.
 | Gap | Effect |
 |---|---|
 | Call audio | On by default on the Pixel 7 Pro from `omamobile-modem-sit` 0.3.30 with `omamobile-device-cheetah` 0.1.44 (its `/usr/lib/omamobile/modem-sit.conf.d/50-cheetah.conf` sets `card = auto`), each call in the protection service's earpiece mode and refused without it (the call goes on silent); `none` on phones whose device package sets nothing (from 0.3.3 to 0.3.29 the default was `none` everywhere) |
-| Speakerphone | Not routed; calls use the stock voice path (EP5 to TDM 0) |
+| Speakerphone | Switchable from `omamobile-sit speaker on\|off` and the socket (the shell's button is still to come) |
 | Call waiting, conference, emergency and short codes, MMS download | Refused or not implemented (emergency numbers are refused by the dialer check: **this phone cannot call emergency services under Linux**) |
 | Signal strength | Reported as 0 |
 | Operator name | GET_OPERATOR decoded with the research note's layout, display only, not yet seen on hardware |
@@ -191,12 +191,12 @@ connect. Replies are `{"ok": true, "result": ...}` or `{"ok": false,
 
 | Request | Result |
 |---|---|
-| `{"action": "status"}` | `modem` (`stage`, `registration`, `tech`, `operator`, `plmn`, `operator_name`, `voice`, `sms`, `data`; from 0.3.0 also `radio` on/off/unavailable, `sim` (`state` absent/detected/pin/puk/network-locked/ready/error, PIN and PUK retries; never an AID, label, ICCID or IMSI) and `emergency_numbers`), `calls` (id, number, direction, state, reason), `sms` (`received`: the IDs not yet deleted), `audio` (running, mute) |
+| `{"action": "status"}` | `modem` (`stage`, `registration`, `tech`, `operator`, `plmn`, `operator_name`, `voice`, `sms`, `data`; from 0.3.0 also `radio` on/off/unavailable, `sim` (`state` absent/detected/pin/puk/network-locked/ready/error, PIN and PUK retries; never an AID, label, ICCID or IMSI) and `emergency_numbers`), `calls` (id, number, direction, state, reason), `sms` (`received`: the IDs not yet deleted), `audio` (running, mute, speaker, speaker_available) |
 | `{"action": "subscribe"}` (0.3.0) | `{"subscribed": true}`, then the connection stays open: `{"event": "status", "status": {...}}` (the status above) at once and after every change. At most 8 subscribers; one that stops reading is dropped and resynchronises by reconnecting. `omamobile-mmd` is its client |
 | `{"action": "dial", "number": "+1..."}` | `{"call": id}`; needs IMS voice registration; international form |
 | `{"action": "accept"\|"hangup"\|"delete-call", "id": ...}` | `{}` |
 | `{"action": "dtmf", "id": ..., "keys": "12#"}` | `{}` |
-| `{"action": "audio", "what": "mute", "value": "on"\|"off"}` | the audio state |
+| `{"action": "audio", "what": "mute"\|"speaker", "value": "on"\|"off"}` | the audio state |
 | `{"action": "sms-send", "request_id": <32 hex>, "number": ..., "text": ...}` | `state` sent/failed/unknown; the same id never sends twice |
 | `{"action": "sms-status", "request_id": ...}`, `{"action": "sms-list"}`, `{"action": "sms-delete", "id": ...}` | |
 | `{"action": "screen-state", "on": bool}` | SIT screen state and the indication filter (fewer wakeups with the screen off); refused during a call |
@@ -208,7 +208,7 @@ every change, for pollers.
 ## 3. The user-facing path for calls, SMS and data
 
 **Today: the `omamobile-sit` CLI and the socket above.** `omamobile-sit
-status`, `dial`, `answer`, `hangup`, `dtmf`, `mute`, `sms send|list|delete`,
+status`, `dial`, `answer`, `hangup`, `dtmf`, `mute`, `speaker`, `sms send|list|delete`,
 `data on|off`, `watch`. Mobile data needs nothing from the user once
 `omamobile-sit-data` runs: rmnet0 is a fallback route behind Wi-Fi, so any
 application uses it when Wi-Fi is down.
