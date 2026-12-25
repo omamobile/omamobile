@@ -4,32 +4,61 @@
 # DSPs (such as SM8250 SDSP/SLPI) over /dev/fastrpc-* so libssc and
 # iio-sensor-proxy can enumerate hardware sensors.
 # Maintainer: Santiago <villavicencioandrs@gmail.com>
+#
+# A snapshot of upstream main with patches. 0001-0007 are the SM8450 series
+# (https://github.com/aaronsb/sm-x800-linux, pmaports-overlay/temp/hexagonrpcd;
+# 0001-0005 are upstream PR #26): the Snapdragon Sensor Core on SM8450 and
+# SM8475 rewrites its registry while it starts, which 0.5.0 serves read-only,
+# and asks the sns_registry local interface for Android properties. 0008 reads
+# those answers from DIR/sensors/properties. 0009 is omamobile's sns_reg_version
+# and ssc_hw_rev mapping, rebased. Back to a release once one carries them.
 
 pkgname=hexagonrpc
-pkgver=0.5.0
-pkgrel=2
+_commit=598b591ae9da6a6cfe2ca5ea78998019ca6395ea
+pkgver=0.5.0.r20260824.g598b591
+pkgrel=1
 pkgdesc='FastRPC ioctl wrapper and reverse-tunnel daemon for Qualcomm Hexagon DSPs'
 arch=(aarch64)
 url='https://github.com/linux-msm/hexagonrpc'
 license=(GPL-3.0-or-later)
 depends=(glibc)
 makedepends=(meson ninja linux-api-headers)
-source=("$pkgname-$pkgver.tar.gz::https://github.com/linux-msm/hexagonrpc/archive/refs/tags/v$pkgver.tar.gz"
+_patches=(0001-hexagonfs-add-create-write-truncate-unlink-and-renam.patch
+          0002-apps_std-serve-fopen-fwrite-fsync-fremove-ftrunc-and.patch
+          0003-listener-answer-unsupported-requests-and-fetch-input.patch
+          0004-rpcd_builder-map-the-registry-s-parent-directory-whe.patch
+          0005-hexagonrpcd-fix-descriptor-lifetimes-and-the-write-p.patch
+          0006-hexagonrpcd-serve-the-sns_registry-interface-with-a-.patch
+          0007-hexagonrpcd-line-buffer-stdout.patch
+          0008-hexagonrpcd-sns_registry-read-the-answers-from-the-d.patch
+          0009-rpcd_builder-map-sns_reg_version-and-ssc_hw_rev.patch)
+source=("$pkgname-$_commit.tar.gz::https://github.com/linux-msm/hexagonrpc/archive/$_commit.tar.gz"
         hexagonrpc.sysusers
         60-hexagonrpc.rules
-        0001-rpcd-builder-map-sns_reg_version-and-ssc_hw_rev.patch)
-sha256sums=('2173985932ab68d8ac593f9954357123bdbbbe9ba5f1b17a098d9cbcec22c5d5'
+        "${_patches[@]}")
+sha256sums=('05181d130f1e3a3f4c368be606a627562f7abd972c5efff92a21d66d35a2fe51'
             'e0a6b4f3b70a29adcf16566b40006fe5c7c5d8314fdf8ff19abe9bd67e39511b'
             '1d4bda3814eb1e0134848d260c62eae181cf851755423ec01d409b69d3525263'
-            '786b1e67cd8d465a830a8687dbb447ed75c96fae958e376f4c1a3a75d97a75d5')
+            '11942990e10f52a292cc7ad1af6ef4138a411d4cbc3436607392d6163536c96e'
+            '6c678ceeeb5c26d2023240acced4f0e8ea5a7309827715c51c07e50cc94146d2'
+            '6ce704718c76ccc5f1403c4f48dcc3d97bc5f15bcfcb010928594a102014bdaf'
+            'c66e2271614cbe57a1774bd36a29128e5f8869378d830ef633ed01067c286e84'
+            'a29998dd23d94196c89fb8c6d1abd3209f11a250044486c3392b8abdaad0c73e'
+            'b95f28889767d38cbabd67a973570f45e74274675d39757a631b8feb93f91f4e'
+            'c272328a5d2011da13ab530e9daefbb2453cc981515cfd15c39e33ae88fafcee'
+            '7cd6442b8a40347bab05fac2e318d48a3b6537ed36483cc936ee659232d4bebb'
+            '236cec79273031c2d0979c761cf329e2c164fc5cc9fa8daf8a99f350eba28b2b')
 
 prepare() {
-  cd "$pkgname-$pkgver"
-  patch -Np1 -F0 -i ../0001-rpcd-builder-map-sns_reg_version-and-ssc_hw_rev.patch
+  cd "$pkgname-$_commit"
+  local p
+  for p in "${_patches[@]}"; do
+    patch -Np1 -F0 -i "../$p"
+  done
 }
 
 build() {
-  arch-meson "$pkgname-$pkgver" build
+  arch-meson "$pkgname-$_commit" build
   meson compile -C build
 }
 
