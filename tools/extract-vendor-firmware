@@ -113,7 +113,7 @@
 # bluetooth.img are taken first, as for enchilada). Nothing comes from
 # the vendor partition, which this phone keeps inside super:
 #
-#   modem/image/{adsp,a730_zap,modem,ipa_fws}.mdt -> qcom/sm8475/osom/ingot/*.mbn
+#   modem/image/{adsp,a730_zap,modem,ipa_fws,slpi}.mdt -> qcom/sm8475/osom/ingot/*.mbn
 #   modem/image/<the same>.bNN                  -> beside the matching .mbn
 #   modem/image/modem_pr/...                    -> qcom/sm8475/osom/ingot/modem_pr/...
 #   bluetooth/image/hpbtfw21.tlv                -> qca/{wcn,}hpbtfw21.tlv
@@ -610,7 +610,7 @@ case $DEVICE_OPT in
     # ath11k's board name: the chip's PCI IDs, QMI chip and board ids, and
     # the device tree's qcom,calibration-variant
     WLAN_BOARD_NAME="bus=pci,vendor=17cb,device=1103,subsystem-vendor=17cb,subsystem-device=0108,qmi-chip-id=18,qmi-board-id=255,variant=OSOM_ingot"
-    SPLIT=(modem/image/adsp modem/image/a730_zap modem/image/modem modem/image/ipa_fws)
+    SPLIT=(modem/image/adsp modem/image/a730_zap modem/image/modem modem/image/ipa_fws modem/image/slpi)
     TREES=(modem/image/modem_pr)
     MAP=(
       "bluetooth/image/hpbtfw21.tlv|qca/wcnhpbtfw21.tlv"

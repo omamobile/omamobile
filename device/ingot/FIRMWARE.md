@@ -8,7 +8,8 @@ packages. ADSP, the GPU, Wi-Fi, Bluetooth and the loudspeakers came up
 (Results, below). Nothing that comes from a hand copy is left on the phone.
 The modem followed with omamobile-device-ingot 0.3.2: it registers on
 T-Mobile (LTE and 5G NR) at boot and carries data over IPA (The modem,
-below).
+below). The sensors followed with 0.4.2: accelerometer, light, proximity and
+compass through the SLPI (The sensors, below).
 
 The ADSP, the GPU's zap shader, the modem, Bluetooth and the Wi-Fi board data need
 firmware that OSOM signed or tuned for this phone. Omamobile doesn't ship
@@ -25,6 +26,7 @@ phone's own partitions) and puts it where the kernel looks first:
 | `qcom/sm8475/osom/ingot/modem.mbn` and its `.b00`-`.b28` | the modem (`qcom_q6v5_pas`) | `NON-HLOS.bin`: `image/modem.mdt` and `.bNN` |
 | `qcom/sm8475/osom/ingot/ipa_fws.mbn` and its `.b00`-`.b04` | IPA's GSI firmware (`ipa`, `qcom,gsi-loader = "self"`) | `NON-HLOS.bin`: `image/ipa_fws.mdt` and `.bNN` |
 | `qcom/sm8475/osom/ingot/modem_pr/...` (156 files) | the modem's carrier configuration (MCFG), through `tqftpserv` | `NON-HLOS.bin`: the `image/modem_pr` tree |
+| `qcom/sm8475/osom/ingot/slpi.mbn` and its `.b00`-`.b23` (no `.b22`, an empty segment) | the SLPI, the sensor DSP (`qcom_q6v5_pas`) | `NON-HLOS.bin`: `image/slpi.mdt` and `.bNN` |
 | `qca/wcnhpbtfw21.tlv`, `qca/hpbtfw21.tlv` | Bluetooth's rampatch (`btqca`) | `BTFM.bin` (`bluetooth`): `image/hpbtfw21.tlv` |
 | `qca/wcnhpnv21g.bin`, `qca/hpnv21g.bin` | Bluetooth's NVM (`btqca`, GF chip) | `BTFM.bin`: `image/hpnv21g.bin` |
 | `ath11k/WCN6855/hw2.1/board-2.bin` | Wi-Fi board data (`ath11k`) | `NON-HLOS.bin`: `image/qca6490/bdwlang.elf`, with a MAC written in |
@@ -71,7 +73,7 @@ From packages, not from the phone:
 
 ## The modem
 
-`omamobile-device-ingot` 0.3.2 runs it, as on dodge:
+`omamobile-device-ingot` (0.3.2 on) runs it, as on dodge:
 
 - **EFS is served from copies.** `omamobile-ingot-modem-efs` copies
   `modemst1`, `modemst2`, `fsg` and `fsc` once (dd, read only) into
@@ -82,10 +84,19 @@ From packages, not from the phone:
   (IPA v5.1, `ipa_fw_mem`, `qcom,gsi-loader = "self"`) and
   `CONFIG_RPMSG_WWAN_CTRL`. The chainloader loads stage 2 above 0xa0000000
   (`--mem-min`), so kexec doesn't place it inside `rmtfs_mem`.
-- **Start before ModemManager.** `omamobile-ingot-modem start` returns only
-  once the modem answers QMI. With ModemManager already up while the MPSS
-  booted, the modem crashed three times (`glink_channel_migration.c:667`
-  assertion) before it stayed up.
+- **Keep ModemManager off the AT ports.** The modem crashed
+  (`glink_channel_migration.c:667` assertion, then recovered) when
+  ModemManager probed the two glink AT ports `rpmsg_wwan_ctrl` makes
+  (`wwan0at0`, `wwan0at1`) in its first seconds: three times with
+  ModemManager already up when the MPSS booted, twice when it started 5 s
+  after. The qcom-soc plugin uses QMI over QRTR and IPA only, so
+  `79-omamobile-ingot-mm.rules` sets `ID_MM_PORT_IGNORE` on them; with
+  that, three boots in a row had no crash. `omamobile-ingot-modem start`
+  also returns only once the modem answers QMI.
+- **A modem crash loses the SIM.** After recovery the modem comes back
+  with the present pins unbiased and no session (sim-missing); `systemctl
+  restart omamobile-ingot-modem` (or `omamobile-ingot-modem sim` with
+  ModemManager stopped) brings it back. Nothing does that by itself yet.
 - **It boots in "shutting-down".** The start step sets it online.
 - **The SIM present pins need a pull-up.** The modem muxes GPIO 133
   (`uim0_present`, slot 1) and 137 (`uim1_present`, slot 2) with no bias,
@@ -97,6 +108,40 @@ From packages, not from the phone:
   failed, sim-missing) without it. The start step activates the primary GW
   session on the first USIM it finds.
 - `/etc/omamobile/modem.disable` keeps all three units from starting.
+
+## The sensors
+
+The SLPI (`&remoteproc_slpi`, the phone's `slpi.mbn`) runs the Snapdragon
+Sensor Core: QRTR service 400 and the FastRPC node `/dev/fastrpc-sdsp`.
+`omamobile-device-ingot` 0.4.2 serves it what it reads from Android:
+
+- **The tree comes from the phone.** `omamobile-ingot-sensors init`
+  (`omamobile-ingot-sensors.service`, once) builds
+  `/var/lib/omamobile/sensors/ingot` from the phone's own partitions, read
+  only: `/etc/sensors` from `vendor_a` (found in `super`'s LP metadata, read
+  through a read-only loop device), the stock hub's registry with this
+  phone's factory calibration from `persist`, and `/sdsp` (`fastrpc_shell_2`,
+  the sensor skels) from `dsp_a`. It adds `socinfo/` (stock's
+  `hw_platform=Ingot`, `platform_subtype=QRD` and so on, served as
+  `/sys/devices/soc0`) and `sensors/properties` (`ro.revision=MP` and the
+  rest, for the hub's `sns_registry` questions). A built tree is left
+  alone: the hub keeps its own state in the registry.
+- **hexagonrpcd has to serve writes.** The hub rewrites its registry
+  (`temp.json`, then a rename) and asks the `sns_registry` interface for
+  properties; 0.5.0 refuses both, and the hub retries forever. The
+  `hexagonrpc` package is upstream main (598b591) with the SM8450 series
+  from aaronsb/sm-x800-linux (PR #26 and the `sns_registry` interface)
+  and a patch that reads the answers from `DIR/sensors/properties`.
+  `hexagonrpcd-sdsp.service.d/ingot.conf` passes `-R` with the tree.
+- **udev starts it.** `81-omamobile-ingot-sensors.rules` starts
+  `hexagonrpcd-sdsp.service` when `/dev/fastrpc-sdsp` appears, and gives
+  iio-sensor-proxy `ssc-accel ssc-light ssc-proximity ssc-compass` there
+  (libssc 0.4.4 and iio-sensor-proxy 3.9 from ALARM), none on the ADSP.
+- **No extra rails.** Unlike the Galaxy Tab S8+, whose sensors needed two
+  PMIC rails declared, the Saga's read without any.
+- **Not yet:** the accelerometer's mount matrix (libssc falls back to
+  identity), the gyroscope, barometer, SAR and hall sensor (libssc has no
+  support for them), and auto-rotate.
 
 ## On the computer
 
@@ -136,3 +181,13 @@ came up from `updates/`, `omamobile-ingot-modem` finished in 7.5 s
 home, LTE and 5G NR, in under a minute of uptime, with no modem crash. A
 bearer (`apn=fast.t-mobile.com`, IPv4v6) came up on `qmapmux0.0`, and IPv6
 pings and HTTPS went over it.
+
+Sensors (kernel 7.3.0-rc6-ingot-g102b6bb417d0, omamobile-device-ingot 0.4.2,
+hexagonrpc 0.5.0.r20260824.g598b591): the SLPI came up from `updates/`,
+`omamobile-ingot-sensors` built the tree (77 configs, 278 registry files),
+and the hub rewrote its registry through hexagonrpcd. `ssccli` read the
+accelerometer (X 1.49, Y 0.33, Z 10.04 m/s², the phone nearly flat), light
+(167 lux), proximity (far), magnetometer (-71, 19, -21 µT) and compass
+(73.6°), and `monitor-sensor` saw all four of iio-sensor-proxy's sensors
+(tilt face-up) after a reboot, with the modem registered and no modem
+crash.

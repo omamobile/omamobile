@@ -616,7 +616,7 @@ make_ingot() {
   rm -rf "${s:?}"
   mkdir -p "$s/NON-HLOS.bin.d/image/qca6490" "$s/NON-HLOS.bin.d/verinfo" "$s/BTFM.bin.d/image"
   fat_img "$s/NON-HLOS.bin"; fat_img "$s/BTFM.bin"
-  for n in adsp a730_zap modem ipa_fws; do make_mdt "$s/NON-HLOS.bin.d/image" "$n" "$g"; done
+  for n in adsp a730_zap modem ipa_fws slpi; do make_mdt "$s/NON-HLOS.bin.d/image" "$n" "$g"; done
   mkdir -p "$s/NON-HLOS.bin.d/image/modem_pr/mcfg/configs/mcfg_sw/generic/NA/TMO/Commercial" "$s/NON-HLOS.bin.d/image/modem_pr/so"
   echo "mcfg $g" > "$s/NON-HLOS.bin.d/image/modem_pr/mcfg/configs/mcfg_sw/generic/NA/TMO/Commercial/mcfg_sw.mbn"
   echo "dig $g" > "$s/NON-HLOS.bin.d/image/modem_pr/mcfg/configs/mcfg_sw/mbn_sw.dig"
@@ -634,7 +634,7 @@ make_ingot() {
 ING=qcom/sm8475/osom/ingot
 INGOT_FILES=$( {
   printf '%s\n' qca/hpbtfw21.tlv qca/hpnv21g.bin qca/wcnhpbtfw21.tlv qca/wcnhpnv21g.bin ath11k/WCN6855/hw2.1/board-2.bin
-  for x in adsp a730_zap modem ipa_fws; do
+  for x in adsp a730_zap modem ipa_fws slpi; do
     printf '%s\n' "$ING/$x.mbn" "$ING/$x.b00" "$ING/$x.b01" "$ING/$x.b02" "$ING/$x.b03"
   done
   printf '%s\n' "$ING/modem_pr/mcfg/configs/mcfg_sw/generic/NA/TMO/Commercial/mcfg_sw.mbn" \
@@ -676,7 +676,7 @@ if run "$t/none" "$is" -d ingot -n "$SERIAL" -o "$o"; then
   (cd "$o/$FW" && sha256sum --quiet -c "$o/vendor-firmware.sha256") || fail "ingot: the checksums match"
   cmp -s "$o/$FW/$ING/modem_pr/so/925_0_0.mbn" "$is/NON-HLOS.bin.d/image/modem_pr/so/925_0_0.mbn" ||
     fail "ingot: the modem's carrier configuration tree is copied as it is"
-  for x in adsp a730_zap modem ipa_fws; do
+  for x in adsp a730_zap modem ipa_fws slpi; do
     cmp -s "$o/$FW/$ING/$x.mbn" "$is/NON-HLOS.bin.d/image/$x.mdt" &&
       cmp -s "$o/$FW/$ING/$x.b03" "$is/NON-HLOS.bin.d/image/$x.b03" || fail "ingot: $x's .mdt and segments are copied as they are"
   done
