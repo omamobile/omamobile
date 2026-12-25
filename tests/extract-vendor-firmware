@@ -34,7 +34,8 @@
 # (both taken with -f); and with mtools, mkfs.fat and mkfs.ext4 -d on the
 # host, the same from real FAT16 images cut to fit, as stock's are. ingot,
 # from made-up NON-HLOS.bin and BTFM.bin stand-ins with no vendor image:
-# the split ADSP and zap shader, the GF chip's Bluetooth files under the
+# the split ADSP, zap shader, modem and IPA firmware, the modem's
+# carrier configuration tree, the GF chip's Bluetooth files under the
 # names btqca asks for first and its older ones, and a
 # board-2.bin under ath11k's board name whose board data is stock's but for
 # the serial's MAC (the same on every run) and its checksum word; a
@@ -396,6 +397,19 @@ fi
 cp -- "$img.d/$p" "$out"
 EOF
 chmod +x "$t/bin/mcopy"
+# mdir -/ -b -i IMG ::/DIR: the tree under IMG.d/DIR, directories with a
+# trailing /, as mtools lists them
+cat > "$t/bin/mdir" <<'EOF2'
+#!/bin/bash
+set -u
+img="" args=()
+while (($#)); do case $1 in -/|-b) ;; -i) img=$2; shift ;; *) args+=("$1") ;; esac; shift; done
+[[ ${MTOOLS_SKIP_CHECK:-} == 1 ]] || { echo "mdir stand-in: MTOOLS_SKIP_CHECK=1 is not set" >&2; exit 1; }
+p=${args[0]#::/}
+[[ -d $img.d/$p ]] || { echo "Directory ::/$p not found" >&2; exit 1; }
+(cd "$img.d" && find "$p" -mindepth 1 \( -type d -printf '::/%p/\n' \) -o \( -type f -printf '::/%p\n' \))
+EOF2
+chmod +x "$t/bin/mdir"
 fat_img() {
   head -c 512 /dev/zero > "$1"
   printf 'FAT16   ' | dd of="$1" bs=1 seek=54 conv=notrunc status=none
@@ -602,7 +616,11 @@ make_ingot() {
   rm -rf "${s:?}"
   mkdir -p "$s/NON-HLOS.bin.d/image/qca6490" "$s/NON-HLOS.bin.d/verinfo" "$s/BTFM.bin.d/image"
   fat_img "$s/NON-HLOS.bin"; fat_img "$s/BTFM.bin"
-  for n in adsp a730_zap; do make_mdt "$s/NON-HLOS.bin.d/image" "$n" "$g"; done
+  for n in adsp a730_zap modem ipa_fws; do make_mdt "$s/NON-HLOS.bin.d/image" "$n" "$g"; done
+  mkdir -p "$s/NON-HLOS.bin.d/image/modem_pr/mcfg/configs/mcfg_sw/generic/NA/TMO/Commercial" "$s/NON-HLOS.bin.d/image/modem_pr/so"
+  echo "mcfg $g" > "$s/NON-HLOS.bin.d/image/modem_pr/mcfg/configs/mcfg_sw/generic/NA/TMO/Commercial/mcfg_sw.mbn"
+  echo "dig $g" > "$s/NON-HLOS.bin.d/image/modem_pr/mcfg/configs/mcfg_sw/mbn_sw.dig"
+  echo "so $g" > "$s/NON-HLOS.bin.d/image/modem_pr/so/925_0_0.mbn"
   make_bdf "$s/NON-HLOS.bin.d/image/qca6490/bdwlang.elf" "$g"
   make_bdf "$s/NON-HLOS.bin.d/image/qca6490/bdwlan.elf" "other $g"   # not copied
   echo "amss20 $g" > "$s/NON-HLOS.bin.d/image/qca6490/amss20.bin"    # not copied
@@ -616,9 +634,11 @@ make_ingot() {
 ING=qcom/sm8475/osom/ingot
 INGOT_FILES=$( {
   printf '%s\n' qca/hpbtfw21.tlv qca/hpnv21g.bin qca/wcnhpbtfw21.tlv qca/wcnhpnv21g.bin ath11k/WCN6855/hw2.1/board-2.bin
-  for x in adsp a730_zap; do
+  for x in adsp a730_zap modem ipa_fws; do
     printf '%s\n' "$ING/$x.mbn" "$ING/$x.b00" "$ING/$x.b01" "$ING/$x.b02" "$ING/$x.b03"
   done
+  printf '%s\n' "$ING/modem_pr/mcfg/configs/mcfg_sw/generic/NA/TMO/Commercial/mcfg_sw.mbn" \
+    "$ING/modem_pr/mcfg/configs/mcfg_sw/mbn_sw.dig" "$ING/modem_pr/so/925_0_0.mbn"
 } | LC_ALL=C sort)
 SERIAL=FAKESN1
 # The MAC the header promises: 02, then sha256("SERIAL-wlan0")'s first five bytes
@@ -654,7 +674,9 @@ if run "$t/none" "$is" -d ingot -n "$SERIAL" -o "$o"; then
   [[ $(listed "$o") == "$INGOT_FILES" ]] ||
     { diff <(echo "$INGOT_FILES") <(listed "$o") || true; fail "ingot: the checksum list names the device tree's files and every segment"; }
   (cd "$o/$FW" && sha256sum --quiet -c "$o/vendor-firmware.sha256") || fail "ingot: the checksums match"
-  for x in adsp a730_zap; do
+  cmp -s "$o/$FW/$ING/modem_pr/so/925_0_0.mbn" "$is/NON-HLOS.bin.d/image/modem_pr/so/925_0_0.mbn" ||
+    fail "ingot: the modem's carrier configuration tree is copied as it is"
+  for x in adsp a730_zap modem ipa_fws; do
     cmp -s "$o/$FW/$ING/$x.mbn" "$is/NON-HLOS.bin.d/image/$x.mdt" &&
       cmp -s "$o/$FW/$ING/$x.b03" "$is/NON-HLOS.bin.d/image/$x.b03" || fail "ingot: $x's .mdt and segments are copied as they are"
   done
@@ -720,9 +742,28 @@ ingot_refuses "a rampatch that isn't a TLV of type 1" "hpbtfw21.tlv is not a Qua
   'tlv "$is/BTFM.bin.d/image/hpbtfw21.tlv" 2 "nvm in the wrong place"' -n "$SERIAL"
 ingot_refuses "another SoC's modem image" "NON-HLOS.bin is not a Palima (SM8475) modem image (verinfo/ver_info.txt: SDM845.LA.0.0)" \
   'printf "{\"Meta_Build_ID\": \"SDM845.LA.0.0\"}\n" > "$is/NON-HLOS.bin.d/verinfo/ver_info.txt"' -n "$SERIAL"
+ingot_refuses "no carrier configuration tree" "NON-HLOS.bin has no /image/modem_pr, or it could not be read" \
+  'rm -r "$is/NON-HLOS.bin.d/image/modem_pr"' -n "$SERIAL"
+ingot_refuses "a carrier configuration file that can't be read" "NON-HLOS.bin has /image/modem_pr/so/925_0_0.mbn, but it could not be read" \
+  'echo image/modem_pr/so/925_0_0.mbn > "$is/NON-HLOS.bin.d/.fail-read"' -n "$SERIAL"
 ingot_refuses "a partition image missing" "holds no bluetooth.img or bluetooth_a.img or BTFM.bin" \
   'rm "$is/BTFM.bin"' -n "$SERIAL"
 refuses "-n for another device" "-n is for ingot only" "$t/v1" "$t/ext4.img" -n "$SERIAL"
+# An .mdt holding only the headers and hash, a later segment's file offset
+# inside it (stock's ipa_fws): qcom_q6v5_pas loads it from the .bNN, so
+# ingot takes it; enchilada's modem loader (q6v5_mss) would read that
+# segment from the file, so enchilada refuses it
+inside_mdt() { python3 -I -c 'import struct, sys; p = sys.argv[1]; d = bytearray(open(p, "rb").read()); o = 52 + 32 * 2; struct.pack_into("<I", d, o + 4, len(d) - 8); open(p, "wb").write(d)' "$1"; }
+make_ingot "$is" gen10
+inside_mdt "$is/NON-HLOS.bin.d/image/ipa_fws.mdt"
+if run "$t/none" "$is" -d ingot -n "$SERIAL" -o "$t/ingot-inside"; then
+  pass "ingot: a segment whose file offset lies inside the .mdt is loaded from its .bNN"
+else
+  cat "$t/log"; fail "ingot: a segment whose file offset lies inside the .mdt is loaded from its .bNN"
+fi
+ench_refuses "a modem segment starting inside the .mdt" "modem.mbn segment 2 starts inside the file and runs past its end" \
+  'inside_mdt "$es/modem_a.img.d/image/modem.mdt"'
+es=$t/ench-src
 # -f takes another SoC's modem image
 make_ingot "$is" gen9
 printf '{"Meta_Build_ID": "SDM845.LA.0.0"}\n' > "$is/NON-HLOS.bin.d/verinfo/ver_info.txt"

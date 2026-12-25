@@ -113,8 +113,9 @@
 # bluetooth.img are taken first, as for enchilada). Nothing comes from
 # the vendor partition, which this phone keeps inside super:
 #
-#   modem/image/{adsp,a730_zap}.mdt             -> qcom/sm8475/osom/ingot/*.mbn
+#   modem/image/{adsp,a730_zap,modem,ipa_fws}.mdt -> qcom/sm8475/osom/ingot/*.mbn
 #   modem/image/<the same>.bNN                  -> beside the matching .mbn
+#   modem/image/modem_pr/...                    -> qcom/sm8475/osom/ingot/modem_pr/...
 #   bluetooth/image/hpbtfw21.tlv                -> qca/{wcn,}hpbtfw21.tlv
 #   bluetooth/image/hpnv21g.bin                 -> qca/{wcn,}hpnv21g.bin
 #   modem/image/qca6490/bdwlang.elf             -> ath11k/WCN6855/hw2.1/board-2.bin
@@ -137,9 +138,12 @@
 # the board data, and the word at 0x0a is set so the 16-bit words still
 # XOR to 0xffff, as the chip checks. The Wi-Fi firmware itself (amss.bin,
 # m3.bin) is linux-firmware's nfa765 build: stock's amss20.bin crashes
-# under ath11k. Not copied: the protection-domain maps (*.jsn: the
-# kernel's qcom_pd_mapper has SM8475's) and the modem's own firmware (no
-# modem support yet). The modem image's verinfo/ver_info.txt must name a
+# under ath11k. modem_pr is the modem's carrier configuration (MCFG), which
+# the modem reads through tqftpserv from beside its own image (tqftpserv
+# looks in the remoteproc's firmware directory, updates/ first); the tree
+# is listed with mdir and copied file by file, each one in the checksum
+# list. Not copied: the protection-domain maps (*.jsn: the kernel's
+# qcom_pd_mapper has SM8475's). The modem image's verinfo/ver_info.txt must name a
 # Palima (SM8475) build; -f skips that check.
 #
 # The Pixel 9a (-d tegu; <board> is "google,zumapro-tegu"):
@@ -313,6 +317,9 @@ VENDOR_DEVICE="" VENDOR_HINT=""
 # in the refusal)
 declare -A IMG=() PART_NAMES=()
 SPLIT=() PARTS=() PART_IMAGES="" MODEM_META="" MODEM_SOC=""
+# ingot: directory trees in a FAT image (root/path), each file mapped to
+# QCOM_FW/<the tree's name>/... once it is read
+TREES=()
 # ingot: the phone's serial number (-n), for its Wi-Fi MAC address
 SERIAL=""
 # ingot: the Wi-Fi board data in the modem image, the board-2.bin it goes
@@ -603,7 +610,8 @@ case $DEVICE_OPT in
     # ath11k's board name: the chip's PCI IDs, QMI chip and board ids, and
     # the device tree's qcom,calibration-variant
     WLAN_BOARD_NAME="bus=pci,vendor=17cb,device=1103,subsystem-vendor=17cb,subsystem-device=0108,qmi-chip-id=18,qmi-board-id=255,variant=OSOM_ingot"
-    SPLIT=(modem/image/adsp modem/image/a730_zap)
+    SPLIT=(modem/image/adsp modem/image/a730_zap modem/image/modem modem/image/ipa_fws)
+    TREES=(modem/image/modem_pr)
     MAP=(
       "bluetooth/image/hpbtfw21.tlv|qca/wcnhpbtfw21.tlv"
       "bluetooth/image/hpbtfw21.tlv|qca/hpbtfw21.tlv"
@@ -668,6 +676,7 @@ elif [[ -n $PART_IMAGES ]]; then
       die "${IMG[$p]} is not a FAT image (the $p partition holds a FAT file system)"
   done
   need mcopy "install mtools"
+  ((${#TREES[@]} == 0)) || need mdir "install mtools"
   need python3 "install python3"
   say "Images: modem ${IMG[modem]##*/}, bluetooth ${IMG[bluetooth]##*/}${IMG[vendor]:+, vendor ${IMG[vendor]##*/}} (in $SRC)"
 else
@@ -892,6 +901,17 @@ if [[ -n $PART_IMAGES ]]; then
       read_part "$b" && MAP+=("$b|$QCOM_FW/${b##*/}") || true
     done
   done
+  # Each tree's files (mdir -/ lists them as ::/path, directories with a
+  # trailing /); an empty or unreadable tree is refused
+  for tr in "${TREES[@]}"; do
+    files=$(MTOOLS_SKIP_CHECK=1 mdir -/ -b -i "${IMG[${tr%%/*}]}" "::/${tr#*/}" 2>/dev/null | sed -n 's|^::/||p' | grep -v '/$') || files=""
+    [[ -n $files ]] || die "${IMG[${tr%%/*}]} has no /${tr#*/}, or it could not be read"
+    while IFS= read -r f; do
+      [[ $f == "${tr#*/}/"* && $f != *..* ]] || die "${IMG[${tr%%/*}]}: unexpected path /$f under /${tr#*/}"
+      read_part "${tr%%/*}/$f" || die "${IMG[${tr%%/*}]} has /$f, but it could not be read"
+      MAP+=("${tr%%/*}/$f|$QCOM_FW/${tr##*/}/${f#"${tr#*/}"/}")
+    done <<< "$files"
+  done
   # ingot: the Wi-Fi board data, made into board-2.bin below
   [[ -z ${WLAN_BDF:-} ]] || read_part "$WLAN_BDF" ||
     die "${IMG[modem]} has no /${WLAN_BDF#*/}, or it could not be read"
@@ -1068,7 +1088,10 @@ fi
 # an image as split once one segment runs past the file
 # (qcom_mdt_bins_are_split), and then reads every loadable segment from its
 # .bNN, which must be exactly the segment's size; q6v5_mss reads the modem's
-# segments one by one, from the file when one starts inside it. Loadable:
+# segments one by one, from the file when one starts inside it (enchilada's
+# modem: the check takes "mss"; ingot loads every image through
+# qcom_q6v5_pas, whose .mdt can hold only the headers and hash with a later
+# segment's file offset inside it, as stock's ipa_fws does). Loadable:
 # PT_LOAD, not the hash segment, with a size in memory (mdt_phdr_loadable,
 # q6v5_phdr_valid). The hash (qcom_mdt_read_metadata) follows the first
 # segment in the file, sits in its own segment inside it, or is its .bNN.
@@ -1076,6 +1099,7 @@ if [[ -n $PART_IMAGES ]]; then
   mdt_check=$(cat <<'PY'
 import os, struct, sys
 path = sys.argv[1]
+mss = sys.argv[2:] == ["mss"]
 name = os.path.basename(path)
 data = open(path, "rb").read()
 size = len(data)
@@ -1109,14 +1133,16 @@ for i, (p_type, offset, _, _, filesz, memsz, _, _) in enumerate(phdrs):
         bad(f"segment {i} is bigger in the file than in memory")
     if not split:
         continue
-    if offset < size < offset + filesz:
+    if mss and offset < size < offset + filesz:
         bad(f"segment {i} starts inside the file and runs past its end")
     if not segment_ok(i, filesz):
         bad(f"segment {i}: {os.path.basename(segment(i))} is missing or not {filesz} bytes")
 PY
 )
   for s in "${SPLIT[@]}"; do
-    msg=$(python3 -I -c "$mdt_check" "$dest/$QCOM_FW/${s##*/}.mbn" 2>&1) || die "${msg:-${s##*/}.mbn failed its check}"
+    loader=pas
+    [[ $DEVICE != enchilada ]] || loader=mss
+    msg=$(python3 -I -c "$mdt_check" "$dest/$QCOM_FW/${s##*/}.mbn" "$loader" 2>&1) || die "${msg:-${s##*/}.mbn failed its check}"
   done
   if [[ $DEVICE == enchilada ]]; then
     for f in mba wlanmdsp; do
@@ -1164,7 +1190,7 @@ elif [[ $DEVICE == lynx ]]; then
 elif [[ $DEVICE == enchilada ]]; then
   say "Mapped OnePlus 6 firmware: ${#SPLIT[@]} split Qualcomm images with their segments, mba, wlanmdsp and Bluetooth's rampatch and NVM"
 elif [[ $DEVICE == ingot ]]; then
-  say "Mapped Solana Saga firmware: ${#SPLIT[@]} split Qualcomm images with their segments, Bluetooth's rampatch and NVM, and the Wi-Fi board data"
+  say "Mapped Solana Saga firmware: ${#SPLIT[@]} split Qualcomm images with their segments, the modem's carrier configuration, Bluetooth's rampatch and NVM, and the Wi-Fi board data"
   say "Wi-Fi MAC address: $wlan_mac (from serial $SERIAL)"
   say "Wi-Fi firmware: linux-firmware-atheros's WCN6855 hw2.1 nfa765, nothing from this image"
 else

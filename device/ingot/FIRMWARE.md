@@ -6,8 +6,11 @@ tested (tests/extract-vendor-firmware), and one phone (O1N1XT172305792)
 booted with only its outputs, the device package and two linux-firmware
 packages. ADSP, the GPU, Wi-Fi, Bluetooth and the loudspeakers came up
 (Results, below). Nothing that comes from a hand copy is left on the phone.
+The modem followed with omamobile-device-ingot 0.3.2: it registers on
+T-Mobile (LTE and 5G NR) at boot and carries data over IPA (The modem,
+below).
 
-The ADSP, the GPU's zap shader, Bluetooth and the Wi-Fi board data need
+The ADSP, the GPU's zap shader, the modem, Bluetooth and the Wi-Fi board data need
 firmware that OSOM signed or tuned for this phone. Omamobile doesn't ship
 it. The owner's computer reads it from OSOM's factory package (or from the
 phone's own partitions) and puts it where the kernel looks first:
@@ -19,6 +22,9 @@ phone's own partitions) and puts it where the kernel looks first:
 | --- | --- | --- |
 | `qcom/sm8475/osom/ingot/adsp.mbn` and its `.b00`-`.b23` | the ADSP (`qcom_q6v5_pas`) | `NON-HLOS.bin` (`modem`): `image/adsp.mdt` and `.bNN` |
 | `qcom/sm8475/osom/ingot/a730_zap.mbn` and its `.b00`-`.b02` | the GPU's zap shader (`msm`) | `NON-HLOS.bin`: `image/a730_zap.mdt` and `.bNN` |
+| `qcom/sm8475/osom/ingot/modem.mbn` and its `.b00`-`.b28` | the modem (`qcom_q6v5_pas`) | `NON-HLOS.bin`: `image/modem.mdt` and `.bNN` |
+| `qcom/sm8475/osom/ingot/ipa_fws.mbn` and its `.b00`-`.b04` | IPA's GSI firmware (`ipa`, `qcom,gsi-loader = "self"`) | `NON-HLOS.bin`: `image/ipa_fws.mdt` and `.bNN` |
+| `qcom/sm8475/osom/ingot/modem_pr/...` (156 files) | the modem's carrier configuration (MCFG), through `tqftpserv` | `NON-HLOS.bin`: the `image/modem_pr` tree |
 | `qca/wcnhpbtfw21.tlv`, `qca/hpbtfw21.tlv` | Bluetooth's rampatch (`btqca`) | `BTFM.bin` (`bluetooth`): `image/hpbtfw21.tlv` |
 | `qca/wcnhpnv21g.bin`, `qca/hpnv21g.bin` | Bluetooth's NVM (`btqca`, GF chip) | `BTFM.bin`: `image/hpnv21g.bin` |
 | `ath11k/WCN6855/hw2.1/board-2.bin` | Wi-Fi board data (`ath11k`) | `NON-HLOS.bin`: `image/qca6490/bdwlang.elf`, with a MAC written in |
@@ -33,7 +39,7 @@ From packages, not from the phone:
   (`HSP.2.0.c10`) crashes about 1 s after the interface comes up under
   ath11k.
 
-`omamobile-device-ingot` (0.2.2) depends on both.
+`omamobile-device-ingot` (0.2.2 on) depends on both.
 
 ## Things to know
 
@@ -58,9 +64,39 @@ From packages, not from the phone:
   sets a locally administered address made once from the machine id, kept in
   `/etc/bluetooth/ingot-bdaddr`.
 - **Not copied:** `*.jsn` (the kernel's `qcom_pd_mapper` covers SM8475:
-  the results boot had none on the phone), the modem's own firmware (no
-  modem support yet), and the vendor partition (it lives inside `super`,
-  and nothing above needs it).
+  the results boot had none on the phone) and the vendor partition (it
+  lives inside `super`, and nothing above needs it). tqftpserv refuses the
+  modem's requests for `rf_static_927` and `ota_firewall` files, which are
+  not in `NON-HLOS.bin` either; the modem runs without them.
+
+## The modem
+
+`omamobile-device-ingot` 0.3.2 runs it, as on dodge:
+
+- **EFS is served from copies.** `omamobile-ingot-modem-efs` copies
+  `modemst1`, `modemst2`, `fsg` and `fsc` once (dd, read only) into
+  `/var/lib/omamobile/modem-efs`; `omamobile-ingot-rmtfs` serves those
+  (`rmtfs -r -o`), never the partitions. Keep a copy off the phone first.
+- **The kernel needs** `rmtfs_mem` at 0x9fd00000 (0x280000) kept in the
+  device tree, `&remoteproc_mpss` with this firmware, the SM8450 IPA series
+  (IPA v5.1, `ipa_fw_mem`, `qcom,gsi-loader = "self"`) and
+  `CONFIG_RPMSG_WWAN_CTRL`. The chainloader loads stage 2 above 0xa0000000
+  (`--mem-min`), so kexec doesn't place it inside `rmtfs_mem`.
+- **Start before ModemManager.** `omamobile-ingot-modem start` returns only
+  once the modem answers QMI. With ModemManager already up while the MPSS
+  booted, the modem crashed three times (`glink_channel_migration.c:667`
+  assertion) before it stayed up.
+- **It boots in "shutting-down".** The start step sets it online.
+- **The SIM present pins need a pull-up.** The modem muxes GPIO 133
+  (`uim0_present`, slot 1) and 137 (`uim1_present`, slot 2) with no bias,
+  the card-detect line floats low and both slots read absent. The start
+  step sets bias pull-up on both (TLMM, through `/dev/mem`) and cycles both
+  slots' power.
+- **The USIM session has to be activated.** Stock Android's RIL does it;
+  ModemManager fails with "GW primary session index unknown" (state
+  failed, sim-missing) without it. The start step activates the primary GW
+  session on the first USIM it finds.
+- `/etc/omamobile/modem.disable` keeps all three units from starting.
 
 ## On the computer
 
@@ -91,3 +127,12 @@ was rebooted:
   (`BTFW.HSP.2.1.0-00570`), the address set by `omamobile-bt-addr@hci0`, the
   controller is powered, and `btmgmt find` sees LE and BR/EDR devices.
 - `systemctl --failed`: none.
+
+Modem (kernel 7.3.0-rc6-ingot-g1a136d1a2284, omamobile-device-ingot 0.3.2,
+modemmanager 1.24.2, a T-Mobile SIM in slot 1): `MPSS.DE.3.0.5.c1-00023-WAIPIO_GEN_PACK`
+came up from `updates/`, `omamobile-ingot-modem` finished in 7.5 s
+(online, pull-ups set, primary session activated), and ModemManager
+(plugin `qcom-soc`, ports `qrtr0` and `rmnet_ipa0`) registered on T-Mobile,
+home, LTE and 5G NR, in under a minute of uptime, with no modem crash. A
+bearer (`apn=fast.t-mobile.com`, IPv4v6) came up on `qmapmux0.0`, and IPv6
+pings and HTTPS went over it.
