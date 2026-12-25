@@ -87,7 +87,7 @@ refuse() {
   if out=$(check "$conf"); then fail "refuses $why"; fi
   [[ -n $out ]] || fail "says why it refuses $why"
 }
-for name in root alarm omamobile omandroid omarchy sddm systemd-network nobody bin; do
+for name in root alarm omamobile omandroid omarchy sddm systemd-network nobody bin users video; do
   good | sed "s/^USERNAME=.*/USERNAME=$name/" | refuse "reserved user $name"
 done
 good | sed 's/^USERNAME=.*/USERNAME=Alice/' | refuse "an upper-case user name"
