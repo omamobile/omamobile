@@ -399,6 +399,13 @@ Item {
     return "ok"
   }
 
+  // omamobile-keys locks the phone: the bar's own recording is thrown away,
+  // while a transcript waiting in the check before Ask is kept.
+  function lock() {
+    if (!busy || !mine) return "idle"
+    return cancel()
+  }
+
   function choose(d) {
     if (choices.indexOf(d) >= 0) dest = d
     chooserOpen = false
@@ -622,6 +629,7 @@ Item {
     function start(): string { return root.start() }
     function done(): string { return root.done() }
     function cancel(): string { return root.cancel() }
+    function lock(): string { return root.lock() }
     function press(): string { return root.press() }
     function release(): string { return root.release() }
     function keyPress(): string { return root.keyPress() }

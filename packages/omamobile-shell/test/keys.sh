@@ -109,6 +109,7 @@ press() { reset; keys power-down; keys power-up; sleep 0.5; }
 before() { awk -v a="$1" -v b="$2" '{ sub(/ +$/, "") } $0 == a && !x { x = NR } $0 == b && !y { y = NR } END { exit !(x && y && x < y) }' "$log"; }
 echo false >"$t/locked"; echo true >"$t/dpms"
 press; grep -q "omarchy-system-lock" "$log" || fail "unlocked and lit: a press locks"
+grep -q "omarchy-shell shell call omamobile.voice lock" "$log" || fail "a press that locks ends a dictation"
 # OMAMOBILE_POWER_KEY_ANDROID=1 (device-panther): Android's fade to black
 # first, the shell's screenOff, then the panel off before the lock. Off, as
 # before: no fade, the lock first.
@@ -215,6 +216,7 @@ echo true >"$t/locked"; echo true >"$t/dpms"
 press; grep -q "omarchy-brightness-display off" "$log" || fail "locked and lit: a press turns the screen off"
 before "omarchy-shell lock dark" "omarchy-brightness-display off" || fail "locked and lit: the lock hears it goes dark, before the panel goes off"
 grep -q "omarchy-system-lock" "$log" && fail "locked and lit: a press does not lock again"
+grep -q "omamobile.voice lock" "$log" && fail "locked already: the voice bar is not called"
 echo true >"$t/locked"; echo false >"$t/dpms"
 press; grep -q "omarchy-shell lock wake" "$log" || fail "locked and dark: a press wakes the lock screen"
 grep -q "omarchy-brightness-display on" "$log" || fail "locked and dark: a press lights the screen"
@@ -257,6 +259,7 @@ echo "ok - double tap: wakes a dark screen, locked or not, and leaves a lit one 
 darku() { reset; keys dark-unlocked; }
 echo false >"$t/locked"; echo false >"$t/dpms"
 darku; before "omarchy-system-lock" "omarchy-shell lock dark" || fail "dark and unlocked: locks, then the lock hears it is dark"
+logged "omarchy-shell shell call omamobile.voice lock " || fail "dark and unlocked: the lock ends a dictation"
 grep -qE "brightness-display|omamobile-sleepd" "$log" && fail "dark and unlocked: the panel is left as it is"
 echo false >"$t/locked"; echo true >"$t/dpms"
 darku; [[ ! -s $log ]] || fail "lit and unlocked: dark-unlocked does nothing"

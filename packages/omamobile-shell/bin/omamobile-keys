@@ -82,6 +82,13 @@ voice_call() {
   omarchy-shell shell call omamobile.voice "$1" '' >/dev/null 2>&1 &
 }
 
+# Every lock taken here also ends a dictation. Otherwise the microphone
+# stays on behind the dark screen and the words are typed while locked.
+lock_phone() {
+  voice_call lock
+  omarchy-system-lock
+}
+
 # The chord's start: like the screenshot's, the power key's own gestures are
 # off for this press (its release finds the chord marker).
 start_ptt() {
@@ -273,7 +280,7 @@ short_press() {
   # omamobile-sleepd has lit the PIN pad for it already.
   [[ -f $state/power-wake ]] && (( now - $(<"$state/power-wake") < 1500 )) && return 0
   if screensaver_up; then
-    omarchy-system-lock
+    lock_phone
   elif locked; then
     if screen_off; then
       wake_locked
@@ -308,7 +315,7 @@ short_press() {
       if [[ -n $device ]]; then
         [[ -n $level ]] && brightnessctl -q -d "$device" set "$level" || brightnessctl -q -d "$device" set 40%
       fi
-      locked || omarchy-system-lock
+      locked || lock_phone
       wake_locked
       return 0
     }
@@ -324,7 +331,7 @@ short_press() {
       [[ ${level:-0} -gt 0 ]] || level=
       brightnessctl -q -d "$device" set 0
     fi
-    omarchy-system-lock
+    lock_phone
     for _ in $(seq 30); do
       omarchy-shell lock status 2>/dev/null | grep -q '"secure":true' && break
       sleep 0.1
@@ -398,7 +405,7 @@ short_press() {
   # omamobile-sleepd has lit the PIN pad for it already.
   [[ -f $state/power-wake ]] && (( now - $(<"$state/power-wake") < 1500 )) && return 0
   if screensaver_up; then
-    omarchy-system-lock
+    lock_phone
   elif locked; then
     if screen_off; then
       wake_locked
@@ -423,7 +430,7 @@ short_press() {
       [[ ${level:-0} -gt 0 ]] || level=
       brightnessctl -q -d "$device" set 0
     fi
-    omarchy-system-lock
+    lock_phone
     for _ in $(seq 30); do
       omarchy-shell lock status 2>/dev/null | grep -q '"secure":true' && break
       sleep 0.1
@@ -580,7 +587,7 @@ case "${1:-}" in
     # surface takes those touches (omamobile/omamobile#420's review).
     locked && exit 0
     screen_off || exit 0
-    omarchy-system-lock
+    lock_phone
     lock_dark
     ;;
   *)

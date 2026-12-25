@@ -1026,7 +1026,7 @@ history are in [VOICE-PLAN.md](../../../docs/VOICE-PLAN.md).
 * **Settings** (`~/.config/omamobile/voice.json`): the speech model, Power +
   Volume Up, the check before Ask.
 
-IPC: `omarchy-shell shell call omamobile.voice <toggle|start|done|cancel|press|release|keyPress|keyRelease|openSettings|snapshot> ''`.
+IPC: `omarchy-shell shell call omamobile.voice <toggle|start|done|cancel|lock|press|release|keyPress|keyRelease|openSettings|snapshot> ''`.
 
 ## omamobile.access
 

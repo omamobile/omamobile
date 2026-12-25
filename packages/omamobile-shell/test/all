@@ -1561,6 +1561,16 @@ pass "install stages the package"
 
 env -u OMAMOBILE_POWER_KEY_ANDROID test/keys.sh || fail "omamobile-keys volume keys"
 OMAMOBILE_POWER_KEY_ANDROID=1 test/keys.sh || fail "omamobile-keys, with the power key as Android's"
+rc=0
+out=$(python3 -B test/voice-lock.py plugins/omamobile.voice/Voice.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "voice lock # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "voice lock (test/voice-lock.py)"
+else
+  pass "the power key's lock ends the voice bar's own recording"
+fi
 test/home-command.sh || fail "omamobile-home"
 test/reboot-command.sh || fail "omamobile-reboot"
 bash test/dnd-state.sh || fail "the Do Not Disturb read on Omarchy 4.5 and 4.0"
