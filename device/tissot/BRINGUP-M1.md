@@ -3,10 +3,12 @@
 
 **RAM only.** The [December 11 probes](NOTES.md#historical-probes)
 used a different eMMC guard. The subsequent [slot B experiment](NOTES.md#storage-write-history)
-was outside this runbook. Further storage writes, including changes to the
-active slot, are on hold. Do not boot a device with an unverified recovery
-path. The first-light record alone does not establish that the backup or
-watchdog gate passed.
+was outside this runbook. The active slot is **B** in the retained record.
+A normal reset boots Slot B's installed lk2nd image, its old eMMC guard,
+and the Arch root on `userdata`. Further storage writes and slot changes
+are on hold. Do not run the RAM probe until the maintainer has accepted
+the write and backup record and the recovery path, and separately
+approved any slot change needed for the gates below.
 
 ## Recovery and safe boot
 
@@ -31,41 +33,43 @@ or `persist`.
    `fastboot -s "$FASTBOOT_SERIAL" getvar unlocked` (or `oem device-info`).
    Expect product `tissot`, current slot `a`, and unlocked bootloader. Pass:
    exactly one device is listed, product/slot/unlocked match, and
-   `FASTBOOT_SERIAL` pins every fastboot command. Stop: absent/ambiguous
-   device, wrong product, or locked bootloader. Rollback: leave fastboot
-   without sending any further command. Risk: flashing
-   while locked or targeting the wrong device.
+   `FASTBOOT_SERIAL` pins every fastboot command. Stop: absent or ambiguous
+   device, wrong product, any slot other than `a`, or locked bootloader.
+   The recorded Slot B state stops here. Rollback: stop issuing fastboot
+   commands and leave the active slot alone. Risk: probing the wrong device
+   or booting without an accepted recovery path.
 3. **Recovery gate** — Fastboot entry uses **Volume Down + Power**; the forced
-   restart procedure must be verified separately on the handset before testing
-   risky kernels (holding **Power** until reset, expected ~10–15 s on
-   `msm8953`). Expect: forced hardware reset returns cleanly to Slot A
-   Android, and Volume Down + Power re-enters fastboot. Pass: observed
-   button timing and slot recovery are recorded in [NOTES.md]. Stop if the
-   button reset does not recover to Android or fastboot. Rollback: do not
-   proceed to RAM boot until this gate passes. Risk: a hard kernel hang
-   depends on the hardware button reset returning to Slot A.
+   restart procedure must be verified separately on the handset before the
+   RAM probe. With Slot A active and its Android build accepted for recovery,
+   hold **Power** until reset. Expect: the reset boots the active slot and
+   Volume Down + Power re-enters fastboot. Pass: observed Power-hold timing,
+   recovery to Slot A Android, and fastboot re-entry are recorded in
+   [NOTES.md](NOTES.md#recovery-evidence). Stop: any observation is missing or
+   the device fails to recover. Rollback: stop before the RAM boot.
+   Risk: a hard hang requires an attended button reset.
 4. **RAM boot gate (two-stage `lk2nd` + kernel)** — First test `lk2nd-msm8953.img`
    alone with `fastboot -s "$FASTBOOT_SERIAL" boot lk2nd-msm8953.img`, then
    confirm the connected lk2nd target and pin its serial again before
    booting the Omamobile RAM image via `lk2nd` with
    `fastboot -s "$FASTBOOT_SERIAL" boot out/tissot/boot.img`. Expect: neither step writes
    to eMMC; `lk2nd` detects the panel (EBBG or ILITEK) and passes control to the kernel; the kernel brings up USB gadget networking
-   (`172.16.42.1`), SSH, and hardware watchdog handling.
+   (`172.16.42.1`) and SSH. The current kernel has no hardware watchdog
+   exposed on tissot. Use the button reset verified in step 3 if it hangs.
    Before booting, decompile the exact packed DTB on the laptop with
    `dtc -I dtb -O dts` and verify all `reserved-memory` regions (`tz`, `mpss`,
    `adsp`, `wcnss`, `venus`, `smem`) match `msm8953.dtsi` and the captured
    `/proc/iomem`. On the phone, before touching the display or probing drivers,
    verify `/proc/iomem` keeps all firmware regions reserved. If not, stop
-   immediately and reboot to bootloader/Slot A.
+   immediately and use the verified recovery procedure in step 3.
    Pass only when `uname -r`, the `boot.img` SHA-256, `/proc/iomem` reserved
    ranges, every disk, boot area and partition
-   under `/sys/class/block/mmcblk*/ro` (all `1`), absence of RPMB device nodes, bound `qcom_wdt` /
-   watchdog feeder state, and USB/SSH reachability are recorded in [NOTES.md].
+   under `/sys/class/block/mmcblk*/ro` (all `1`), absence of RPMB device
+   nodes, and USB/SSH reachability are recorded in [NOTES.md](NOTES.md).
    Stop if any eMMC partition or whole-disk node is writable (`ro=0`), if
-   reserved memory is exposed as System RAM, if the watchdog is not fed, if
+   reserved memory is exposed as System RAM, if
    USB/SSH fails, or if anything attempts to flash. Rollback: use the verified
-   forced-restart procedure from step 3 to return to Slot A Android. Risk: a
-   watchdog timeout or USB host absence resets back to Slot A.
+   forced-restart procedure from step 3 to boot the active slot.
+   Risk: a hang or lost USB connection can require the owner at the handset.
 
 This image is RAM-only; never run `fastboot flash`, `bin/omamobile flash`,
 `bin/omamobile push`, or `tools/install-phone` while `BOOT_METHOD=ram-only`.

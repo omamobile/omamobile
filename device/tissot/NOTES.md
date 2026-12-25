@@ -1,9 +1,12 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Xiaomi Mi A1 (`tissot`) Bring-Up Notes
 
-**RAM rescue only.** No further storage writes or slot changes pending
-[maintainer review](https://github.com/omamobile/omamobile/pull/1372#pullrequestreview-6334994403).
-The generic installer is disabled. The [RAM runbook](BRINGUP-M1.md)
+**RAM rescue only.** Further storage writes, slot changes, and the RAM
+probe are on hold pending
+[maintainer review](https://github.com/omamobile/omamobile/pull/1372#pullrequestreview-6426903823).
+The active slot is **B** in the retained record. A normal reset boots
+the installed lk2nd image, the old eMMC guard, and the Arch root on
+`userdata`. The generic installer is disabled. The [RAM runbook](BRINGUP-M1.md)
 requires the shared [eMMC guard](https://github.com/omamobile/omamobile/pull/1072).
 The older results below used a different guard and do not validate that change.
 
@@ -13,7 +16,8 @@ The 2026-12-11 Slot B experiment went beyond the RAM runbook. The initial notes
 and the later session log cover different phases. The first three entries
 come from the original account. Exact times and persistent image hashes
 for those entries were not retained. Serial values are redacted. These
-are historical records only. No independent post-write readback was
+are historical records only. Times use India Standard Time (IST, UTC+05:30).
+No independent post-write readback was
 recorded for these operations. Fastboot OKAY reports command completion.
 
 | Date and time | Target | Image | Image SHA-256 | Exact command | Serial pinned | Fastboot result |
@@ -50,7 +54,8 @@ definite outcome. This is a partial record.
 ### Later boot_b writes
 
 One row per logged successful write, in session order. The clock reading
-follows the command. Time-only entries lack a verified date. Explicit
+follows the command. Dates are from the related dated entries in the session
+log. All these writes preceded the December 14 maintainer review. Explicit
 means a predetermined serial. First detected means the first device
 listed, without an independent identity check. The SHA-256 column is the
 last logged host image digest at that path, not a backup checksum or
@@ -58,33 +63,33 @@ proof of the bytes read back. Reused paths may have changed.
 
 | Clock | Target and recorded command | Serial selection | Candidate image SHA-256 | Fastboot | Readback |
 | --- | --- | --- | --- | --- | --- |
-| Sat Dec 12 04:15:32 IST 2026 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd.img` | Explicit | 34ac549321cb8d0ddf99697f89838596f83d0fca721c843ae2d324029f88597e | OKAY | Not retained |
-| Sat Dec 12 04:20:20 IST 2026 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v2.img` | First detected | f717d0879933bbaadaac6026cef9dd249f2830cd4a513eedb73dbe108441512c | OKAY | Not retained |
-| Sat Dec 12 04:23:07 IST 2026 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v3.img` | First detected | e0e672aa88572545ab0cb5fddbd16b64923a9b898a02244936c2c71d7ad54a1f | OKAY | Not retained |
-| Sat Dec 12 04:33:04 IST 2026 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v4.img` | First detected | 597388999987de6f3263e18046b13ebe1b864ccfcca4f86b221bdb0fd5bfef48 | OKAY | Not retained |
-| Sat Dec 12 04:36:49 IST 2026 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v5.img` | First detected | a93186593e9ee9fe660fac323a665ea9afe5d9fe287e1bbb084c7087667bb7d4 | OKAY | Not retained |
-| Sat Dec 12 05:11:52 IST 2026 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v6.img` | First detected | Not retained | OKAY | Not retained |
-| Sat Dec 12 05:20:12 IST 2026 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v5.img` | First detected | a93186593e9ee9fe660fac323a665ea9afe5d9fe287e1bbb084c7087667bb7d4 | OKAY | Not retained |
-| Sat Dec 12 05:31:32 IST 2026 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v5.img` | First detected | a93186593e9ee9fe660fac323a665ea9afe5d9fe287e1bbb084c7087667bb7d4 | OKAY | Not retained |
-| Sat Dec 12 05:43:11 IST 2026 | `fastboot -s "$S" flash boot_b ~/CascadeProjects/Omamobile_Tissot/omamobile/out/tissot/persistent/boot_b-lk2nd.img` | First detected | 5ef24058ee52d3767947ed2af5b9b65741d2cb8bb4318d6c848586d29343069f | OKAY | Not retained |
-| 14:18:17 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v7safe.img` | First detected | 48c8a2706802413a69c4262a181792db59c7e5d8f560f631b16b30c8ac5dbe64 | OKAY | Not retained |
-| 14:23:13 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v5.img` | First detected | a93186593e9ee9fe660fac323a665ea9afe5d9fe287e1bbb084c7087667bb7d4 | OKAY | Not retained |
-| 14:32:54 | `fastboot -s "$S" flash boot_b ~/CascadeProjects/Omamobile_Tissot/omamobile/out/tissot/persistent/boot_b-lk2nd.img` | First detected | 5ef24058ee52d3767947ed2af5b9b65741d2cb8bb4318d6c848586d29343069f | OKAY | Not retained |
-| 14:58:59 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v8.img` | First detected | 431773fe4d8c124f3c95e205efc76281fdf1269876b28b31a207fdd3f52f2d4f | OKAY | Not retained |
-| 00:07:06 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v9.img` | First detected | 873c02e746670f9d7e6e31d81a8e25dda2807a667b87654ec3486130ff6b9806 | OKAY | Not retained |
-| 00:22:54 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v10.img` | First detected | 687f3476be5022cf714cd2cbc759987c1f236a6ac3e52395459cfb7b538683b2 | OKAY | Not retained |
-| 01:25:48 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v11.img` | First detected | 7c56c226985cc7ba9a2ede22bbeec78a917c82f80db52c637e033d43356532fa | OKAY | Not retained |
-| 01:34:02 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v10.img` | First detected | 687f3476be5022cf714cd2cbc759987c1f236a6ac3e52395459cfb7b538683b2 | OKAY | Not retained |
-| 01:54:50 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v12.img` | First detected | 20ebda0ba3a37b3887f9835bfb206132ab6a917be21c2c30b2e94712fa9dc895 | OKAY | Not retained |
-| 16:44:08 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v13.img` | First detected | 8b808e244b86d14a168b68d2c72e089a11b8a7948f863b185f3fa0c5cbe8af4a | OKAY | Not retained |
-| 17:09:21 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v13.img` | First detected | 8b808e244b86d14a168b68d2c72e089a11b8a7948f863b185f3fa0c5cbe8af4a | OKAY | Not retained |
-| 17:17:36 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v14.img` | First detected | 914cc0484c911df40884de6d6ef523c30537b5387ddaac1497a5955b27d09d08 | OKAY | Not retained |
-| 17:21:01 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v13.img` | First detected | 8b808e244b86d14a168b68d2c72e089a11b8a7948f863b185f3fa0c5cbe8af4a | OKAY | Not retained |
-| 17:23:52 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v15.img` | First detected | acf8db8d5698349782f60ec9b6da6c531f06f9ff2b552927a9ad8b90b025e9c0 | OKAY | Not retained |
-| 19:26:48 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v17.img` | First detected | 9ec96aa7d5be169b7a720065b38477a5924f07ee82161985b001e2dc6a910aad | OKAY | Not retained |
-| 21:10:26 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v18.img` | First detected | f7ec5d0e0993401874f4f7689efe170a25040e50ad763db99876da43966ff3e7 | OKAY | Not retained |
-| 21:18:44 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v19.img` | First detected | c59a2862ffdc7988c0245c65246456e129a5b2653e05537084cd9df6fec6b036 | OKAY | Not retained |
-| 02:26:35 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v20.img` | First detected | d47e3399506b0bcc8657e0f0d67e8834bb356eb1952bcd4080258cb33605120a | OKAY | Not retained |
+| 2026-12-12 04:15:32 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd.img` | Explicit | 34ac549321cb8d0ddf99697f89838596f83d0fca721c843ae2d324029f88597e | OKAY | Not retained |
+| 2026-12-12 04:20:20 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v2.img` | First detected | f717d0879933bbaadaac6026cef9dd249f2830cd4a513eedb73dbe108441512c | OKAY | Not retained |
+| 2026-12-12 04:23:07 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v3.img` | First detected | e0e672aa88572545ab0cb5fddbd16b64923a9b898a02244936c2c71d7ad54a1f | OKAY | Not retained |
+| 2026-12-12 04:33:04 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v4.img` | First detected | 597388999987de6f3263e18046b13ebe1b864ccfcca4f86b221bdb0fd5bfef48 | OKAY | Not retained |
+| 2026-12-12 04:36:49 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v5.img` | First detected | a93186593e9ee9fe660fac323a665ea9afe5d9fe287e1bbb084c7087667bb7d4 | OKAY | Not retained |
+| 2026-12-12 05:11:52 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v6.img` | First detected | Not retained | OKAY | Not retained |
+| 2026-12-12 05:20:12 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v5.img` | First detected | a93186593e9ee9fe660fac323a665ea9afe5d9fe287e1bbb084c7087667bb7d4 | OKAY | Not retained |
+| 2026-12-12 05:31:32 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v5.img` | First detected | a93186593e9ee9fe660fac323a665ea9afe5d9fe287e1bbb084c7087667bb7d4 | OKAY | Not retained |
+| 2026-12-12 05:43:11 | `fastboot -s "$S" flash boot_b ~/CascadeProjects/Omamobile_Tissot/omamobile/out/tissot/persistent/boot_b-lk2nd.img` | First detected | 5ef24058ee52d3767947ed2af5b9b65741d2cb8bb4318d6c848586d29343069f | OKAY | Not retained |
+| 2026-12-12 14:18:17 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v7safe.img` | First detected | 48c8a2706802413a69c4262a181792db59c7e5d8f560f631b16b30c8ac5dbe64 | OKAY | Not retained |
+| 2026-12-12 14:23:13 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v5.img` | First detected | a93186593e9ee9fe660fac323a665ea9afe5d9fe287e1bbb084c7087667bb7d4 | OKAY | Not retained |
+| 2026-12-12 14:32:54 | `fastboot -s "$S" flash boot_b ~/CascadeProjects/Omamobile_Tissot/omamobile/out/tissot/persistent/boot_b-lk2nd.img` | First detected | 5ef24058ee52d3767947ed2af5b9b65741d2cb8bb4318d6c848586d29343069f | OKAY | Not retained |
+| 2026-12-12 14:58:59 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v8.img` | First detected | 431773fe4d8c124f3c95e205efc76281fdf1269876b28b31a207fdd3f52f2d4f | OKAY | Not retained |
+| 2026-12-13 00:07:06 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v9.img` | First detected | 873c02e746670f9d7e6e31d81a8e25dda2807a667b87654ec3486130ff6b9806 | OKAY | Not retained |
+| 2026-12-13 00:22:54 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v10.img` | First detected | 687f3476be5022cf714cd2cbc759987c1f236a6ac3e52395459cfb7b538683b2 | OKAY | Not retained |
+| 2026-12-13 01:25:48 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v11.img` | First detected | 7c56c226985cc7ba9a2ede22bbeec78a917c82f80db52c637e033d43356532fa | OKAY | Not retained |
+| 2026-12-13 01:34:02 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v10.img` | First detected | 687f3476be5022cf714cd2cbc759987c1f236a6ac3e52395459cfb7b538683b2 | OKAY | Not retained |
+| 2026-12-13 01:54:50 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v12.img` | First detected | 20ebda0ba3a37b3887f9835bfb206132ab6a917be21c2c30b2e94712fa9dc895 | OKAY | Not retained |
+| 2026-12-13 16:44:08 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v13.img` | First detected | 8b808e244b86d14a168b68d2c72e089a11b8a7948f863b185f3fa0c5cbe8af4a | OKAY | Not retained |
+| 2026-12-13 17:09:21 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v13.img` | First detected | 8b808e244b86d14a168b68d2c72e089a11b8a7948f863b185f3fa0c5cbe8af4a | OKAY | Not retained |
+| 2026-12-13 17:17:36 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v14.img` | First detected | 914cc0484c911df40884de6d6ef523c30537b5387ddaac1497a5955b27d09d08 | OKAY | Not retained |
+| 2026-12-13 17:21:01 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v13.img` | First detected | 8b808e244b86d14a168b68d2c72e089a11b8a7948f863b185f3fa0c5cbe8af4a | OKAY | Not retained |
+| 2026-12-13 17:23:52 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v15.img` | First detected | acf8db8d5698349782f60ec9b6da6c531f06f9ff2b552927a9ad8b90b025e9c0 | OKAY | Not retained |
+| 2026-12-13 19:26:48 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v17.img` | First detected | 9ec96aa7d5be169b7a720065b38477a5924f07ee82161985b001e2dc6a910aad | OKAY | Not retained |
+| 2026-12-13 21:10:26 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v18.img` | First detected | f7ec5d0e0993401874f4f7689efe170a25040e50ad763db99876da43966ff3e7 | OKAY | Not retained |
+| 2026-12-13 21:18:44 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v19.img` | First detected | c59a2862ffdc7988c0245c65246456e129a5b2653e05537084cd9df6fec6b036 | OKAY | Not retained |
+| 2026-12-14 02:26:35 | `fastboot -s "$S" flash boot_b ~/android/reference/bootb-test/boot_b-lk2nd-v20.img` | First detected | d47e3399506b0bcc8657e0f0d67e8834bb356eb1952bcd4080258cb33605120a | OKAY | Not retained |
 
 Additional attempts without a matched success line are listed separately.
 
@@ -111,6 +116,14 @@ and only the owner can confirm it. An earlier RAM reboot returned to a
 third-party Android 17 build on slot A. Its suitability for recovery
 after replacing `userdata` is unresolved.
 
+**Forced restart timing pending.** On December 12 the owner reported
+reaching fastboot after a requested 15-second Power hold followed by
+Volume Down + Power. The owner reported that the screen stayed black
+after a separate Power-only attempt. The elapsed Power hold was not
+measured in the record, and neither attempt verifies the Slot A recovery
+gate. The current device tree has no watchdog node, so recovery from a
+hang depends on the attended button reset.
+
 The partition list captured on slot A (2026-12-11 00:07, before the
 writes) has no `p52`: it ends at `vendor_b` (p51). What created `p52` is
 not in the retained record, so it counts as a possible table write
@@ -126,7 +139,8 @@ lk2nd stays in its fastboot), then `fastboot boot out/tissot/boot.img`.
 Before the Slot B writes, aboot's `current-slot` already read `b`, and both
 `slot-successful:a` and `slot-successful:b` were empty. After the writes
 `--set-active=b` was issued, and the first standalone Slot B boot came from
-lk2nd's extlinux on `boot_b` with the Arch root on `userdata`.
+lk2nd's extlinux on `boot_b` with the Arch root on `userdata`. The retained
+record contains no later switch to Slot A.
 
 **Partition views.** The first map conflated two different observations.
 Linux reported a 64 MiB `boot_b` and a single zeroed 512-byte sector at
@@ -164,9 +178,11 @@ These results predate the RAM-only revision.
 
 - **Power and haptics.** The December 11 kernel lacked a power supply.
   The December 14 kernel with the PMI8950 drivers reported 98%, Full,
-  29 °C. The original series reported vibration on USB replug. Neither
-  proves sustained charging or safe charge control. Power and haptics
-  require separate driver work and are outside the initial board patch.
+  29 °C. The gauge and charger drivers from that build were removed from
+  the revised board series. The original series also reported vibration
+  on USB replug. The separate
+  [haptics series](https://github.com/omamobile/linux-omamobile/pull/446)
+  has yet to run on this revision.
 - **Audio.** The A1 card enumerated. Speaker playback remained silent.
   Earlier mic capture involved an interim userspace register workaround.
   The revised package omits it. Capture needs retesting with kernel support.
