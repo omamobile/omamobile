@@ -6,6 +6,8 @@ ConditionPathExists=/sys/devices/platform/soc@0/1c00000.gpu/power/autosuspend_de
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# A 400 MHz devfreq floor worked around Adreno hangchecks during Chromium use
+# on the development kernel. The 10 s autosuspend delay reduces runtime PM cycling.
 ExecStart=/bin/sh -c "echo 10000 > /sys/devices/platform/soc@0/1c00000.gpu/power/autosuspend_delay_ms; test -e /sys/class/devfreq/1c00000.gpu/min_freq && echo 400000000 > /sys/class/devfreq/1c00000.gpu/min_freq; true"
 
 [Install]

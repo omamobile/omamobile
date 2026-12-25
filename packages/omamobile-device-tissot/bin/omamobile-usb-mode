@@ -23,7 +23,8 @@
 # peripheral until a kernel cycle restores dr_mode=otg + extcon.
 #   omamobile-usb-mode get          print the live mode token
 #   omamobile-usb-mode set <mode>   rewire the gadget, then save <mode> to
-#                                   /etc/omamobile/usb-mode
+#                                   /etc/omamobile/usb-mode unless charging,
+#                                   which lasts for the current boot only
 #   omamobile-usb-mode apply        apply the saved mode (boot; the default
 #                                   ncm-acm when nothing is saved) and
 #                                   change nothing when the gadget already
@@ -31,8 +32,8 @@
 # Reconfiguration is the configfs sequence: write "" to UDC (unbind),
 # adjust the function symlinks in configs/c.1, write the UDC name back
 # (rebind). A failed rebind rolls the links and the tether drop-in back
-# and rebinds the old wiring. A missing gadget is warned about and the
-# choice is still saved, so `apply` at the next boot picks it up.
+# and rebinds the old wiring. If the gadget is missing, networking modes
+# can still be saved for the next boot.
 # OMAMOBILE_USB_ROOT (test only, like OMAMOBILE_SSH_ROOT in the Settings
 # ssh-wifi helper) prefixes every path and skips the networkd reload.
 set -uo pipefail
@@ -54,7 +55,8 @@ read_trim() {
 }
 saved_mode() {
   local v; v=$(read_trim "$state_file")
-  valid "$v" && printf '%s' "$v"
+  # Older packages persisted charging. Ignore it on upgrade.
+  [[ $v != charging ]] && valid "$v" && printf '%s' "$v"
 }
 save_mode() {
   mkdir -p "${state_file%/*}" &&
@@ -136,8 +138,9 @@ link_fn() {
 apply_mode() {
   local mode=$1 persist=$2
   valid "$mode" || { log "refusing $mode: only charging, ncm-acm, ncm or tether"; return 2; }
+  [[ $mode != charging ]] || persist=no
   if ! ensure_gadget; then
-    log "warning: no USB gadget at $gadget; saving $mode for the next boot only"
+    log "warning: no USB gadget at $gadget"
     if [[ $persist == yes ]]; then save_mode "$mode" || return 1; fi
     return 0
   fi
@@ -161,16 +164,17 @@ apply_mode() {
     link_fn $old_ncm ncm.usb0 ncm.usb0
     link_fn $old_acm acm.GS0 acm.GS0
     if $old_tether; then write_tether_file >/dev/null 2>&1 || true; else rm -f "$tether_file"; fi
-    if [[ $mode != charging && -n $udc_name ]]; then echo "$udc_name" > "$gadget/UDC" 2>/dev/null || true; fi
+    if $was_bound; then echo "$udc_name" > "$gadget/UDC" 2>/dev/null || true; fi
     reload_networkd
   }
 
-  echo "" > "$gadget/UDC" || { log "warning: could not unbind $gadget/UDC"; }
+  if $was_bound && ! echo "" > "$gadget/UDC"; then
+    log "error: could not unbind $gadget/UDC"
+    return 1
+  fi
   case $mode in
     charging)
-      link_fn $old_ncm ncm.usb0 ncm.usb0
-      link_fn $old_acm acm.GS0 acm.GS0
-      rm -f "$tether_file" ;;
+      rm -f "$tether_file" || { rollback; return 1; } ;;
     ncm-acm)
       link_fn true ncm.usb0 ncm.usb0
       link_fn true acm.GS0 acm.GS0

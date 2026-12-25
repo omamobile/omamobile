@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: MIT
 [Unit]
-Description=Clear initramfs root-boot-pending marker once SSH is up
-After=sshd.service
+Description=Complete the tissot development boot once USB SSH is ready
+Requires=sshd.service
+After=sshd.service systemd-networkd.service omamobile-usb-mode.service
+ConditionPathExists=/var/lib/omamobile/root-boot-pending
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/rm -f /var/lib/omamobile/root-boot-pending
+ExecStart=/usr/bin/omamobile-tissot-boot-ready
 
 [Install]
 WantedBy=multi-user.target

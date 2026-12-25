@@ -20,6 +20,7 @@ trap 'rm -rf "$tmp"' EXIT
 [[ -x $tmp/root/usr/bin/omamobile-rmtfs-links ]]
 [[ -x $tmp/root/usr/bin/omamobile-tissot-wifi-nv ]]
 [[ -x $tmp/root/usr/bin/omamobile-tissot-peripherals ]]
+[[ -x $tmp/root/usr/bin/omamobile-tissot-boot-ready ]]
 [[ -f $tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules ]]
 [[ -f $tmp/root/usr/lib/udev/rules.d/20-omamobile-tissot-hardware.rules ]]
 [[ -f $tmp/root/usr/lib/modprobe.d/omamobile-tissot-timing.conf ]]
@@ -89,13 +90,9 @@ grep -q 'KeepConfiguration=yes' "$tmp/root/usr/lib/systemd/network/20-usb-gadget
 for card in 'Xiaomi Mi A1' msm8953; do
   grep -qF 'File "/Xiaomi/tissot/HiFi.conf"' "$tmp/root/usr/share/alsa/ucm2/conf.d/msm8953/$card.conf"
 done
-# Retain the older ALSA card aliases.
-[[ -f "$tmp/root/usr/share/alsa/ucm2/conf.d/sdm660/Xiaomi Mi A1.conf" ]]
-[[ -f $tmp/root/usr/share/alsa/ucm2/conf.d/sdm660/sdm660.conf ]]
-[[ -f $tmp/root/usr/share/alsa/ucm2/conf.d/sm8250/XiaomiMiA1.conf ]]
-[[ -f $tmp/root/usr/share/alsa/ucm2/conf.d/sm8250/A1.conf ]]
-[[ -f $tmp/root/usr/share/alsa/ucm2/conf.d/sm8250/sm8250.conf ]]
-[[ -f $tmp/root/usr/share/alsa/ucm2/conf.d/qcom-apq8016-sbc/xiaomi-tissot.conf ]]
+for old_driver in sdm660 sm8250 qcom-apq8016-sbc; do
+  [[ ! -e $tmp/root/usr/share/alsa/ucm2/conf.d/$old_driver ]]
+done
 [[ -f $tmp/root/usr/share/alsa/ucm2/Xiaomi/tissot/HiFi.conf ]]
 grep -q 'QUIN_MI2S_RX Audio Mixer MultiMedia3' "$tmp/root/usr/share/alsa/ucm2/Xiaomi/tissot/HiFi.conf"
 grep -q "name='Digital Volume' 56" "$tmp/root/usr/share/alsa/ucm2/Xiaomi/tissot/HiFi.conf"
@@ -155,23 +152,80 @@ OMAMOBILE_RMTFS_DIR="$tmp/rmtfs" \
 [[ ! -e $tmp/rmtfs/fsg ]]
 [[ ! -e $tmp/rmtfs/userdata ]]
 
-# Exercise omamobile-tissot-wifi-nv staging (and refusal when ro!=1)
-mkdir -p "$tmp/persist-src"
-printf 'mock-nv' > "$tmp/persist-src/WCNSS_qcom_wlan_nv.bin"
-OMAMOBILE_PERSIST_DIR="$tmp/persist-src" \
-OMAMOBILE_WIFI_NV_OUT="$tmp/run/omamobile/WCNSS_qcom_wlan_nv.bin" \
-  "$tmp/root/usr/bin/omamobile-tissot-wifi-nv"
-cmp -s "$tmp/persist-src/WCNSS_qcom_wlan_nv.bin" "$tmp/run/omamobile/WCNSS_qcom_wlan_nv.bin"
+# Simulate USB and sshd independently. Only a ready root may clear and sync
+# the marker used by the initramfs to decide whether to stay in RAM rescue.
+mkdir -p "$tmp/boot-tools" "$tmp/boot-state"
+cat > "$tmp/boot-tools/ip" <<'EOF'
+#!/bin/bash
+[[ $* == '-4 -o address show dev usb0' ]] || exit 2
+[[ -n ${USB_ADDRESS:-} ]] || exit 1
+if [[ ${USB_DELAY:-} == yes && ! -e ${OMAMOBILE_ROOT_BOOT_PENDING%/*}/slept ]]; then
+  exit 1
+fi
+printf '2: usb0    inet %s scope global usb0\n' "$USB_ADDRESS"
+EOF
+cat > "$tmp/boot-tools/systemctl" <<'EOF'
+#!/bin/bash
+[[ $* == 'is-active --quiet sshd.service' ]] || exit 2
+[[ ${SSHD_ACTIVE:-} == yes ]]
+EOF
+cat > "$tmp/boot-tools/sync" <<'EOF'
+#!/bin/bash
+[[ $1 == -- && $2 == "${OMAMOBILE_ROOT_BOOT_PENDING%/*}" &&
+   ! -e $OMAMOBILE_ROOT_BOOT_PENDING ]] || exit 2
+touch "$2/synced"
+EOF
+cat > "$tmp/boot-tools/sleep" <<'EOF'
+#!/bin/bash
+[[ $* == 1 ]] || exit 2
+touch "${OMAMOBILE_ROOT_BOOT_PENDING%/*}/slept"
+EOF
+chmod +x "$tmp/boot-tools/"*
+boot_ready() {
+  PATH="$tmp/boot-tools:$PATH" OMAMOBILE_ROOT_BOOT_PENDING="$tmp/boot-state/root-boot-pending" \
+    USB_ADDRESS=$1 SSHD_ACTIVE=$2 USB_DELAY=${3:-no} "$tmp/root/usr/bin/omamobile-tissot-boot-ready"
+}
+printf 'test-boot-id\n' > "$tmp/boot-state/root-boot-pending"
+for state in '172.16.42.1/24 no' '172.16.42.1/16 yes' '172.16.42.10/24 yes' ' yes'; do
+  if boot_ready "${state% *}" "${state##* }" 2>/dev/null; then
+    echo "not ok - boot-ready accepted $state" >&2; exit 1
+  fi
+  [[ $(cat "$tmp/boot-state/root-boot-pending") == test-boot-id && ! -e $tmp/boot-state/synced ]]
+done
+rm -f "$tmp/boot-state/slept"
+boot_ready '172.16.42.1/24' yes yes
+[[ ! -e $tmp/boot-state/root-boot-pending && -f $tmp/boot-state/synced && -f $tmp/boot-state/slept ]]
+grep -qx 'ExecStart=/usr/bin/omamobile-tissot-boot-ready' \
+  "$tmp/root/usr/lib/systemd/system/omamobile-clear-boot-pending.service"
 
-mkdir -p "$tmp/sys/class/block/mmcblk0p27"
-: > "$tmp/dev/mmcblk0p27"
+# Run the real debugfs extraction on a synthetic ext4 persist image.
+persist_file="$tmp/dev/mmcblk0p27"
+nv_source="$tmp/persist-src/WCNSS_qcom_wlan_nv.bin"
+nv_out="$tmp/run/omamobile/WCNSS_qcom_wlan_nv.bin"
+mkdir -p "$tmp/persist-src" "$tmp/sys/class/block/mmcblk0p27"
+printf 'mock-nv' > "$nv_source"
 printf 'PARTNAME=persist\n' > "$tmp/sys/class/block/mmcblk0p27/uevent"
+mke2fs -q -t ext4 -d "$tmp/persist-src" "$persist_file" 8M 2>/dev/null
+cp "$persist_file" "$tmp/persist-original"
+wifi_nv() {
+  OMAMOBILE_SYS_BLOCK="$tmp/sys/class/block" OMAMOBILE_DEV_DIR="$tmp/dev" \
+    OMAMOBILE_WIFI_NV_OUT="$nv_out" "$tmp/root/usr/bin/omamobile-tissot-wifi-nv"
+}
 echo 0 > "$tmp/sys/class/block/mmcblk0p27/ro"
-if OMAMOBILE_SYS_BLOCK="$tmp/sys/class/block" OMAMOBILE_DEV_DIR="$tmp/dev" \
-  OMAMOBILE_WIFI_NV_OUT="$tmp/run/omamobile/refused.bin" \
-  "$tmp/root/usr/bin/omamobile-tissot-wifi-nv" 2>/dev/null; then
+if wifi_nv 2>/dev/null; then
   echo "not ok - wifi-nv should refuse ro!=1 persist" >&2; exit 1
 fi
+[[ ! -e $nv_out ]]
+echo 1 > "$tmp/sys/class/block/mmcblk0p27/ro"
+wifi_nv 2>/dev/null
+cmp "$nv_source" "$nv_out"
+cmp "$persist_file" "$tmp/persist-original"
+rm "$nv_source"
+mke2fs -q -t ext4 -F "$persist_file" 8M
+if wifi_nv 2>/dev/null; then
+  echo "not ok - wifi-nv should refuse missing calibration" >&2; exit 1
+fi
+[[ $(cat "$nv_out") == mock-nv ]]
 
 # Exercise omamobile-usb-mode against a fake configfs gadget, the wiring
 # the initramfs creates: both functions linked, UDC bound.
@@ -190,10 +244,10 @@ usb_fixture() {
 trim_file() { tr -d ' \t\r\n' < "$1"; }
 usb_fixture
 [[ $(usb_mode get) == ncm-acm ]]
-# charging: unbound, links left in place, choice saved; idempotent
+# charging: unbound, links left in place, no persistent choice; idempotent
 usb_mode set charging >/dev/null
 [[ -z $(trim_file "$g1/UDC") && -L $g1/configs/c.1/ncm.usb0 && -L $g1/configs/c.1/acm.GS0 ]]
-[[ $(cat "$usbroot/etc/omamobile/usb-mode") == charging && $(usb_mode get) == charging ]]
+[[ ! -e $usbroot/etc/omamobile/usb-mode && $(usb_mode get) == charging ]]
 usb_mode set charging >/dev/null
 [[ -z $(trim_file "$g1/UDC") ]]
 # back to the default wiring
@@ -216,16 +270,29 @@ usb_mode set ncm-acm >/dev/null
 # a bad token changes nothing and saves nothing
 if usb_mode set bogus >/dev/null 2>&1; then echo "FAIL: bogus mode accepted" >&2; exit 1; fi
 [[ $(cat "$usbroot/etc/omamobile/usb-mode") == ncm-acm && $(usb_mode get) == ncm-acm ]]
-# apply: a saved mode is wired at boot; no saved file is the untouched default
+# Charging keeps the last networking choice for the next boot.
+usb_mode set ncm >/dev/null
+usb_mode set charging >/dev/null
+[[ $(cat "$usbroot/etc/omamobile/usb-mode") == ncm && $(usb_mode get) == charging ]]
+# Recreate the next boot's default gadget, then apply the saved networking mode.
+printf '7000000.usb\n' > "$g1/UDC"
+ln -s "$g1/functions/acm.GS0" "$g1/configs/c.1/acm.GS0"
+usb_mode apply >/dev/null
+[[ $(usb_mode get) == ncm && ! -L $g1/configs/c.1/acm.GS0 ]]
+# Legacy persisted charging must not unbind USB on upgrade or following boots.
+usb_fixture
+mkdir -p "$usbroot/etc/omamobile"
 printf 'charging\n' > "$usbroot/etc/omamobile/usb-mode"
 usb_mode apply >/dev/null
-[[ -z $(trim_file "$g1/UDC") && $(usb_mode get) == charging ]]
+[[ $(trim_file "$g1/UDC") == 7000000.usb && $(usb_mode get) == ncm-acm ]]
 usb_fixture
 usb_mode apply >/dev/null
 [[ $(trim_file "$g1/UDC") == 7000000.usb && ! -e $usbroot/etc/omamobile/usb-mode ]]
-# no gadget at all: set saves the choice and warns, apply stays quiet
+# Without a gadget only a networking mode can be saved.
 mkdir -p "$tmp/usbroot-empty"
-OMAMOBILE_USB_ROOT=$tmp/usbroot-empty "$tmp/root/usr/bin/omamobile-usb-mode" set ncm >/dev/null 2>&1
+OMAMOBILE_USB_ROOT=$tmp/usbroot-empty "$tmp/root/usr/bin/omamobile-usb-mode" set charging >/dev/null
+[[ ! -e $tmp/usbroot-empty/etc/omamobile/usb-mode ]]
+OMAMOBILE_USB_ROOT=$tmp/usbroot-empty "$tmp/root/usr/bin/omamobile-usb-mode" set ncm >/dev/null
 [[ $(cat "$tmp/usbroot-empty/etc/omamobile/usb-mode") == ncm ]]
 # a relative fake root is refused
 if OMAMOBILE_USB_ROOT=relative "$tmp/root/usr/bin/omamobile-usb-mode" get >/dev/null 2>&1; then
