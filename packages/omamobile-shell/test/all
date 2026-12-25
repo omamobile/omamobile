@@ -1213,6 +1213,16 @@ if [[ -n ${OMAMOBILE_VOICE_RENDER:-} ]]; then
   bash test/voice-render "$OMAMOBILE_VOICE_RENDER" >/dev/null || fail "voice bar render"
 fi
 pass "voice input: one voice bar, a hold on the pill, delivered where the chip says"
+rc=0
+out=$(python3 -B test/voice-model-switch.py plugins/omamobile.voice/Voice.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "voice model switch # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "voice model switch (test/voice-model-switch.py)"
+else
+  pass "a new speech model waits for the recording under way"
+fi
 
 # The permission sheet: the portal Access backend (its pure parts, then the
 # D-Bus service on a private bus against a fake omarchy-shell), the sheet's
