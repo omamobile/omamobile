@@ -1,0 +1,50 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Screen off/on for every output (panel and a USB display), with a read-back.
+#   omamobile-external-display off|on|status
+# off/on dispatch hl.dsp.dpms, then read dpmsStatus of each output back from
+# hyprctl and fail if any output is not in the asked state, or if hyprctl
+# fails (a failed query is not "screen off"). Not yet run with a real adapter.
+set -uo pipefail
+hyprctl=${OMAMOBILE_HYPRCTL:-hyprctl}
+tries=${OMAMOBILE_DPMS_TRIES:-10}
+[[ $tries =~ ^[1-9][0-9]*$ ]] || { echo "OMAMOBILE_DPMS_TRIES must be a positive number" >&2; exit 64; }
+
+states() {  # one "name dpms" line per output ("?" if it has none); non-zero if the query failed
+  local out
+  out=$("$hyprctl" monitors all) || return 1
+  awk '/^Monitor /{if (name != "") print name, (st == "" ? "?" : st); name=$2; st=""}
+       /dpmsStatus:/{st=$2}
+       END {if (name != "") print name, (st == "" ? "?" : st)}' <<<"$out"
+}
+
+check() {  # $1 = wanted dpmsStatus (0/1)
+  local s
+  s=$(states) || { echo "hyprctl monitors failed" >&2; return 2; }
+  [[ -n $s ]] || { echo "no outputs listed" >&2; return 2; }
+  ! awk -v w="$1" '$2 != w {bad=1} END {exit !bad}' <<<"$s"
+}
+
+set_dpms() {  # $1 = enable|disable, $2 = wanted dpmsStatus
+  "$hyprctl" dispatch "hl.dsp.dpms({ action = \"$1\" })" >/dev/null || { echo "dispatch failed" >&2; return 2; }
+  local i rc
+  for ((i = 0; i < tries; i++)); do
+    check "$2" 2>/dev/null && return 0
+    sleep 0.2
+  done
+  # last try again with its message; 2 = the query failed, 1 = an output is in the wrong state
+  check "$2" && return 0
+  rc=$?
+  ((rc == 2)) && return 2
+  echo "read-back: not all outputs reached dpmsStatus $2:" >&2
+  states >&2
+  return 1
+}
+
+case ${1:-} in
+  off) set_dpms disable 0 ;;
+  on) set_dpms enable 1 ;;
+  status) s=$(states) && [[ -n $s ]] || { echo "hyprctl monitors failed or listed no outputs" >&2; exit 2; }
+    echo "$s" ;;
+  *) echo "Usage: omamobile-external-display off|on|status" >&2; exit 64 ;;
+esac
