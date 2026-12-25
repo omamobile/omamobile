@@ -41,6 +41,11 @@ Item {
   readonly property var currentCall: CallModel.current(callState.calls)
   readonly property var shownCall: ringingCall || currentCall
   readonly property bool anyCall: !!shownCall
+  // The calls are new objects on every line of the watcher: compare the id.
+  readonly property string ringingId: ringingCall ? ringingCall.id : ""
+
+  // The list of replies was opened for one caller.
+  onRingingIdChanged: callCard.showReplies = false
 
   onCurrentCallChanged: {
     if (!currentCall || currentCall.id !== foldedFor) folded = false
@@ -158,6 +163,7 @@ Item {
     }
 
     CallCard {
+      id: callCard
       anchors.fill: parent
       visible: root.mode === "incoming" || root.mode === "in-call"
       call: root.shownCall

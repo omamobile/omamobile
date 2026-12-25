@@ -1234,6 +1234,17 @@ fi
 if command -v node >/dev/null; then
   node test/call-model.js >/dev/null || { node test/call-model.js; fail "call card model"; }
 fi
+# The list of replies closes with the call it was opened for.
+rc=0
+out=$(python3 -B test/call-replies.py plugins/omamobile.call/Call.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "call replies # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "call replies (test/call-replies.py)"
+else
+  pass "the call card's replies close when the ringing call changes or ends"
+fi
 python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-call-watch || fail "omamobile-call-watch parses"
 if command -v dbus-run-session >/dev/null; then
   if ! out=$(dbus-run-session -- python3 -B test/call-watch.py 2>&1); then
