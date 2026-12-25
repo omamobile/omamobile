@@ -705,6 +705,8 @@ stat() {
     done; } > "$tmp/proc/stat"
 }
 stat
+# never the host's /etc override
+export OMAMOBILE_THERMAL_ETC_CONF=$tmp/etc-thermal.conf
 run() { stat 2>/dev/null || true; OMAMOBILE_PROC=$tmp/proc OMAMOBILE_SYSFS=$fs OMAMOBILE_THERMAL_CONF=${tconf:-thermal.conf} OMAMOBILE_THERMAL_STATE=$tmp/run OMAMOBILE_THERMAL_WAIT=2 bin/omamobile-husky-thermal "$@"; }
 temp() { echo "$1" > "$fs/class/thermal/thermal_zone$2/temp"; }
 caps() { echo "$(<"$cpu/policy0/scaling_max_freq") $(<"$cpu/policy4/scaling_max_freq") $(<"$cpu/policy8/scaling_max_freq") $(<"$gpu/max_freq")"; }
@@ -790,7 +792,166 @@ pass "the phone case: idle at 56-57 C over the stopgap's caps, 58 C now and then
 
 
 hot() { for z in 0 1 2 3; do temp "$1" $z; done; }
-grep -q 'squeeze\|user.slice\|cpuset' bin/omamobile-husky-thermal thermal.conf && fail "no squeeze in the first version"
+# The squeeze: user.slice onto fewer CPUs once the caps are at the floor.
+# A fake systemctl writes the cgroup file, or refuses while $tmp/refuse exists.
+cg=$fs/fs/cgroup/user.slice; mkdir -p "$cg"; : > "$cg/cpuset.cpus"
+cat > "$tmp/bin/fake-systemctl" <<FAKE
+#!/bin/bash
+echo "\$*" >> "$tmp/systemctl.log"
+[[ -e $tmp/refuse ]] && exit 1
+[[ \$1 == set-property && \$2 == --runtime && \$3 == user.slice && \$4 == AllowedCPUs=* ]] || exit 1
+echo "\${4#AllowedCPUs=}" > "$cg/cpuset.cpus"
+mkdir -p "$tmp/ctl/user.slice.d"; printf '[Slice]\n%s\n' "\$4" > "$tmp/ctl/user.slice.d/50-AllowedCPUs.conf"
+FAKE
+chmod +x "$tmp/bin/fake-systemctl"
+sed 's/^squeeze_cgroup=$/squeeze_cgroup=user.slice/' thermal.conf > "$tmp/sq.conf"
+grep -qx squeeze_cgroup=user.slice "$tmp/sq.conf" || fail "the test conf turns the squeeze on"
+sq() { OMAMOBILE_SYSTEMCTL=$tmp/bin/fake-systemctl tconf=$tmp/sq.conf run "$@"; }
+cpus() { cat "$cg/cpuset.cpus"; }
+# the shipped conf leaves the squeeze off: hot, floored and busy, nothing is
+# squeezed and systemctl is never asked
+rm -rf "$tmp/run"; : > "$tmp/systemctl.log"; load=95; hot 62000
+for _ in 1 2 3 4; do OMAMOBILE_SYSTEMCTL=$tmp/bin/fake-systemctl run --tick; done
+[[ $(caps) == "324000 402000 500000 150000000" && -z $(cpus) && ! -s $tmp/systemctl.log && ! -e $tmp/run/cpuset ]] \
+  || fail "the shipped conf never squeezes: $(caps) [$(cpus)]"
+run --restore; rm -rf "$tmp/run"
+echo 1328000 > "$cpu/policy0/scaling_max_freq"; echo 1945000 > "$cpu/policy4/scaling_max_freq"
+echo 2294000 > "$cpu/policy8/scaling_max_freq"; echo 890000000 > "$gpu/max_freq"
+pass "the shipped thermal.conf leaves the user.slice squeeze off"
+# /etc/omamobile/thermal.conf turns it on over the shipped conf with one key,
+# and is checked like the shipped one
+echo squeeze_cgroup=system.slice > "$OMAMOBILE_THERMAL_ETC_CONF"
+OMAMOBILE_SYSTEMCTL=$tmp/bin/fake-systemctl run --tick 2>/dev/null && fail "an /etc squeeze_cgroup other than user.slice is refused"
+[[ -z $(cpus) && ! -s $tmp/systemctl.log ]] || fail "a refused /etc conf squeezes nothing: [$(cpus)]"
+rm -rf "$tmp/run"; echo squeeze_cgroup=user.slice > "$OMAMOBILE_THERMAL_ETC_CONF"
+for _ in 1 2; do OMAMOBILE_SYSTEMCTL=$tmp/bin/fake-systemctl run --tick; done
+[[ $(cpus) == 0-7 ]] || fail "the /etc override turns the squeeze on: [$(cpus)]"
+OMAMOBILE_SYSTEMCTL=$tmp/bin/fake-systemctl OMAMOBILE_SYSTEMD_CONTROL=$tmp/ctl run --restore || fail "restore after the /etc squeeze"
+[[ -z $(cpus) ]] || fail "restore lets the /etc squeeze out: [$(cpus)]"
+rm -f "$OMAMOBILE_THERMAL_ETC_CONF"; rm -rf "$tmp/run" "$tmp/ctl"; : > "$tmp/systemctl.log"
+echo 1328000 > "$cpu/policy0/scaling_max_freq"; echo 1945000 > "$cpu/policy4/scaling_max_freq"
+echo 2294000 > "$cpu/policy8/scaling_max_freq"; echo 890000000 > "$gpu/max_freq"
+pass "/etc/omamobile/thermal.conf overrides the shipped keys"
+rm -rf "$tmp/run"; load=95
+hot 60000; sq --tick
+[[ $(caps) == "324000 402000 500000 150000000" && -z $(cpus) ]] || fail "the first tick at 60 C floors the caps, no squeeze yet: $(caps) [$(cpus)]"
+sq --tick; [[ $(cpus) == 0-7 ]] || fail "at the floor and 60 C: level 1: $(cpus)"
+sq --tick; [[ $(cpus) == 0-5 ]] || fail "level 2: $(cpus)"
+sq --tick; sq --tick; [[ $(cpus) == 0-3 ]] || fail "the last level holds: $(cpus)"
+hot 58000; sq --tick; [[ $(cpus) == 0-3 ]] || fail "56-59 C holds the squeeze: $(cpus)"
+hot 55000; sq --tick; [[ $(cpus) == 0-5 ]] || fail "below 56 C one level out: $(cpus)"
+sq --tick; sq --tick; [[ -z $(cpus) && ! -e $tmp/run/cpuset ]] || fail "the original (empty) list is back: [$(cpus)]"
+[[ -s $tmp/systemctl.log ]] || fail "systemctl was asked"
+grep -v 'set-property --runtime user.slice AllowedCPUs=' "$tmp/systemctl.log" && fail "only user.slice is ever set"
+# systemd refuses the squeeze in: the file is written as a last resort, and
+# the release still goes ahead even while systemd keeps refusing
+hot 60000; sq --tick; sq --tick
+touch "$tmp/refuse"; sq --tick 2>"$tmp/err" && fail "a refused squeeze fails the tick"
+[[ $(cpus) == 0-5 ]] || fail "a refused squeeze writes the file: $(cpus)"
+grep -q 'did not take' "$tmp/err" || fail "the refusal is logged"
+hot 55000; sq --tick 2>/dev/null || true
+[[ $(cpus) == 0-7 ]] || fail "a refused squeeze-in does not block the release: $(cpus)"
+sq --tick 2>/dev/null || true
+[[ -z $(cpus) && -e $tmp/run/unsynced && -e $tmp/run/cpuset ]] || fail "a refused release is written and kept for a retry: [$(cpus)]"
+rm "$tmp/refuse"; : > "$tmp/systemctl.log"; sq --tick
+grep -qx 'set-property --runtime user.slice AllowedCPUs=' "$tmp/systemctl.log" || fail "systemd is asked again"
+[[ -z $(cpus) && ! -e $tmp/run/unsynced && ! -e $tmp/run/cpuset ]] || fail "systemd takes the release on the retry"
+# someone else rewrites the list while squeezed: set again
+hot 60000; sq --tick; sq --tick; echo 0-8 > "$cg/cpuset.cpus"; hot 58000; sq --tick 2>/dev/null
+[[ $(cpus) == 0-7 ]] || fail "a lost list is set again: $(cpus)"
+# heat that is not from the CPU (charging): hot and idle never squeezes,
+# busy squeezes, busy dropping lets it out at once even while still hot
+sq --restore >/dev/null 2>&1; rm -rf "$tmp/run"; hot 62000; load=10
+for _ in 1 2 3 4; do sq --tick 2>>"$tmp/idle.err"; done
+[[ $(caps) == "324000 402000 500000 150000000" && -z $(cpus) ]] || fail "hot and idle: caps floored, no squeeze: $(caps) [$(cpus)]"
+[[ $(grep -c 'heat is not from the CPU' "$tmp/idle.err") == 1 ]] || fail "hot and idle logs why exactly once: $(grep -c 'heat is not' "$tmp/idle.err")"
+# iowait is idle: 10 % user + 45 % iowait is still not busy (checked above)
+sq --restore >/dev/null 2>&1; rm -rf "$tmp/run"; load=100
+# the caps already at the floor, so the first tick is floored at once
+echo 324000 > "$cpu/policy0/scaling_max_freq"; echo 402000 > "$cpu/policy4/scaling_max_freq"
+echo 500000 > "$cpu/policy8/scaling_max_freq"; echo 150000000 > "$gpu/max_freq"
+sq --tick; [[ -z $(cpus) ]] || fail "the first tick (no busy reading yet, caps floored) does not squeeze: $(cpus)"
+load=49; sq --tick; [[ -z $(cpus) ]] || fail "49 % does not squeeze: $(cpus)"
+load=50; sq --tick; [[ $(cpus) == 0-7 ]] || fail "50 % squeezes: $(cpus)"
+sq --tick; sq --tick; [[ $(cpus) == 0-5 ]] || fail "busy stops at squeeze_min_cpus: $(cpus)"
+load=35; sq --tick; [[ $(cpus) == 0-5 ]] || fail "35 % holds the squeeze (hysteresis): $(cpus)"
+load=89; sq --tick; [[ $(cpus) == 0-5 ]] || fail "89 % stays at the floor: $(cpus)"
+load=90; sq --tick; [[ $(cpus) == 0-3 ]] || fail "90 % goes below the floor: $(cpus)"
+load=75; sq --tick; [[ $(cpus) == 0-3 ]] || fail "75 % holds below the floor: $(cpus)"
+load=74; sq --tick; [[ $(cpus) == 0-5 ]] || fail "74 % goes back to the floor: $(cpus)"
+# 0-3 is reachable: busy counts the CPUs the slice has (0-5 at 100 %, 6-7 idle)
+cload=(100 100 100 100 100 100 0 0); sq --tick; [[ $(cpus) == 0-3 ]] || fail "very busy on the allowed CPUs goes below the floor: $(cpus)"
+cload=()
+# a missing busy reading (counters gone after a gap) holds, even idle and cool
+rm "$tmp/run/stat"; load=0; hot 58000; sq --tick
+[[ $(cpus) == 0-3 ]] || fail "a tick with no busy reading holds the squeeze while >= 56 C: $(cpus)"
+# an unreadable /proc/stat never keeps it squeezed when cool: out one level per tick
+# (a directory in its place: the fake writer cannot recreate it)
+mv "$tmp/proc/stat" "$tmp/proc/stat.off"; mkdir "$tmp/proc/stat"; hot 55000; sq --tick 2>/dev/null
+[[ $(cpus) == 0-5 ]] || fail "no busy reading below 56 C lets out one level: $(cpus)"
+rmdir "$tmp/proc/stat"; mv "$tmp/proc/stat.off" "$tmp/proc/stat"; rm -f "$tmp/run/stat"
+hot 62000; load=60; sq --tick; load=74; sq --tick; [[ $(cpus) == 0-5 ]] || fail "back to the floor: $(cpus)"
+load=34; sq --tick 2>/dev/null; [[ -z $(cpus) && ! -e $tmp/run/cpuset ]] || fail "34 % lets the squeeze out at once: [$(cpus)]"
+load=45; sq --tick; [[ -z $(cpus) ]] || fail "35-49 % does not squeeze from none (hysteresis): $(cpus)"
+load=50; sq --tick; [[ $(cpus) == 0-7 ]] || fail "50 % squeezes again: $(cpus)"
+load=40; sq --tick; sq --tick; [[ $(cpus) == 0-7 ]] || fail "35-49 % only holds, never deepens: $(cpus)"
+# a cap that is not at the floor (write refused, or unreadable mid-run) blocks the squeeze
+load=34; sq --tick 2>/dev/null; [[ -z $(cpus) ]] || fail "let out before the cap tests: $(cpus)"
+load=60; p0=$cpu/policy0/scaling_max_freq
+if (( EUID )); then
+  echo 610000 > "$p0"; chmod 444 "$p0"
+  sq --tick 2>/dev/null && fail "a refused cap write fails the tick"
+  [[ -z $(cpus) ]] || fail "a refused cap write does not squeeze: $(cpus)"
+  chmod 644 "$p0"; echo 324000 > "$p0"
+fi
+mv "$p0" "$tmp/p0"; mkdir "$p0"
+sq --tick 2>/dev/null; [[ -z $(cpus) ]] || fail "a cap unreadable mid-run does not squeeze: $(cpus)"
+rmdir "$p0"; mv "$tmp/p0" "$p0"
+sq --tick; [[ $(cpus) == 0-7 ]] || fail "squeezes again once every cap is at the floor: $(cpus)"
+# no zone reads: caps held, the squeeze let out at once
+for z in 0 1 2 3; do mv "$fs/class/thermal/thermal_zone$z/temp" "$tmp/z$z"; mkdir "$fs/class/thermal/thermal_zone$z/temp"; done
+before=$(caps); load=95; sq --tick 2>"$tmp/nz.err"
+[[ -z $(cpus) && ! -e $tmp/run/cpuset && $(caps) == "$before" ]] || fail "no zone reads: squeeze out, caps held: $(caps) [$(cpus)]"
+grep -q 'no SoC zone reads' "$tmp/nz.err" || fail "no zone reads is logged"
+for z in 0 1 2 3; do rmdir "$fs/class/thermal/thermal_zone$z/temp"; mv "$tmp/z$z" "$fs/class/thermal/thermal_zone$z/temp"; done
+hot 62000
+# a counter going backwards gives no reading: no squeeze change from busy
+ju=(0 0 0 0 0 0 0 0); ji=(0 0 0 0 0 0 0 0); jw=(0 0 0 0 0 0 0 0); load=100
+sq --tick; [[ -z $(cpus) ]] || fail "a counter going backwards is no busy reading: $(cpus)"
+load=60; sq --tick; [[ $(cpus) == 0-7 ]] || fail "squeezed after the counters reset: $(cpus)"
+ju=(0 0 0 0 0 0 0 0); ji=(0 0 0 0 0 0 0 0); jw=(0 0 0 0 0 0 0 0); load=0
+sq --tick; [[ $(cpus) == 0-7 ]] || fail "a counter going backwards holds the squeeze: $(cpus)"
+# restore deletes the busy counters
+sq --restore >/dev/null 2>&1; [[ ! -e $tmp/run/stat ]] || fail "restore deletes the busy counters"
+rm -rf "$tmp/run"
+echo 1328000 > "$cpu/policy0/scaling_max_freq"; echo 1945000 > "$cpu/policy4/scaling_max_freq"
+echo 2294000 > "$cpu/policy8/scaling_max_freq"; echo 890000000 > "$gpu/max_freq"
+load=95
+# user.slice/cpuset.cpus missing (no cpuset controller): the caps still work,
+# the squeeze stays off, systemctl is never asked and nothing is created
+mv "$cg/cpuset.cpus" "$tmp/cpuset.cpus"; : > "$tmp/systemctl.log"; hot 60000
+for i in 1 2 3 4; do sq --tick 2>>"$tmp/nocg.err" || fail "a tick without cpuset.cpus fails"; done
+[[ $(caps) == "324000 402000 500000 150000000" ]] || fail "without cpuset.cpus the caps still floor: $(caps)"
+[[ ! -e $cg/cpuset.cpus && ! -e $tmp/run/cpuset && ! -e $tmp/run/squeeze && ! -s $tmp/systemctl.log ]] || fail "without cpuset.cpus nothing is squeezed"
+grep -q 'cannot be read, no squeeze' "$tmp/nocg.err" || fail "a missing cpuset.cpus is logged"
+mv "$tmp/cpuset.cpus" "$cg/cpuset.cpus"; rm -rf "$tmp/run"
+echo 1328000 > "$cpu/policy0/scaling_max_freq"; echo 1945000 > "$cpu/policy4/scaling_max_freq"
+echo 2294000 > "$cpu/policy8/scaling_max_freq"; echo 890000000 > "$gpu/max_freq"
+pass "user.slice without cpuset.cpus: caps work, the squeeze stays off"
+# restore (the unit's ExecStopPost) puts the CPUs and the caps back
+OMAMOBILE_SYSTEMCTL=$tmp/bin/fake-systemctl OMAMOBILE_SYSFS=$fs OMAMOBILE_THERMAL_CONF=$tmp/sq.conf OMAMOBILE_THERMAL_STATE=$tmp/run bin/omamobile-husky-thermal --restore || fail "restore runs"
+[[ -z $(cpus) && ! -e $tmp/run/cpuset && ! -e $tmp/run/orig ]] || fail "restore puts the slice back: [$(cpus)]"
+[[ $(caps) == "1328000 1945000 2294000 890000000" ]] || fail "restore puts the caps back: $(caps)"
+# restore when systemd refuses: asked twice, a failure only while its drop-in still squeezes
+rst() { OMAMOBILE_SYSTEMCTL=$tmp/bin/fake-systemctl OMAMOBILE_SYSTEMD_CONTROL=$tmp/ctl OMAMOBILE_SYSFS=$fs OMAMOBILE_THERMAL_CONF=$tmp/sq.conf OMAMOBILE_THERMAL_STATE=$tmp/run bin/omamobile-husky-thermal --restore; }
+hot 60000; sq --tick; sq --tick; sq --tick; [[ $(cpus) == 0-5 ]] || fail "squeezed again: $(cpus)"
+touch "$tmp/refuse"; : > "$tmp/systemctl.log"
+rst 2>/dev/null && fail "restore fails while systemd's drop-in still squeezes"
+[[ $(grep -c AllowedCPUs= "$tmp/systemctl.log") == 2 && -z $(cpus) && -e $tmp/run/cpuset ]] || fail "restore asks systemd twice, writes the file and keeps the saved list"
+printf '[Slice]\nAllowedCPUs=\n' > "$tmp/ctl/user.slice.d/50-AllowedCPUs.conf"
+rst || fail "restore succeeds once systemd's drop-in holds the original list"
+[[ ! -e $tmp/run/cpuset ]] || fail "the saved list is cleared"
+rm "$tmp/refuse"
 # the loop: TERM runs restore
 rm -rf "$tmp/run"; hot 60000
 OMAMOBILE_PROC=$tmp/proc OMAMOBILE_SYSFS=$fs OMAMOBILE_THERMAL_CONF=thermal.conf OMAMOBILE_THERMAL_STATE=$tmp/run OMAMOBILE_THERMAL_WAIT=2 \
@@ -814,5 +975,18 @@ rmdir "$cpu/policy4/scaling_available_frequencies"; mv "$tmp/opp4" "$cpu/policy4
 run --tick 2>/dev/null
 [[ $(<"$cpu/policy4/scaling_max_freq") == 1418000 ]] || fail "a cluster that reads again is taken on and stepped: $(<"$cpu/policy4/scaling_max_freq")"
 run --restore; hot 50000
+printf 'step_down=58000\nfloor=60000\nstep_up=56000\ninterval=2\nsqueeze_at=60000\nrelease_below=56000\nsqueeze_cgroup=system.slice\nsqueeze_cpus=0-3\n' > "$tmp/sys.conf"
+tconf=$tmp/sys.conf run --tick 2>/dev/null && fail "only user.slice can be squeezed"
+printf 'step_down=58000\nfloor=60000\nstep_up=56000\ninterval=2\nsqueeze_at=60000\nrelease_below=56000\nsqueeze_cgroup=user.slice\nsqueeze_cpus=4-7\n' > "$tmp/sys.conf"
+tconf=$tmp/sys.conf run --tick 2>/dev/null && fail "a level without cpu0 is refused"
+printf 'step_down=58000\nfloor=60000\nstep_up=56000\ninterval=2\nsqueeze_at=60000\nrelease_below=56000\nsqueeze_cgroup=user.slice\nsqueeze_cpus=0-7 0-3\nsqueeze_min_cpus=0-5\n' > "$tmp/sys.conf"
+tconf=$tmp/sys.conf run --tick 2>/dev/null && fail "a squeeze_min_cpus that is not a level is refused"
+printf 'step_down=58000\nfloor=60000\nstep_up=56000\ninterval=2\nsqueeze_at=60000\nrelease_below=56000\nsqueeze_cgroup=user.slice\nsqueeze_cpus=0-7\nsqueeze_busy=95\nsqueeze_deep_busy=90\n' > "$tmp/sys.conf"
+tconf=$tmp/sys.conf run --tick 2>/dev/null && fail "squeeze_busy above squeeze_deep_busy is refused"
+# a conf with only main's keys still loads, even with numbers the squeeze
+# would refuse (floor above squeeze_at's default, idle_busy above squeeze_busy)
+printf 'step_down=60000\nfloor=62000\nstep_up=56000\ninterval=2\nidle_busy=60\n' > "$tmp/main.conf"
+tconf=$tmp/main.conf run --tick || fail "a conf with only main's keys is accepted"
+run --restore; hot 50000
 grep -qx 'Environment=LC_ALL=C' "$unit" || fail "the unit forces LC_ALL=C"
-pass "the thermal loop: not enabled by the package, no squeeze, TERM restores the caps, an offline cluster is taken on when it reads"
+pass "the thermal loop: not enabled by the package, squeeze off by default and only user.slice, TERM restores the caps, an offline cluster is taken on when it reads"
