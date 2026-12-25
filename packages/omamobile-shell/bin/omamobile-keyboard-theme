@@ -276,6 +276,13 @@ def restart_squeekboard():
     """A running squeekboard reads gtk.css again only when it starts."""
     if subprocess.run(["pgrep", "-x", "squeekboard"], capture_output=True).returncode != 0:
         return False
+    if shutil.which("systemctl") and subprocess.run(
+        ["systemctl", "--user", "is-active", "-q", "mobi.phosh.OSK.service"],
+        capture_output=True,
+    ).returncode == 0:
+        subprocess.run(["systemctl", "--user", "restart", "mobi.phosh.OSK.service"],
+                       capture_output=True)
+        return True
     subprocess.run(["pkill", "-x", "squeekboard"], capture_output=True)
     for _ in range(30):
         if subprocess.run(["pgrep", "-x", "squeekboard"], capture_output=True).returncode != 0:

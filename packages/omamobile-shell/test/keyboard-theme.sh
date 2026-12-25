@@ -15,6 +15,7 @@ printf '#!/bin/bash\n[[ -e %s/running ]]\n' "$t" >"$F/pgrep"
 printf '#!/bin/bash\necho "pkill $*" >>%s/calls; rm -f %s/running\n' "$t" "$t" >"$F/pkill"
 printf '#!/bin/bash\necho "uwsm-app $*" >>%s/calls\n' "$t" >"$F/uwsm-app"
 printf '#!/bin/bash\necho "JetBrainsMono Nerd Font"\n' >"$F/omarchy-font-current"
+printf '#!/bin/bash\nif [[ $2 == is-active ]]; then echo inactive; exit 3; fi\nexit 1\n' >"$F/systemctl"
 chmod +x "$F"/*
 theme=$H/.local/state/omarchy/current/theme; mkdir -p "$theme"
 cat >"$theme/colors.toml" <<'TOML'
@@ -91,6 +92,17 @@ sed -i 's/^accent = .*/accent = "#0000ff"/' "$theme/colors.toml"
 env -i HOME="$H" PATH="$F:/usr/bin:/bin" HYPRLAND_INSTANCE_SIGNATURE=x python3 -I "$pkg/bin/omamobile-keyboard-theme" --restart
 [[ $(cat "$t/calls") == $'pkill -x squeekboard\nhyprctl dispatch hl.dsp.exec_cmd("uwsm-app -- squeekboard")' ]] || fail "under Hyprland, squeekboard restarts through its exec"
 rm -f "$F/hyprctl" "$t/calls"
+
+# When squeekboard runs inside mobi.phosh.OSK.service, restart the unit so supervision stays intact
+touch "$t/running"
+printf '#!/bin/bash\necho "systemctl $*" >>%s/calls\n' "$t" >"$F/systemctl"; chmod +x "$F/systemctl"
+sed -i 's/^accent = .*/accent = "#112233"/' "$theme/colors.toml"
+run --restart
+[[ $(cat "$t/calls") == $'systemctl --user is-active -q mobi.phosh.OSK.service\nsystemctl --user restart mobi.phosh.OSK.service' ]] \
+  || fail "with mobi.phosh.OSK.service active, theme restart restarts the unit"
+printf '#!/bin/bash\nif [[ $2 == is-active ]]; then echo inactive; exit 3; fi\nexit 1\n' >"$F/systemctl"
+chmod +x "$F/systemctl"
+rm -f "$t/calls"
 
 # Fallbacks: only Omarchy's three required colours
 printf 'background = "#ffffff"\nforeground = "#000000"\naccent = "#0055ff"\nmode = "light"\n' >"$theme/colors.toml"

@@ -1396,8 +1396,13 @@ bash test/osk-guard.sh || fail "omamobile-osk-guard"
 bash -n bin/omamobile-osk || fail "omamobile-osk parses"
 bash test/osk.sh || fail "omamobile-osk"
 grep -cx 'ExecStart=/usr/bin/omamobile-osk' systemd/user/mobi.phosh.OSK-omamobile.conf >/dev/null &&
+  grep -cx 'PartOf=graphical-session.target' systemd/user/mobi.phosh.OSK-omamobile.conf >/dev/null &&
+  grep -cx 'After=graphical-session.target' systemd/user/mobi.phosh.OSK-omamobile.conf >/dev/null &&
+  grep -cx 'Restart=on-failure' systemd/user/mobi.phosh.OSK-omamobile.conf >/dev/null &&
+  grep -cx 'RestartSec=1' systemd/user/mobi.phosh.OSK-omamobile.conf >/dev/null &&
+  ! grep -qE '^StartLimit(IntervalSec|Burst)=' systemd/user/mobi.phosh.OSK-omamobile.conf &&
   grep -c 'systemd/user/mobi.phosh.OSK-omamobile.conf "$destination/usr/lib/systemd/user/mobi.phosh.OSK.service.d/omamobile.conf"' install >/dev/null ||
-  fail "squeekboard's user unit runs the chosen keyboard"
+  fail "squeekboard's user unit runs the chosen keyboard tied to graphical-session.target"
 grep -c 'omarchy-done ensure omamobile-menu-keyboard' bin/omamobile-setup-user >/dev/null || fail "Setup > Keyboard in Omarchy's menu"
 bash -n bin/omamobile-onboarding || fail "omamobile-onboarding parses"
 bash test/onboarding-fingerprint.sh || fail "omamobile-onboarding's fingerprint offer"

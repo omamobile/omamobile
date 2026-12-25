@@ -226,48 +226,59 @@ fi
 
 # On-screen keyboard: squeekboard shows itself when a text field takes focus
 # (Hyprland relays text-input-v3 to its input-method-v2). Started from
-# Omarchy's user autostart file, once: omamobile-osk runs the keyboard the
-# owner chose, which is squeekboard unless they picked Tactus (Setup >
-# Keyboard, below). The line falls back to squeekboard itself when
-# omamobile-osk is gone (an older omamobile-shell installed over this one),
-# so the session never starts without a keyboard: on a lock that takes a
-# password, that would leave no way to unlock it.
-osk_line="o.launch_on_start(\"sh -c 'command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard'\")"
+# Omarchy's user autostart file, once: start squeekboard's supervised user unit
+# (mobi.phosh.OSK.service, whose drop-in runs omamobile-osk with
+# Restart=on-failure) when a systemd user session and unit are available, and
+# fall back to omamobile-osk or squeekboard directly when systemd is not.
+osk_line="o.launch_on_start(\"sh -c 'systemctl --user start mobi.phosh.OSK.service >/dev/null 2>&1 || { command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard; }'\")"
+osk_line_v1="o.launch_on_start(\"sh -c 'command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard'\")"
+osk_line_legacy='o.launch_on_start("squeekboard")'
 if omarchy-done ensure omamobile-osk; then
   gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
   printf '\n-- Omamobile: on-screen keyboard\n%s\n' "$osk_line" >>~/.config/hypr/autostart.lua
 fi
-# Up to 0.2.133 that line started squeekboard itself. The line as this script
-# wrote it is changed, once; one the owner wrote or changed is left alone
-# (and then the keyboard they start is the one they get; a line here says so,
-# once, since a choice in Setup > Keyboard then never takes effect at login). A file that is a
-# link (a dotfile setup) is left as it is, with a line saying what to
-# change: the rewrite would replace the link with a copy. A file that can't
-# be written is reported, the rest of the setup goes on, and the next login
-# tries again.
-if omarchy-done ensure omamobile-osk-chosen; then
+# Earlier versions started squeekboard directly (up to 0.2.133) or
+# omamobile-osk without systemd supervision (0.2.134 to 0.2.171). Migrate
+# those shipped lines once; a custom line the owner wrote or changed is left
+# alone (and said once, since a choice in Setup > Keyboard then never takes
+# effect at login). A file that is a link (a dotfile setup) is left as it is,
+# with a line saying what to change: the rewrite would replace the link with
+# a copy. A file that can't be written is reported, the rest of the setup
+# goes on, and the next login tries again.
+if omarchy-done ensure omamobile-osk-supervised; then
   autostart=~/.config/hypr/autostart.lua
   if [[ -L $autostart ]]; then
-    if grep -qx 'o.launch_on_start("squeekboard")' "$autostart" 2>/dev/null; then
-      echo "omamobile-setup-user: $autostart is a link, left as it is; for the keyboard chosen in Setup > Keyboard," \
-        "its line o.launch_on_start(\"squeekboard\") becomes $osk_line" >&2
+    if grep -qxF "$osk_line_legacy" "$autostart" 2>/dev/null ||
+       grep -qxF "$osk_line_v1" "$autostart" 2>/dev/null; then
+      echo "omamobile-setup-user: $autostart is a link, left as it is; for the supervised keyboard chosen in Setup > Keyboard," \
+        "its line becomes $osk_line" >&2
     fi
-  elif [[ -f $autostart ]] && grep -qx 'o.launch_on_start("squeekboard")' "$autostart"; then
-    if ! {
+  elif [[ -f $autostart ]] && {
+    grep -qxF "$osk_line_legacy" "$autostart" || grep -qxF "$osk_line_v1" "$autostart"
+  }; then
+    if {
       while IFS= read -r l || [[ -n $l ]]; do
-        if [[ $l == 'o.launch_on_start("squeekboard")' ]]; then printf '%s\n' "$osk_line"; else printf '%s\n' "$l"; fi
+        if [[ $l == "$osk_line_legacy" || $l == "$osk_line_v1" ]]; then
+          printf '%s\n' "$osk_line"
+        else
+          printf '%s\n' "$l"
+        fi
       done <"$autostart" >"$autostart.new" && mv -f "$autostart.new" "$autostart"
     } 2>/dev/null; then
+      omarchy-done mark omamobile-osk-chosen
+    else
       rm -f "$autostart.new" 2>/dev/null || true
-      rm -f ~/.local/state/omarchy/done/omamobile-osk-chosen
+      rm -f ~/.local/state/omarchy/done/omamobile-osk-supervised
       echo "omamobile-setup-user: could not change the keyboard's start line in $autostart; the next login tries again" >&2
     fi
   elif [[ -f $autostart ]] && ! grep -cxF "$osk_line" "$autostart" >/dev/null 2>&1 &&
     grep -c '^[[:space:]]*o\.launch_on_start.*squeekboard' "$autostart" >/dev/null 2>&1; then
     # A line the owner wrote or changed (one that logs squeekboard's output, say) starts
     # squeekboard whatever is chosen: left alone, and said once, as for the link
-    echo "omamobile-setup-user: $autostart starts squeekboard with a line of its own, left as it is; the keyboard" \
-      "chosen in Setup > Keyboard starts at login only once that line is $osk_line" >&2
+    if ! omarchy-done check omamobile-osk-chosen 2>/dev/null; then
+      echo "omamobile-setup-user: $autostart starts squeekboard with a line of its own, left as it is; the keyboard" \
+        "chosen in Setup > Keyboard starts at login only once that line is $osk_line" >&2
+    fi
   fi
 fi
 
@@ -616,6 +627,15 @@ fi
 # the next login does it). The apps also activate the agent over D-Bus when
 # they open; this is for the notifications between their openings.
 units=${OMAMOBILE_USER_UNITS:-/usr/lib/systemd/user}
+# squeekboard's user unit runs omamobile-osk with Restart=on-failure via this
+# package's drop-in (mobi.phosh.OSK.service.d/omamobile.conf). A user manager
+# that was already running when the package arrived hasn't read the drop-in
+# yet: reload it before the session starts the unit.
+if [[ -f $units/mobi.phosh.OSK.service ]]; then
+  if [[ $(systemctl --user show -p DropInPaths --value mobi.phosh.OSK.service 2>/dev/null) != *mobi.phosh.OSK.service.d/omamobile.conf* ]]; then
+    systemctl --user daemon-reload || true
+  fi
+fi
 if [[ -f $units/omatel-agent.service ]]; then
   systemctl --user enable --now omatel-agent.service ||
     echo "omamobile-setup-user: could not enable omatel-agent.service; trying again at the next login" >&2

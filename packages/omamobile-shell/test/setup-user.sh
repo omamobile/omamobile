@@ -523,23 +523,41 @@ done
   || fail "the keyboard's theme-set hook is linked"
 pass "the keyboard: every layout, the theme at each login, its import and hook once"
 
-# Which keyboard: the start line runs omamobile-osk (the owner's choice), once, and squeekboard where
-# omamobile-osk is gone (an older omamobile-shell installed over this one)
-osk_line="o.launch_on_start(\"sh -c 'command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard'\")"
-[[ $(grep -cxF "$osk_line" "$H/.config/hypr/autostart.lua") == 1 ]] || fail "a new user's session starts the chosen keyboard, once"
+# Which keyboard: the start line starts squeekboard's supervised user unit
+# (mobi.phosh.OSK.service) when a systemd user session/unit is available, and
+# falls back to omamobile-osk (or squeekboard where omamobile-osk is gone)
+# when systemd is unavailable.
+osk_line="o.launch_on_start(\"sh -c 'systemctl --user start mobi.phosh.OSK.service >/dev/null 2>&1 || { command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard; }'\")"
+osk_line_v1="o.launch_on_start(\"sh -c 'command -v omamobile-osk >/dev/null && exec omamobile-osk; exec squeekboard'\")"
+[[ $(grep -cxF "$osk_line" "$H/.config/hypr/autostart.lua") == 1 ]] || fail "a new user's session starts the supervised keyboard unit, once"
 if grep -c 'launch_on_start("squeekboard")' "$H/.config/hypr/autostart.lua" >/dev/null; then fail "a new user's start line names no keyboard"; fi
-# What the line runs, with omamobile-osk there and gone (sh as Hyprland's exec gives it). Only
+# What the line runs, with and without systemd/omamobile-osk (sh as Hyprland's exec gives it). Only
 # the fakes and sh are on PATH: a machine with this package installed has /usr/bin/omamobile-osk,
 # and with Tactus chosen there it would start the real keyboard and never return.
-lt=$t/osk-line; mkdir -p "$lt/with" "$lt/without"
-for d in with without; do
+lt=$t/osk-line; mkdir -p "$lt/systemd" "$lt/nosystemd" "$lt/nosystemd-noosk" "$lt/nousermgr" "$lt/startfails"
+for d in systemd nosystemd nosystemd-noosk nousermgr startfails; do
   printf '#!/bin/sh\necho squeekboard\n' >"$lt/$d/squeekboard"; chmod +x "$lt/$d/squeekboard"
   ln -s "$(command -v sh)" "$lt/$d/sh"
 done
-printf '#!/bin/sh\necho omamobile-osk\n' >"$lt/with/omamobile-osk"; chmod +x "$lt/with/omamobile-osk"
+for d in systemd nosystemd nousermgr startfails; do
+  printf '#!/bin/sh\necho omamobile-osk\n' >"$lt/$d/omamobile-osk"; chmod +x "$lt/$d/omamobile-osk"
+done
+printf '#!/bin/sh\necho "systemctl $*" >>"%s/systemd-calls"\n' "$lt" >"$lt/systemd/systemctl"; chmod +x "$lt/systemd/systemctl"
+printf '#!/bin/sh\nexit 1\n' >"$lt/nousermgr/systemctl"; chmod +x "$lt/nousermgr/systemctl"
+printf '#!/bin/sh\necho "systemctl $*" >>"%s/startfails-calls"\n[ "$2" = start ] && exit 1\nexit 0\n' "$lt" >"$lt/startfails/systemctl"; chmod +x "$lt/startfails/systemctl"
 cmd=$(sed -E 's/^o\.launch_on_start\("(.*)"\)$/\1/' <<<"$osk_line")
-[[ $(PATH="$lt/with" "$lt/with/sh" -c "$cmd") == omamobile-osk && $(PATH="$lt/without" "$lt/without/sh" -c "$cmd") == squeekboard ]] \
-  || fail "the start line runs omamobile-osk, and squeekboard without it"
+[[ -z $(PATH="$lt/systemd" "$lt/systemd/sh" -c "$cmd") &&
+   $(cat "$lt/systemd-calls") == "systemctl --user start mobi.phosh.OSK.service" ]] \
+  || fail "the start line starts mobi.phosh.OSK.service when systemd is available"
+[[ $(PATH="$lt/startfails" "$lt/startfails/sh" -c "$cmd") == omamobile-osk &&
+   $(cat "$lt/startfails-calls") == "systemctl --user start mobi.phosh.OSK.service" ]] \
+  || fail "the start line falls back to omamobile-osk when systemctl start fails"
+[[ $(PATH="$lt/nousermgr" "$lt/nousermgr/sh" -c "$cmd") == omamobile-osk ]] \
+  || fail "the start line falls back to omamobile-osk when systemd start fails"
+[[ $(PATH="$lt/nosystemd" "$lt/nosystemd/sh" -c "$cmd") == omamobile-osk ]] \
+  || fail "the start line falls back to omamobile-osk when systemctl is absent"
+[[ $(PATH="$lt/nosystemd-noosk" "$lt/nosystemd-noosk/sh" -c "$cmd") == squeekboard ]] \
+  || fail "the start line falls back to squeekboard when both systemd and omamobile-osk are absent"
 python3 -I - "$H/.config/omarchy/extensions/omarchy-menu.jsonc" <<'PY' || fail "Setup > Keyboard offers the keyboards"
 import json, re, sys
 text = open(sys.argv[1]).read()
@@ -614,7 +632,38 @@ printf -- '-- autostart\n-- o.launch_on_start([[sh -c '"'"'exec squeekboard >/de
 touch "$ho7/.local/state/omarchy/done/omamobile-osk"
 RUN_HOME=$ho7 run
 if grep -c 'starts squeekboard with a line of its own' "$t/out" >/dev/null; then fail "a commented-out squeekboard line gets no line about it"; fi
-pass "which keyboard: the session starts the owner's choice, an older start line is changed once (a linked file left as it is, an unwritable one tried again, the owner's own line left and named), Setup > Keyboard"
+# A user from 0.2.134-0.2.171 who already had omamobile-osk-chosen and the
+# unsupervised omamobile-osk line: migrated once to the supervised unit line.
+hv1=$t/keyboard-v1; mkdir -p "$hv1/.config/hypr" "$hv1/.config/omarchy/extensions" "$hv1/.local/state/omarchy/done"
+cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$hv1/.config/hypr/"
+printf -- '-- autostart\n\n-- Omamobile: on-screen keyboard\n%s\n' "$osk_line_v1" >"$hv1/.config/hypr/autostart.lua"
+touch "$hv1/.local/state/omarchy/done/omamobile-osk" "$hv1/.local/state/omarchy/done/omamobile-osk-chosen"
+RUN_HOME=$hv1 run
+[[ $(grep -cxF "$osk_line" "$hv1/.config/hypr/autostart.lua") == 1 ]] || fail "the 0.2.134-0.2.171 start line migrates to the supervised unit line"
+if grep -cxF "$osk_line_v1" "$hv1/.config/hypr/autostart.lua" >/dev/null; then fail "the unsupervised start line was replaced"; fi
+printf '%s\n' "$osk_line_v1" >>"$hv1/.config/hypr/autostart.lua"
+RUN_HOME=$hv1 run
+grep -cxF "$osk_line_v1" "$hv1/.config/hypr/autostart.lua" >/dev/null || fail "the v1 migration runs once"
+# A user with omamobile-osk-chosen already marked and a custom line is not nagged again.
+hv1o=$t/keyboard-v1-own; mkdir -p "$hv1o/.config/hypr" "$hv1o/.config/omarchy/extensions" "$hv1o/.local/state/omarchy/done"
+cp "$H"/.config/hypr/{looknfeel,monitors}.lua "$hv1o/.config/hypr/"
+printf -- '-- autostart\no.launch_on_start([[sh -c '"'"'exec squeekboard >"$HOME/.cache/squeekboard.log" 2>&1'"'"']])\n' >"$hv1o/.config/hypr/autostart.lua"
+touch "$hv1o/.local/state/omarchy/done/omamobile-osk" "$hv1o/.local/state/omarchy/done/omamobile-osk-chosen"
+before=$(sha256sum <"$hv1o/.config/hypr/autostart.lua")
+RUN_HOME=$hv1o run
+[[ $(sha256sum <"$hv1o/.config/hypr/autostart.lua") == "$before" ]] || fail "a custom line with omamobile-osk-chosen stays untouched"
+if grep -c 'starts squeekboard with a line of its own' "$t/out" >/dev/null; then fail "a user already notified under omamobile-osk-chosen is not notified again"; fi
+# A running user manager that hasn't loaded mobi.phosh.OSK.service.d/omamobile.conf yet is reloaded.
+Uo=$t/user-units-osk; mkdir -p "$Uo"; touch "$Uo/mobi.phosh.OSK.service"
+ho_unit=$t/home-osk-unit; mkdir -p "$ho_unit/.config/hypr" "$ho_unit/.config/omarchy/extensions"
+cp "$H"/.config/hypr/{looknfeel,autostart,monitors}.lua "$ho_unit/.config/hypr/"
+RUN_HOME=$ho_unit RUN_USER_UNITS=$Uo run
+grep -cx 'systemctl --user daemon-reload' "$ho_unit/calls" >/dev/null || fail "a user manager without the OSK drop-in is reloaded"
+rm -f "$ho_unit/calls"
+echo /usr/lib/systemd/user/mobi.phosh.OSK.service.d/omamobile.conf >"$ho_unit/drop-ins"
+RUN_HOME=$ho_unit RUN_USER_UNITS=$Uo run
+if grep -c 'daemon-reload' "$ho_unit/calls" >/dev/null; then fail "no daemon-reload once the OSK drop-in is loaded"; fi
+pass "which keyboard: the session starts the supervised unit with fallback, older start lines migrate once (a linked file left as it is, an unwritable one tried again, the owner's own line left and named), Setup > Keyboard"
 
 # A layout of the user's own stays theirs
 hk=$t/keyboard-own; mkdir -p "$hk/.config/hypr" "$hk/.config/omarchy/extensions" "$hk/.local/share/squeekboard/keyboards"
