@@ -47,7 +47,17 @@ Omarchy's own command: `omarchy-display-text-size` (the shell's font base-size, 
 terminals' font size) and `omarchy-hyprland-toggle no-animations` (also blur and shadows; Hyprland reloads). The page
 runs `backends/accessibility.sh`, which reads the size back from `~/.config/omarchy/shell.toml` and the animations from
 the running Hyprland, and puts the flag back when Hyprland didn't take it (with no running Hyprland it keeps the flag for the next start and says so). A control whose command is missing isn't shown.
-Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management and
+A fourth page, Apps, lists the apps the app drawer shows (the same desktop entries, Hidden/NoDisplay/OnlyShowIn/NotShowIn
+filters and Omarchy's `launcher.hides`), and for one app shows its package, version and installed size from pacman
+(`pacman -Qo`, `-Qi`, read-only) and an Open button (`omamobile-launch`, `gtk-launch` without it). The page runs
+`backends/apps.sh`; the list loads only when the page opens, shows the last saved list
+(`~/.cache/omamobile/apps.json`) at once and replaces it with a fresh scan at nice 10 and idle I/O. Stop for this session
+(`backends/appmgr.sh`) stops only the app's own units in `app*.slice`, in the user session. Stop on a browser also ends the web apps running in that browser's scope. Uninstalling is not
+offered yet: it comes back once the phone has a PIN prompt for admin actions. Until then the page shows the
+`sudo pacman -R` command to run from a terminal.
+The hidden rules are copied from Omarchy's `shell/services/hidden-entries.sh` and `shell/services/AppLibrary.qml`
+(under `/usr/share/omarchy`); when those change, update `apps.sh` to match.
+Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management beyond Stop and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.
 
