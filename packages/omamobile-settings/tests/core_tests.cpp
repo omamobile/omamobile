@@ -8,6 +8,7 @@
 #include "actionrunner.h"
 #include "home_guard.h"
 #include <QtTest>
+#include <QPointer>
 #include <QQmlComponent>
 #include <memory>
 #include <QDir>
@@ -24,12 +25,18 @@ private slots:
     void initTestCase() {
         QCoreApplication::setApplicationVersion("0.1.0");
         QVERIFY(m_stubs.isValid());
-        const QMap<QString, QByteArray> answers{{"on", R"({"available":true,"limit":90})"}, {"off", R"({"available":false})"}};
+        // stub dir -> {charge answer, haptics answer}
+        const QByteArray chargeOn = R"({"available":true,"limit":90})", hapticsOn = R"({"available":true,"level":"low"})";
+        const QByteArray off = R"({"available":false})";
+        const QMap<QString, QPair<QByteArray, QByteArray>> answers{
+            {"on", {chargeOn, hapticsOn}}, {"off", {off, off}}, {"nohaptics", {chargeOn, off}}};
         for (auto it = answers.begin(); it != answers.end(); ++it) {
             QVERIFY(QDir(m_stubs.path()).mkpath(it.key()));
-            QFile f(stubs(it.key()) + "/charge.sh");
-            QVERIFY(f.open(QIODevice::WriteOnly));
-            f.write("printf '%s\\n' '" + it.value() + "'\n");
+            for (const auto &[tool, answer] : {std::pair{QString("charge"), it.value().first}, {QString("haptics"), it.value().second}}) {
+                QFile f(stubs(it.key()) + "/" + tool + ".sh");
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                f.write("printf '%s\\n' '" + answer + "'\n");
+            }
             QFile a(stubs(it.key()) + "/accessibility.sh");
             QVERIFY(a.open(QIODevice::WriteOnly));
             a.write(it.key() == "on"
@@ -48,17 +55,39 @@ private slots:
         Backend on;
         on.setBackendDir(stubs("on"));
         QCOMPARE(on.rows().size(), 3);
-        QTRY_COMPARE(on.rows().size(), 4);
+        QTRY_COMPARE(on.rows().size(), 5);
         Backend off;
         off.setBackendDir(stubs("off"));
         off.setToolAvailable("charge", true);
-        QTRY_COMPARE(off.rows().size(), 3); // the probe's answer clears it
+        off.setToolAvailable("haptics", true);
+        QTRY_COMPARE(off.rows().size(), 3); // the probe's answers clear both
+    }
+    void probeHidesTheHapticsRowWhenTheBackendSaysNotAvailable() {
+        const auto ids = [](const Backend &b) {
+            QStringList out;
+            for (const auto &row : b.rows()) out << row.toMap()["id"].toString();
+            return out;
+        };
+        // the charge stub says available, the haptics stub says not: Battery comes, Keyboard haptics never does
+        Backend backend;
+        backend.setBackendDir(stubs("nohaptics"));
+        QTRY_COMPARE(ids(backend), QStringList({"display", "battery", "accessibility", "about"}));
+        backend.search("keyboard");
+        QCOMPARE(backend.rows().size(), 0); // hidden from search too
+        backend.search({});
+        backend.setToolAvailable("haptics", true);
+        QCOMPARE(ids(backend), QStringList({"display", "battery", "haptics", "accessibility", "about"}));
+        // a row shown before the probe answers goes when the answer is {"available":false}
+        Backend shownFirst;
+        shownFirst.setBackendDir(stubs("nohaptics"));
+        shownFirst.setToolAvailable("haptics", true);
+        QTRY_COMPARE(ids(shownFirst), QStringList({"display", "battery", "accessibility", "about"}));
     }
     void navigationRejectsUnknownAndHiddenActions() {
         Backend backend;
         backend.setBackendDir(stubs("off"));
         QVERIFY(backend.catalogProblems().isEmpty());
-        QCOMPARE(backend.rows().size(), 3); // the Battery row waits for the charge backend, absent here
+        QCOMPARE(backend.rows().size(), 3); // the Battery and Keyboard haptics rows wait for their backends
         backend.setToolAvailable("charge", true);
         QCOMPARE(backend.rows().size(), 4);
         backend.setToolAvailable("charge", false);
@@ -196,6 +225,40 @@ private slots:
         QCOMPARE(page->property("status").toString(), QString("Off: the battery charges to 100\u00a0%."));
         QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"available", false}}));
         QCOMPARE(page->property("status").toString(), QString("Settings cannot set a charge limit on this phone."));
+    }
+    void hapticsPageGoesBackToRoot() {
+        Backend backend;
+        backend.setBackendDir(stubs("off"));
+        QVERIFY(backend.navigate("haptics"));
+        QCOMPARE(backend.page(), QString("haptics"));
+        backend.back();
+        QCOMPARE(backend.page(), QString("root"));
+    }
+    void hapticsTryFieldExistsAndIsClearedOnLeaving() {
+        Backend backend;
+        backend.setBackendDir(stubs("off"));
+        backend.setHomeCommand({});
+        ActionRunner runner;
+        runner.setBackendDir(stubs("off"));
+        DeviceInfoController info(true);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        engine.rootContext()->setContextProperty("deviceInfo", &info);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = engine.rootObjects().first();
+        QVERIFY(backend.navigate("haptics"));
+        QTRY_VERIFY(window->findChild<QObject *>("hapticsTryField"));
+        QPointer<QObject> field = window->findChild<QObject *>("hapticsTryField");
+        field->setProperty("text", "typed");
+        QCOMPARE(field->property("text").toString(), QString("typed"));
+        QVERIFY(QMetaObject::invokeMethod(window, "goBack"));
+        QCOMPARE(backend.page(), QString("root"));
+        QTRY_VERIFY(!field || field->property("text").toString().isEmpty());
+        QVERIFY(backend.navigate("haptics"));
+        QTRY_VERIFY(window->findChild<QObject *>("hapticsTryField"));
+        QCOMPARE(window->findChild<QObject *>("hapticsTryField")->property("text").toString(), QString());
     }
     void batteryPageSwitchAndSliderSendTheLimit() {
         ActionRunner runner;
@@ -531,9 +594,9 @@ private slots:
         QCOMPARE(backend.page(), QString("about"));
     }
 private:
-    // Stand-ins for backends/charge.sh and backends/accessibility.sh, so no test reads a backend installed on the
-    // host: "on" answers like a phone with a declared charge limit and both Omarchy accessibility commands, "off" like
-    // one with neither.
+    // Stand-ins for backends/charge.sh, haptics.sh and accessibility.sh, so no test reads a backend installed on the
+    // host: "on" answers like a phone with a declared charge limit, a usable feedbackd theme and both Omarchy
+    // accessibility commands, "off" like one with none, "nohaptics" like "off" but with the charge limit.
     QString stubs(const QString &name) const { return m_stubs.filePath(name); }
     QTemporaryDir m_stubs;
 };

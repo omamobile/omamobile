@@ -24,6 +24,7 @@ const QHash<QString, ToolLimits> &toolLimits() {
     static const QHash<QString, ToolLimits> table = {
         {"display", {}},
         {"charge", {}},
+        {"haptics", {}},
         {"accessibility", {}},
     };
     return table;

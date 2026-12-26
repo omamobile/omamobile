@@ -18,6 +18,14 @@
         "requires": "charge"
       },
       {
+        "id": "haptics",
+        "title": "Keyboard haptics",
+        "detail": "Strength of the keyboard tick",
+        "icon": "haptics",
+        "page": "haptics",
+        "requires": "haptics"
+      },
+      {
         "id": "accessibility",
         "title": "Accessibility",
         "detail": "Text size and animations",
@@ -66,6 +74,10 @@
   },
   "battery": {
     "title": "Battery",
+    "rows": []
+  },
+  "haptics": {
+    "title": "Keyboard haptics",
     "rows": []
   },
   "accessibility": {

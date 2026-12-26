@@ -7,6 +7,8 @@
     <file>BatteryPage.qml</file>
     <file>AccessibilityPage.qml</file>
     <file>icons/battery.svg</file>
+    <file>HapticsPage.qml</file>
+    <file>icons/haptics.svg</file>
     <file>icons/display.svg</file>
     <file>catalog.json</file>
     <file>credits.json</file>
