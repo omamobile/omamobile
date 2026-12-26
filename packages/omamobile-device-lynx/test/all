@@ -13,6 +13,7 @@ bash -n build || fail "build parses"
 bash -n install || fail "install parses"
 bash -n bin/omamobile-boot-success || fail "omamobile-boot-success parses"
 bash -n bin/omamobile-bt-addr || fail "omamobile-bt-addr parses"
+for f in omamobile-aoc-start omamobile-wifi-start omamobile-wlan-mac; do bash -n "bin/$f" || fail "$f parses"; done
 pass "scripts parse"
 
 ! bin/omamobile-bt-addr foo 2> /dev/null || fail "omamobile-bt-addr takes only hciN"
@@ -195,7 +196,7 @@ grep -q 'ATTRS{name}=="cs40l26_vibra"' "$tmp/root/usr/lib/udev/rules.d/72-omamob
 pass "feedbackd gets the CS40L26 haptics, with the cheetah package's rule"
 grep -qx 'OMAMOBILE_LOCK_AROUND_SENSOR=1' "$tmp/root/usr/lib/omamobile/shell-env.d/70-lynx.conf" \
   || fail "the shell lays out the PIN view around the fingerprint sensor"
-for absent in usr/bin/omamobile-wifi-start usr/bin/omamobile-charge-guard \
+for absent in usr/bin/omamobile-charge-guard \
               usr/bin/omamobile-camera-start; do
   [[ ! -e $tmp/root/$absent ]] || fail "install includes $absent"
 done
@@ -289,7 +290,131 @@ out=$(TEST_LOG=$gate/calls PATH="$gate/bin:$PATH" OMAMOBILE_LYNX_ROOT=$gate \
 
 pass "the panel gate allows only S6E3FC5"
 
-pass "install stages the udev rules, the USB link, the mirrorlist, the boot-success marker, the Bluetooth address unit and the display gate, and no radio"
+pass "install stages the udev rules, the USB link, the mirrorlist, the boot-success marker, the Bluetooth address unit, the AoC, Wi-Fi and the display gate"
+
+# The AoC, as on the Pixel 7: the same script, unit and blacklist, but the
+# speakers' kernel ceiling stays low until protection is verified on the 7a
+diff <(grep '^blacklist' vendor/modprobe.d/omamobile-aoc.conf) <(grep '^blacklist' ../omamobile-device-panther/vendor/modprobe.d/omamobile-aoc.conf) \
+  || fail "the AoC's blacklist drifted from the panther package"
+for f in bin/omamobile-aoc-start vendor/systemd/system/omamobile-aoc.service \
+         vendor/modprobe.d/omamobile-fingerprint.conf; do
+  cmp -s "$f" "../omamobile-device-panther/$f" || fail "$f drifted from the panther package"
+done
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-aoc.service") == ../omamobile-aoc.service \
+   && -x $tmp/root/usr/bin/omamobile-aoc-start ]] || fail "the AoC starts at boot"
+grep -qx 'blacklist aoc_core' "$mod/omamobile-aoc.conf" || fail "the AoC's modules load only behind the guard"
+for m in trusty_core trusty_log trusty_ipc trusty_virtio; do
+  grep -qx "blacklist $m" "$mod/omamobile-fingerprint.conf" || fail "$m is loaded by omamobile-aoc-start only"
+done
+! grep -q "^options.*speaker_protection=1" "$mod"/*.conf || fail "the speakers' kernel ceiling stays low until protection is verified"
+pass "the AoC starts at boot as on the Pixel 7"
+
+# Wi-Fi: only the guarded script loads the controller and the driver
+for m in pcie_gs201 ath11k_pci; do
+  grep -qx "blacklist $m" "$mod/omamobile-wifi.conf" || fail "$m does not autoload"
+done
+! grep -q "^blacklist phy_gs201_pcie" "$mod"/*.conf || fail "the modem's PCIe PHY driver may autoload"
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-wifi.service") == ../omamobile-wifi.service \
+   && -x $tmp/root/usr/bin/omamobile-wifi-start ]] || fail "Wi-Fi starts at boot"
+unit=$tmp/root/usr/lib/systemd/system/omamobile-wifi.service
+for line in 'Requires=omamobile-aoc.service' 'ConditionPathExists=/sys/bus/platform/devices/14520000.pcie'; do
+  grep -qx "$line" "$unit" || fail "omamobile-wifi.service has $line"
+done
+grep -q '^After=.*omamobile-aoc.service' "$unit" || fail "Wi-Fi waits for the AoC"
+grep -q 'DRIVERS=="ath11k_pci".*RUN+="/usr/bin/omamobile-wlan-mac \$name"' \
+  "$tmp/root/usr/lib/udev/rules.d/80-omamobile-wlan-mac.rules" || fail "the MAC rule is for ath11k"
+diff <(grep -v '^#' bin/omamobile-wlan-mac) <(grep -v '^#' ../omamobile-device-husky/bin/omamobile-wlan-mac) \
+  || fail "omamobile-wlan-mac does what the husky package's does"
+
+# omamobile-wifi-start against a made-up phone. wifi_phone builds one where
+# everything is there; the fake modprobe logs, puts the chip on the bus for
+# pcie_gs201 and adds the interface for ath11k_pci.
+w=$tmp/wifi; mkdir -p "$w/bin"
+cat > "$w/bin/modprobe" <<'FAKE'
+#!/bin/bash
+r=$OMAMOBILE_ROOT
+[[ -e $r/var/lib/omamobile/wifi-bringup-started ]] && guard=marked || guard=UNGUARDED
+echo "$1 $guard" >> "$r/calls"
+[[ $1 != "${FAIL_MODULE:-}" ]] || exit 1
+case $1 in
+  pcie_gs201) [[ -n ${NO_CHIP:-} ]] || { mkdir -p "$r/sys/bus/pci/devices/1"; echo 0x1103 > "$r/sys/bus/pci/devices/1/device"; } ;;
+  ath11k_pci) mkdir -p "$r/sys/class/net/wlan0/device" "$r/drv/ath11k_pci"; ln -sfn "$r/drv/ath11k_pci" "$r/sys/class/net/wlan0/device/driver" ;;
+esac
+FAKE
+printf '#!/bin/bash\n' > "$w/bin/sleep"
+chmod +x "$w/bin/"*
+order="phy_gs201_pcie pwrseq_qcom_wcn pci_pwrctrl_pwrseq pcie_gs201 qrtr_mhi ath11k_pci "
+wifi_phone() {
+  local r=$w/phone dt=$w/phone/proc/device-tree f
+  rm -rf "$r"
+  mkdir -p "$dt/soc@0/pcie@14520000" "$dt/reserved-memory/wifi-dma-pool" "$r/sys/class/net/usb0" \
+    "$r/sys/bus/platform/devices/181d0000.aoc" "$r/usr/lib/firmware/updates/ath11k/WCN6855/hw2.1"
+  printf 'okay\0' | tee "$dt/soc@0/pcie@14520000/status" > "$dt/reserved-memory/wifi-dma-pool/status"
+  printf '\0\0\0\x42' | tee "$dt/soc@0/pcie@14520000/memory-region" > "$dt/reserved-memory/wifi-dma-pool/phandle"; : > "$r/calls"
+  echo "Services : 60" > "$r/sys/bus/platform/devices/181d0000.aoc/services"
+  for f in amss m3 regdb board-2; do echo x > "$r/usr/lib/firmware/updates/ath11k/WCN6855/hw2.1/$f.bin"; done
+}
+# wifi_run WANT-STATUS WANT-TEXT [ARGS]: the script's exit and what it says
+wifi_run() {
+  local want=$1 text=$2 got=0 out; shift 2
+  out=$(OMAMOBILE_ROOT=$w/phone PATH="$w/bin:$PATH" bin/omamobile-wifi-start "$@" 2>&1) || got=$?
+  [[ $got == "$want" && $out == *"$text"* ]] || fail "omamobile-wifi-start: exit $got (want $want), says: $out"
+}
+untouched() { [[ ! -s $w/phone/calls ]] || fail "$1: no module is loaded"; }
+marker=$w/phone/var/lib/omamobile/wifi-bringup-started
+
+wifi_phone; wifi_run 0 "up: wlan0"
+[[ $(cut -d' ' -f1 "$w/phone/calls" | tr '\n' ' ') == "$order" ]] || fail "Wi-Fi's modules load in order"
+! grep -q UNGUARDED "$w/phone/calls" || fail "the marker is there before the first module"
+[[ ! -e $marker ]] || fail "the marker is gone once Wi-Fi is up"
+: > "$w/phone/calls"; wifi_run 1 "already tried this boot"; untouched "a second try in one boot"
+
+wifi_phone; printf 'disabled\0' > "$w/phone/proc/device-tree/soc@0/pcie@14520000/status"
+wifi_run 0 "nothing to do"; untouched "controller off"
+wifi_phone; printf 'disabled\0' > "$w/phone/proc/device-tree/reserved-memory/wifi-dma-pool/status"
+wifi_run 1 "no Wi-Fi DMA pool"; untouched "pool off"
+wifi_phone; rm "$w/phone/proc/device-tree/soc@0/pcie@14520000/memory-region"
+wifi_run 1 "no Wi-Fi DMA pool"; untouched "pool not assigned to the controller"
+wifi_phone; printf '\0\0\0\x41' > "$w/phone/proc/device-tree/soc@0/pcie@14520000/memory-region"
+wifi_run 1 "no Wi-Fi DMA pool"; untouched "another pool assigned to the controller"
+wifi_phone; echo "Services : 0" > "$w/phone/sys/bus/platform/devices/181d0000.aoc/services"
+wifi_run 1 "the AoC is not online"; untouched "AoC off"
+wifi_phone; rm "$w/phone/usr/lib/firmware/updates/ath11k/WCN6855/hw2.1/board-2.bin"
+wifi_run 1 "no board-2.bin"; untouched "no firmware"
+
+wifi_phone; NO_CHIP=1 wifi_run 1 "didn't show up on PCIe"
+! grep -q ath11k_pci "$w/phone/calls" || fail "no chip: ath11k is not loaded"
+[[ ! -e $marker ]] || fail "a failure that returned leaves no marker"
+wifi_phone; FAIL_MODULE=pcie_gs201 wifi_run 1 "pcie_gs201 failed"
+[[ ! -e $marker ]] || fail "a module that failed leaves no marker"
+
+wifi_phone; mkdir -p "${marker%/*}"; echo "2026-12-24T00:00:00+00:00" > "$marker"
+wifi_run 0 "never finished"; untouched "after a hang"
+wifi_run 0 "up: wlan0" --retry
+
+# A stop in the middle (a restart in the phone's first seconds): the marker
+# stays while modprobe runs and goes once it returned, but not when ath11k had
+# already failed. wifi_stop DMESG-LINE leaves the script's words in $w/log.
+printf '#!/bin/bash\ncat "%s/dmesg"\n' "$w" > "$w/bin/dmesg"; chmod +x "$w/bin/dmesg"
+cat > "$w/bin/modprobe" <<'FAKE'
+#!/bin/bash
+: > "$OMAMOBILE_ROOT/in-modprobe"; read -r < "$OMAMOBILE_ROOT/go"
+FAKE
+wifi_stop() {
+  local pid rc=0
+  wifi_phone; mkfifo "$w/phone/go"; echo "$1" > "$w/dmesg"
+  OMAMOBILE_ROOT=$w/phone PATH="$w/bin:$PATH" bin/omamobile-wifi-start > "$w/log" 2>&1 & pid=$!
+  for _ in $(seq 100); do [[ -e $w/phone/in-modprobe ]] && break; command sleep 0.05; done
+  kill -TERM "$pid"; command sleep 0.2
+  [[ -e $marker ]] || fail "a stop during a running modprobe keeps the marker until it returns"
+  echo > "$w/phone/go"; wait "$pid" || rc=$?
+  ((rc == 143)) || fail "a stopped bring-up exits 143 (got $rc): $(cat "$w/log")"
+}
+wifi_stop "ath11k_pci 0001:01:00.0: wcn6855 hw2.1"
+[[ ! -e $marker ]] || fail "a clean stop in the middle of the bring-up leaves no marker: $(cat "$w/log")"
+wifi_stop "ath11k_pci 0001:01:00.0: failed to power up mhi: -110"
+[[ -e $marker ]] || fail "a stop after ath11k failed keeps the marker: $(cat "$w/log")"
+pass "Wi-Fi starts in order behind its marker, and stays off without the AoC, the DMA pool, the firmware or after a hang, not after a clean stop"
 
 # USB is the last gateway: its route outlives an unplug, so ahead of Wi-Fi
 # it sent IPv4 into a dead cable (seen on raven, 2026-10-28).

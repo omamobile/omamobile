@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 # Stage omamobile-device-lynx into DESTDIR. Never activates anything: the
 # boot-success unit is enabled by a vendor wants link, as on the Pixel 7 Pro.
-# Nothing starts the radio, the charger, or a camera; the Bluetooth address
-# unit runs only when udev sees the controller.
+# The AoC and Wi-Fi start at boot only through their hang-safe guards, and
+# only when the DTB enables them. Nothing starts the modem, the charger, or a camera; the
+# Bluetooth address unit runs only when udev sees the controller.
 #   ./install DESTDIR [BUILDDIR]
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
@@ -41,7 +42,21 @@ install -Dm644 vendor/tmpfiles.d/omamobile-lynx-sleep.conf \
   "$destination/usr/lib/tmpfiles.d/omamobile-lynx-sleep.conf"
 install -Dm644 vendor/NetworkManager/conf.d/10-omamobile-usb.conf \
   "$destination/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
-for conf in omamobile-display.conf omamobile-max77759.conf omamobile-charger.conf omamobile-modem.conf; do
+install -Dm755 bin/omamobile-aoc-start "$destination/usr/bin/omamobile-aoc-start"
+install -Dm644 vendor/systemd/system/omamobile-aoc.service \
+  "$destination/usr/lib/systemd/system/omamobile-aoc.service"
+ln -sfn ../omamobile-aoc.service \
+  "$destination/usr/lib/systemd/system/multi-user.target.wants/omamobile-aoc.service"
+for tool in omamobile-wifi-start omamobile-wlan-mac; do
+  install -Dm755 "bin/$tool" "$destination/usr/bin/$tool"
+done
+install -Dm644 vendor/systemd/system/omamobile-wifi.service \
+  "$destination/usr/lib/systemd/system/omamobile-wifi.service"
+ln -sfn ../omamobile-wifi.service \
+  "$destination/usr/lib/systemd/system/multi-user.target.wants/omamobile-wifi.service"
+install -Dm644 vendor/udev/rules.d/80-omamobile-wlan-mac.rules \
+  "$destination/usr/lib/udev/rules.d/80-omamobile-wlan-mac.rules"
+for conf in omamobile-wifi.conf omamobile-aoc.conf omamobile-fingerprint.conf omamobile-display.conf omamobile-max77759.conf omamobile-charger.conf omamobile-modem.conf; do
   install -Dm644 "vendor/modprobe.d/$conf" "$destination/usr/lib/modprobe.d/$conf"
 done
 install -Dm755 bin/omamobile-lynx-display-start \

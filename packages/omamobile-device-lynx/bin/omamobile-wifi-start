@@ -1,0 +1,107 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Bring up the Pixel 7a's Wi-Fi (WCN6855, ath11k) at boot, hang-safe. The same
+# guard as the Pixel 7's script of this name; the chip and its order differ:
+#   1. The AoC must be online: without it the chip's boot ROM stalls on the
+#      first firmware load (device/lynx/WIFI-PLAN.md).
+#   2. The PCIe PHY, the chip's power sequence, then the controller, which
+#      trains the link.
+#   3. qrtr_mhi and ath11k_pci, once the chip is on the bus.
+# The chip's DMA buffers come from its restricted pool (DT). That keeps driver
+# bugs away from the rest of RAM, but is not a firewall against the firmware.
+# A marker is written and synced before the hardware is touched, and removed
+# at the end. If a boot hangs here, the next one skips Wi-Fi. A stop of the
+# service (SIGTERM: a restart of the phone in its first seconds) is not a hang
+# and removes the marker too, as in #1306 for the Pixel 7 Pro, unless ath11k
+# had already failed in this boot.
+#   omamobile-wifi-start [--retry]
+set -uo pipefail
+
+# OMAMOBILE_ROOT is for the tests: a made-up /sys, /proc, /run and /var
+root=${OMAMOBILE_ROOT:-}
+state=$root/var/lib/omamobile
+marker=$state/wifi-bringup-started
+tried=$root/run/omamobile/wifi-tried   # gone after a reboot (tmpfs)
+dt=$root/proc/device-tree
+controller=$dt/soc@0/pcie@14520000
+pool=$dt/reserved-memory/wifi-dma-pool
+# Only the owner's own files: linux-firmware's, in the base directory under the
+# same names, crash with this phone's board data
+fw=$root/usr/lib/firmware/updates/ath11k/WCN6855/hw2.1
+
+log() { echo "omamobile-wifi: $*"; }
+okay() { [[ -d $1 ]] && { [[ ! -e $1/status ]] || [[ $(tr -d '\0' < "$1/status") == okay ]]; }; }
+
+case ${1:-} in
+  '') ;;
+  --retry) rm -f "$marker" ;;
+  *) log "unknown argument $1"; exit 2 ;;
+esac
+
+if [[ -e $marker ]]; then
+  log "the last bring-up ($(cat "$marker" 2>/dev/null)) never finished; Wi-Fi stays off this boot."
+  log "after checking the previous boot's log, retry with: omamobile-wifi-start --retry"
+  exit 0
+fi
+if ! okay "$controller"; then
+  log "the PCIe controller is not enabled in this DTB; nothing to do"
+  exit 0
+fi
+# The controller must point at this pool, not just at any
+if ! okay "$pool" || ! cmp -s "$controller/memory-region" "$pool/phandle"; then
+  log "no Wi-Fi DMA pool in this DTB; not powering the Wi-Fi chip"
+  exit 1
+fi
+if ! grep -q '^Services : [1-9]' "$root/sys/bus/platform/devices/181d0000.aoc/services" 2>/dev/null; then
+  log "the AoC is not online, and the Wi-Fi chip doesn't start without it"
+  exit 1
+fi
+for f in amss.bin m3.bin regdb.bin board-2.bin; do
+  [[ -s $fw/$f ]] && continue
+  log "no $f (install it from the phone's vendor partition: tools/extract-vendor-firmware -d lynx)"
+  exit 1
+done
+# One try per boot: a second power-up of a chip whose start failed is untested
+if [[ -e $tried ]]; then
+  log "already tried this boot; reboot to try again"
+  exit 1
+fi
+
+mkdir -p "$state" "${tried%/*}"
+: > "$tried"
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; exit "$1"; }
+fail() { log "$*"; finish 1; }
+# Bash runs this only once the running command has returned, so a modprobe
+# that never returns still leaves the marker. grep without -q: no SIGPIPE.
+stopped() {
+  if timeout 5 dmesg 2>/dev/null | grep 'ath11k_pci.*failed to' >/dev/null; then
+    log "stopped after ath11k had failed; the marker stays"
+    exit 143
+  fi
+  log "stopped before the bring-up finished (not a hang)"
+  finish 143
+}
+trap stopped TERM INT
+date -Is > "$marker"
+sync -f "$marker" 2>/dev/null || sync
+
+on_bus() { grep -qsx 0x1103 "$root"/sys/bus/pci/devices/*/device; }
+for m in phy_gs201_pcie pwrseq_qcom_wcn pci_pwrctrl_pwrseq pcie_gs201; do
+  modprobe "$m" || fail "$m failed"
+done
+for _ in $(seq 40); do on_bus && break; sleep 0.25; done
+on_bus || fail "the Wi-Fi chip didn't show up on PCIe"
+for m in qrtr_mhi ath11k_pci; do
+  modprobe "$m" || fail "$m failed"
+done
+
+for _ in $(seq 60); do
+  for dev in "$root"/sys/class/net/*; do
+    if [[ $(readlink -f "$dev/device/driver" 2>/dev/null) == */ath11k_pci ]]; then
+      log "up: ${dev##*/}"
+      finish 0
+    fi
+  done
+  sleep 0.5
+done
+fail "no Wi-Fi interface after 30 s (see dmesg)"

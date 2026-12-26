@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+/*
+ * The Pixel 7a's Wi-Fi: the WCN6855's WLAN half on PCIe 1, behind its
+ * restricted DMA pool. Goes with aoc-core-test.dtso: the chip answers only
+ * while the AoC runs, and omamobile-wifi-start keeps that order.
+ * WLAN_EN is gph2-4 (Google's kernel/devices/google/lynx,
+ * dts/gs201-lynx-wlan.dtsi). It starts low, and only the PCIe controller's
+ * driver, which that script loads, has it raised.
+ */
+/dts-v1/;
+/plugin/;
+
+&lynx_wcn_pmu {
+	pinctrl-0 = <&bt_reg_on &lynx_wlan_low>;
+	wlan-enable-gpios = <&gph2 4 0>;
+};
+
+&wifi_dma_pool {
+	status = "okay";
+};
+
+&pcie_1_phy {
+	status = "okay";
+};
+
+&pcie_1 {
+	status = "okay";
+};
