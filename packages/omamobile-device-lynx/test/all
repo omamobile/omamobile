@@ -203,6 +203,28 @@ done
   || fail "install stages the display modprobe file"
 grep -qx 'blacklist pcie_gs201_cp' "$tmp/root/usr/lib/modprobe.d/omamobile-modem.conf" \
   || fail "the modem link driver is blacklisted, so only the runbook loads it"
+for m in cpif shm_ipc; do
+  grep -qx "blacklist $m" "$tmp/root/usr/lib/modprobe.d/omamobile-cpif.conf" \
+    || fail "$m is blacklisted, so only the modem's guarded start loads it"
+done
+# omamobile-modem and omamobile-modem-sit depend on these two names; the files
+# behind them must ship with the package that provides them
+grep -Eq '^provides=.*\bomamobile-modem-policy\b.*\bomamobile-sitd-policy\b' PKGBUILD \
+  || fail "the package provides the modem and SIT policies"
+sitd=$tmp/root/usr/lib/systemd/system/omamobile-sitd.service.d
+grep -qx 'Requires=omamobile-modem.service' "$sitd/10-device-modem.conf" \
+  && grep -qx 'After=omamobile-modem.service' "$sitd/10-device-modem.conf" \
+  || fail "sitd starts after the modem's unit and needs it"
+grep -q '^ExecStartPre=.*omamobile-modem-cp wait-online' "$sitd/20-cp-online.conf" \
+  || fail "sitd waits for the modem to be online"
+grep -qx 'ConditionPathExists=/dev/umts_ipc0' "$tmp/root/usr/lib/systemd/system/omamobile-sit-data.service.d/20-cp-online.conf" \
+  || fail "the data fallback is skipped without a modem"
+sitconf=$tmp/root/usr/lib/omamobile/modem-sit.conf.d/50-lynx.conf
+grep -qx 'follow_screen = yes' "$sitconf" || fail "sitd tells the modem when the screen goes off"
+! grep -Eq '^(\[audio\]|card)' "$sitconf" || fail "call audio stays off until it is proven on the 7a"
+[[ -z $(find "$tmp/root/usr/lib/systemd/system" -path '*.wants/*' -name 'omamobile-*mod*' -o -path '*.wants/*' -name 'omamobile-sit*') ]] \
+  || fail "the package enables neither the modem nor sitd"
+pass "the modem and SIT policies ship, and nothing starts the modem"
 # The charger, as on the Pixel 7: it loads at boot with both of its
 # options, after the gauge; without default_ilim_ua it turns charging off
 # at probe without a Type-C source, and tcpci_maxim would take the USB-C port.
