@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Started by 80-omamobile-bt-addr.rules. A service rather than a udev RUN:
+# udev's sandbox has no Bluetooth sockets.
+[Unit]
+Description=Set the Bluetooth address of %i
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-bt-addr %i
+TimeoutStartSec=30

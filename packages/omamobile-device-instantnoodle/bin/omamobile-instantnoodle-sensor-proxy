@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""iio-sensor-proxy's D-Bus service (net.hadess.SensorProxy) for the OnePlus 8.
+
+omamobile-sensors serves that API from the Pixel's sensor DSP and conflicts
+with the real iio-sensor-proxy, so this reuses its D-Bus side (Proxy) with a
+backend that reads the phone's IIO sensors, only while a client holds a claim
+and the screen is on, as the Galaxy Tab A7 Lite's does:
+
+  accelerometer  Bosch BMI260 (kernel driver bmi270, SPI)     -> orientation, tilt
+  light          Sensortek STK3310 family (stk3310, I2C)      -> lux, under the panel
+
+The STK3310's proximity is left out: its threshold is not checked yet, and a
+wrong "near" would keep a double tap from waking the phone.
+
+The accelerometer's axes are set here (AXES), not taken from the kernel's
+mount matrix: the device tree's has x and y the other way round, half a turn
+off in the owner's hands. The signs suit iio-sensor-proxy, whose upright reads
+y < 0, so the device tree stays as it is.
+
+  omamobile-instantnoodle-sensor-proxy            the service
+  omamobile-instantnoodle-sensor-proxy --print    print readings once a second
+"""
+import glob
+import os
+import signal
+import sys
+import time
+
+ACCEL_MS = 300
+LIGHT_MS = 1000
+# Android's x, y, z out of the BMI260's: held upright the chip's x reads -1 g
+AXES = ((0, 1, 0), (-1, 0, 0), (0, 0, 1))
+SYS = os.environ.get('OMAMOBILE_TEST_SYS', '/sys')
+
+
+def read(path, cast=float):
+    with open(path) as f:
+        return cast(f.read().strip())
+
+
+def find(name):
+    for path in glob.glob(SYS + '/bus/iio/devices/iio:device*'):
+        try:
+            if read(path + '/name', str) == name:
+                return path
+        except OSError:
+            pass
+    return None
+
+
+def screen_off():
+    states = []
+    for path in glob.glob(SYS + '/class/drm/card*-DSI-*/dpms'):
+        try:
+            states.append(read(path, str))
+        except OSError:
+            pass
+    return bool(states) and 'On' not in states
+
+
+class IioBackend:
+    def __init__(self, report, wait=0):
+        self.report = report
+        # At boot the drivers' modules may come after this service
+        end = time.monotonic() + wait
+        while True:
+            self.accel, self.light = find('bmi260'), find('stk3310')
+            if (self.accel and self.light) or time.monotonic() >= end:
+                break
+            time.sleep(0.5)
+        self.has = {'accel': bool(self.accel), 'light': bool(self.light),
+                    'proximity': False, 'compass': False, 'gyro': False}
+        self.timers = {}
+        if self.accel:
+            self.scale = read(self.accel + '/in_accel_scale')
+        if self.light:
+            self.light_scale = read(self.light + '/in_illuminance_scale')
+
+    def read_accel(self):
+        """Android's device frame (reaction to gravity), m/s^2: upright portrait reads +y, face up +z."""
+        raw = [read(f'{self.accel}/in_accel_{a}_raw') * self.scale for a in 'xyz']
+        return tuple(sum(m * v for m, v in zip(row, raw)) for row in AXES)
+
+    def read_light(self):
+        # Two significant digits: no D-Bus signal for every flicker
+        return float(f'{read(self.light + "/in_illuminance_raw") * self.light_scale:.2g}')
+
+    def _tick(self, kind):
+        if screen_off():    # nothing to rotate or dim: leave the buses alone
+            return True
+        try:
+            self.report(kind, self.read_accel() if kind == 'accel' else self.read_light())
+        except OSError as e:
+            print(f'{kind}: {e}', file=sys.stderr, flush=True)
+        return True
+
+    def start(self, kind):
+        from gi.repository import GLib  # noqa: PLC0415
+        if kind in self.timers or not self.has.get(kind):
+            return
+        self._tick(kind)
+        self.timers[kind] = GLib.timeout_add(ACCEL_MS if kind == 'accel' else LIGHT_MS, self._tick, kind)
+
+    def stop(self, kind):
+        from gi.repository import GLib  # noqa: PLC0415
+        if kind in self.timers:
+            GLib.source_remove(self.timers.pop(kind))
+
+    # The gyroscope stream is the camera's on the Pixels
+    def stream_range(self, kind):
+        return 0.0, 0.0
+
+    def start_stream(self, kind, period_ns):
+        pass
+
+    def stop_stream(self, kind):
+        pass
+
+
+def print_readings(sensor_proxy):
+    b = IioBackend(lambda *a: None)
+    prev = 'undefined'
+    while True:
+        line = []
+        if b.accel:
+            x, y, z = b.read_accel()
+            prev = sensor_proxy.orientation(prev, -x, -y, -z)
+            line.append(f'accel x {x:+.1f} y {y:+.1f} z {z:+.1f} m/s2 -> {prev}, {sensor_proxy.tilt(-x, -y, -z)}')
+        if b.light:
+            line.append(f'light {b.read_light():g} lux')
+        print('; '.join(line) or 'no sensors', flush=True)
+        time.sleep(1)
+
+
+def main():
+    sys.path.insert(0, '/usr/lib/omamobile-sensors')
+    import gi  # noqa: PLC0415
+    gi.require_version('Gio', '2.0')
+    gi.require_version('GLibUnix', '2.0')
+    from gi.repository import Gio, GLib, GLibUnix  # noqa: PLC0415
+    import sensor_proxy  # noqa: PLC0415
+    if '--print' in sys.argv:
+        print_readings(sensor_proxy)
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION if '--session' in sys.argv else Gio.BusType.SYSTEM, None)
+    proxy = None
+    backend = IioBackend(lambda kind, value: proxy.report(kind, value), wait=15)
+    proxy = sensor_proxy.Proxy(bus, backend)
+    loop = GLib.MainLoop()
+
+    def lost(conn, name):
+        print(f'{sensor_proxy.NAME} is owned by another process', file=sys.stderr)
+        loop.quit()
+
+    Gio.bus_own_name_on_connection(bus, sensor_proxy.NAME, Gio.BusNameOwnerFlags.NONE, None, lost)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
+    print(f'sensors: accel {backend.accel}, light {backend.light}', file=sys.stderr, flush=True)
+    loop.run()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

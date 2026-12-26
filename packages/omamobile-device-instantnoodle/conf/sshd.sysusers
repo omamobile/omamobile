@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# The user sshd's privilege separation needs, for an openssh package that
+# doesn't bring it
+u sshd - "Privilege separation user" /usr/share/empty.sshd

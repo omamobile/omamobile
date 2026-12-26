@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# The initramfs brings up the USB network gadget; this keeps its address
+# after the switch to Arch. The computer is 172.16.42.2. Its default route
+# must lose to Wi-Fi's (NetworkManager gives wlan 600).
+[Match]
+Name=usb0
+
+[Network]
+Address=172.16.42.1/24
+DNS=1.1.1.1
+ConfigureWithoutCarrier=yes
+
+[Route]
+Gateway=172.16.42.2
+Metric=900
