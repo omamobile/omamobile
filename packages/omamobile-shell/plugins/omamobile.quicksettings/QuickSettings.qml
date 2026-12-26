@@ -264,11 +264,11 @@ Item {
   // (related settings) come with openDetails().
   readonly property var backends: ({
     "wifi": wifi, "bluetooth": bluetooth, "mobile-data": mobileData, "airplane": airplane,
-    "hotspot": hotspot, "dnd": dnd, "torch": torch, "rotation-lock": rotationLock,
-    "location": location, "nfc": nfc, "battery-saver": batterySaver, "dark-theme": darkTheme,
-    "night-light": nightLight, "stay-awake": stayAwake, "mic": mic, "screenshot": screenshot,
-    "screen-record": screenRecord, "fingerprint": fingerprint, "keyboard": keyboard,
-    "clipboard": clipboard, "dictation": dictation
+    "hotspot": hotspot, "usb-tether": usbTether, "bluetooth-tether": btTether, "dnd": dnd,
+    "torch": torch, "rotation-lock": rotationLock, "location": location, "nfc": nfc,
+    "battery-saver": batterySaver, "dark-theme": darkTheme, "night-light": nightLight,
+    "stay-awake": stayAwake, "mic": mic, "screenshot": screenshot, "screen-record": screenRecord,
+    "fingerprint": fingerprint, "keyboard": keyboard, "clipboard": clipboard, "dictation": dictation
   })
 
   // ---------------------------------------------------------------- layout
@@ -476,6 +476,31 @@ Item {
     readonly property bool longPress: true
     function toggle() { if (available) root.runTileAction("hotspot", !enabled) }
     function openDetails() { root.openWifiPanel() }
+  }
+
+  // USB tethering: the phone's internet over the USB cable
+  // (omamobile-tether@usb.service, through tile-action.sh).
+  QtObject {
+    id: usbTether
+    readonly property bool available: root.probedHas("usbtether")
+    readonly property bool enabled: available && root.probedOn("usb-tether", "usbtether")
+    readonly property string icon: "󰕓"
+    readonly property string status: !available ? "No USB link" : enabled ? "On" : "Off"
+    function toggle() { if (available) root.runTileAction("usb-tether", !enabled) }
+  }
+
+  // Bluetooth tethering: the phone's internet to paired devices (PAN,
+  // omamobile-tether@bluetooth.service). Long-press opens the Bluetooth
+  // panel, where a device is paired first.
+  QtObject {
+    id: btTether
+    readonly property bool available: root.probedHas("bttether")
+    readonly property bool enabled: available && root.probedOn("bluetooth-tether", "bttether")
+    readonly property string icon: "󰂳"
+    readonly property string status: !available ? "No Bluetooth" : enabled ? "On" : "Off"
+    readonly property bool longPress: true
+    function toggle() { if (available) root.runTileAction("bluetooth-tether", !enabled) }
+    function openDetails() { root.openBluetoothPanel() }
   }
 
   // Battery saver: power-profiles-daemon's power-saver profile.

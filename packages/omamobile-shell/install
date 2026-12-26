@@ -76,6 +76,14 @@ ln -sfn ../omamobile-weather.timer "$destination/usr/lib/systemd/user/graphical-
 install -Dm644 systemd/user/xdg-desktop-portal-gnome-omamobile.conf \
   "$destination/usr/lib/systemd/user/xdg-desktop-portal-gnome.service.d/omamobile.conf"
 install -Dm644 polkit/49-omamobile-admin-self.rules "$destination/usr/share/polkit-1/rules.d/49-omamobile-admin-self.rules"
+# The Hotspot tile through hostapd on brcmfmac Wi-Fi (bin/omamobile-hotspot);
+# not enabled: the tile starts and stops it.
+install -Dm644 polkit/50-omamobile-hotspot.rules "$destination/usr/share/polkit-1/rules.d/50-omamobile-hotspot.rules"
+install -Dm644 systemd/omamobile-hotspot.service "$destination/usr/lib/systemd/system/omamobile-hotspot.service"
+# The USB and Bluetooth tethering tiles (bin/omamobile-tether); not enabled
+# either: the tiles start and stop omamobile-tether@usb and @bluetooth.
+install -Dm644 polkit/50-omamobile-tether.rules "$destination/usr/share/polkit-1/rules.d/50-omamobile-tether.rules"
+install -Dm644 systemd/omamobile-tether@.service "$destination/usr/lib/systemd/system/omamobile-tether@.service"
 install -Dm644 applications/omamobile-agent.desktop "$destination/usr/share/applications/omamobile-agent.desktop"
 install -Dm644 applications/omamobile-open-intent.desktop "$destination/usr/share/applications/omamobile-open-intent.desktop"
 install -Dm644 applications/omamobile-update.desktop "$destination/usr/share/applications/omamobile-update.desktop"

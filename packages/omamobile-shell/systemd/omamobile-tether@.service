@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# The quick-settings USB tethering (instance usb) and Bluetooth tethering
+# (instance bluetooth) tiles: bin/omamobile-tether shares the phone's
+# internet over that link. Started and stopped by the tile; polkit lets the
+# active wheel user do that without a password.
+[Unit]
+Description=Omamobile %i tethering
+After=NetworkManager.service bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-tether %i start
+ExecStop=/usr/bin/omamobile-tether %i stop

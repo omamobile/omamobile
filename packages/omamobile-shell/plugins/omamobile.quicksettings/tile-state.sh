@@ -9,6 +9,10 @@
 #   airplane      on when every Wi-Fi, Bluetooth and WWAN rfkill switch is
 #                 soft-blocked (none without such a switch)
 #   hotspot       on while NetworkManager's "Hotspot" connection is up
+#   usbtether     on while omamobile-tether@usb.service is active; none
+#                 without the unit or a USB network link (usb0)
+#   bttether      on while omamobile-tether@bluetooth.service is active;
+#                 none without the unit, NetworkManager or a Bluetooth adapter
 #   powerprofile  power-profiles-daemon's active profile
 #   theme_mode    light or dark, as Omarchy resolves the current theme
 #   theme_name    the current theme's directory name
@@ -46,8 +50,11 @@ else
   echo "airplane=none"
 fi
 
-# hotspot
-if have nmcli; then
+# hotspot: NetworkManager's "Hotspot" connection, or omamobile-hotspot.service
+# (hostapd, on brcmfmac Wi-Fi; tile-action.sh)
+if have systemctl && t systemctl is-active --quiet omamobile-hotspot.service; then
+  echo "hotspot=on"
+elif have nmcli; then
   if t nmcli -t -f NAME connection show --active | grep -cx Hotspot >/dev/null; then
     echo "hotspot=on"
   else
@@ -55,6 +62,25 @@ if have nmcli; then
   fi
 else
   echo "hotspot=none"
+fi
+
+# usbtether, bttether: bin/omamobile-tether through its template unit
+units=${OMAMOBILE_UNIT_DIR:-/usr/lib/systemd/system}
+sys=${OMAMOBILE_SYS:-/sys}
+tether() { # KEY INSTANCE
+  if t systemctl is-active --quiet "omamobile-tether@$2.service"; then echo "$1=on"; else echo "$1=off"; fi
+}
+if [ -e "$units/omamobile-tether@.service" ] && [ -d "$sys/class/net/usb0" ]; then
+  tether usbtether usb
+else
+  echo "usbtether=none"
+fi
+adapter=
+for hci in "$sys"/class/bluetooth/hci*; do [ -e "$hci" ] && adapter=yes; done
+if [ -e "$units/omamobile-tether@.service" ] && have nmcli && [ -n "$adapter" ]; then
+  tether bttether bluetooth
+else
+  echo "bttether=none"
 fi
 
 # powerprofile
