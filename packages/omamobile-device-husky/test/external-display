@@ -1,0 +1,49 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# bin/omamobile-external-display against a fake hyprctl. Never calls a real one.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/hyprctl" <<'F'
+#!/bin/bash
+st=$FAKE_DIR/state
+case $1 in
+  dispatch) [[ -n ${FAKE_DISPATCH_FAIL:-} ]] && exit 1
+    [[ $2 == *'"disable"'* ]] && v=0 || v=1
+    echo "$v $v" >"$st"; [[ -n ${FAKE_STUCK:-} ]] && echo "$v $((1 - v))" >"$st"; exit 0 ;;
+  monitors) [[ $2 == all ]] || exit 1; [[ -n ${FAKE_QUERY_FAIL:-} ]] && exit 1
+    read -r a b <"$st"
+    [[ -n ${FAKE_EMPTY:-} ]] && exit 0
+    printf 'Monitor DSI-1 (ID 0):\n\tdpmsStatus: %s\n\n' "$a"
+    if [[ -n ${FAKE_NO_STATUS:-} ]]; then printf 'Monitor DVI-I-1 (ID 1):\n\tmake: x\n'
+    else printf 'Monitor DVI-I-1 (ID 1):\n\tdpmsStatus: %s\n' "$b"; fi ;;
+esac
+F
+chmod +x "$tmp/hyprctl"
+run() { FAKE_DIR=$tmp OMAMOBILE_HYPRCTL=$tmp/hyprctl OMAMOBILE_DPMS_TRIES=2 bin/omamobile-external-display "$@"; }
+echo "1 1" >"$tmp/state"
+run off || fail "off reads both outputs back at 0"
+[[ $(cat "$tmp/state") == "0 0" ]] || fail "off dispatches disable"
+pass "off: hl.dsp.dpms disable, both outputs read back off"
+run on || fail "on reads both outputs back at 1"
+pass "on: both outputs read back on"
+[[ $(run status) == $'DSI-1 1\nDVI-I-1 1' ]] || fail "status lists each output"
+pass "status lists each output's dpmsStatus"
+code() { local rc=0; "$@" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
+[[ $(FAKE_STUCK=1 code run off) == 1 ]] || fail "an output left on fails the read-back with 1"
+[[ $(FAKE_STUCK=1 code run on) == 1 ]] || fail "an output left off fails the read-back with 1"
+pass "an output in the wrong state fails the read-back (exit 1), off and on"
+[[ $(FAKE_NO_STATUS=1 code run off) == 1 ]] || fail "an output without dpmsStatus fails the read-back"
+pass "an output with no dpmsStatus line fails the read-back"
+[[ $(FAKE_QUERY_FAIL=1 code run off) == 2 ]] || fail "a failed query exits 2"
+[[ $(FAKE_EMPTY=1 code run off) == 2 ]] || fail "an empty listing exits 2"
+[[ $(FAKE_QUERY_FAIL=1 code run status) == 2 ]] || fail "status: a failed query exits 2"
+[[ $(FAKE_EMPTY=1 code run status) == 2 ]] || fail "status: an empty listing exits 2"
+pass "a failed or empty hyprctl query exits 2, never read as off"
+[[ $(FAKE_DISPATCH_FAIL=1 code run off) == 2 ]] || fail "a failed dispatch exits 2"
+pass "a failed dispatch exits 2"
+[[ $(code run bogus) == 64 ]] || fail "bad usage exits 64"
+[[ $(FAKE_DIR=$tmp OMAMOBILE_HYPRCTL=$tmp/hyprctl OMAMOBILE_DPMS_TRIES=0 code bin/omamobile-external-display off) == 64 ]] || fail "zero tries is refused"
+pass "bad usage and a bad try count exit 64"

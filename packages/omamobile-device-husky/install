@@ -120,6 +120,8 @@ install -Dm644 vendor/systemd/system/omamobile-husky-thermal.service \
   "$destination/usr/lib/systemd/system/omamobile-husky-thermal.service"
 # Keeps the generic power-profile follower (#1045) off on husky, guard on or off: only the opt-in guard above sets CPU caps here.
 install -Dm644 /dev/null "$destination/usr/share/omamobile/power-profile-off"
+install -Dm644 hypr/device.lua "$destination/usr/share/omamobile/hypr/device.lua"
+install -Dm755 bin/omamobile-external-display "$destination/usr/bin/omamobile-external-display"
 install -Dm644 device.conf \
   "$destination/usr/share/omamobile/device.conf"
 install -Dm644 etc/omamobile-mirrorlist \

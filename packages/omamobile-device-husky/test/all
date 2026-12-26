@@ -502,6 +502,18 @@ pass "the speaker calibration: hang marker, reload of a DSP that already ran, th
 
 test/display-start || fail "test/display-start"
 pass "the display start loads gs_decon after allowing DSI commands for google-hk3 only"
+test/external-display || fail "test/external-display"
+lua=$(command -v lua || command -v lua5.4 || command -v luajit || true)
+if [[ -n $lua ]]; then
+  out=$("$lua" test/external-display.lua) || { grep -v '^ok' <<<"$out"; fail "hypr/device.lua"; }
+  pass "hypr/device.lua: the external display rule"
+else
+  fail "hypr/device.lua: no lua here"
+fi
+bash -n bin/omamobile-external-display || fail "the external display helper parses"
+[[ -f $tmp/root/usr/share/omamobile/hypr/device.lua ]] || fail "install stages hypr/device.lua"
+[[ -x $tmp/root/usr/bin/omamobile-external-display ]] || fail "install stages the external display helper"
+pass "install stages hypr/device.lua and the external display helper"
 
 # USB is the last gateway: its route outlives an unplug, so ahead of Wi-Fi
 # it sent IPv4 into a dead cable (seen on raven, 2026-10-28).
