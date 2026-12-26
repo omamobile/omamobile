@@ -42,6 +42,9 @@
 #  - pkgrel 3.7: no source change, a rebuild against Arch Linux ARM's
 #    hyprgraphics 0.8.0 (libhyprgraphics.so=7, built 2026-12-06), which
 #    replaced 0.7.0 (so=6); 3.5 still needed so=6 (#1302).
+#  - 0.57.2-2.1: bump pkgver from 0.57.0 to upstream 0.57.2 (v0.57.2),
+#    setting pkgrel=2.1 to sort above Arch Linux ARM's 0.57.2-2; all six
+#    existing Omarchy and Omamobile patches remain unchanged.
 #  - arch=(aarch64) only.
 #  - build() runs the two cmake steps of `make release` itself, with
 #    CMAKE_SKIP_RPATH (Arch's Makefile sed) and the job count from MAKEFLAGS
@@ -51,8 +54,8 @@
 # ThatOneCalculator, Brenno Lemos, Gabriel Fox.
 
 pkgname=(hyprland hyprpm)
-pkgver=0.57.0
-pkgrel=3.7
+pkgver=0.57.2
+pkgrel=2.1
 pkgdesc='a highly customizable dynamic tiling Wayland compositor (Omamobile: DPMS retry, rotation hold, lock surface follows a turn)'
 arch=(aarch64)
 url="https://github.com/hyprwm/Hyprland"
@@ -122,7 +125,7 @@ source=("$_archive.tar.gz::$url/releases/download/v$pkgver/source-v$pkgver.tar.g
         0001-dpms-keep-retrying-a-refused-dpms-commit.patch
         0002-render-hold-the-last-frame-across-a-rotation.patch
         0003-session-lock-configure-the-lock-surface-on-a-turn.patch)
-sha256sums=('82d006ba9264fe67266c7d583c16f1a6c64d51424dbdc472c3e9c9d5ddfcd559'
+sha256sums=('34dbec0738ab88c8228caf89385662688ab1601ea58fbe5c60a6b6ab383db46d'
             '26d62139b8ae55e286bcdff1838a6bc01a021d8f1039b40b8fa523df83f61610'
             '8fa0f57dc1b3246ab4e30ae81419150f4af7767fb31e739e36c824c6d99fab73'
             'c14fb0ec02d97100bcfa4e5c8daaf524972fa5c665e04960619744ba01c73c39'

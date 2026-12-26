@@ -62,6 +62,10 @@ reported the screen off, but the CRTC never turned off. See
   (0003), since 3.4 is published; `.7` a rebuild, with no source change,
   against hyprgraphics 0.8.0 (`libhyprgraphics.so=7`, built 2026-12-06),
   which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302).
+- `0.57.2-2.1`: bumped `pkgver` from `0.57.0` to `0.57.2` (tag `v0.57.2`,
+  commit `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`), set `pkgrel=2.1` to
+  sort above Arch Linux ARM's `0.57.2-2`, and kept all six existing
+  patches unchanged (`--fuzz=0`).
 - `arch=(aarch64)` only.
 - `build()` runs the two cmake steps of `make release` itself:
   - with Arch's `-DCMAKE_SKIP_RPATH=ON` (Arch's PKGBUILD seds it into the
@@ -79,6 +83,9 @@ of hyprwm/Hyprland#16343. 0.57.0 includes that change
 Omarchy dropped the patch, so it is gone here too.
 
 ## Status
+
+**0.57.2-2.1: bumped to upstream Hyprland `v0.57.2` with no patch logic changes.**
+Built in the Arch Linux ARM container (`omamobile-userspace-ci:aarch64`) against current Arch Linux ARM libraries; all six existing patches apply cleanly with `--fuzz=0`. Not run on a phone yet.
 
 **0.57.0-3.7: 3.5 rebuilt against hyprgraphics 0.8.0 (2026-12-07), no
 source change.** Built in an Arch Linux ARM container (qemu aarch64) on a
