@@ -16,7 +16,9 @@ Everything below ran from RAM with `fastboot boot`. No partition was written.
 After each session the phone went back to stock Android on slot A. Plans:
 [GPU](GPU-PLAN.md), [display](DISPLAY-PLAN.md), [battery](BATTERY-PLAN.md),
 [Wi-Fi](WIFI-PLAN.md), [Bluetooth](BLUETOOTH-PLAN.md),
-[haptics and torch](HAPTICS-TORCH-PLAN.md).
+[haptics and torch](HAPTICS-TORCH-PLAN.md), [power and thermal](THERMAL-PLAN.md),
+[CPU idle and UFS power](POWER-PLAN.md),
+[USB-C and charging](USB-C-PLAN.md), [suspend](SUSPEND-PLAN.md).
 
 | Part | State |
 | --- | --- |
@@ -28,12 +30,16 @@ After each session the phone went back to stock Android on slot A. Plans:
 | CPU speed | 691-1804 and 691-2208 MHz from the EPSS factory table |
 | GPU | Adreno 710, 295-600 MHz |
 | Display | 1080x2400 at 120 Hz, brightness, DPMS |
-| Battery | level, voltage, current, temperature and state, read through the ADSP; tested at 100 % only |
+| Battery | level, voltage, current, temperature and state, read through the ADSP, at 94 to 100 % |
 | USB-C | the port reports its partner and role; USB comes back after the cable is unplugged |
+| Charging | testing: a 5 V charge ends by itself at 100 % and replug works 5 of 5; the ADSP controls it. Fast charging, the host role and a hot or cold battery are not tested |
 | Wi-Fi | WCN3990 on its own processor, the WPSS, with the modem off: scans, connects, as fast as Android on the same 2.4 GHz network |
 | Bluetooth | the same chip, over a UART: scans, also during a Wi-Fi scan, pairs and plays A2DP audio. Needs the WPSS running and the linux-firmware files |
 | Haptics | the PM7250B motor, capped at the stock 2.9 V; feedbackd drives it |
 | Torch | the tile of the desktop turns it on and off; 300 mA in total, half of stock |
+| Thermal | 18 zones; heat slows the CPU and the GPU down from 85 C, held at 88 C under load |
+| Idle | the CPUs and the UFS sleep: 1532 to 909 mW with the cable out and the screen on |
+| Suspend | s2idle: sleeps and wakes on Power, 6 of 6, 3 of them with the display, touch and battery loaded. Deep sleep is not tested; Linux picks it by default, so boot with `mem_sleep_default=s2idle` |
 | Omamobile | the desktop runs from RAM, drawn by the GPU |
 
 - [V] The panel is the Tianma one, `tm_vtdr6115`.
@@ -57,21 +63,25 @@ After each session the phone went back to stock Android on slot A. Plans:
   does with the one of linux-firmware ([plan](BLUETOOTH-PLAN.md)).
 - [V] The mainline vibrator driver goes over the stock voltage at full strength. Our
   branch adds a limit ([plan](HAPTICS-TORCH-PLAN.md)).
+- [V] Without `CONFIG_NVMEM_QCOM_QFPROM` the kernel silently drops the temperature
+  driver. The images from the last battery one to the haptics one had no
+  thermal protection
+  ([plan](THERMAL-PLAN.md)).
+- [V] The UFS needs its SMMU stream, `0x20`. An image without it hung ([plan](POWER-PLAN.md)).
 - No speakers, microphone or modem yet.
 
-The kernel work is in seven stacked branches of dev-jackson/linux-omamobile:
+The kernel work is in eight stacked branches of dev-jackson/linux-omamobile:
 [board](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/01-board),
 [GPU](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/02-gpu),
 [display](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/03-display),
 [battery](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/04-battery),
 [Wi-Fi](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/05-wifi),
-[Bluetooth](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/06-bluetooth) and
-[haptics and torch](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/07-haptics-torch).
-They are for reading and testing: not signed off, and `dtbs_check` still asks
-for the USB PHY supplies and for the power domains of the DPU and the RSC.
-The display, battery, Wi-Fi and Bluetooth branches ran on the phone, and so did
-the same tree as the haptics branch. UFS was
-read with an earlier bring-up branch, not with these.
+[Bluetooth](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/06-bluetooth),
+[haptics and torch](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/07-haptics-torch) and
+[suspend](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/08-suspend).
+The board branch is signed off and has its own pull request,
+[linux-omamobile#483](https://github.com/omamobile/linux-omamobile/pull/483), with no
+`dtbs_check` warning. The others are for reading and testing until it lands.
 
 ## 2026-12-24: RAM-only first light
 
@@ -218,7 +228,10 @@ Following CONTRIBUTING.md §5:
    display.
 4. Done, from RAM: the battery and the Type-C port ([plan](BATTERY-PLAN.md)).
    Wi-Fi ([plan](WIFI-PLAN.md)), Bluetooth ([plan](BLUETOOTH-PLAN.md)), haptics and
-   the torch ([plan](HAPTICS-TORCH-PLAN.md)) too. Next: power and thermal control.
+   the torch ([plan](HAPTICS-TORCH-PLAN.md)), power and thermal control
+   ([plan](THERMAL-PLAN.md)), CPU idle and UFS power ([plan](POWER-PLAN.md)), USB-C and
+   5 V charging ([plan](USB-C-PLAN.md)), s2idle ([plan](SUSPEND-PLAN.md)) too. Next: audio
+   and sensors.
 5. Done: a read-only copy of every partition except `userdata` and `ramdump`,
    checked against checksums taken on the phone. Restoring it is not tested.
    Still to do before any write: the storage guard for `sde` and `sdf`.
