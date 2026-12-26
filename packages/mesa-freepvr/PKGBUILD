@@ -39,6 +39,7 @@ makedepends=(
   libx11
   libxcb
   libxext
+  libxrandr
   libxshmfence
   llvm
   llvm-libs
