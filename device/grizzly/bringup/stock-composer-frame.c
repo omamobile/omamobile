@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include "stock-composer-record.h"
 
@@ -30,7 +31,14 @@ static int site(const char *event)
     return p ? (int)(p - names) : -1;
 }
 
+/* Diagnostic observations never supply evidence to the frame join. */
+struct observation {
+    unsigned irq, route, invocation, us;
+};
+
 struct attempt {
+    struct observation observed;
+    int sender_order, sender_cpu, sender_tid;
     int tid, blobs, fences, submit_order, irq_order, signal_order;
     unsigned flags;
     double mode, submit, created, returned, enter, pending, signal, exit;
@@ -42,8 +50,36 @@ struct attempt {
 
 #include "stock-composer-te.h"
 
+/* Four 12-bit intervals. A mask records entry, even without a read.
+ * Open stage at the boundary is independent of when the handler entered. */
+enum { BE_REPEAT = 16, BE_OVERLAP = 32, BE_TIE = 64,
+       BE_MISSING = 30 << 7, BE_INVALID = 31 << 7 };
+enum { BE_ENTRY = 1, BE_HELPER, BE_READ, BE_ACK, BE_DISPATCH };
+struct progress {
+    unsigned part[4], current, tail;
+    enum { BEFORE_PANEL, BEFORE_CLEAR, BEFORE_BASE, IN_WAIT, REENABLED } phase;
+    unsigned stamp, cpu, boundary[4];
+    bool bad;
+};
+
 struct window {
+    /* Direct console only. Keep the filtered signals too, including
+     * unrelated timelines, so a second signal breaks the bracket. */
+    struct {
+        int site, cpu, tid, order;
+        unsigned us, invocation, epoch, value;
+    } sends[64];
+    unsigned send_count;
+    struct progress progress;
     struct te_state te;
+    int routes[22];
+    unsigned invocations;
+    struct observation edge;
+    struct {
+        unsigned irq, route, invocation, step;
+        int tid;
+        bool isr, ack;
+    } be[MAX_CPUS];
     struct sample samples[1024];
     unsigned used, hits[sizeof(SITES) - 1];
     int lost;
@@ -60,21 +96,216 @@ struct window {
     } cpu[MAX_CPUS];
 };
 
+static unsigned checkpoint(const struct window *w, unsigned flags)
+{
+    unsigned stage = 0;
+    for (size_t i = 0; i < MAX_CPUS; ++i) {
+        const typeof(w->be[0]) *b = &w->be[i];
+        if (!b->irq)
+            continue;
+        if (!b->step)
+            return BE_INVALID;
+        if (stage)
+            return flags | BE_OVERLAP | (21u << 7);
+        stage = (b->route - 2) * 5 + b->step;
+    }
+    return flags | (stage << 7);
+}
+
+/* Called after a validated event. Never use these diagnostics in the join.
+ * Until the final comparison is known, maintain both the entire wait and
+ * the speculative tail since the most recent comparison. */
+static void track(struct window *w, const struct record *r)
+{
+    struct progress *p = &w->progress;
+    typeof(w->be[0]) *b = &w->be[r->cpu];
+    const char *e = r->event;
+    bool entry = !strcmp(e, "irq_handler_entry");
+    bool change = entry || !strcmp(e, "irq_handler_exit");
+    if (entry) {
+        b->step = BE_ENTRY;
+    } else if (b->irq) {
+        unsigned next = !strcmp(e, "grc_I") ? BE_HELPER :
+                        !strcmp(e, "grc_pending") ? BE_READ :
+                        !strcmp(e, "grc_A") ? BE_ACK :
+                        !strcmp(e, "gte_be") ? BE_DISPATCH : 0;
+        if (next) {
+            if (next != b->step + 1 && !(next == BE_DISPATCH && b->step == BE_READ))
+                b->step = 0;
+            else if (b->step)
+                b->step = next;
+            change = true;
+        }
+    }
+    int probe = te_index(e);
+    if (probe >= TE_fs_flags || !strcmp(e, "dma_fence_signaled")) {
+        unsigned n = w->send_count++;
+        if (n < COUNT(w->sends))
+            w->sends[n] = (typeof(w->sends[0])){
+                probe, r->cpu, r->tid, w->events + 1,
+                (unsigned)(r->time * 1000000 + 0.5), b->invocation, w->invocations,
+                probe < 0 ? 0 : w->te.sender_value};
+    }
+    bool waiter = w->te.tid == r->tid;
+    bool panel = probe == TE_panel;
+    bool clear = probe == TE_clear && waiter && w->te.phase == 1;
+    bool base = probe == TE_base && waiter;
+    bool compare = probe == TE_compare && waiter;
+    bool enable = probe == TE_enable && w->te.output_enable && w->te.phase >= 6;
+    if (!change && !panel && !clear && !base && !compare && !enable)
+        return;
+
+    unsigned us = (unsigned)(r->time * 1000000 + 0.5);
+    bool tie = p->stamp && p->stamp == us && p->cpu != (unsigned)r->cpu;
+    p->stamp = us;
+    p->cpu = r->cpu;
+    if (panel) {
+        p->phase = BEFORE_CLEAR;
+        p->current = 0;
+        for (size_t i = 0; i < MAX_CPUS; i++)
+            if (w->be[i].irq) {
+                p->current |= BE_OVERLAP;
+                if (!w->be[i].step)
+                    p->bad = true;
+            }
+    }
+    if (tie)
+        for (size_t i = 0; i < COUNT(p->part); ++i)
+            if (p->boundary[i] == us && p->part[i] != BE_MISSING)
+                p->part[i] |= BE_TIE;
+    if (p->phase == BEFORE_PANEL || p->phase == REENABLED)
+        return;
+    if (tie) {
+        p->current |= BE_TIE;
+        p->tail |= BE_TIE;
+    }
+    if (change && b->irq && !b->step)
+        p->bad = true;
+    if (entry) {
+        unsigned bit = 1u << (b->route - 2);
+        unsigned flags = checkpoint(w, 0) & BE_OVERLAP;
+        p->current |= bit | flags | ((p->current & bit) ? BE_REPEAT : 0);
+        p->tail |= bit | flags | ((p->tail & bit) ? BE_REPEAT : 0);
+    }
+    if (clear) {
+        if (p->phase != BEFORE_CLEAR)
+            p->bad = true;
+        p->boundary[0] = us;
+        p->part[0] = checkpoint(w, p->current);
+        p->phase = BEFORE_BASE;
+        p->current = tie ? BE_TIE : 0;
+    }
+    if (base) {
+        p->boundary[1] = us;
+        if (p->phase == BEFORE_BASE)
+            p->part[1] = checkpoint(w, p->current);
+        p->phase = IN_WAIT;
+        p->current = tie ? BE_TIE : 0;
+    }
+    if (base || compare) {
+        p->boundary[2] = us;
+        p->part[2] = checkpoint(w, p->current);
+        p->tail = tie ? BE_TIE : 0;
+    }
+    if (enable && p->phase == IN_WAIT) {
+        p->boundary[3] = us;
+        p->part[3] = checkpoint(w, p->tail);
+        p->phase = REENABLED;
+    }
+}
+
+/* Preserve the nine original BE bytes. Six additional bytes fit in
+ * 20 base64url characters total without padding or another relay row. */
+static void pack_progress(const struct window *w, struct observation q,
+                          struct observation f, char out[21])
+{
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    unsigned char data[15] = {
+        q.irq >> 8, q.irq, (q.route << 4) | (f.irq >> 12), f.irq >> 4,
+        (f.irq << 4) | f.route, f.us >> 24, f.us >> 16, f.us >> 8, f.us
+    };
+    for (int i = 0; i < 4; i += 2) {
+        unsigned a = w->progress.part[i], b = w->progress.part[i+1];
+        if (w->progress.phase != BEFORE_PANEL && (w->progress.bad || w->te.invalid))
+            a = b = BE_INVALID;
+        int j = 9 + i * 3 / 2;
+        data[j] = a >> 4;
+        data[j+1] = (a << 4) | (b >> 8);
+        data[j+2] = b;
+    }
+    for (int i = 0; i < 15; i += 3) {
+        unsigned word = (data[i] << 16) | (data[i+1] << 8) | data[i+2];
+        for (int j = 0; j < 4; ++j)
+            *out++ = alphabet[(word >> (18 - 6*j)) & 63];
+    }
+    *out = 0;
+}
+
 static bool same(const struct fence *a, const struct fence *b)
 {
     return a->context == b->context && a->sequence == b->sequence &&
            !strcmp(a->timeline, b->timeline);
 }
 
+static bool parse_map(const char *map, int *routes)
+{
+    size_t n = 0;
+    while (*map) {
+        char *end;
+        long id = strtol(map, &end, 10);
+        if (n == 22 || *map < '1' || *map > '9' || id < 1 || id > 65535)
+            return false;
+        for (size_t i = 0; i < n; ++i)
+            if (routes[i] == id)
+                return false;
+        routes[n++] = (int)id;
+        if (!*end)
+            break;
+        if (*end != ',' || !end[1])
+            return false;
+        map = end + 1;
+    }
+    return n >= 3;
+}
+
+bool valid_frame_map(const char *map)
+{
+    int routes[22];
+    return parse_map(map, routes);
+}
+
+static unsigned route(const struct window *w, int irq)
+{
+    for (size_t i = 0; irq > 0 && i < COUNT(w->routes); ++i)
+        if (w->routes[i] == irq)
+            return i < 3 ? (unsigned)i + 2 : 5;
+    return 0;
+}
+
+static struct observation observe(const struct window *w, const struct record *r)
+{
+    const typeof(w->be[0]) *b = &w->be[r->cpu];
+    return (struct observation){b->irq, b->irq ? b->route : 1, b->invocation,
+                               (unsigned)(r->time * 1000000 + 0.5)};
+}
+
 static bool interrupt(struct window *w, struct record *r)
 {
     typeof(w->cpu[0]) *cpu = &w->cpu[r->cpu];
+    typeof(w->be[0]) *b = &w->be[r->cpu];
     int irq;
     char field[80];
     if (!strcmp(r->event, "irq_handler_entry")) {
         if (cpu->enter || sscanf(r->data, "irq=%d name=%79s", &irq, field) != 2 ||
-            irq != w->irq || strcmp(field, DISPLAY_IRQ_NAME))
+            b->irq || !route(w, irq) || strcmp(field, DISPLAY_IRQ_NAME))
             return false;
+        b->irq = irq;
+        b->tid = r->tid;
+        b->route = route(w, irq);
+        b->invocation = ++w->invocations;
+        if (irq != w->irq)
+            return true;
         cpu->enter = r->time;
         cpu->tid = r->tid;
         cpu->order = ++w->calls;
@@ -101,8 +332,12 @@ static bool interrupt(struct window *w, struct record *r)
             struct attempt *a = i ? &w->threads[i-1] : &w->first;
             if (a->fences != 1 || !same(&a->fence, &f))
                 continue;
-            if (a->signal)
+            if (a->observed.route)
                 return false;
+            a->observed = observe(w, r);
+            a->sender_order = w->events + 1;
+            a->sender_cpu = r->cpu;
+            a->sender_tid = r->tid;
             if (cpu->tid == r->tid && cpu->pending && (cpu->bits & FRAME_START) &&
                 a->created <= cpu->enter) {
                 a->irq_order = cpu->order;
@@ -116,10 +351,13 @@ static bool interrupt(struct window *w, struct record *r)
             }
         }
     } else {
-        if (sscanf(r->data, "irq=%d ret=%79s", &irq, field) != 2 || irq != w->irq)
+        if (sscanf(r->data, "irq=%d ret=%79s", &irq, field) != 2 || !route(w, irq))
             return false;
+        if (b->irq != (unsigned)irq || b->tid != r->tid || strcmp(field, "handled"))
+            return false;
+        memset(b, 0, sizeof(*b));
         if (!cpu->enter)
-            return true; /* Already in flight when tracing started. */
+            return true; /* Another registered BE leaf. */
         if (cpu->tid != r->tid)
             return false;
         for (size_t i = 0; i <= COUNT(w->threads); i++) {
@@ -306,19 +544,39 @@ static void report_ops(const struct window *w, const struct attempt *a,
 static bool consume(struct window *w, struct record *r)
 {
     const char *e = r->event, *field;
+    typeof(w->be[0]) *b = &w->be[r->cpu];
+    if (b->irq && b->tid != r->tid)
+        return false;
+    if (b->irq && !strcmp(e, "grc_I"))
+        b->isr = true;
+    if (b->irq && !strcmp(e, "gte_be") && b->ack &&
+        b->invocation == w->edge.invocation)
+        w->edge.route |= 8;
     int probe = te_index(e);
     if (probe >= 0) {
-        if (!te_event(&w->te, r, probe))
+        if (!te_event(&w->te, r, probe)) {
+            if (probe >= TE_pm_begin)
+                return false;
             w->te.invalid = true;
+        }
         return true;
     }
     if (!strcmp(e, "grc_pending")) {
         if (w->cpu[r->cpu].enter && w->cpu[r->cpu].stage != ST_ISR)
             w->te.invalid = true;
+        unsigned prior = w->te.running.first;
         te_pending(&w->te, r, w->cpu[r->cpu].enter != 0);
+        if (!prior && w->te.running.first) {
+            w->edge = observe(w, r);
+            if (b->irq && !b->isr)
+                w->te.invalid = true;
+        }
     }
-    if (!strcmp(e, "grc_A"))
+    if (!strcmp(e, "grc_A")) {
         te_ack(&w->te, r);
+        if (b->irq && b->invocation == w->edge.invocation)
+            b->ack = true;
+    }
     int index = site(e);
     if (index >= 0) {
         w->hits[index]++;
@@ -454,6 +712,7 @@ static const char *trace_failure(FILE *trace, FILE *profile, struct window *w)
             return "time";
         if (!consume(w, &r))
             return event_failure(&r);
+        track(w, &r);
         last = r.time;
         w->events++;
     }
@@ -499,32 +758,87 @@ static const char *trace_failure(FILE *trace, FILE *profile, struct window *w)
     return seen == (4U << COUNT(w->hits)) - 1 ? NULL : "profile-missing";
 }
 
-static const char *report(FILE *trace, FILE *profile, int irq, void (*emit)(const char *))
+#if !defined(FRAME_REPLAY) || defined(FRAME_DETAIL)
+/* Require exactly one outer send and one inner fence call around the
+ * selected signal. A tracked IRQ entering even on another CPU during
+ * the call makes this conservative diagnostic inconclusive. */
+static const char *sender(const struct window *w, const struct attempt *a)
 {
-    struct window w = { .irq = irq };
+    if (!a->sender_order)
+        return "absent";
+    if (w->send_count > COUNT(w->sends) || (!a->sender_tid && !a->observed.irq))
+        return "unknown";
+    unsigned i = 0;
+    while (i < w->send_count && w->sends[i].order != a->sender_order)
+        i++;
+    if (i < 2 || i + 2 >= w->send_count)
+        return "unknown";
+    const typeof(w->sends[0]) *n = w->sends + i - 2;
+    int outer = n[0].site, inner = n[1].site;
+    if ((outer != TE_fs_fake && outer != TE_fs_frame && outer != TE_fs_timeout &&
+         outer != TE_fs_disable && outer != TE_fs_off) ||
+        (inner != TE_fs_plain && inner != TE_fs_stamp) ||
+        n[2].site != -1 || n[3].site != inner + 1 || n[4].site != outer + 1)
+        return "unknown";
+    if ((outer == TE_fs_frame || outer == TE_fs_timeout) != (inner == TE_fs_plain))
+        return "unknown";
+    for (unsigned j = 0; j < 5; j++)
+        if (n[j].cpu != a->sender_cpu || n[j].tid != a->sender_tid ||
+            n[j].invocation != a->observed.invocation || n[j].epoch != n[2].epoch)
+            return "unknown";
+    /* Refuse nested or interrupted brackets, including a prior unmatched
+     * entry. Pairs in the site table are call and fall-through, in order. */
+    int open = -1, leaf = -1;
+    for (unsigned j = 0; j < i - 2; j++) {
+        int k = w->sends[j].site;
+        if (k < TE_fs_fake)
+            continue;
+        int *slot = k >= TE_fs_plain ? &leaf : &open;
+        if (slot == &open && leaf != -1)
+            return "unknown";
+        if ((k - TE_fs_fake) % 2 == 0) {
+            if (*slot != -1)
+                return "unknown";
+            *slot = k;
+        } else {
+            if (k != *slot + 1)
+                return "unknown";
+            *slot = -1;
+        }
+    }
+    return open == -1 && leaf == -1 ? te_sites[outer].name + 7 : "unknown";
+}
+#endif
+
+static const char *report(FILE *trace, FILE *profile, const char *map, void (*emit)(const char *))
+{
+    struct window w = {0};
+    for (size_t i = 0; i < COUNT(w.progress.part); ++i)
+        w.progress.part[i] = BE_MISSING;
     char line[232];
     if (!trace)
         return "trace-open";
     if (!profile)
         return "profile-open";
-    if (irq <= 0)
+    if (!parse_map(map, w.routes))
         return "irq";
+    int irq = w.irq = w.routes[0];
     const char *failure = trace_failure(trace, profile, &w);
     if (failure)
         return failure;
+    for (size_t i = 0; i < MAX_CPUS; ++i)
+        if (w.be[i].irq)
+            return "interrupt";
     struct attempt *a = &w.first;
-    bool joined = a->blobs == 1 && a->fences == 1 && a->exit;
+    bool unique = a->blobs == 1 && a->fences == 1;
     /* An earlier in-flight modeset could still succeed. Keep the
      * diagnostic rows but withhold the first-mode match in that case. */
     for (size_t i = 0; i < COUNT(w.threads); i++)
         if (candidate(&w.threads[i]) && w.threads[i].submit_order < a->submit_order)
-            joined = false;
+            unique = false;
+    bool joined = unique && a->exit;
     char te[45];
     te_summary(&w.te, te);
-#ifndef FRAME_REPLAY
-    for (unsigned i = 0; i < w.te.detail_count; ++i)
-        emit(w.te.detail[i]);
-#endif
     snprintf(line, sizeof(line), "frame client pid=%d tid=%d start=%.6f end=%.6f path=%d%s",
              w.pid, w.client, w.start, w.finish, w.result, te);
     emit(line);
@@ -537,8 +851,19 @@ static const char *report(FILE *trace, FILE *profile, int irq, void (*emit)(cons
     char ov[18] = "unknown", summary[64];
     if (joined && a->overflow_us)
         snprintf(ov, sizeof(ov), "%08x@%08x", a->overflow, a->overflow_us);
-    snprintf(line, sizeof(line), "frame irq number=%d cpu=%d enter=%.6f pending=%.6f bits=%u signal=%.6f exit=%.6f ov=%s",
-             irq, a->cpu, a->enter, a->pending, a->bits, a->signal, a->exit, ov);
+    struct observation q = w.edge, f = a->observed;
+    if (strlen(te) != 44 || !w.te.snapshot.first || q.us != w.te.snapshot.first)
+        q = (struct observation){0};
+    if (a->fences != 1)
+        f = (struct observation){0};
+    /* High bits distinguish dispatch after ACK and the very same
+     * invocation, even if a later entry reuses the IRQ, CPU and TID. */
+    if (f.invocation && f.invocation == q.invocation)
+        f.route |= 8;
+    char progress[21];
+    pack_progress(&w, q, f, progress);
+    snprintf(line, sizeof(line), "frame irq number=%d cpu=%d enter=%.6f pending=%.6f bits=%u signal=%.6f exit=%.6f ov=%s p=%s",
+             irq, a->cpu, a->enter, a->pending, a->bits, a->signal, a->exit, ov, progress);
     emit(line);
     report_ops(&w, a, emit, summary);
     char idle[24] = "";
@@ -547,6 +872,38 @@ static const char *report(FILE *trace, FILE *profile, int irq, void (*emit)(cons
     snprintf(line, sizeof(line), "frame end events=%d calls=%d reads=%d first=%.6f bits=%u joined=%d%s%s",
              w.events, w.calls, w.pending_reads, w.first_pending, w.first_bits, joined, summary, idle);
     emit(line);
+/* Supplemental detail trails the summary so the frame rows stay contiguous.
+ * FRAME_DETAIL exposes them to the replay tests without changing the
+ * eight-row replay frames they already expect. */
+#if !defined(FRAME_REPLAY) || defined(FRAME_DETAIL)
+    for (unsigned i = 0; i < w.te.detail_count; ++i)
+        emit(w.te.detail[i]);
+    snprintf(line, sizeof(line), "FS path=%s order=%d cpu=%d tid=%d be=%u total=%u cut=%d",
+             unique ? sender(&w, a) : "unknown", unique ? a->sender_order : 0,
+             unique ? a->sender_cpu : 0, unique ? a->sender_tid : 0,
+             unique ? f.invocation : 0, w.send_count, w.send_count > COUNT(w.sends));
+    emit(line);
+    for (unsigned i = 0; i < w.send_count && i < COUNT(w.sends); i++) {
+        const typeof(w.sends[0]) *n = &w.sends[i];
+        snprintf(line, sizeof(line), "FS %d us=%u cpu=%d tid=%d be=%u %s %x",
+                 n->order, n->us, n->cpu, n->tid, n->invocation,
+                 n->site < 0 ? "signal" : te_sites[n->site].name + 7, n->value);
+        emit(line);
+    }
+    const struct te_state *t = &w.te;
+    unsigned skip = t->pre_count > COUNT(t->before) ? t->pre_count - COUNT(t->before) : 0;
+    unsigned end = t->post_count > COUNT(t->after) ? COUNT(t->after) : t->post_count;
+    snprintf(line, sizeof(line), "PH on=%d pre=%u post=%u lost=%u/%u",
+             t->on_seen, t->pre_count, t->post_count, skip, t->post_count - end);
+    emit(line);
+    for (unsigned i = skip; i < t->pre_count + end; i++) {
+        const struct panel_note *n = i < t->pre_count ?
+            &t->before[i % COUNT(t->before)] : &t->after[i - t->pre_count];
+        snprintf(line, sizeof(line), "PH %u us=%u cpu=%d tid=%d %s %x", i,
+                 n->us, n->cpu, n->tid, te_sites[n->site].name + 4, n->value);
+        emit(line);
+    }
+#endif
     return NULL;
 }
 
@@ -585,7 +942,7 @@ int main(void)
     const char *failure = stats_failure(profile);
     rewind(profile);
     if (!failure)
-        failure = report(stdin, profile, 439, print_line);
+        failure = report(stdin, profile, "439,440,441,442", print_line);
     if (failure)
         fprintf(stderr, "frame unavailable reason=%s\n", failure);
     return failure != NULL;
@@ -626,7 +983,7 @@ static const char *buffer_failure(void)
     return failure ? failure : seen ? NULL : "cpu-empty";
 }
 
-void collect_frame(int irq, void (*emit)(const char *))
+void collect_frame(const char *map, void (*emit)(const char *))
 {
     int fd = open(RING "/tracing_on", O_WRONLY | O_CLOEXEC);
     const char *failure = NULL;
@@ -642,7 +999,7 @@ void collect_frame(int irq, void (*emit)(const char *))
     if (!failure) {
         FILE *trace = fopen(RING "/trace", "r");
         FILE *profile = fopen(FS "/kprobe_profile", "r");
-        failure = report(trace, profile, irq, emit);
+        failure = report(trace, profile, map, emit);
         if (trace) fclose(trace);
         if (profile) fclose(profile);
     }

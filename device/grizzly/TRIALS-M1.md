@@ -11605,8 +11605,8 @@ Scope nested IRQs by CPU and invocation, tasks by TID. Reject ambiguous
 ordering, unmatched pairs, registration failures, missed probes,
 truncation or loss. Keep the v98 frame checks independent. Its profile
 bitmap and the 69-byte synthetic relay margin cannot accommodate an
-unbounded extension. Budget and test the relay before a trial. All
-sites still need live registration checks. Leave frame-start masked.
+unbounded extension. Budget and test the relay before a trial.
+Leave frame-start masked.
 
 ###### Offline v99 panel wait and TE tracing
 
@@ -11618,16 +11618,28 @@ emitted 62 unique frame kprobes in a mock directory. All added offsets
 matched the saved instructions. Only the trace script and collector
 changed among 46 archive entries. The arm64 collector is static.
 The signed init_boot, five checksums, archive round trip and saved
-layout passed. The initrd allowance ends at 0x891b8274 below 0x8a000000.
+layout passed. The initrd allowance ends at 0x891b8469 below 0x8a000000.
 Init, NV guard, recovery gate, payload, 120-second return and other
 four images match v98. No new MMIO reads. Keep mainline frame-start
 masked. Registration and timing on hardware remain untested.
 
-**Reading the result.** Require the trial tag and intact frame
-evidence first. Pass just the client row's `te=...` field to
-[the decoder](bringup/decode-stock-composer-te.py). A missing field
-means no panel opener was recorded. Treat invalid, limit or failed
-profile checks as unavailable. The [collector](bringup/stock-composer-te.h)
+**Reading the result.** Run the following in bringup with the expected
+private build tag file and one raw kernel console, including its boot marker.
+
+```sh
+python3 check-te-decision.py --require-tag "$TAG_FILE" --json "$CONSOLE"
+```
+
+The host replays the retention validator, including sequence and CRC for
+a relayed record. A direct console has no stored CRC. Stop on failure,
+incomplete Binder reports, an incomplete frame join or a clipped operation
+window. The detail rows exist only on the direct console. A missing field
+means no panel opener was recorded. Invalid or saturated fields are
+unavailable. Ties across CPUs, warning flags and clipped detail take
+precedence over a count change. An outside sample and clear operand cannot
+establish consumption. A count change does not identify an electrical edge.
+
+The [collector](bringup/stock-composer-te.h)
 tracks a single panel wait by task. It distinguishes outer and inner
 get failures, immediate change, queued change and timeout.
 Only the low byte of the initial count is retained. The comparisons
@@ -11656,13 +11668,952 @@ zero if neither TE bit was observed between comparisons.
   The frame checks still require intact buffers and probe profiles.
   A summary exceeding any byte counter reports limit.
 
-**Replay.** From bringup run `python3 test-stock-composer-frame.py`
-and `python3 test-stock-composer-retain.py`. Native and sanitizer
-runs covered late interrupts, reads outside IRQ, missed increments,
-malformed profiles, get failures, timing and repeated relay.
+**Offline gates.** Run `./run-offline-gates.sh --all` in bringup.
+Check skips separately. The two UFS shell replays need BusyBox.
+The table audit covers 39 TE and 21 frame sites. The mock writer and arm
+path check the count and names of all 62 frame kprobes, including pending
+and mode, before enable. Registration on hardware remains untested.
+The codec, mutation and retention suites use synthetic records.
+Compare the two raw inventories with
+`python3 check-initramfs-delta.py "$OLD_CPIO" "$NEW_CPIO"`.
+Require identical order and metadata, allowing size and content changes
+only for the packed trace script and collector.
+
+**Budget.** Charge every retained line including service, property and
+Binder evidence, the full message prefix and 80 bytes per row. Supplemental
+TE detail is excluded. Synthetic repeated relay passed at 7,655 and 7,680
+bytes and failed closed at 7,681. These fixtures give no worst-case guarantee.
 All 280 idle-close orderings retained the v98 outcome. A synthetic
 30-operation window with an idle close and TE field in a retagged
 v95 console used 7,655 of 7,680 budgeted bytes. CRC and second
 relay passed. Longer records can still exhaust the budget.
 Require separate approval and a fresh verified nine-partition
 backup before an attended trial.
+
+###### Attended v99 panel wait and TE observations
+
+Adrien Lacombe approved a fresh NV rescue and one rebuilt v99 boot.
+The host recorded the slot B boot start at 2026-12-25 07:00:47 UTC.
+
+All nine fresh NV images verified on the phone and independently on
+the host. Shared-store and standalone manifests matched. Both vendor
+boot readbacks matched. The NV guard covered five parents and nine
+targets. The fixture verified 131,027,802 payload bytes. Composer
+published at 50.098221 s and the client succeeded at 55.337237 s.
+
+**Evidence.** The direct console matched the trial tag. The new
+DropBox entry omitted the tag but matched all eight frame rows and
+32 TE detail rows exactly. Binder profiles were intact. The frame
+gate refused classification (joined=0, cut=1). The following are
+individual console observations only.
+
+**Panel.** The baseline was 55.383179 s. At 55.389140 s CPU 0
+sampled bit 25 outside the selected frame-start IRQ. Rising selection
+and a DRM call followed, with a count addition at 55.389184 s,
+a wake at 55.389187 s and a positive return at 55.389195 s.
+CPU 3 recorded a nonzero wait result at 55.389198 s, 6,019 us
+after baseline. A CPU 0 falling check has the same timestamp.
+Do not order the two. No CRTC vblank timeout warning was present.
+The bounded detail clipped. Neither the interrupt source nor an
+electrical edge is established.
+
+**Fence.** One mode blob and CRTC:32-Out_ctrl0 context 1 sequence 1
+were recorded. The selected frame-start IRQ 387 had zero entries
+across 130 events and seven pending reads. No matching in-handler
+signal and handled exit were captured. Missing signal attribution
+alone sets cut=1 even with only 17 operation tokens. This cannot
+establish an unsignaled fence, a latched generation or visible
+scanout. Keep mainline frame-start masked.
+
+**Return.** Warm return was requested at 120.005516 s. Fastboot
+reported Volume Down and one B attempt. No re-entry was observed.
+Stock A passed the D1 baseline postflight with SELinux enforcing.
+
+###### Offline v99 panel wake outside the frame-start IRQ
+
+**Scope.** The selected IRQ filter covers output-0 frame-start only.
+In both packed D1 vendor kernel DTBs and the saved merged tree,
+the BE has 22 interrupt resources. Output-0 frame-start uses GIA
+input 4 at f46e020. Output-0 TE rising uses input 9 there, while
+TE falling uses input 9 at f46e040. Parent identity matters.
+These are hardware routes. Linux IRQ 387 was local to the v99 boot.
+
+**Common handler.** In D1 `vs_drm.ko`, `dc_be_probe` passes
+`dc_be_isr` to `dc_component_parse_irqs` at 0x42138. The loop
+gets each platform IRQ and requests the same primary handler for
+each (0x28ff8 and 0x29024). The handler reads common BE status
+under the lock at 0x4349c and can dispatch at 0x43500 regardless
+of which leaf brought it in. The separate general DC path calls
+the BE helper at 0x32df0 and per-display dispatch at 0x279e8.
+The v99 filter in [the writer](bringup/stock-composer-frame.sh)
+omits other leaves' entry and exit events. The [collector](bringup/stock-composer-frame.c)
+therefore labels a sample outside that bracket `other-Q`, even
+inside another BE interrupt. TID zero does not identify a leaf.
+
+**Wait evidence.** The direct console and fresh DropBox agree on
+all 32 detail rows. At 55.389140 s on CPU 0 the bank-0 sample
+was 0x02000000 (TE rising alone). An acknowledgment followed
+5 µs later. The BE dispatch marker followed the sample by 23 µs,
+the count addition by 44 µs, wake by 47 µs and positive DRM
+return by 55 µs. The rising call site was observed. No general
+dispatch or locked check marker intervened. This supports a BE
+interrupt handling the vblank update, with the rising leaf the
+leading candidate. Shared status cannot establish the triggering
+leaf. Keep the CPU 0 falling check and CPU 3 wait finish unordered.
+The detail cap was reached and the frame gate remains closed.
+
+**Frame evidence.** v94, v95 and v98 each captured a vblank
+timeout, then one selected IRQ with 0x06000001 and a joined fence.
+v99 had no such timeout, zero selected entries, seven reads and
+five retained bank-0 acknowledgments, all with bit 0 clear.
+The compact acknowledgment tokens retain only bit 0. No selected
+frame-start signal can be attributed. In the [host replay](bringup/test-stock-composer-frame.py),
+a matching signal outside the selected IRQ and an unrelated signal
+produce byte-identical summaries at equal event counts. Omitting
+the signal also leaves the join closed. A later qualified IRQ
+still joins independently. This gives no evidence that TE itself
+completed the CRTC fence or latched a shadow update.
+
+**Different panel sequence.** Both v99 copies show a boot mode
+change, DSI0 peripheral timeout and protocol violation reports,
+then a panel disable and enable. The v94, v95, v97 and v98 consoles
+lack those boot mode change and error reports. DSI0 has a separate
+interrupt at f46e060 input 20. The printk and trace clocks have
+no measured alignment here. Do not infer cross-clock ordering,
+a causal link or a fix for the earlier waits.
+
+**Next passive test.** Resolve the BE IRQs by parent and input at
+runtime. Capture the IRQ argument at `dc_be_isr` entry before reuse
+and bracket the existing read, acknowledgment and dispatch per CPU
+and invocation. Record the first matching fence signal independently
+of its qualification, including whether it fell inside any BE handler.
+Keep the original frame-start join strict. Reject unknown routes,
+loss, overlapping brackets and ambiguous ordering. Reserve bounded
+summary space and test repeated relay before staging. No new MMIO
+reads, routing changes or unmasking mainline frame-start. No device
+operation in this investigation.
+
+###### Offline v100 BE interrupt and independent CRTC signal
+
+**Built offline.** The [writer](bringup/stock-composer-frame.sh)
+filters the existing IRQ entry and exit tracepoints to registered D1
+BE actions. This captures the Linux IRQ around the stock vs_drm.ko
+handler without adding instruction probes. The output-0 frame-start
+and both TE leaves must resolve uniquely by parent and input. Other
+registered BE leaves retain their Linux numbers. An unregistered leaf
+is outside this observation. Action names and numbers must agree with
+the arm-time map. The [collector](bringup/stock-composer-frame.c)
+checks CPU, interrupted thread, invocation and handled exit. An overlap
+on one CPU, unmatched boundary or duplicate matching signal rejects
+the capture. Only the selected frame-start path can open the frame join.
+
+**Reading the result.** Use the independent private tag and one direct
+or relayed console. Run both checks separately from bringup.
+
+```sh
+python3 check-te-decision.py --require-tag "$TAG_FILE" --be-only "$CONSOLE"
+python3 check-te-decision.py --require-tag "$TAG_FILE" --json "$CONSOLE"
+```
+
+The first command reports observations even with an unjoined or cut
+operation list. It still requires the retention checks, intact Binder
+profile, one mode blob and one CRTC fence. The second keeps the full
+frame gate. The new IRQ row suffix holds two five-digit hex fields
+followed by the signal time in microseconds (eight hex digits).
+Each field holds a four-digit IRQ and one flag nibble. Low three bits
+mean absent (0), outside a captured handler (1), frame-start (2),
+rising (3), falling (4) or another BE leaf (5). The first field follows
+the first TE-bearing pending read through the last comparison. Its high
+bit records BE dispatch after acknowledgment in that invocation.
+The second follows the exact driver, timeline, context and sequence
+match after fence initialization, including a signal before ioctl
+return. Its high bit records the same handler invocation as the read.
+Check TE validity and flags before interpreting the sample. Tied
+cross-CPU times do not establish order. Handler overlap alone cannot
+prove an electrical edge, the cause of the signal, a latched update
+or visible scanout.
+
+**Checks.** Synthetic D1 routes exercised both filters with 22 leaves.
+Direct and relayed rising-IRQ matches stayed unjoined. Replay separated
+a repeated IRQ from the same invocation, and unrelated signals from
+matching signals outside BE. A 45-row repeated relay used 7,676 of
+7,680 budgeted bytes. Longer records can still fail closed. Native
+and sanitizer replay, signed readback, five checksums and saved layout
+passed. Only the collector and trace script changed among 46 archive
+entries from v99. No new MMIO reads. Mainline frame-start remains
+masked. The NV guard, recovery gate and 120-second return are unchanged.
+No device operation. Live IRQ registration and signal attribution
+remain untested.
+
+###### Attended v100 UFS startup timeout before BE capture
+
+Adrien Lacombe approved a fresh NV rescue and one signed v100 boot.
+The host recorded the slot B boot start at 2026-12-25 12:35:01 UTC.
+
+Both vendor boot readbacks matched. The fresh rescue verified all nine
+read-only, unmounted partitions on the phone and independently on the
+Mac. The shared-store and standalone checksum lists matched.
+
+The direct console and one new SYSTEM_LAST_KMSG entry matched the
+trial tag and all 18 UIC, inventory and timed return records. Count
+one startup failure. The first captured `0x1560=2` was sent at
+2.756371 s and returned `-110` at 3.260027 s (503.656 ms).
+Link startup failed. The UIC IRQ probe recorded status `0x400`
+with enable `0x470` and no active command at 3.635294 s, 375.267 ms
+after the result. This does not establish when the interrupt was
+asserted. All four trace entries were present with no probe misses.
+
+All nine labels were missing. Inventory stopped before the fixture
+could run the NV guard. No verified USB endpoint appeared in the
+45-second sender window. No payload was sent. Neither BE interrupt
+routing nor the matching CRTC signal was tested.
+
+The warm return request was logged at 120.004997 s with outer binds
+unverified. The host observer saw no fixture and reported an
+inconclusive USB sequence. Fastboot recorded Volume Down and one B
+attempt (three tries to two). Stock A was selected and verified.
+Android completed boot with the original D1 fingerprint, VBMeta
+digest, enforcing verity and enforcing SELinux.
+
+###### Attended v100 retry with independent BE and fence observations
+
+Adrien Lacombe approved a fresh NV rescue and one v100 retry with
+unchanged images. The host recorded the slot B boot start at
+2026-12-25 12:47:12 UTC.
+
+All nine read-only, unmounted partitions verified on the phone and
+independently on the host. Shared-store and standalone checksums
+matched. Both vendor boot readbacks matched. The guard covered five
+parents and nine targets. The fixture verified 131,027,802 payload
+bytes.
+
+The direct console matched the build tag with a different boot identity
+from the failed attempt. The new DropBox entry omitted the tag but
+matched all eight frame rows, 32 TE detail rows and both Binder profile
+counts. Client creation succeeded. The operation list was uncut.
+
+**Panel wait.** The first direct START at 55.689328 s preceded the
+rising clear at 55.689336 s. The baseline at 55.689356 s and final
+comparison at 55.792023 s span 102.667 ms. The wait timed out.
+No BE pending read or TE dispatch was recorded inside that interval.
+Supplementary detail clipped at 32 rows, so the TE verdict remains
+ambiguous. No rising or falling handler can be attributed to the wait.
+This does not prove the absence of an electrical edge.
+
+**Frame.** A second direct START at 55.914384 s preceded the shadow
+changes and trigger. CPU 0 entered frame-start IRQ 387 at 55.918774 s.
+Pending status was 0x06000001 at 55.918782 s, followed by acknowledgment
+and a zero overflow sample. The independent timeline, context and
+sequence match signaled at 55.918850 s in that invocation. The strict
+join also passed. Handled exit followed at 55.918852 s and the modeset
+returned at 55.918911 s. The two TE bits sampled later cannot date
+an earlier edge. Neither the fence nor the IRQ identifies which shadow
+update latched or proves visible scanout.
+
+Warm return was requested at 120.005805 s with outer binds verified.
+The host observed one fixture attachment and one B attempt. Stock A
+was selected and verified. Android completed boot with the original D1
+fingerprint, VBMeta digest, enforcing verity and enforcing SELinux.
+
+###### Offline v100 first START, TE clear and IRQ delivery
+
+**Same setup interval, different outcomes.** Compared the direct
+console and fresh DropBox rows from the [v99 wake](#attended-v99-panel-wait-and-te-observations)
+and [v100 retry](#attended-v100-retry-with-independent-be-and-fence-observations).
+Both copies agree within each boot. Times below are differences of
+mono trace timestamps in microseconds, without mixing printk times.
+The v99 operation list was cut, so use its observed sites only.
+
+| First panel get | Enable to direct START | START to rising clear | Clear to baseline | Baseline to finish |
+| --- | ---: | ---: | ---: | ---: |
+| v99 | 7 | 6 | 22 | 6,019 |
+| v100 retry | 7 | 8 | 20 | 102,672 |
+
+Both runs reached count 1 exactly 28 µs after START. In v99 the
+first rising sample followed baseline by 5,961 µs and the count
+increment followed START by 6,033 µs. Its IRQ leaf remains unknown.
+In v100 the last comparison still saw 1 after 102,667 µs. The warning
+registers agree with the [earlier timeouts](#offline-d1-panel-wait-and-te-delivery).
+The 32-row detail cap makes the overall verdict ambiguous. The compact
+comparison snapshot still distinguishes zero pending reads from a
+read that returned zero. It recorded no read, dispatch, count add,
+wake, reset, enable or clear in that interval.
+
+Rechecking the saved D1 vs_drm.ko shows that the read used to
+prepare the enable write samples the enable bank. It cannot say
+whether rising status was already pending at the subsequent clear.
+On this direct path another write intervenes between START and the
+clear. The probes timestamp calls, not completion at the peripheral.
+A lost early edge remains possible. The same ordering in the wake
+case rules out that ordering alone as a sufficient explanation.
+There is no basis here to move the clear or extend the wait.
+
+**Later delivery.** The retry disabled the TE bits after the wait,
+then enabled them again during flush. The second direct START was
+122,361 µs after the final comparison. Its rising clear followed
+5 µs later. The commit's frame-start clear is a separate operation.
+The only selected frame-start entry followed the final comparison
+by 126,751 µs. Compare the joined paths with the same pending bits.
+
+| Capture | READY to frame IRQ entry (µs) | Entry to pending read (µs) | Read to matching signal (µs) |
+| --- | ---: | ---: | ---: |
+| v95 | 4,362 | 9 | 34 |
+| v98 | 4,234 | 14 | 45 |
+| v100 retry | 4,320 | 8 | 68 |
+
+The later IRQ and matching signal follow a similar sequence across
+all three boots. These intervals include controller work. They do
+not measure delivery from hardware assertion. The later combined
+status cannot date TE during the earlier wait or identify a latch.
+
+**What v100 misses.** In vs_drm.ko the BE handler takes a lock
+before calling the status helper. A route check precedes the bank-0
+read. The [collector](bringup/stock-composer-frame.c) brackets BE
+actions but retains a non-frame leaf only with the first in-window
+TE-bearing read or the matching fence. The selected call count is
+frame-start only. Of 13 pending reads across the capture, none is
+counted inside the wait. That does not exclude IRQ entry there.
+
+The [replay](bringup/test-stock-composer-frame.py) moves an IRQ
+entry on another CPU across the final comparison while keeping its
+read after that comparison. All eight summary rows stay identical,
+even when the late leaf changes from rising to falling. Moving the
+read and dispatch inside the wait retains the rising leaf. A zero
+sample increments reads without supplying a TE time. The later
+frame join survives each control. These are synthetic alternatives,
+not a reconstruction of the physical edge.
+
+**Next passive test.** Use the existing IRQ entry, locked helper
+call, read, ACK, dispatch and exit events. Track rising, falling and
+other BE entries separately before the clear, through baseline,
+through the last comparison and up to the second enable. Snapshot
+open invocations at each boundary, including the stage reached.
+Flag cross-CPU time ties, overlaps, loss and saturation. Preserve
+the first matching signal and strict frame join. Repack the current
+nine-byte observation before adding fields, since the repeated
+relay had only four bytes spare. Test old and new formats and the
+full relay before staging. Keep mainline frame-start masked. No new
+MMIO read, change to IRQ routing or hardware operation.
+
+###### Offline v101 BE entry and progress across the panel wait
+
+**Question.** Could a BE action have started before the final
+comparison and reached its pending read afterward? The
+[v100 replay](#offline-v100-first-start-te-clear-and-irq-delivery)
+could not separate that case from a late entry. The v101 collector
+uses the same IRQ boundaries and stock helper, read, acknowledgment
+and dispatch probes. Only the collector changed among the 46 packed
+archive entries relative to v100. No new probe or MMIO read. Keep
+mainline frame-start masked. The NV guard, recovery gate, payload,
+120-second return and other four images are unchanged.
+
+**When to stop tracing.** The v100 retry already places the matching
+fence signal inside the frame-start handler. Only spend a B boot if
+offline replay distinguishes an entry before the final comparison
+with a pending read afterward from an entry after that comparison.
+Require separate approval and a fresh verified nine-partition backup.
+
+End this series when a complete, unambiguous timeout trace distinguishes
+those cases. If a handler spans the deadline, check the last stage
+reached and keep the mainline timeout path safe against an in-flight
+handler. If entry comes later, check when the driver arms the TE route
+and clears stale status relative to START. If the record is ambiguous
+or the wait succeeds, stop and reassess offline before any retry.
+Neither outcome identifies the latched update. Keep mainline frame-start
+masked and require [independent latch evidence](#offline-v95-latch-evidence)
+before using it to complete a frame.
+
+Run both checks from bringup against a tagged console.
+
+```sh
+python3 check-te-decision.py --require-tag "$TAG_FILE" --be-only "$CONSOLE"
+python3 check-te-decision.py --require-tag "$TAG_FILE" --json "$CONSOLE"
+```
+
+**Reading progress.** The first command is diagnostic only. It reports
+route classes entering each interval and the open invocation's last
+observed site at its end. Inspect the panel get to the waiter's rising
+clear, clear to baseline, baseline to final comparison, and final
+comparison to the next observed output-0 enable after the wait.
+The final interval requires an enable, otherwise it is missing.
+A missing clear leaves the first two intervals unavailable. Repeated
+comparisons extend the wait and restart the provisional last interval.
+A handler already active at a boundary may have entered earlier.
+An entry without the locked helper site does not establish lock
+contention. A read does not require nonzero status. Acknowledgment
+and dispatch mark software sites only.
+
+Treat tied cross-CPU timestamps, overlapping actions (including an
+action open at panel get), repeated entries in one class and invalid
+progress as ambiguous. Multiple simultaneous open handlers have no
+single assigned route. Counts saturate to presence plus a repeat flag.
+Do not infer delivery order from ambiguous samples or infer electrical
+silence from an empty interval. The independent fence and the strict
+frame decision remain separate. The second command retains the
+existing comparison, clipping and frame checks.
+
+**Retention.** The IRQ row's p field encodes 15 bytes in 20 base64url
+characters. The first nine bytes preserve the v100 observation. Four
+12-bit checkpoints follow in interval order, most significant first.
+Each contains an entry mask in bits 0–3 (frame-start, rising, falling,
+other), repeat, overlap and tie flags in bits 4–6 and an open stage
+in bits 7–11. The [decoder](bringup/check-te-decision.py) also reads
+the earlier b field without inventing progress. The 45-row repeated
+relay consumed 7,678 of 7,680 budgeted bytes. Longer records can still
+fail closed. The exact limit passed and one byte over was rejected.
+
+**Offline checks.** Native and sanitizer replays covered the moving
+comparison, zero status, every open stage, repeated routes, cross-CPU
+ties, overlap and invalid order. Seven placements of the comparison
+from before entry through after exit produced identical host and
+arm64 summaries for each pair. The saved v100 console still decoded
+its original frame-start match. Signed readback, image checksums and
+the saved layout passed. No device operation or live v101 result.
+
+###### Attended v101 UFS startup timeout before panel capture
+
+Adrien Lacombe approved a fresh NV rescue and one v101 boot.
+The host recorded the slot B boot start at 2026-12-25 20:17:28 UTC.
+All nine read-only, unmounted partitions passed phone and independent
+host verification. Shared-store and standalone manifests matched.
+Both vendor boot readbacks matched.
+
+The direct console and one fresh DropBox entry matched the trial tag
+and 19 UIC, inventory and timed return records including probe arming.
+The first captured `0x1560=2` write at 2.762231 s returned `-110` at
+3.292026 s (529.795 ms). Link startup failed. At 3.548127 s, 256.101 ms
+after the result, the IRQ probe saw status `0x400` with enable `0x470`
+and no active command. All four trace entries were present with no
+probe misses. As on the first v100 boot, the time of interrupt
+assertion remains unknown.
+
+All nine labels were unavailable. Inventory stopped before the
+fixture NV guard. No verified USB endpoint appeared during the
+45-second discovery window. No payload transferred. There was no
+panel wait, BE handler observation or fence result. This counts as
+one startup failure and leaves the panel question open.
+
+The fixture requested warm return at 120.006230 s with outer binds
+unverified. USB observation was inconclusive without an attachment.
+Fastboot recorded Volume Down and one B attempt (three tries to two).
+Stock A was selected and verified. Android completed boot with the
+original D1 fingerprint, VBMeta digest, enforcing verity and enforcing
+SELinux.
+
+###### Offline v101 validation after the startup timeout
+
+The [build comparison](bringup/README.md#offline-v101-comparison)
+verified both sets of five images and the 46-entry inventories.
+The signed v101 init boot image, collector, trace script, payload,
+NV guard and 120-second return are unchanged from the attended attempt.
+Only host validation and tests changed. No rebuild or device operation.
+
+Seven host and arm64 replays agreed across the final comparison.
+The tagged v100 retry console still reports the matching frame-start
+signal at 55.918850 s and an ambiguous TE verdict. The shorter DropBox
+copy matches eight frame and 32 detail rows but lacks the tag and is
+rejected on its own.
+
+The 45-row recovery example used 7,678 of 7,680 bytes and survived CRC
+verification and a second relay. This is a fixture with two bytes spare,
+not a worst-case bound. Separate tests accepted 232 bytes per row and
+7,680 bytes overall, and refused one extra byte at either limit.
+The panel timeout question remains open.
+
+###### Attended v101 retry with no BE entry through re-enable
+
+Adrien Lacombe approved a fresh NV rescue and one unchanged v101 retry.
+The host recorded the slot B boot start at 2026-12-26 09:37:21 UTC.
+All nine partitions verified on the phone and independently on the Mac.
+The shared-store and standalone checksum lists matched. Both vendor boot
+readbacks matched. The NV guard covered five parents and nine targets.
+The fixture verified 131,027,802 payload bytes.
+
+The direct console matched the trial tag. The new DropBox entry lacked
+the tag but matched all eight frame rows, 32 TE detail rows, the Binder
+profile and both Binder counts. Client creation succeeded. The operation
+list was uncut.
+
+**Panel wait.** Panel get at 55.702075 s preceded the first direct START
+at 55.702100 s and rising clear at 55.702107 s. The baseline at
+55.702128 s and last comparison at 55.804017 s span 101.889 ms.
+The wait timed out. The compact record showed no tracked BE entries
+in any of the four intervals through the next output-0 enable at
+55.926371 s. No handler was open at any boundary. No repeat, overlap
+or cross-CPU tie was flagged. There were no pending reads or dispatches
+in the wait. Supplementary detail clipped, so the strict TE verdict
+remains ambiguous.
+
+**Frame.** A second direct START at 55.926375 s preceded the next
+rising clear at 55.926380 s. CPU 0 entered IRQ 387 at 55.931113 s,
+read 0x06000001 at 55.931126 s and acknowledged at 55.931131 s.
+Overflow sampled zero. The matching CRTC fence signaled at 55.931211 s
+in that invocation before exit at 55.931215 s. The strict join passed.
+
+This capture gives no support for a tracked handler spanning the
+deadline. The later frame-start interrupt cannot be assigned to the
+earlier panel wait. Reassess TE arming and stale-status clearing around
+START offline before any further trial. Keep mainline frame-start
+masked. Electrical edge timing, latch identity and visible scanout
+remain unproven.
+
+Warm return was requested at 120.005056 s with outer binds verified.
+The host saw one fixture attachment and one B attempt. Fastboot
+recorded Volume Down and the B retry count fell from three to two.
+Stock A was selected and verified. Android completed boot with the
+original D1 fingerprint, VBMeta digest, enforcing verity and enforcing
+SELinux.
+
+###### Offline v101 TE arming and pending clears around START
+
+**Decision.** Leave the rising clear in place and keep mainline
+frame-start masked. The [v101 retry](#attended-v101-retry-with-no-be-entry-through-re-enable)
+shows no tracked handler spanning the deadline. The first START has
+the same software ordering in the wake and both timeouts. Nothing
+samples rising status immediately before the clear. Moving it earlier
+would change which stale or new transitions can contribute to the
+next count without showing that a transition was lost.
+
+**First arm.** The eight frame rows and 32 detail rows match between
+the direct console and fresh DropBox copy for each run. Times below
+are mono probe offsets in microseconds from the first observed direct
+START. Keep printk ordering separate. Use only the observed sites in
+the cut v99 list. All three detail lists clipped.
+
+| Run | BE reset | Vblank on | TE enable | Rising clear | Baseline | Last comparison |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| v99 | unseen before arm | −2,284 | −7 | +6 | +28 | +6,045 |
+| v100 retry | −41,255 | −24,723 | −7 | +8 | +28 | +102,695 |
+| v101 retry | −42,035 | −24,814 | −7 | +7 | +28 | +101,917 |
+
+In saved D1 `vs_drm.ko`, the runtime suspend site at 0x2a8c4 calls
+the BE interrupt reset helper. It disables sources and requests a
+bank-0 pending clear covering both TE bits. This is separate from
+the later per-output arm. The [collector](bringup/stock-composer-te.h)
+remembers earlier reset history across enable. Flags 0x85 on both
+timeouts mean clipped detail, earlier reset and enable at baseline.
+The in-wait reset warning (0x10) is absent. The wake has 0x81.
+
+At the first arm all three enable operands set bits 25 and 26 and
+preserve the same low bits. The stock read used to compose the write
+is of enable state. The direct START is followed by a clock write
+and a clear of rising alone. The helper can also clear without START.
+These are call sites, not hardware completion times. The recorded
+zero pending samples preceded START by 34,358, 74,798 and 76,492 µs
+respectively. None covers the short START-to-clear interval.
+
+**What a clear could hide.** Even assuming an effective write-one
+clear, no early rise and one rise cleared before servicing can leave
+the same empty wait. A single clear cannot by itself erase subsequent
+rises throughout a 100 ms wait. The panel mode alone does not establish
+a periodic signal. In v99 the rising sample came 5,989 µs after START,
+well after the clear, and the count advanced. In both retries the
+compact wait recorded zero reads, not a read returning zero.
+
+**Re-arm.** In v101 the last comparison preceded the disable by
+4,000 µs and the flush enable by 122,354 µs. The second START came
+4 µs after that enable. The rising clear followed START by 5 µs in
+both retries. In v101 the separate trigger-side frame clear followed
+that rising clear by 47 µs. The frame record retains bit 0 of that
+operand, not all sibling bits. The later combined pending sample
+cannot date a TE edge in the first wait. The matching fence remains
+independent of panel wake and shadow attribution.
+
+**Panel state is a better comparison to pursue.** Checked the direct
+consoles for v94, v95, v96 retry 2, v97, v98, v99 and the v100 and
+v101 retries. All eight show the same DSI host handoff flags (both
+zero). Only v99 reports an enabled panel at boot and a boot mode
+change. The other seven show a CRTC 0 timeout with the same panel
+wait stack. The fresh DropBox copies confirm the later mode change
+or timeout but omit the early host handoff lines. These are selected
+boots with one wake, not a failure rate or a controlled comparison.
+
+The saved `gs-panel.ko` common init makes the panel decision after GPIO
+and regulator checks, separately from host probe. The boot mode change
+path in bridge enable changes panel state. In `panel-gs-pkcgda.ko`
+the wait is conditional and precedes DSC configuration. The v99
+mode change, DSI errors and disable before enable also distinguish
+that run. Missing messages alone cannot identify rail state. Compare
+the existing panel state transitions, first-enable path and runtime
+resume ordering offline before considering another B boot. Keep the
+[frame latch gate](#offline-v95-latch-evidence) closed.
+
+**Replay.** Run `python3 test-stock-composer-frame.py` from bringup.
+Cross prior reset present or absent with a synthetic rising handler
+or silent wait while keeping both arm sequences and the later fence
+fixed. Earlier reset changes the history flag independently of the
+wait result. An injected in-wait reset sets the separate warning.
+This tests collector semantics only. No new probes, MMIO reads,
+device operations or changes to IRQ routing.
+
+###### Offline v101 panel handoff, first enable and runtime resume
+
+**Where the paths diverge.** Compared the same eight boots as the
+[START comparison](#offline-v101-te-arming-and-pending-clears-around-start).
+In each direct console and fresh DropBox copy, follow the first FHD
+enable and the revision, mode and FFC messages on the same task.
+Stop at the initial timeout or the enable following the boot mode
+change. A later teardown disable does not count.
+
+* On the v99 wake, the boot mode change preceded revision, mode and
+  FFC setup. Disable and FHD enable followed in that order.
+* On all seven timeout boots, FHD enable came first, followed by
+  revision, mode, FFC setup and the CRTC 0 warning.
+
+For the three boots with TE detail, match that task to the first
+on, on_end, panel and enable probes in order. Both copies agree.
+The vblank-on call took 12, 11 and 12 µs in v99, v100 retry and
+v101 retry respectively. From its return to the panel wait site
+took **2,249, 24,686 and 24,777 µs**. From there to TE enable took
+16, 19 and 18 µs. These are differences within the mono trace.
+The extra 22 ms falls before the wait and cannot consume its timeout.
+The interval includes other work and is not a measured reset duration.
+
+**Panel preparation.** In saved D1 `gs-panel.ko`, bridge pre-enable
+requests preparation in states 0 and 3. The cgyda binding in
+`panel-gs-pkcgda.ko` selects preparation with reset. This path
+requests power then runs the pre-enable reset helper. The saved
+descriptor and common reset path are consistent with a final 10 ms
+sleep if reached, insufficient alone to explain the gap. This helper
+is distinct from the reset variant that calls first-enable directly.
+There is no captured GPIO level or confirmation that preparation ran.
+
+**First enable.** In `gs-panel.ko`, a boot mode change can move state
+1 to 2. Bridge enable checks state again under the lock. In state 2
+a successful first-enable helper leads to state 6 and a disable
+before panel enable. Failure bypasses that disable. In state 1
+success can skip panel enable entirely. State 0 goes straight to
+panel enable without the bridge helper.
+
+In `panel-gs-pkcgda.ko`, the FHD enable message precedes another
+call to the same helper. An already set initialization flag permits
+a fast successful return. That explains how revision setup can
+appear only once even with two calls. The v99 order fits the
+mode-change path. The other order fits initialization inside panel
+enable but cannot distinguish a direct call from a bridge fallback.
+The wait has its own condition. DSC and the state-dependent command
+group follow the wait, so those later writes cannot explain the
+first missing wake. TE2 setup is separate from primary TE.
+
+**Runtime power.** In saved D1 `vs_drm.ko`, component probe can take
+a handoff vote based on a power domain's `google,boot-stay-on`
+property. Handoff work can defer or release votes. Neither the DSI
+host flags nor the panel boot message establish a live BE vote.
+The suspend callback resets BE interrupts before isolation. The
+normal resume path takes the lock, accesses the BE and removes
+isolation before returning, with no direct per-output TE arm.
+
+On the atomic enable path that acquires power, the synchronous BE
+request precedes the FE request and both precede vblank-on. Another
+branch bypasses the requests. Getting a reference need not run a
+resume callback. Later, the vblank enable path can program directly
+on a positive active reference or queue work otherwise. The observed
+same-task arm fits the direct path. The earlier reset on each retry
+was on another task, 16,532 and 17,221 µs before vblank-on. Neither
+interval measures resume latency. No callback pair was captured.
+
+**Next discriminator.** Before another trial, check passive sites
+for prepare and reset entry/return, both bridge helper outcomes,
+the panel helper fast path and the wait condition. Pair BE resume
+entry/return with the atomic power-request branch, active-reference
+result and deferred worker, retaining pre-on history separately
+from in-wait events. Require complete coverage before interpreting
+absence. A prepared panel and resumed BE can coexist. This single
+wake cannot isolate either cause or establish a latch. Keep
+frame-start masked and the existing clear sequence unchanged.
+No new MMIO reads or device operations.
+
+###### Offline v102 panel preparation and runtime resume
+
+The [D1 probe list](bringup/stock-composer-frame.sh) adds 68 sites
+to the original 23, including 29 new observations since v101.
+The mock writer emitted 91 unique frame kprobes. The new sites
+sample control flow and at most one existing 32-bit register.
+No pointer fetch, new MMIO read, power vote or IRQ change.
+Frame-start stays masked in the mainline driver.
+
+**Read the PH rows alongside TE.** The first vblank-on separates
+the last 16 earlier observations from the first 32 later ones.
+The header gives delimiter presence, total counts on each side and
+lost prefixes/suffixes. Indices start at zero before clipping.
+Times are mono microseconds. The final field is hex, zero on sites
+without an argument. Require a complete index sequence, no losses,
+one relevant modeset and unambiguous task and timestamp pairing
+before using absence. A missing header, missing on, ties across CPUs,
+overlap or unmatched returns leave ordering open. Like TE detail,
+PH is direct console only. B re-entry retains the existing compact
+frame evidence but cannot recover these extra rows.
+
+* In saved D1 `vs_drm.ko`, follow pm_vote (zero takes the get),
+  pm_get and pm_got around the BE request. Pair pm_begin with
+  pm_iso after the isolation helper and pm_end at the resume
+  epilogue. A reference can succeed without a fresh callback.
+  Compare pm_active with pm_queue and pm_worker to distinguish
+  immediate access from a queued attempt. A queue site alone
+  cannot establish that the worker ran.
+* In `gs-panel.ko`, compare ph_pre and ph_bridge states. Check
+  ph_prepare through ph_pre_end for the power call and return,
+  ph_reset through ph_reset_end and ph_prepared. These mark software
+  paths only. A return cannot confirm a rail or GPIO transition.
+  Match ph_init, ph_fast if taken and ph_result to the state-1
+  ph_keep or state-2 ph_change return. Look for ph_disabled before
+  ph_enable on the mode-change path.
+* In `panel-gs-pkcgda.ko`, ph_state is the incoming saved state.
+  Pair ph_helper and ph_return around the second possible helper
+  call. Compare ph_gate (1 or 3 takes the wait branch) with the
+  actual TE panel row. Interpret return codes as signed low words.
+  Keep panel wake, BE interrupt progress and the matching CRTC
+  fence separate. None establishes a shadow latch or visible pixels.
+
+**Offline verification.** The three saved module build IDs matched
+the v101 retry console. Checked all 29 offsets against their enclosing
+functions. Native and ASan/UBSan replay covered preparation, handoff,
+resume during a silent wait, missing profiles, missed hits and a bad
+register field. Overflow on both sides of the first on preserved
+the expected indices across a second on. The eight frame rows matched
+a control at equal event times. Recovery accepted 7,680 bytes and
+rejected 7,681 with the extra detail excluded from the relay.
+
+Compared both five-image manifests and all 46 inventory members
+against v101. Only the probe script and static arm64 collector changed
+inside init_boot. The 131,027,802-byte payload, NV guard, timer
+and 120-second return are unchanged. AVB, signed ramdisk readback
+and layout passed with saved slot observations. The initrd including
+bootconfig allowance ends at 0x891b9365 below the FDT at 0x8a000000.
+Registration on the running kernel and the actual sequence remain
+untested. No device operation was part of this build.
+
+###### Attended v102 panel handoff and resume with a rising TE wake
+
+Adrien Lacombe approved one v102 trial with a fresh NV rescue.
+The host recorded slot B boot start at 2026-12-26 10:14:22 UTC.
+The host corrected the private socket path before connecting the
+reader on the same rescue boot. All nine partitions verified on
+the phone and independently on the Mac. The shared-store and
+standalone checksum lists matched. Both vendor boot readbacks
+matched. The NV guard covered five parents and nine targets.
+The fixture verified 131,027,802 payload bytes.
+
+The direct console matched the trial tag. The new DropBox entry
+lacked the tag but matched all eight frame rows, 32 TE rows and
+the PH header and 41 observations. PH held nine before vblank-on
+and 32 after, with no reported loss. Client creation succeeded.
+The strict frame check refused the cut operation list and absent
+frame-start join. The following observations are diagnostic only.
+
+**Runtime power.** Relative to vblank-on at 55.380814 s, a BE
+interrupt reset on a different task preceded the call by 4,744 µs.
+The modeset task requested BE power at −4,373 µs. Resume began
+at −2,005 µs, passed the isolation helper at −1,944 µs and reached
+the successful epilogue at −1,937 µs. The request returned zero
+at −1,881 µs. Its 2,492 µs span includes only 68 µs between those
+resume probes. A prior BE reset and a fresh resume are therefore
+compatible with a successful panel wait.
+
+**Panel handoff.** The panel reported enabled at boot and a mode
+change. DSI errors were also present. Pre-enable saw state 1 and
+skipped preparation. No panel power or reset helper was observed
+in this path. Bridge enable saw state 2. First initialization
+returned zero, followed by disable and enable in saved state 6.
+The panel helper found initialization complete, took the fast
+path and returned zero. The wait gate was 1. This confirms the
+handoff ordering proposed after v101. The interval from vblank-on
+return to panel get was 2,280 µs, close to v99's 2,249 µs.
+The preparation and reset branch still needs a contrasting capture.
+
+**Wake and fence.** The active reference returned 1 before the
+first TE enable. From baseline to last comparison the count changed
+in 7,756 µs. Rising IRQ 405 contained the pending sample at
+55.390851 s with both TE bits set. Dispatch followed acknowledgement.
+One count addition and wake preceded the last comparison. The
+rising handler was still at dispatch at that boundary. The later
+queued worker belongs to a different request. The compact TE flags
+include clipped detail. The matching CRTC fence signaled at
+55.392856 s outside the tracked BE handlers, 2,005 µs after the
+pending sample. No IRQ 387 frame-start join or overflow result
+was established. Keep frame-start masked. Neither the electrical
+edge, shadow latch nor visible scanout is proven.
+
+The timed warm return was requested at 120.005821 s with outer
+binds verified. Fastboot recorded Volume Down and one B attempt
+with retries falling from three to two. The host saw no B re-entry.
+Stock A was selected and verified. Android completed boot with
+the original D1 fingerprint, VBMeta digest, enforcing verity and
+enforcing SELinux.
+
+###### Offline v102 handoff and CRTC fence delivery
+
+**Why there was no preparation.** In the saved D1 `gs-panel.ko`,
+bridge pre-enable tests the panel state before bridge enable handles
+the boot mode change. Only states 0 and 3 take the prepare call.
+The v102 modeset task saw state 1, then the end of pre-enable 3 µs
+later. The stock driver had recognized an enabled panel at boot.
+This bypasses the prepare-with-reset callback selected by
+`panel-gs-pkcgda.ko`. It does not show a failed reset or tell us
+what happened to the rails before capture.
+
+The subsequent mode change took the bridge to state 2. First
+initialization ran for 1,062 µs between ph_init and ph_result.
+The successful change path set state 6 and called disable then
+enable directly. There is no second pre-enable in between. The
+panel saw state 6 and the helper flag had changed from zero to one.
+The second call took ph_fast. This explains the earlier revision
+messages and short lead-in without attributing either to BE resume.
+A cold start still needs its own evidence.
+
+**Where the fence could have come from.** Compared matching direct
+and DropBox frame and TE rows for v99, v100 retry, v101 retry and
+v102. The flush probe covers the vblank-get call inside flush,
+not entry to the whole function. Both wakes lack that call in the
+retained lead-in and have a cut operation list. Both timeouts show
+the call and a later frame-start join. v99 lacks the independent
+signal probe, so its signaling route is unknown.
+
+In v102 the count comparison at 55.390913 s preceded the matching
+signal by 1,943 µs. The ioctl returned 77 µs after the signal.
+The compact observation matches the fence identity outside any
+tracked BE invocation on the signaling CPU. The frame IRQ line's zero
+signal field belongs to the stricter join. Missing that join sets
+cut even without filling the operation buffer. The zero cannot be
+read as a missing fence, and outside cannot identify a task.
+
+**Leading hypothesis to test.** In the saved D1 `vs_drm.ko`,
+`vs_crtc_atomic_check` can set no_vblank on a skip-update path.
+These are separate decisions. With an event present, the branch
+at 0x3e90 also tests active change. In flush, no_vblank bypasses
+the reference request and normal vblank arm. Skip-update bypasses
+the display commit callback and can also bypass the flip wait.
+On the normal commit path the driver can instead move the event
+from atomic state to its private pending slot before triggering.
+
+The commit tail calls `drm_atomic_helper_fake_vblank` at 0x7828
+before the flip wait at 0x78a4 and hardware-done bookkeeping at
+0x78e0. In the saved D1 kernel `Image` the helper checks no_vblank
+and requires an event still present under the event lock. Its send
+at helper +0x80 reaches vblank delivery and the timestamped event
+wrapper. Both event wrappers reach `drm_send_event_helper`, which
+can signal an attached fence. This software path fits the missing
+flush get and late signal. Neither the flag nor this send was
+observed. Calling the helper alone would prove neither.
+
+Other sends matter. The private event can be consumed by frame-start
+or by flip timeout recovery, which can mark the fence timed out
+before sending. The disable and power-off sends require an inactive
+CRTC, distinct from the panel disable above. A check of pending
+interrupts can also run outside the tracked IRQ bracket. No fence
+error field or sender call site was retained. A successful wait
+does not establish which path delivered the fence.
+
+**Replay and next discriminator.** Run
+`python3 test-stock-composer-decision.py` from bringup. A synthetic
+rising handler on another CPU spans the count comparison. Moving
+the subsequent matching signal from the submitting task to another
+task gives identical output, while omitting it yields absent. Both
+outside cases fail the strict join.
+
+For a future passive collector, distinguish actual event sends
+from helper entry. Record the skip and no_vblank decisions, private
+event transfer, normal arm, fake send, frame-start send, recovery
+and inactive sends. Bracket delivery through the matched signal on
+the same task, accounting for nested IRQs and migration. Withhold
+attribution on overlap, missing boundaries or clipping. Keep the
+frame-start join independent and mainline frame-start masked.
+No new MMIO reads or device operations.
+
+###### Offline v103 fence sends
+
+The [D1 probe list](bringup/stock-composer-frame.sh) adds 88 sites
+to the original 23, including 20 new sites since v102. The mock
+writer emitted 111 unique frame kprobes. These follow branches
+and existing calls in the saved D1 `vs_drm.ko` and kernel `Image`.
+Three sites sample a scalar register. No pointer fetches, new MMIO
+reads, power changes or interrupt changes. Mainline frame-start
+remains masked.
+
+**Read the direct FS rows.** The header gives the candidate send path,
+one-based event order of the matching CRTC signal, CPU, TID, tracked
+BE invocation (zero outside), total records and clipping flag.
+Order zero means no signal selected. Multiple mode blobs or fences
+and earlier unresolved modesets suppress selection even if a signal
+was already observed. Each of the first 64 observations
+gives event order, monotonic microseconds, CPU, TID, BE invocation,
+site and hex argument. Signal rows include other vs-drm fences too.
+Use the header order to select the full timeline, context and sequence
+match from the frame report. Only the original eight frame rows
+survive B re-entry. Missing FS detail leaves the sender unknown.
+
+Read flags and test as no_vblank bit 6 normalized to zero or one
+at flush and in the fake-vblank helper. Skip gives the skip-update
+comparison operand. Arm, move and tail locate normal arming, private
+event transfer and the call into the fake helper. Other site values
+are zero. These markers provide context only. They cannot identify
+the event object or establish delivery.
+
+**Require both calls to enclose the signal.** Fake, disable and off
+require timestamped signaling. Frame and timeout require the plain
+signal call. Each pair ends at its call's fall-through. Require five
+consecutive FS records with both returns, one CPU, task and tracked
+invocation, no intervening BE entry and no conflicting open call.
+Clipped FS detail withholds attribution. A probe miss invalidates
+the capture. Check the original frame and IRQ rows independently.
+A frame callback outside the frame-start IRQ cannot establish that
+join. A fake send can explain software completion without that IRQ.
+Neither proves a physical edge, shadow latch, error-free fence or
+visible scanout. Untracked interrupts and activity between sites
+remain outside the observation.
+
+**Offline checks.** From bringup, run
+`python3 test-stock-composer-decision.py` for the five paths, wrong
+fence, missing returns, migration, overlap and profile rejection.
+`python3 test-stock-composer-budget.py` fills the direct detail and
+checks repeated recovery at 7,680 bytes and refusal at 7,681.
+The 46-member archive differs from v102 only in collector and probe
+script. The other four images and 131,027,802-byte payload match.
+AVB, saved layout, NV guard and 120-second return checks passed.
+Live registration and the actual sender remain untested.
+
+###### Attended v103 frame-start send and later software delivery
+
+Adrien Lacombe approved one v103 trial. The rescue reader disconnected
+after backup. The reconnected reader matched the guarded partition
+inventory before the return request. Rescue retries fell from three
+to one. Only the read-only rescue was staged during those attempts.
+Both fresh backups passed phone and independent host checks for all
+nine partitions and matched again before staging. Both vendor boot
+readbacks matched. The v103 B boot started at 2026-12-26 15:26:19 UTC.
+The guard covered five parents and nine targets. The fixture verified
+131,027,802 payload bytes.
+
+The direct console matched the trial tag. The new DropBox entry
+lacked the tag but matched all eight frame rows, 32 TE rows, 42 PH
+rows and 46 FS rows. PH lost five trailing events. The CRTC 0 vblank
+wait timed out at 55.732849 s. The TE detail clipped and the verdict
+was ambiguous. No electrical conclusion follows from that wait.
+
+**Selected fence.** Client creation succeeded. The first modeset
+had one blob and one CRTC fence. Flush recorded no_vblank and
+skip-update both clear. The private transfer site ran at 55.850460 s.
+IRQ 387 entered at 55.854957 s. Pending status included frame-start
+at 55.854971 s, followed by acknowledgement and zero overflow.
+FS orders 109 through 113 bracketed the matching signal at 55.855062 s
+inside the frame-start send and plain fence call on CPU 0 in BE
+invocation two. IRQ exit followed at 55.855071 s and the ioctl
+returned at 55.855111 s. The strict frame join passed without
+operation or FS clipping. This identifies the sender for this boot.
+It cannot establish the v102 sender, which update latched or visible
+scanout. Keep mainline frame-start masked.
+
+**Classifier limitation.** A later fake send enclosed a plain call
+and a distinct signal at 56.112784 s outside tracked BE handlers.
+The v103 classifier requires a timestamped call for fake delivery
+and would withhold that attribution. Earlier disable delivery also
+reached the plain return site after the timestamped return. Check
+the shared continuation and replay both shapes before changing
+classification. Neither later sequence overlaps the selected signal.
+
+The timed return was requested at 120.006393 s with outer binds
+verified. Fastboot reported Volume Down and one v103 attempt with
+retries falling from three to two. The monitor saw no B re-entry.
+Stock A was selected and restarted. After USB reconnection Android
+matched the preflight and saved D1 baseline, including boot completion,
+fingerprint, VBMeta digest, enforcing verity and enforcing SELinux.

@@ -67,9 +67,86 @@ stock_te_sites='
         update drm_handle_vblank+0x74 a=%x22:x32
         wake drm_handle_vblank+0x90 a=%x22:x32
         add drm_update_vblank_count+0x1bc a=%x20:x32 b=%x23:x32
+        pm_begin vs_drm:vs_dc_pm_runtime_resume+0x18
+        pm_iso vs_drm:vs_dc_pm_runtime_resume+0x74
+        pm_end vs_drm:vs_dc_pm_runtime_resume+0x128 a=%x0:x32
+        pm_vote vs_drm:vs_crtc_atomic_enable+0x11c a=%x22:x32
+        pm_get vs_drm:vs_crtc_atomic_enable+0x1e8
+        pm_got vs_drm:vs_crtc_atomic_enable+0x1ec a=%x0:x32
+        pm_active vs_drm:vs_crtc_enable_vblank+0x38 a=%x0:x32
+        pm_queue vs_drm:vs_crtc_enable_vblank+0xa0
+        pm_worker vs_drm:vs_drm_vblank_enable_work_thread+0x28
+        ph_pre gs_panel:gs_panel_bridge_pre_enable+0x64 a=%x8:x32
+        ph_prepare gs_panel:gs_panel_bridge_pre_enable+0xbc
+        ph_pre_end gs_panel:gs_panel_bridge_pre_enable+0xc0
+        ph_power gs_panel:gs_panel_prepare_with_reset+0x14
+        ph_power_ret gs_panel:gs_panel_prepare_with_reset+0x18 a=%x0:x32
+        ph_reset gs_panel:gs_panel_reset_helper_pre_enable+0x14
+        ph_reset_end gs_panel:gs_panel_reset_helper_pre_enable+0x18
+        ph_prepared gs_panel:gs_panel_prepare_with_reset+0x20
+        ph_bridge gs_panel:gs_panel_bridge_enable+0x7a0 a=%x8:x32
+        ph_keep gs_panel:gs_panel_bridge_enable+0x7b8 a=%x0:x32
+        ph_change gs_panel:gs_panel_bridge_enable+0x7c8 a=%x0:x32
+        ph_disabled gs_panel:gs_panel_bridge_enable+0x7e8
+        ph_enable gs_panel:gs_panel_bridge_enable+0x80c
+        ph_init gs_panel:gs_panel_first_enable_helper+0x30 a=%x8:x32
+        ph_fast gs_panel:gs_panel_first_enable_helper+0x34
+        ph_result gs_panel:gs_panel_first_enable_helper+0x2b0 a=%x21:x32
+        ph_state panel_gs_pkcgda:pkcgda_enable+0x78 a=%x25:x32
+        ph_helper panel_gs_pkcgda:pkcgda_enable+0x94
+        ph_return panel_gs_pkcgda:pkcgda_enable+0x98 a=%x0:x32
+        ph_gate panel_gs_pkcgda:pkcgda_enable+0xb8 a=%x8:x32
+        fs_flags vs_drm:vs_crtc_atomic_flush+0x40 a=%x8:x32
+        fs_skip vs_drm:vs_crtc_atomic_flush+0x68 a=%x8:x32
+        fs_arm vs_drm:vs_crtc_atomic_flush+0x124
+        fs_move vs_drm:vs_dc_commit+0x494
+        fs_tail vs_drm:vs_drm_atomic_commit_tail+0x11d0
+        fs_test drm_atomic_helper_fake_vblank+0x64 a=%x9:x32
+        fs_fake drm_atomic_helper_fake_vblank+0x80
+        fs_fake_end drm_atomic_helper_fake_vblank+0x84
+        fs_frame vs_drm:vs_crtc_handle_frm_start+0x5c
+        fs_frame_end vs_drm:vs_crtc_handle_frm_start+0x60
+        fs_timeout vs_drm:vs_crtc_wait_for_flip_done+0x2a4
+        fs_timeout_end vs_drm:vs_crtc_wait_for_flip_done+0x2a8
+        fs_disable vs_drm:vs_crtc_atomic_disable+0x1cc
+        fs_disable_end vs_drm:vs_crtc_atomic_disable+0x1d0
+        fs_off vs_drm:vs_crtc_enter_power_off+0x144
+        fs_off_end vs_drm:vs_crtc_enter_power_off+0x148
+        fs_plain drm_send_event_helper+0x7c
+        fs_plain_end drm_send_event_helper+0x80
+        fs_stamp drm_send_event_helper+0xc4
+        fs_stamp_end drm_send_event_helper+0xc8
 '
 
+# The restricted boot has busybox, not necessarily a PATH tool; tests run bare.
+frame_tool() {
+    if [ -n "${bb:-}" ]; then "$bb" "$@"; else "$@"; fi
+}
+
+stock_frame_site_count() (
+    count=2  # grc_pending and grc_mode
+    while read -r name _; do
+        [ -n "$name" ] && count=$((count + 1))
+    done <<EOF_COUNT
+$stock_te_sites
+EOF_COUNT
+    for _spec in $stock_frame_sites; do count=$((count + 1)); done
+    printf '%s' "$count"
+)
+
+stock_frame_site_names() {
+    printf '%s\n' grc_pending grc_mode
+    while read -r name _; do
+        [ -n "$name" ] && printf 'gte_%s\n' "$name"
+    done <<EOF_NAMES
+$stock_te_sites
+EOF_NAMES
+    for _spec in $stock_frame_sites; do printf 'grc_%s\n' "${_spec%%:*}"; done
+}
+
 stock_frame_probes() {
+    # Fail closed on a partial registration: exactly the audited site count must land.
+    before=$(frame_tool wc -l < "$composer_tracefs/kprobe_events") || return 1
     while read -r name symbol args; do
         [ -n "$name" ] || continue
         printf 'p:grizzly_frame/gte_%s %s %s\n' "$name" "$symbol" "$args" >> "$composer_tracefs/kprobe_events" || return 1
@@ -86,6 +163,16 @@ EOF_TE
             *) args='arg=%x1:x32 val=%x2:x32' ;;
         esac
         printf 'p:grizzly_frame/grc_%s vs_drm:%s %s\n' "$code" "${spec#*:}" "$args" >> "$composer_tracefs/kprobe_events" || return 1
+    done
+    # Copy the existing ISR result and only the presence of a kernel mode blob.
+    printf '%s\n' 'p:grizzly_frame/grc_pending vs_drm:dc_hw_get_be_interrupt+0x98 value=%x0:x32 bank=%x21:x32' >> "$composer_tracefs/kprobe_events" &&
+        printf '%s\n' 'p:grizzly_frame/grc_mode drm_atomic_set_mode_prop_for_crtc blob=%x1:x64' >> "$composer_tracefs/kprobe_events" || return 1
+    after=$(frame_tool wc -l < "$composer_tracefs/kprobe_events") || return 1
+    want=$(stock_frame_site_count) || return 1
+    [ $((after - before)) -eq "$want" ] || return 1
+    # A count alone would accept one name registered twice and another lost.
+    stock_frame_site_names | while read -r registered; do
+        frame_tool grep -q "^p:grizzly_frame/$registered " "$composer_tracefs/kprobe_events" || exit 1
     done
 }
 
@@ -119,20 +206,35 @@ stock_frame_arm() {
         NF == 3 && $3 == "drm_atomic_set_mode_prop_for_crtc" { mode++ }
         END { exit !(pending == 1 && mode == 1) }
     ' /proc/kallsyms || return 1
-    # Linux can assign a different IRQ number in the restricted boot. The BE
-    # has many leaves; output-0 frame-start is inner SGIA input 4 at f46e020.
+    # Resolve registered BE leaves each boot. Put output-0 frame start,
+    # rising TE and falling TE first. Only the first can qualify a frame.
     composer_display_irq=$("$bb" awk '
         $1 ~ /^[0-9]+:$/ && $NF == "f600000.dc9x00:dpu_be@80000" {
+            sub(/:$/, "", $1)
+            if ($1+0 < 1 || $1+0 > 65535 || ids[$1+0]++) bad=1
+            found=0
             for (i=2; i+3<NF; i++) {
-                if ($i == "GIA" && $(i+1) == "4" && $(i+2) == "Level" &&
-                    $(i+3) == "-dpu_multicast_aggr_1@f46e020") {
-                    sub(/:$/, "", $1); irq=$1; count++; break
-                }
+                if ($i != "GIA" || $(i+1) !~ /^[0-9]+$/ || $(i+2) != "Level") continue
+                parent=$(i+3)
+                pin=$(i+1)+0
+                if ((parent != "-dpu_multicast_aggr_1@f46e020" &&
+                     parent != "-dpu_multicast_aggr_2@f46e040") ||
+                    pin > 31 || seen[parent,pin]++) bad=1
+                found++
+                if (parent == "-dpu_multicast_aggr_1@f46e020" && pin == 4) start=$1
+                else if (parent == "-dpu_multicast_aggr_1@f46e020" && pin == 9) rise=$1
+                else if (parent == "-dpu_multicast_aggr_2@f46e040" && pin == 9) fall=$1
+                else rest=rest "," $1
             }
+            if (found != 1) bad=1
+            count++
         }
-        END { if (count != 1) exit 1; print irq }
+        END {
+            if (bad || !start || !rise || !fall || count > 22) exit 1
+            print start "," rise "," fall rest
+        }
     ' /proc/interrupts) || {
-        stock_inventory_log 'No unique stock output-0 IRQ for frame trace'
+        stock_inventory_log 'Invalid stock BE interrupt map'
         return 1
     }
     [ ! -e "$composer_tracefs/events/grizzly_frame" ] &&
@@ -150,15 +252,14 @@ stock_frame_enable() (
         printf '0\n' > "$ring/options/overwrite" &&
         printf '4096\n' > "$ring/buffer_size_kb" || return 1
     stock_frame_probes || return 1
-    # Copy the existing ISR result and only the presence of a kernel mode blob.
-    printf '%s\n' 'p:grizzly_frame/grc_pending vs_drm:dc_hw_get_be_interrupt+0x98 value=%x0:x32 bank=%x21:x32' >> "$composer_tracefs/kprobe_events" &&
-        printf '%s\n' 'p:grizzly_frame/grc_mode drm_atomic_set_mode_prop_for_crtc blob=%x1:x64' >> "$composer_tracefs/kprobe_events" &&
         printf 'blob != 0\n' > "$ring/events/grizzly_frame/grc_mode/filter" &&
         printf 'p:grizzly_frame/mode %s:0xa4af8 id=%%x2:u32\n' "$hal" >> "$composer_tracefs/uprobe_events" &&
         printf 'p:grizzly_frame/submit %s:0xa529c flags=%%x2:x32\n' "$hal" >> "$composer_tracefs/uprobe_events" &&
         printf 'p:grizzly_frame/returned %s:0xa52a0 rc=%%x0:s32\n' "$hal" >> "$composer_tracefs/uprobe_events" || return 1
+    filter=$(printf '%s\n' "$composer_display_irq" | "$bb" awk '{gsub(/,/, " || irq == "); print $0}') || return 1
+    [ -n "$filter" ] || return 1
     for site in irq_handler_entry irq_handler_exit; do
-        printf 'irq == %s\n' "$composer_display_irq" > "$ring/events/irq/$site/filter" &&
+        printf 'irq == %s\n' "$filter" > "$ring/events/irq/$site/filter" &&
             printf '1\n' > "$ring/events/irq/$site/enable" || return 1
     done
     for site in dma_fence_init dma_fence_signaled; do

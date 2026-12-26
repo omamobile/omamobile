@@ -3,6 +3,7 @@
 """Replay D1 worker, modeset, frame-start and out-fence evidence without hardware."""
 import base64
 import os
+import re
 import runpy
 from pathlib import Path
 import subprocess
@@ -73,6 +74,26 @@ def exercise_te(run, rejection):
     unpack = runpy.run_path(str(Path(__file__).with_name("decode-stock-composer-te.py")))["decode"]
     silent = PANEL + TIMEOUT
     assert unpack(decode(silent))["result"] == "timeout"
+    # Exercise both setup paths and PM callbacks during a silent wait.
+    # Neither a helper return nor resume is a TE event.
+    resume = [te("pm_begin", tid=230), te("pm_iso", tid=230), te("pm_end", 0, tid=230)]
+    cold = [te("pm_vote", 0), te("pm_get"), *resume, te("pm_got", 0),
+            te("on"), te("on_end"), te("ph_pre", 0), te("ph_prepare"),
+            te("ph_power"), te("ph_power_ret", 0), te("ph_reset"), te("ph_reset_end"),
+            te("ph_prepared"), te("ph_pre_end"), te("ph_bridge", 0),
+            te("ph_enable"), te("ph_state", 0), te("ph_helper"), te("ph_init", 0)]
+    handoff = [te("pm_vote", 1), te("on"), te("on_end"), te("ph_pre", 1),
+               te("ph_pre_end"), te("ph_bridge", 2), te("ph_init", 0), te("ph_result", 0),
+               te("ph_change", 0), te("ph_disabled"), te("ph_enable"), te("ph_state", 6),
+               te("ph_helper"), te("ph_init", 1), te("ph_fast")]
+    for path in (cold, handoff):
+        events = path + [te("ph_result", 0), te("ph_return", 0), te("ph_gate", 3)]
+        events += PANEL[:1] + [te("pm_active", 1)] + PANEL[1:] + resume + TIMEOUT
+        assert unpack(decode(events))["result"] == "timeout"
+    bad = packet(cold + silent)
+    rejection(bad.replace("gte_ph_pre 40 0", "gte_ph_pre 40 1"), "profile-te")
+    rejection(bad.replace("gte_pm_begin 40 0\n", ""), "profile-missing")
+    rejection(bad.replace("gte_ph_pre: (probe) a=0x0", "gte_ph_pre: (probe) a=(fault)"), "event")
     assert unpack(decode([te("panel"), te("outer", 1)]))["result"] == "panel-get-error"
     for broken in ("A"*40, decode(silent)[:-1], decode(silent)+"A"):
         try:
@@ -117,6 +138,169 @@ def exercise_te(run, rejection):
                    PANEL + [te("clear", 0x80008, 1)] + TIMEOUT,
                    PANEL + [te("call_f", 0)] + TIMEOUT]:
         assert decode(events) == "invalid"
+    # A different BE leaf can
+    # still enter the common handler and advance the panel wait.
+    outside = [(0, "grc_I: (vs_drm)"),
+               (0, "grc_pending: (vs_drm) value=0x2000000 bank=0x80008"),
+               (0, "grc_A: (vs_drm) arg=0x80008 val=0x2000000"),
+               te("be", tid=0), te("rise", 0, 1, 1, tid=0),
+               te("select_r", 1, tid=0), te("call_r", 0, tid=0),
+               te("update", 0, tid=0), te("add", 0, 1, tid=0),
+               te("wake", 0, tid=0), te("ret_r", 1, tid=0)]
+
+    def outside_result(tail):
+        return run(idle_trace(START + MODE + PANEL + outside + changed + tail + RETURN))
+
+    # Matching outside signals are observable without opening the join.
+    unpack_irq = runpy.run_path(str(Path(__file__).with_name("check-te-decision.py")))["unpack_irq"]
+
+    def token(report):
+        return unpack_irq(report.splitlines()[3])[0]
+
+    def progress(report):
+        return unpack_irq(report.splitlines()[3])[1]
+
+    match = outside_result([IRQ[2]])
+    other = outside_result([(0, IRQ[2][1].replace("seqno=12", "seqno=13"))])
+    assert token(match).startswith("0000100001") and token(other) == "000010000000000000"
+    for irq_id, code in [(440, "3"), (441, "4"), (442, "5")]:
+        entry, leave = [(tid, line.replace("439", str(irq_id))) for tid, line in (IRQ[0], IRQ[-1])]
+        bracket = [entry] + outside + [IRQ[2], leave]
+        data = idle_trace(START + MODE + PANEL + bracket + changed + RETURN)
+        observed = run(data)
+        half = f"{irq_id:04x}{int(code)+8:x}"
+        assert token(observed).startswith(half + half) and "joined=0" in observed
+        split = run(idle_trace(START + MODE + PANEL + [entry] + outside +
+                               [leave] + changed + RETURN + [entry, IRQ[2], leave]))
+        assert token(split).startswith(f"{half}{irq_id:04x}{code}") and "joined=0" in split
+        for bad in ([entry] + bracket, bracket[:-1], bracket[:-1] + [IRQ[-1]],
+                    bracket + [IRQ[2]]):
+            run(idle_trace(START + MODE + PANEL + bad + changed + RETURN), 1)
+    for report in (match, outside_result([])):
+        assert "calls=0 reads=1" in report and "joined=0" in report and "cut=1" in report
+        assert "signal=0.000000" in report
+        obs = unpack(report.splitlines()[0].split(" te=")[1])
+        assert obs["result"] == "queued-change" and obs["outside_te_mask"] == 1
+        assert obs["irq_reads"] == 0 and obs["count_adds"] == obs["wakes"] == 1
+    # A subsequent independent, qualified frame IRQ still joins.
+    later = outside_result(overflow_irq())
+    assert "calls=1 reads=2" in later and "joined=1" in later and "cut=0" in later
+
+    # v101 separates the late read from entry. Move only the latter across the
+    # final comparison, keeping the later read, ACK and joined fence fixed.
+    def around_expiry(placement, leaf=440):
+        entry, leave = [(tid, line.replace("439", str(leaf)))
+                        for tid, line in (IRQ[0], IRQ[-1])]
+        handler = [(0, "grc_I: (vs_drm)"), *read, te("be", tid=0), leave]
+        arm = [te("enable", 0x80004, 0x6000007, 1, 0, 0),
+               *vblank(115, "F"), te("clear", 0x80008, 0x2000000)]
+        events = PANEL[:1] + arm + PANEL[1:]
+        events += ([entry] + handler + TIMEOUT if placement == "inside" else
+                   TIMEOUT[:1] + [entry] + handler + TIMEOUT[1:])
+        events += [te("enable", 0x80004, 0x6000007, 1, 0, 0)]
+        # The waiter runs on CPU 2. A handler on CPU 3 may span its compare.
+        lines = stream(events).splitlines(keepends=True)
+        start = next(i for i, line in enumerate(lines) if "irq_handler_entry:" in line)
+        for i in range(start, start + 1 + len(handler)):
+            lines[i] = lines[i].replace("[002]", "[003]")
+        # Make room on the mono clock without changing any other time.
+        lines = [re.sub(r"51\.(\d{6}):", lambda m: f"51.{int(m[1])*10:06d}:", line)
+                 for line in lines]
+        if placement in ("before", "tie"):
+            stamp = int(re.search(r"51\.(\d{6}):", lines[start-1])[1])
+            delta = 0 if placement == "tie" else 1
+            lines[start] = re.sub(r"51\.\d{6}:", f"51.{stamp-delta:06d}:", lines[start])
+            lines[start-1], lines[start] = lines[start], lines[start-1]
+        elif isinstance(placement, int):
+            # Put the final comparison between adjacent handler steps.
+            compare = lines.pop(start-1)
+            index = start-1 + placement
+            stamp = int(re.search(r"51\.(\d{6}):", lines[index])[1])
+            lines.insert(index, re.sub(r"51\.\d{6}:", f"51.{stamp-1:06d}:", compare))
+        return run("".join(lines))
+
+    after = around_expiry("after")
+    before = around_expiry("before")
+    falling = around_expiry("after", 441)
+    # The entire v100 evidence set is still identical.
+    assert after.split(" p=")[0] == before.split(" p=")[0] == falling.split(" p=")[0]
+    assert token(after) == token(before) == token(falling)
+    assert progress(before)["wait"]["open"] == dict(route="rising", stage="entry")
+    assert progress(before)["wait"]["entries"] == ["rising"]
+    assert progress(after)["wait"]["entries"] == []
+    assert progress(after)["after_until_enable"]["entries"] == ["rising"]
+    assert progress(falling)["after_until_enable"]["entries"] == ["falling"]
+    assert "joined=1" in after and token(after).startswith("0000001b72")
+    assert unpack(after.splitlines()[0].split(" te=")[1])["reads"] == 0
+    assert progress(around_expiry("tie"))["wait"]["tied"]
+    for i, stage in enumerate(("entry", "helper", "read", "ack", "dispatch"), 1):
+        phased = progress(around_expiry(i))
+        assert phased["wait"]["open"] == dict(route="rising", stage=stage)
+        assert not phased["wait"]["tied"] and not phased["after_until_enable"]["open"]
+    early = around_expiry("inside")
+    assert token(early).startswith("01b8b01b72") and "joined=1" in early
+    assert unpack(early.splitlines()[0].split(" te=")[1])["reads"] == 1
+
+    # A sampled zero is observable even when no TE-bearing read is retained.
+    zero = [(0, "grc_pending: (vs_drm) value=0x0 bank=0x80008")]
+    sampled = run(stream(PANEL + zero + TIMEOUT))
+    row = unpack(sampled.splitlines()[0].split(" te=")[1])
+    assert row["reads"] == 1 and row["first_te_read_us"] == 0
+    assert token(sampled).startswith("0000001b72") and "joined=1" in sampled
+
+    def leaf(n):
+        return [(tid, line.replace("439", str(n))) for tid, line in (IRQ[0], IRQ[-1])]
+
+    clear = [te("clear", 0x80008, 0x2000000)]
+    rearm = [te("enable", 0x80004, 0x6000007, 1, 0, 0)]
+    # The observed enable / direct START / rising clear sequence can precede
+    # either outcome. Vary prior suspend independently of later delivery.
+    arm = rearm + vblank(115, "F") + clear
+    disable = [te("enable", 0x80004, 7, 0, 0, 0)]
+    for prior in ([], [te("reset")]):
+        setup = prior + PANEL[:1] + arm + PANEL[1:]
+        for delivered in (False, True):
+            wait = [leaf(440)[0], *outside, leaf(440)[1], *changed] if delivered else TIMEOUT
+            report = run(stream(setup + wait + disable + arm))
+            summary = unpack(report.splitlines()[0].split(" te=")[1])
+            assert summary["flags"] == (5 if prior else 1)
+            assert summary["result"] == ("queued-change" if delivered else "timeout")
+            assert summary["reads"] == summary["count_adds"] == int(delivered)
+            assert summary["clears"] == summary["enables"] == 0
+            phases = progress(report)
+            assert phases["wait"]["entries"] == (["rising"] if delivered else [])
+            assert all(item["open"] is None for item in phases.values())
+            assert "joined=1" in report and "vb=0,0,0/2,0,0" in report
+    # A reset inside the wait carries a separate warning from pre-arm history.
+    assert unpack(decode(PANEL + [te("reset")] + TIMEOUT))["flags"] & 16
+
+    series = PANEL[:1] + leaf(440)*2 + clear + leaf(441) + PANEL[1:]
+    series += leaf(442) + TIMEOUT[:1] + leaf(440) + TIMEOUT + leaf(441) + rearm
+    phases = progress(run(packet(series)))
+    assert phases["panel_to_clear"]["entries"] == ["rising"]
+    assert phases["panel_to_clear"]["repeated"]
+    assert phases["clear_to_base"]["entries"] == ["falling"]
+    assert phases["wait"]["entries"] == ["rising", "other"]
+    assert phases["after_until_enable"]["entries"] == ["falling"]
+    assert not phases["after_until_enable"]["repeated"]
+    # A subsequent output enable and its clear cannot rewrite the first wait.
+    assert progress(run(packet(series + leaf(442) + clear + rearm))) == phases
+    assert progress(run(packet(silent)))["panel_to_clear"] == {"unavailable": "missing"}
+    # Two distinct CPUs inside handlers at the cutoff must not be reduced
+    # to either one, nor conflated with no active handler.
+    pair = [leaf(440)[0], leaf(441)[0], *TIMEOUT[:1], leaf(441)[1], leaf(440)[1]]
+    lines = packet(PANEL + pair + TIMEOUT[1:] + rearm).splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        for irq_id, cpu in ((440, 3), (441, 4)):
+            if f"irq={irq_id} " in line:
+                lines[i] = line.replace("[002]", f"[{cpu:03d}]")
+    concurrent = progress(run("".join(lines)))["wait"]
+    assert concurrent["entries"] == ["rising", "falling"] and concurrent["overlap"]
+    assert concurrent["open"] == {"unavailable": "multiple"}
+
+    broken = [leaf(440)[0], (0, "grc_I: (vs_drm)"), (0, "grc_I: (vs_drm)"), leaf(440)[1]]
+    assert progress(run(packet(PANEL + broken + TIMEOUT)))["wait"] == {"unavailable": "invalid"}
+
     raw = packet(silent)
     for bad in ["gte_base 0 0", "gte_base 1 1", "gte_base 1 0\ngte_base 1 0"]:
         rejection(raw.replace("gte_base 40 0", bad), "profile-te")
@@ -146,21 +330,21 @@ def exercise(binary):
         assert "joined=0" in run(blocking.replace("value=0x1", "value=" + status))
     for before, after in (("flags=0x400", "flags=0x500"), ("rc=0", "rc=-22"),
                           ("id=75", "id=0"), ("value=0x1", "value=0x2"),
-                          ("ret=handled", "ret=unhandled"), ("flags=0x400", "flags=0x0")):
+                          ("flags=0x400", "flags=0x0")):
         assert "joined=0" in run(raw.replace(before, after))
     for before, after in (("seqno=12", "seqno=13"), ("context=91", "context=92"),
                           ("CRTC:32", "CRTC:33"), ("Out_ctrl0", "Out_ctrl1")):
         assert "joined=0" in run(raw.replace(before, after, 1))
     assert "joined=0" in run(trace(START + MODE + MODE[-1:] + RETURN + IRQ))
     assert "joined=0" in run(trace(START + MODE + RETURN + IRQ[:1] + IRQ[2:]))
-    assert "joined=0" in run(trace(START + MODE + RETURN + IRQ[:-1]))
+    run(trace(START + MODE + RETURN + IRQ[:-1]), 1)
     assert "joined=0" in run(trace(START + MODE + RETURN + MODE + RETURN + IRQ).replace("seqno=12", "seqno=2", 1))
     # Two distinct IRQs can share the same printed microsecond. The
     # handled exit from the second must never close the first signal.
     tied = trace(START + MODE + RETURN + IRQ + IRQ[:1] + IRQ[-1:])
     for i in range(9, 14):
         tied = tied.replace(f"51.{i:06d}", "51.000008")
-    assert "joined=0" in run(tied.replace("ret=handled", "ret=unhandled", 1))
+    run(tied.replace("ret=handled", "ret=unhandled", 1), 1)
     assert "joined=1" in run(tied)
 
     # Select by submission order even when two workers return out of
@@ -188,7 +372,7 @@ def exercise(binary):
     assert "path=0" in run(raw.replace("worker-110", "worker-111", 1))
     assert "path=2" in run(raw.replace("client_ok", "client_error_a"))
     for bad in (raw[:-1], raw.replace("dropped events: 0", "dropped events: 1"), raw + "LOST EVENTS\n", raw.replace("2 0\n", "2 1\n"),
-                raw.replace("irq=439", "irq=440"), raw.replace("12/12", "12/13"),
+                raw.replace("irq=439", "irq=443"), raw.replace("12/12", "12/13"),
                 raw.replace("worker-115 ( 101)", "worker-115 ( 103)", 1),
                 raw.replace("flags=0x400", "flags=(fault)")):
         run(bad, 1)
@@ -252,7 +436,10 @@ def exercise(binary):
     for i in (1, 3, 4):
         for replacement in ([], [bracket[i]] * 2, [(99, bracket[i][1])]):
             changed = bracket[:i] + replacement + bracket[i+1:]
-            assert "ov=unknown" in run(trace(START + MODE + changed + RETURN))
+            if replacement and replacement[0][0] == 99:
+                run(trace(START + MODE + changed + RETURN), 1)
+            else:
+                assert "ov=unknown" in run(trace(START + MODE + changed + RETURN))
     foreign = bracket[:5] + bracket[-1:] + bracket[:4] + bracket[5:]
     assert "ov=unknown" in run(trace(START + MODE + foreign + RETURN))
     moved = "".join(line.replace("[002]", "[003]") if "grc_Z:" in line else line
@@ -326,6 +513,22 @@ def exercise(binary):
         summary = run(inside)
         assert "joined=1" in summary and "ov=00000000@" in summary and summary.endswith(" idleG=1\n")
     exercise_te(run, rejection)
+    sites = subprocess.run(["python3", str(Path(__file__).with_name("check-frame-sites.py"))],
+                           capture_output=True, text=True)
+    assert sites.returncode == 0, sites.stdout + sites.stderr
+    print("frame sites:", sites.stdout.strip())
+    selftest = subprocess.run(["python3", str(Path(__file__).with_name("check-frame-sites.py")),
+                               "--self-test"], capture_output=True, text=True)
+    assert selftest.returncode == 0, selftest.stdout + selftest.stderr
+    print("frame site self-test: ok")
+    decision = subprocess.run(["python3", str(Path(__file__).with_name("check-te-decision.py")),
+                               "--self-test"], capture_output=True, text=True)
+    assert decision.returncode == 0, decision.stdout + decision.stderr
+    print("te decision self-test: ok")
+    writer = subprocess.run(["python3", str(Path(__file__).with_name("test-stock-composer-sites.py"))],
+                            capture_output=True, text=True)
+    assert writer.returncode == 0, writer.stdout + writer.stderr
+    print(writer.stdout.strip())
     return result
 
 

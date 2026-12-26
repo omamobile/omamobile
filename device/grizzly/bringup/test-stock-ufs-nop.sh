@@ -3,6 +3,7 @@
 # Fake tracefs only. No kernel changes or device access.
 set -eu
 bb=${BUSYBOX:-busybox}
+command -v "$bb" >/dev/null || { echo "skip: busybox not found"; exit 0; }
 here=$(dirname "$0")
 . "$here/stock-ufs-uic-trace.sh"
 . "$here/stock-ufs-nop.sh"

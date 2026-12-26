@@ -42,7 +42,56 @@
     X(ret_v, 1) \
     X(update, 1) \
     X(wake, 1) \
-    X(add, 2)
+    X(add, 2) \
+    X(pm_begin, 0) \
+    X(pm_iso, 0) \
+    X(pm_end, 1) \
+    X(pm_vote, 1) \
+    X(pm_get, 0) \
+    X(pm_got, 1) \
+    X(pm_active, 1) \
+    X(pm_queue, 0) \
+    X(pm_worker, 0) \
+    X(ph_pre, 1) \
+    X(ph_prepare, 0) \
+    X(ph_pre_end, 0) \
+    X(ph_power, 0) \
+    X(ph_power_ret, 1) \
+    X(ph_reset, 0) \
+    X(ph_reset_end, 0) \
+    X(ph_prepared, 0) \
+    X(ph_bridge, 1) \
+    X(ph_keep, 1) \
+    X(ph_change, 1) \
+    X(ph_disabled, 0) \
+    X(ph_enable, 0) \
+    X(ph_init, 1) \
+    X(ph_fast, 0) \
+    X(ph_result, 1) \
+    X(ph_state, 1) \
+    X(ph_helper, 0) \
+    X(ph_return, 1) \
+    X(ph_gate, 1) \
+    X(fs_flags, 1) \
+    X(fs_skip, 1) \
+    X(fs_arm, 0) \
+    X(fs_move, 0) \
+    X(fs_tail, 0) \
+    X(fs_test, 1) \
+    X(fs_fake, 0) \
+    X(fs_fake_end, 0) \
+    X(fs_frame, 0) \
+    X(fs_frame_end, 0) \
+    X(fs_timeout, 0) \
+    X(fs_timeout_end, 0) \
+    X(fs_disable, 0) \
+    X(fs_disable_end, 0) \
+    X(fs_off, 0) \
+    X(fs_off_end, 0) \
+    X(fs_plain, 0) \
+    X(fs_plain_end, 0) \
+    X(fs_stamp, 0) \
+    X(fs_stamp_end, 0)
 
 #define TE_ENUM(n, k) TE_##n,
 enum te_site { TE_SITES(TE_ENUM) TE_COUNT };
@@ -64,9 +113,21 @@ struct te_counts {
              rise, fall, calls, accepted, adds, wakes, clears, enables, first;
 };
 
+/* Direct console only. Keep the latest lead-in and the first subsequent
+ * events separately so neither a probe-time burst nor teardown can evict
+ * the preparation sequence. The first on is a delimiter, not attribution. */
+struct panel_note {
+    unsigned us, value;
+    int cpu, tid, site;
+};
+
 struct te_state {
+    unsigned sender_value;
+    struct panel_note before[16], after[32];
+    unsigned pre_count, post_count;
+    bool on_seen;
     unsigned hits[TE_COUNT];
-    bool seen[TE_COUNT], invalid, queued;
+    bool seen[TE_COUNT], invalid, queued, output_enable;
     int tid, phase;
     unsigned start, last, comparisons, result, flags;
     unsigned long long initial, current;
@@ -87,6 +148,7 @@ static bool te_profile(struct te_state *t, int i, const char *line)
     return true;
 }
 
+/* Detail is direct-console only. The compact summary carries the clip flag. */
 static void te_note(struct te_state *t, struct record *r, const char *name,
                     unsigned long long a, unsigned long long b)
 {
@@ -145,6 +207,10 @@ static void te_ack(struct te_state *t, struct record *r)
 
 static bool te_event(struct te_state *t, struct record *r, int i)
 {
+    if (i == TE_on)
+        t->on_seen = true;
+    if (i < TE_pm_begin)
+        t->output_enable = false;
     unsigned long long v[5] = {0};
     const char *p = strstr(r->data, " a=");
     t->hits[i]++;
@@ -159,6 +225,21 @@ static bool te_event(struct te_state *t, struct record *r, int i)
     if (p && strcmp(p, "\n"))
         return false;
     unsigned us = (unsigned)(r->time * 1000000 + 0.5);
+    if (i >= TE_fs_flags) {
+        t->sender_value = i == TE_fs_flags || i == TE_fs_test ? (v[0] >> 6) & 1 : v[0];
+        return true;
+    }
+    if (i >= TE_pm_begin) {
+        struct panel_note note = {us, (unsigned)v[0], r->cpu, r->tid, i};
+        if (!t->on_seen) {
+            t->before[t->pre_count++ % COUNT(t->before)] = note;
+        } else {
+            if (t->post_count < COUNT(t->after))
+                t->after[t->post_count] = note;
+            t->post_count++;
+        }
+        return true;
+    }
     unsigned a = v[0], b = v[1];
     if (t->phase == 5 && i >= TE_enable) {
         t->last_activity = us;
@@ -241,6 +322,7 @@ static bool te_event(struct te_state *t, struct record *r, int i)
     if (i == TE_enable && !v[3] && !v[4]) {
         if (a != 0x80004 || v[2] > 1 || ((b >> 25) & 3) != 3*v[2])
             return false;
+        t->output_enable = v[2] != 0;
         t->flags = (t->flags & ~3u) | (v[2] ? 1 : 2);
     }
     if (i == TE_clear && (a != 0x80008 || b != 0x2000000)) return false;

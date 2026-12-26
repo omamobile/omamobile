@@ -52,7 +52,7 @@ static const char *const rules[] = {
     "^" EXEC "frame fence timeline=(none|CRTC:[0-9]{1,10}-Out_ctrl0) context=" NUM
         " seqno=" NUM " init=" TIME "$",
     "^" EXEC "frame irq number=" NUM " cpu=" NUM " enter=" TIME " pending=" TIME
-        " bits=" NUM " signal=" TIME " exit=" TIME " ov=(unknown|[0-9a-f]{8}@[0-9a-f]{8})$",
+        " bits=" NUM " signal=" TIME " exit=" TIME " ov=(unknown|[0-9a-f]{8}@[0-9a-f]{8})( b=[0-9a-f]{18}| p=[A-Za-z0-9_-]{20})?$",
     "^" EXEC "frame ops0 prior=" NUM " cut=[01]" OPS,
     "^" EXEC "frame ops1" OPS,
     "^" EXEC "frame ops2" OPS,

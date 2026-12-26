@@ -3,6 +3,7 @@
 # Exercise the exporter with synthetic tracefs files only.
 set -eu
 bb=${BUSYBOX:-busybox}
+command -v "$bb" >/dev/null || { echo "skip: busybox not found"; exit 0; }
 # shellcheck source=stock-ufs-uic-trace.sh
 . "$(dirname "$0")/stock-ufs-uic-trace.sh"
 dir=$(mktemp -d)

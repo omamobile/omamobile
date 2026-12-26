@@ -5,7 +5,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#if __has_include(<linux/magic.h>)
 #include <linux/magic.h>
+#else /* host replay on a system without kernel headers */
+#define SELINUX_MAGIC 0xf97cff8c
+#define EROFS_SUPER_MAGIC_V1 0xE0F5E1E2
+#endif
 #include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,14 +21,86 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#if __has_include(<sys/sysmacros.h>)
 #include <sys/sysmacros.h>
+#else /* BSD: major/minor come from sys/types.h */
+#ifndef major
+#define major(dev) ((int)(((dev) >> 24) & 0xff))
+#define minor(dev) ((int)((dev) & 0xffffff))
+#endif
+#endif
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#if __has_include(<sys/vfs.h>)
 #include <sys/vfs.h>
+#else /* BSD statfs has no f_type; these checks only matter on the phone */
+#include <sys/mount.h>
+#endif
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef CLONE_NEWNS
+#define CLONE_NEWNS 0x00020000
+#endif
+#if !defined(__linux__)
+#ifndef TRACE_REPLAY
+#error Non-Linux builds support host replay only
+#endif
+#define lgetxattr(p, n, b, s) getxattr(p, n, b, s, 0, XATTR_NOFOLLOW)
+#define lsetxattr(p, n, b, s, f) setxattr(p, n, b, s, 0, (f) | XATTR_NOFOLLOW)
+#ifndef ST_NOEXEC
+#define ST_NOEXEC MNT_NOEXEC
+#endif
+#ifndef ST_RDONLY
+#define ST_RDONLY MNT_RDONLY
+#endif
+#ifndef ST_NOSUID
+#define ST_NOSUID MNT_NOSUID
+#endif
+#ifndef CLOCK_BOOTTIME
+#define CLOCK_BOOTTIME CLOCK_MONOTONIC
+#endif
+#ifndef TIMER_ABSTIME
+#define TIMER_ABSTIME 1
+#endif
+static int clock_nanosleep(clockid_t clock, int flags,
+			   const struct timespec *request, struct timespec *remain)
+{
+	struct timespec now, delta = *request;
+
+	if (!(flags & TIMER_ABSTIME))
+		return nanosleep(&delta, remain);
+	clock_gettime(clock, &now);
+	delta.tv_sec -= now.tv_sec;
+	delta.tv_nsec -= now.tv_nsec;
+	if (delta.tv_nsec < 0) {
+		delta.tv_nsec += 1000000000;
+		delta.tv_sec--;
+	}
+	if (delta.tv_sec < 0)
+		return 0;
+	return nanosleep(&delta, remain);
+}
+static int setns(int fd, int nstype)
+{
+	(void)fd;
+	(void)nstype;
+	errno = ENOSYS;
+	return -1;
+}
+#endif
+
+static long fs_type(const struct statfs *state)
+{
+#if defined(__linux__)
+	return state->f_type;
+#else
+	(void)state;
+	return 0;
+#endif
+}
 
 #define COLLECTOR "/grizzly-composer/trace-collector"
 #define INSTANCE "/grizzly-composer/tracefs/instances/grizzly_composer"
@@ -1693,8 +1770,9 @@ fail:
 }
 
 #ifdef FRAME_CAPTURE
-void collect_frame(int irq, void (*emit)(const char *));
-static int frame_irq;
+bool valid_frame_map(const char *map);
+void collect_frame(const char *map, void (*emit)(const char *));
+static const char *frame_irq;
 #endif
 
 static bool export_trace(bool *intact)
@@ -1728,7 +1806,7 @@ static bool export_trace(bool *intact)
         trace_log(report);
         return false;
     }
-    if (fstatfs(fd, &mount_state) < 0 || mount_state.f_type != SELINUX_MAGIC ||
+    if (fstatfs(fd, &mount_state) < 0 || fs_type(&mount_state) != SELINUX_MAGIC ||
         read(fd, &enforce, 1) != 1 || enforce != '1') {
         close(fd);
         trace_log("private SELinux enforcing check failed");
@@ -1917,6 +1995,7 @@ static int find_default_ns(void)
     return selected;
 }
 
+
 static void report_path(const char *label, const char *path)
 {
     char report[320];
@@ -2012,7 +2091,7 @@ static void report_mount(const char *name, const char *path)
     } else {
         snprintf(report, sizeof(report),
                  "default-ns mount %s erofs=%d ro=%d nosuid=%d noexec=%d",
-                 name, fs.f_type == EROFS_SUPER_MAGIC_V1,
+                 name, fs_type(&fs) == EROFS_SUPER_MAGIC_V1,
                  !!(flags.f_flag & ST_RDONLY), !!(flags.f_flag & ST_NOSUID),
                  !!(flags.f_flag & ST_NOEXEC));
     }
@@ -2208,14 +2287,12 @@ int main(int argc, char **argv)
 #ifdef FRAME_CAPTURE
     if (argc < 3)
         return EXIT_FAILURE;
-    char *tail;
-    long irq = strtol(argv[--argc], &tail, 10);
-    if (*tail || irq <= 0 || irq > INT_MAX)
+    if (!valid_frame_map(argv[--argc]))
         return EXIT_FAILURE;
 #endif
     if (argc == 3 && !strcmp(argv[1], "export")) {
 #ifdef FRAME_CAPTURE
-        frame_irq = (int)irq;
+        frame_irq = argv[argc];
 #endif
         char *end;
         errno = 0;
