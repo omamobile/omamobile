@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+# Mobile data through NetworkManager and ModemManager on the qmapmux link
+# (rmnet_ipa0 underneath). No APN lives here: auto-config picks it from the
+# SIM's MCC/MNC in mobile-broadband-provider-info, as Android does from its
+# APN database, so any carrier listed there works. IPv6-only carriers get
+# IPv4 through NetworkManager's CLAT. Wi-Fi stays preferred: lower
+# autoconnect priority than Wi-Fi profiles (default 0) and route metric 700
+# against Wi-Fi's 600. Inert without a ModemManager modem
+# (/etc/omamobile/modem.disable). Installed read only under /usr/lib: a change
+# a user makes goes to /etc/NetworkManager/system-connections and wins.
+[connection]
+id=omamobile-cellular
+type=gsm
+autoconnect=true
+autoconnect-priority=-10
+autoconnect-retries=0
+
+[gsm]
+auto-config=true
+
+[ipv4]
+method=auto
+route-metric=700
+
+[ipv6]
+method=auto
+addr-gen-mode=stable-privacy
+route-metric=700

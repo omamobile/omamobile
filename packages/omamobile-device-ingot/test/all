@@ -37,11 +37,16 @@ grep -q "^TimeoutStartSec=" omamobile-ingot-modem.service
 grep -q "^present_pins=(133 137)$" omamobile-ingot-modem
 grep -qF -- "--dms-set-operating-mode=online" omamobile-ingot-modem
 grep -qF "session-type=primary-gw-provisioning,activate=yes" omamobile-ingot-modem
-grep -qE "modemmanager libqmi$" PKGBUILD
+grep -qE "modemmanager libqmi networkmanager mobile-broadband-provider-info$" PKGBUILD
 grep -qF "hexagonrpc libssc iio-sensor-proxy e2fsprogs util-linux)" PKGBUILD
 for f in efs_init present_pullup first_usim sim modem_rproc start; do grep -q "^$f() {\$" omamobile-ingot-modem; done
 grep -qF "ENV{ID_MM_PORT_IGNORE}=\"1\"" 79-omamobile-ingot-mm.rules
 grep -qF "\$startdir/79-omamobile-ingot-mm.rules" PKGBUILD
+grep -q "^auto-config=true$" omamobile-cellular.nmconnection
+! grep -q "^apn=" omamobile-cellular.nmconnection
+grep -q "^type=gsm$" omamobile-cellular.nmconnection
+grep -qF 'install -Dm600 "$startdir/omamobile-cellular.nmconnection"' PKGBUILD
+grep -qF /usr/lib/NetworkManager/system-connections/omamobile-cellular.nmconnection PKGBUILD
 echo ok modem
 bash -n omamobile-ingot-sensors
 ! ./omamobile-ingot-sensors bogus 2> /dev/null
