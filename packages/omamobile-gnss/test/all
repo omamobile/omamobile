@@ -132,6 +132,168 @@ grep -qF "ln -sfn /dev/null \"\$d/usr/lib/systemd/user/$mask\"" install || fail 
 grep -qxF "ExecStartPre=-/usr/bin/systemctl --user stop ${mask//\\/\\\\}" vendor/systemd/user/omamobile-geoclue-agent.service ||
   fail "the agent unit must stop an autostart agent first (escaped once more for systemd's C escapes)"
 
+# ModemManager GPS fallback (non-Pixel phones): no vendor root, fake mmcli.
+t=$(mktemp -d)
+: > "$t/optin"
+cat > "$t/mmcli" <<'FAKE'
+#!/bin/bash
+case $1 in
+  -m)
+    if [[ $* == *enable-gps* ]]; then echo "enabled gps"; exit 0; fi
+    if [[ $* == *disable-gps* ]]; then echo "disabled gps"; exit 0; fi
+    cat <<'STATUS'
+  capabilities: 3gpp-lac-ci, gps-raw, gps-nmea
+  enabled: 3gpp-lac-ci
+STATUS
+    ;;
+  *) echo "unexpected args: $*" >&2; exit 1 ;;
+esac
+FAKE
+chmod +x "$t/mmcli"
+out=$(OMAMOBILE_GNSS_TEST=1 OMAMOBILE_GNSS_MM_OPTIN="$t/optin" OMAMOBILE_GNSS_ROOT="$t/no-root" OMAMOBILE_MMCLI="$t/mmcli" bash bin/omamobile-gnss status --json)
+grep -q '"installed":true' <<< "$out" || fail "mm fallback: installed true: $out"
+grep -q '"running":"no"' <<< "$out" || fail "mm fallback: running no: $out"
+grep -qE '"location":"(on|off)"' <<< "$out" || fail "mm fallback: location valid: $out"
+cat > "$t/mmcli2" <<'FAKE'
+#!/bin/bash
+cat <<'STATUS'
+  capabilities: 3gpp-lac-ci, gps-nmea
+  enabled: 3gpp-lac-ci, gps-nmea
+STATUS
+FAKE
+chmod +x "$t/mmcli2"
+out=$(OMAMOBILE_GNSS_TEST=1 OMAMOBILE_GNSS_MM_OPTIN="$t/optin" OMAMOBILE_GNSS_ROOT="$t/no-root" OMAMOBILE_MMCLI="$t/mmcli2" bash bin/omamobile-gnss status --json)
+grep -q '"running":"yes"' <<< "$out" || fail "mm fallback: running yes: $out"
+cat > "$t/mmcli3" <<'FAKE'
+#!/bin/bash
+cat <<'STATUS'
+  capabilities: 3gpp-lac-ci
+  enabled: 3gpp-lac-ci
+STATUS
+FAKE
+chmod +x "$t/mmcli3"
+out=$(OMAMOBILE_GNSS_TEST=1 OMAMOBILE_GNSS_MM_OPTIN="$t/optin" OMAMOBILE_GNSS_ROOT="$t/no-root" OMAMOBILE_MMCLI="$t/mmcli3" bash bin/omamobile-gnss status --json)
+grep -q '"installed":false' <<< "$out" || fail "no-backend: installed false: $out"
+# without the device opt-in: ModemManager is not used at all
+out=$(OMAMOBILE_GNSS_TEST=1 OMAMOBILE_GNSS_ROOT="$t/no-root" OMAMOBILE_MMCLI="$t/mmcli" OMAMOBILE_GNSS_MM_OPTIN="$t/no-optin" bash bin/omamobile-gnss status --json)
+grep -q '"installed":false' <<< "$out" || fail "no opt-in: installed false: $out"
+# without OMAMOBILE_GNSS_TEST=1: the ROOT override (even an existing dir) is ignored
+mkdir -p "$t/fake-root"
+out=$(OMAMOBILE_GNSS_ROOT="$t/fake-root" OMAMOBILE_MMCLI="$t/mmcli" OMAMOBILE_GNSS_MM_OPTIN="$t/optin" bash bin/omamobile-gnss status --json)
+grep -q '"installed":false' <<< "$out" || fail "override ignored without TEST=1: $out"
+out=$(OMAMOBILE_GNSS_TEST=1 OMAMOBILE_GNSS_ROOT="$t/fake-root" bash bin/omamobile-gnss status --json)
+grep -q '"installed":true' <<< "$out" || fail "override honored with TEST=1: $out"
+rm -rf "$t"
+
+# mm_qmi_loc_prep: injects time and clears the engine lock via qmicli before
+# enabling GPS on the ModemManager backend (offline: fake qmicli + port).
+t=$(mktemp -d)
+cat > "$t/mmcli" <<'FAKE'
+#!/bin/bash
+echo "mmcli $*" >> "${MMCLI_LOG}"
+cat <<'STATUS'
+  Location | capabilities: 3gpp-lac-ci, gps-nmea
+           | enabled: 3gpp-lac-ci
+  System   | primary port: wwan99qmi99
+STATUS
+FAKE
+cat > "$t/qmicli" <<'FAKE'
+#!/bin/bash
+echo "$*" >> "${QMICLI_LOG}"
+case "$*" in
+  *--loc-get-engine-lock*) echo "Engine lock: 'mi'" ;;
+esac
+FAKE
+chmod +x "$t/mmcli" "$t/qmicli"
+touch "$t/optin"
+mkdir -p "$t/dev"; ln -s "$t/qmi0" "$t/dev/wwan0qmi0"
+touch "$t/qmi0"
+# fake sysblock with one NV partition ro=1
+mkdir -p "$t/sys/sda1"
+printf 'PARTNAME=efs\n' > "$t/sys/sda1/uevent"
+echo 1 > "$t/sys/sda1/ro"
+log="$t/log"
+OMAMOBILE_GNSS_TEST=1 SYSBLOCK="$t/sys" QMI_UNLOCK_OPTIN="$t/optin" \
+  QMICLI="$t/qmicli" QMI_DEV="$t/dev/wwan0qmi0" QMICLI_LOG="$log" bash -c '
+  source <(sed -n "/^nv_partitions_ro/,/^}/p; /^mm_qmi_loc_prep/,/^}/p" bin/omamobile-gnss)
+  mm_qmi_loc_prep'
+grep -F -q -- '--loc-inject-time' "$log" || fail "qmicli: inject-time not called: $(cat "$log")"
+grep -F -q -- '--loc-set-engine-lock=none' "$log" || fail "qmicli: engine lock not cleared: $(cat "$log")"
+grep -F -q 'wwan0qmi0' "$log" || fail "qmicli: wrong device: $(cat "$log")"
+# port parsed from mmcli output, /dev check: use a fake /dev via OMAMOBILE_QMI_DEV not set
+log2="$t/log2"; mmlog2="$t/mmlog2"
+MMCLI_LOG="$mmlog2" QMICLI="$t/qmicli" QMICLI_LOG="$log2" SYSBLOCK="$t/sys" QMI_UNLOCK_OPTIN="$t/optin" MMCLI="$t/mmcli" bash -c '
+  source <(sed -n "/^nv_partitions_ro/,/^}/p; /^mm_qmi_loc_prep/,/^}/p" bin/omamobile-gnss)
+  mm_qmi_loc_prep'
+# /dev/wwan99qmi99 does not exist anywhere, so no call may happen
+[[ ! -s $log2 ]] || fail "prep ran without a real /dev port: $(cat "$log2")"
+grep -q "mmcli -m any" "$mmlog2" || fail "mmcli was not consulted for the port: $(cat "$mmlog2")"
+rm -rf "$t"
+
+# mm_qmi_loc_prep engine-lock safety: only unlock when opted in, NV ro=1, and locked
+t=$(mktemp -d)
+cat > "$t/qmicli" <<'FAKE'
+#!/bin/bash
+echo "$*" >> "${QMICLI_LOG}"
+case "$*" in
+  *--loc-get-engine-lock*) echo "${LOCK_OUT}" ;;
+esac
+FAKE
+chmod +x "$t/qmicli"
+mkdir -p "$t/dev" "$t/sys/sda1"
+printf 'PARTNAME=efs\n' > "$t/sys/sda1/uevent"
+dev="$t/dev/wwan0qmi0"; : > "$t/qmi0"; ln -s "$t/qmi0" "$dev"
+# (a) no opt-in: inject-time runs, engine-lock not cleared
+log="$t/log"; : > "$log"
+echo 1 > "$t/sys/sda1/ro"
+QMICLI="$t/qmicli" QMI_DEV="$dev" QMICLI_LOG="$log" SYSBLOCK="$t/sys" QMI_UNLOCK_OPTIN="$t/no-optin" bash -c '
+  source <(sed -n "/^nv_partitions_ro/,/^}/p; /^mm_qmi_loc_prep/,/^}/p" bin/omamobile-gnss)
+  mm_qmi_loc_prep'
+grep -F -q -- '--loc-inject-time' "$log" || fail "(a) inject-time not called: $(cat "$log")"
+grep -F -q -- '--loc-set-engine-lock=none' "$log" && fail "(a) engine lock cleared without opt-in: $(cat "$log")"
+# (b) opt-in + NV ro=0: inject-time runs, engine-lock not cleared
+log="$t/log"; : > "$log"
+echo 0 > "$t/sys/sda1/ro"
+touch "$t/optin"
+QMICLI="$t/qmicli" QMI_DEV="$dev" QMICLI_LOG="$log" SYSBLOCK="$t/sys" QMI_UNLOCK_OPTIN="$t/optin" LOCK_OUT="Engine lock: 'mi'" bash -c '
+  source <(sed -n "/^nv_partitions_ro/,/^}/p; /^mm_qmi_loc_prep/,/^}/p" bin/omamobile-gnss)
+  mm_qmi_loc_prep'
+grep -F -q -- '--loc-inject-time' "$log" || fail "(b) inject-time not called: $(cat "$log")"
+grep -F -q -- '--loc-set-engine-lock=none' "$log" && fail "(b) engine lock cleared on ro=0 NV: $(cat "$log")"
+# (c) opt-in + ro=1 + lock 'none': no engine-lock clear
+log="$t/log"; : > "$log"
+echo 1 > "$t/sys/sda1/ro"
+QMICLI="$t/qmicli" QMI_DEV="$dev" QMICLI_LOG="$log" SYSBLOCK="$t/sys" QMI_UNLOCK_OPTIN="$t/optin" LOCK_OUT="Engine lock: 'none'" bash -c '
+  source <(sed -n "/^nv_partitions_ro/,/^}/p; /^mm_qmi_loc_prep/,/^}/p" bin/omamobile-gnss)
+  mm_qmi_loc_prep'
+grep -F -q -- '--loc-inject-time' "$log" || fail "(c) inject-time not called: $(cat "$log")"
+grep -F -q -- '--loc-set-engine-lock=none' "$log" && fail "(c) engine lock cleared while 'none': $(cat "$log")"
+# (d) opt-in + ro=1 + lock 'mi': get runs first, then set=none
+log="$t/log"; : > "$log"
+QMICLI="$t/qmicli" QMI_DEV="$dev" QMICLI_LOG="$log" SYSBLOCK="$t/sys" QMI_UNLOCK_OPTIN="$t/optin" LOCK_OUT="Engine lock: 'mi'" bash -c '
+  source <(sed -n "/^nv_partitions_ro/,/^}/p; /^mm_qmi_loc_prep/,/^}/p" bin/omamobile-gnss)
+  mm_qmi_loc_prep'
+grep -F -q -- '--loc-get-engine-lock' "$log" || fail "(d) get-engine-lock not called: $(cat "$log")"
+get_line=$(grep -n -m1 -- '--loc-get-engine-lock' "$log" | cut -d: -f1)
+set_line=$(grep -n -m1 -- '--loc-set-engine-lock=none' "$log" | cut -d: -f1)
+[[ -n $set_line && $get_line -lt $set_line ]] || fail "(d) set-engine-lock=none must follow get-engine-lock: $(cat "$log")"
+# (e) opt-in + ro=1 + error 'missing' (contains 'mi'!): must NOT clear engine lock
+log="$t/log"; : > "$log"
+QMICLI="$t/qmicli" QMI_DEV="$dev" QMICLI_LOG="$log" SYSBLOCK="$t/sys" QMI_UNLOCK_OPTIN="$t/optin" LOCK_OUT="error: couldn't get engine lock: missing" bash -c '
+  source <(sed -n "/^nv_partitions_ro/,/^}/p; /^mm_qmi_loc_prep/,/^}/p" bin/omamobile-gnss)
+  mm_qmi_loc_prep'
+grep -F -q -- '--loc-set-engine-lock=none' "$log" && fail "(e) engine lock cleared on 'missing' error: $(cat "$log")"
+rm -rf "$t"
+
+# install: the Pixel bionic prebuilts are required by default (skip only with
+# OMAMOBILE_GNSS_NO_BIONIC=1)
+if [[ ! -f bionic/prebuilt/omamobile-fp-shim.so ]]; then
+  t=$(mktemp -d)
+  if ./install "$t" >/dev/null 2>&1; then fail "install succeeded without the shim (must fail by default)"; fi
+  OMAMOBILE_GNSS_NO_BIONIC=1 ./install "$t" >/dev/null 2>&1 || fail "install failed with OMAMOBILE_GNSS_NO_BIONIC=1"
+  rm -rf "$t"
+fi
+
 # The bionic prebuilts are built on the computer with the Android toolchain
 # and never committed; a checkout without them (CI) checks the rest only.
 if [[ ! -f bionic/prebuilt/omamobile-fp-shim.so ]]; then
