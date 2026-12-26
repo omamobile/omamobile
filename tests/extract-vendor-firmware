@@ -134,8 +134,8 @@ make_vendor() {
     return
   fi
   if [[ $dev == lynx ]]; then
-    # The haptics and Wi-Fi files, beside the mmWave model's board data, a
-    # modem Wi-Fi file and a sensor registry the tool must not take
+    # The haptics, Wi-Fi and sensor files, beside the mmWave model's board
+    # data and a modem Wi-Fi file the tool must not take
     printf '\177ELF QC_IMAGE_VERSION_STRING=WLAN.HSP.2.0-%s\n' "$g" > "$v/firmware/amss20.bin"
     printf '\177ELF m3 %s\n' "$g" > "$v/firmware/m3.bin"
     echo "regdb $g" > "$v/firmware/regdb.bin"
@@ -699,7 +699,8 @@ refuses "komodo: no buzz generator" "no buzz generator" "$t/bad-komodo" "$t/ext4
 o=$t/lynx-reuse n=$failed
 seed "$o"
 if run "$t/lynx" "$t/ext4.img" -d lynx -o "$o"; then
-  [[ ! -e $o/usr/share/omamobile/sensors ]] || fail "lynx: no sensor registry (untested)"
+  [[ $(ls "$o/$REG") == fictional_accel.json ]] && cmp -s "$t/lynx/etc/sensors/registry/fictional_accel.json" "$o/$REG/fictional_accel.json" ||
+    fail "lynx: its own sensor registry replaces cheetah's"
   w=ath11k/WCN6855/hw2.1
   [[ $(listed "$o" | tr '\n' ' ') == "aoc.bin $w/amss.bin $w/board-2.bin $w/m3.bin $w/regdb.bin cs40l26-calib.wmfw cs40l26-dvl.bin cs40l26-svc.bin cs40l26.bin cs40l26.wmfw " ]] ||
     fail "lynx: the checksum list names the five haptics files, aoc.bin and the four Wi-Fi files only"

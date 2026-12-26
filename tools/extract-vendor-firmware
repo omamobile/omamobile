@@ -38,9 +38,10 @@
 #
 # The Pixel 7a (-d lynx; <board> is "google,gs201-lynx") takes the haptics
 # files, the same five as cheetah's, the AoC's firmware (the Wi-Fi chip needs
-# the AoC running) and its Wi-Fi's (ath11k):
+# the AoC running) and sensor list, and its Wi-Fi's (ath11k):
 #
 #   vendor/firmware/aoc.bin           -> aoc.bin
+#   vendor/etc/sensors/registry/      -> /usr/share/omamobile/sensors/registry/
 #   vendor/firmware/amss20.bin        -> ath11k/WCN6855/hw2.1/amss.bin
 #   vendor/firmware/m3.bin            -> ath11k/WCN6855/hw2.1/m3.bin
 #   vendor/firmware/regdb.bin         -> ath11k/WCN6855/hw2.1/regdb.bin
@@ -52,7 +53,7 @@
 # into ath11k's container under the board's name (qcom,calibration-variant).
 # bdwlan.elf_MMW (the mmWave model's) and bdwlang.elf are not taken. The
 # chip's Bluetooth firmware comes from linux-firmware, so there is no Broadcom
-# check. Its sensor registry is untested and stays out.
+# check.
 #
 # The Pixel 7 (-d panther; <board> is "google,gs201-panther") takes the same
 # files as cheetah under its own names, and also the video codec's:
@@ -856,8 +857,8 @@ done
 
 # The AoC's sensor registry (which sensors this board has, their buses and
 # settings), read by omamobile-sensor-proxy; without it only virtual sensors.
-# No AoC staged for akita, komodo, dipper or enchilada, and no registry for lynx.
-if [[ $DEVICE != akita && $DEVICE != lynx && $DEVICE != komodo && -z $OWN_PARTS ]]; then
+# No AoC staged for akita, komodo, dipper or enchilada.
+if [[ $DEVICE != akita && $DEVICE != komodo && -z $OWN_PARTS ]]; then
   reg="$new/usr/share/omamobile/sensors"
   get_dir etc/sensors/registry "$reg" ||
     die "/vendor/etc/sensors/registry is missing from this image or could not be copied"
