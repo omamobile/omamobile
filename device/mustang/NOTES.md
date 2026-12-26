@@ -42,6 +42,13 @@ fastboot getvar <name>          # only the variables named in part 3; never getv
 
 **The live-versus-factory comparison** (part 5): `fdtoverlay -i 01.dtb -o merged_01.dtb entry.30` merges the B0 base tree with the MP board overlay, `fdtget -l merged_01.dtb /` lists its top-level nodes, and `comm` against the phone's node names (sorted) shows what is only live (`-13`) and what is only in the factory tree (`-23`). Repeat with `00.dtb` for A0.
 
+## 2026-12-26: operational notes (GPU firmware ABI, slot-B fallback `userdata` loss)
+
+Community bring-up reports on [#18](https://github.com/omamobile/omamobile/issues/18) (`CP3A.261005.005`, `DP21.261120.006`, `DP21.261204.009`) confirmed two operator-critical constraints:
+
+- **GPU firmware ABI (`rgx.fw.signed`)**: The Laguna `drm/imagination` driver expects the Android 17 DDK 25.3 ABI **`0x21`** (`CP3A.261005.005`, `356356` bytes, build ID `15684296`). Android 18 Beta images ship ABI **`0x29`** (`344068` bytes, build ID `16408897`), which hard-reboots after TF-A `START`.
+- **Slot-B fallback corrupts Linux `userdata`**: On both `blazer` and `mustang`, if slot B exhausts `retry-count` and the bootloader automatically falls back to stock Android on slot A, `/dev/sda35` (`userdata`) loses its valid ext4 superblock (and backup superblocks) and becomes unreadable. Keep backups of anything important on `userdata` before testing risky slot-B kernels.
+
 ## 2026-11-24: stage 0, rooted stock Android 17 captures (resolving I1–I21)
 
 Read-only captures from an unlocked, Magisk-rooted **Pixel 10 Pro XL (`mustang`)** running stock Android 17 (`CP3A.261005.005`, bootloader `deepspace-17.4-16119390`, kernel `6.6.127-android15-8-g91d825611104-ab16252310-4k`, active `slot=_b`) resolve open questions `I1`–`I21` and "Still needs a phone" `#1`–`#6` without flashing or rebooting (`AI-assisted analysis`, raw captures kept strictly offline outside git):
