@@ -135,6 +135,7 @@ grep -cE '^etc/dropbear/dropbear_.*_host_key$' <<<"$list" >/dev/null && die "$in
 # Development boot policies: only what --release packs passes at these paths
 grep -cx 'etc/omamobile-nfsroot' <<<"$list" >/dev/null && die "$initramfs carries etc/omamobile-nfsroot (OMAMOBILE_NFSROOT, bring-up only): build it with --release"
 grep -cx 'etc/omamobile-root-mode' <<<"$list" >/dev/null && die "$initramfs carries a root mode (INITRAMFS_ROOT_MODE, bring-up only): build it with --release"
+grep -cx 'etc/omamobile-usb-shell' <<<"$list" >/dev/null && die "$initramfs carries etc/omamobile-usb-shell (a root shell on the USB serial port, development only): build it with --release"
 usbs=$(grep -cx 'etc/omamobile-usb-recovery' <<<"$list") || true
 usb=yes
 ((usbs == 1)) && { usb=$(lz4 -dc "$initramfs" | cpio -i --quiet --to-stdout etc/omamobile-usb-recovery ./etc/omamobile-usb-recovery) || die "can't read etc/omamobile-usb-recovery from $initramfs"; }
@@ -210,7 +211,7 @@ while IFS= read -r path; do
   checked=$((checked + 1))
 done < <({
   find "$want_etc" -maxdepth 1 -type f -name 'omamobile-*' -printf 'etc/%f\n'
-  grep -E '^etc/omamobile-' <<<"$list" | grep -vxE 'etc/omamobile-(nfsroot|root-mode)' || true
+  grep -E '^etc/omamobile-' <<<"$list" | grep -vxE 'etc/omamobile-(nfsroot|root-mode|usb-shell)' || true
 } | LC_ALL=C sort -u)
 ((checked > 0)) || die "no etc/omamobile-* settings checked"
 # The initramfs must come from this tree: its init is INITRAMFS_INIT's, so

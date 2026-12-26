@@ -183,6 +183,9 @@ if ((unsigned == 0)); then
   if grep -cE '^(\./)?root/\.ssh(/|$)|^(\./)?etc/dropbear/dropbear_.*_host_key$' <<<"$entries" >/dev/null; then
     die "initramfs contains SSH credentials: rebuild with bin/omamobile initramfs --release, then bin/omamobile images"
   fi
+  if grep -cxE '(\./)?etc/omamobile-usb-shell' <<<"$entries" >/dev/null; then
+    die "initramfs opens a root shell on the USB serial port (etc/omamobile-usb-shell): rebuild with bin/omamobile initramfs --release, then bin/omamobile images"
+  fi
 fi
 
 # The boot images are checked before the bundle of the same name is removed
