@@ -49,10 +49,10 @@ reported the screen off, but the CRTC never turned off. See
   no longer the one it was last told. A turn made while the display is off
   is applied by Hyprland at the next wake, and the lock surface is
   configured then. Hyprland's main branch had the same gap on 2026-11-13.
-- Strided SHM screencopy readback (0004). `CGLFramebuffer::copyToShm()` only
+- Strided SHM screencopy readback (0004). `CGLFramebuffer::readPixels()` only
   took the single-call `glReadPixels()` path when `rowOffset == 0 && rowBytes
   == strideBytes`. Qt's `QWaylandShmBuffer` (used by Quickshell's
-  `ScreencopyView` in `omamobile.switcher`) pads the row stride to 64 bytes
+  `ScreencopyView` in `omamobile.switcher`) pads the row stride to 256 bytes
   (4352 vs 4320 bytes on a 1080px panel), forcing Hyprland into a per-scanline
   `glReadPixels()` loop (2,412 GPU-draining readbacks per 1080x2412 window,
   ~770 ms each). Using OpenGL ES 3.0 core `GL_PACK_ROW_LENGTH` completes the
@@ -71,7 +71,8 @@ reported the screen off, but the CRTC never turned off. See
   (Pinning, below), not because of the version; `.5` for the lock surface
   (0003), since 3.4 is published; `.7` a rebuild, with no source change,
   against hyprgraphics 0.8.0 (`libhyprgraphics.so=7`, built 2026-12-06),
-  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302).
+  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302); and `.8`
+  for the strided SHM readback (0004), since 3.7 is published.
 - `arch=(aarch64)` only.
 - `build()` runs the two cmake steps of `make release` itself:
   - with Arch's `-DCMAKE_SKIP_RPATH=ON` (Arch's PKGBUILD seds it into the

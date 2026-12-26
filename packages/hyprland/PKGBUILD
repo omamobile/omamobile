@@ -44,8 +44,8 @@
 #    replaced 0.7.0 (so=6); 3.5 still needed so=6 (#1302).
 #  - 0004-gl-readpixels-use-pack-row-length-for-strided-shm.patch: when a
 #    screencopy client's SHM buffer stride is padded above width * bpp
-#    (e.g. Qt QWaylandShmBuffer 64-byte alignment, 4352 vs 4320 bytes on a
-#    1080px screen), CGLFramebuffer::copyToShm() fell back to one
+#    (e.g. Qt QWaylandShmBuffer 256-byte alignment, 4352 vs 4320 bytes on a
+#    1080px screen), CGLFramebuffer::readPixels() fell back to one
 #    glReadPixels() call per scanline (2,412 synchronous GPU readbacks per
 #    1080x2412 frame). Set GL_PACK_ROW_LENGTH so strided SHM copies run in
 #    a single glReadPixels() call (~14x faster recent-apps captures).
@@ -138,7 +138,7 @@ sha256sums=('82d006ba9264fe67266c7d583c16f1a6c64d51424dbdc472c3e9c9d5ddfcd559'
             'a5670d9a6cdee3f3990a81cdecfd5e1f95771ebd1d7b1e2622ac7187684b8836'
             'c69e64fe55a25a7baa2751ff795ae1f8a1ddfc1d162b9b35f9d821675be02bb7'
             '3849c832de8fbbacf344bcb1601f2d25789c2f4e87e44f12a6f88f74dafd482b'
-            '0acb499df2c13ed17a8917d7fbcf1d6cde2ad32c662f220f853a4d0c1fd31e24')
+            'd55b25751133c1dc51671ab4cc6f36f32092cd9f0918d75b93790a1814ca9d3d')
 
 prepare() {
 	ln -sf hyprland-source "$_archive"

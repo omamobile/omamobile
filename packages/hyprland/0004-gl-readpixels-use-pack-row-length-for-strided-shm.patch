@@ -2,8 +2,8 @@ From: Frantisek Balazsy <frantisekbalazsy@gmail.com>
 Subject: [PATCH] renderer/gl: use GL_PACK_ROW_LENGTH for strided SHM readback
 
 When a Wayland screencopy client allocates an SHM buffer whose row stride
-is padded above width * bpp (e.g. Qt QWaylandShmBuffer 64-byte alignment,
-4352 vs 4320 bytes on a 1080px-wide display), CGLFramebuffer::copyToShm()
+is padded above width * bpp (e.g. Qt QWaylandShmBuffer 256-byte alignment,
+4352 vs 4320 bytes on a 1080px-wide display), CGLFramebuffer::readPixels()
 missed the `rowOffset == 0 && rowBytes == strideBytes` fast path and fell
 back to a per-scanline glReadPixels() loop (2,412 synchronous GPU readback
 calls per 1080x2412 frame).
