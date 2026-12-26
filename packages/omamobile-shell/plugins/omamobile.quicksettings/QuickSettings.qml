@@ -48,6 +48,13 @@ import "WifiModel.js" as WifiModel
 Item {
   id: root
 
+  // The sheet's text, in the language picked under Setup > Language
+  // (i18n/<code>.json; English for any string a language lacks). tr is
+  // also what the JS models take, so they can fall back to their English.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+  function trn(key, count) { return strings.tn(key, count).replace("%1", function() { return count }) }
+
   // Injected by the host.
   property var shell: null
   property var manifest: null
@@ -462,7 +469,7 @@ Item {
     readonly property bool available: root.probedHas("airplane")
     readonly property bool enabled: available && root.probedOn("airplane", "airplane")
     readonly property string icon: enabled ? "󰀝" : "󰀞"
-    readonly property string status: !available ? "No radios" : enabled ? "On" : "Off"
+    readonly property string status: !available ? root.tr("status.noRadios") : enabled ? root.tr("status.on") : root.tr("status.off")
     function toggle() { if (available) root.runTileAction("airplane", !enabled) }
   }
 
@@ -472,7 +479,7 @@ Item {
     readonly property bool available: wifi.backendAvailable && !!wifi.device && root.probedHas("hotspot")
     readonly property bool enabled: available && root.probedOn("hotspot", "hotspot")
     readonly property string icon: "󰀂"
-    readonly property string status: !available ? "No Wi-Fi radio" : enabled ? "On" : "Off"
+    readonly property string status: !available ? root.tr("status.noWifiRadio") : enabled ? root.tr("status.on") : root.tr("status.off")
     readonly property bool longPress: true
     function toggle() { if (available) root.runTileAction("hotspot", !enabled) }
     function openDetails() { root.openWifiPanel() }
@@ -485,9 +492,9 @@ Item {
     readonly property bool enabled: available && (root.optimistic["battery-saver"] !== undefined
       ? root.optimistic["battery-saver"] : root.probed.powerprofile === "power-saver")
     readonly property string icon: enabled ? "󰂃" : "󰁹"
-    readonly property string status: !available ? "No power profiles"
-      : root.optimistic["battery-saver"] !== undefined ? (enabled ? "On" : "Off")
-      : TilesModel.powerStatus(root.probed.powerprofile)
+    readonly property string status: !available ? root.tr("status.noPowerProfiles")
+      : root.optimistic["battery-saver"] !== undefined ? (enabled ? root.tr("status.on") : root.tr("status.off"))
+      : TilesModel.powerStatus(root.probed.powerprofile, root.tr)
     function toggle() { if (available) root.runTileAction("battery-saver", !enabled) }
   }
 
@@ -499,7 +506,7 @@ Item {
     readonly property bool enabled: available && (root.optimistic["dark-theme"] !== undefined
       ? root.optimistic["dark-theme"] : root.probed.theme_mode !== "light")
     readonly property string icon: enabled ? "󰖔" : "󰖙"
-    readonly property string status: !available ? "No theme" : TilesModel.themeName(root.probed.theme_name) || (enabled ? "On" : "Off")
+    readonly property string status: !available ? root.tr("status.noTheme") : TilesModel.themeName(root.probed.theme_name) || (enabled ? root.tr("status.on") : root.tr("status.off"))
     readonly property bool longPress: true
     function toggle() { if (available) root.runTileAction("dark-theme", !enabled) }
     function openDetails() {
@@ -514,7 +521,7 @@ Item {
     readonly property bool available: root.probedHas("nightlight")
     readonly property bool enabled: available && root.probedOn("night-light", "nightlight")
     readonly property string icon: "󰌵"
-    readonly property string status: !available ? "No hyprsunset" : enabled ? "On" : "Off"
+    readonly property string status: !available ? root.tr("status.noHyprsunset") : enabled ? root.tr("status.on") : root.tr("status.off")
     function toggle() { if (available) root.runTileAction("night-light", !enabled) }
   }
 
@@ -525,7 +532,7 @@ Item {
     readonly property bool available: root.probedHas("stayawake")
     readonly property bool enabled: available && root.probedOn("stay-awake", "stayawake")
     readonly property string icon: "󰅶"
-    readonly property string status: enabled ? "Screen stays on" : "Off"
+    readonly property string status: enabled ? root.tr("status.screenStaysOn") : root.tr("status.off")
     function toggle() { if (available) root.runTileAction("stay-awake", !enabled) }
   }
 
@@ -536,7 +543,7 @@ Item {
     readonly property bool available: !!source && !!source.audio
     readonly property bool enabled: available && !source.audio.muted
     readonly property string icon: enabled ? "󰍬" : "󰍭"
-    readonly property string status: !available ? "No microphone" : enabled ? "On" : "Muted"
+    readonly property string status: !available ? root.tr("status.noMicrophone") : enabled ? root.tr("status.on") : root.tr("status.muted")
     function toggle() { if (available) source.audio.muted = !source.audio.muted }
   }
 
@@ -548,7 +555,7 @@ Item {
     readonly property bool available: true
     readonly property bool enabled: false
     readonly property string icon: "󰹑"
-    readonly property string status: "Capture"
+    readonly property string status: root.tr("status.capture")
     function toggle() {
       root.dismiss()
       screenshotLater.restart()
@@ -569,7 +576,7 @@ Item {
     readonly property bool available: root.probedHas("record")
     readonly property bool enabled: available && root.probedOn("screen-record", "record")
     readonly property string icon: enabled ? "󰻃" : "󰕧"
-    readonly property string status: !available ? "No recorder" : enabled ? "Recording" : "Off"
+    readonly property string status: !available ? root.tr("status.noRecorder") : enabled ? root.tr("status.recording") : root.tr("status.off")
     function toggle() {
       if (!available) return
       if (!enabled) { root.openPage("record"); root.dismiss(); return }
@@ -595,7 +602,7 @@ Item {
     readonly property bool available: true
     readonly property bool enabled: false
     readonly property string icon: "󰅌"
-    readonly property string status: "History"
+    readonly property string status: root.tr("status.history")
     function toggle() {
       root.dismiss()
       Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omarchy.clipboard", "{}"])
@@ -616,7 +623,7 @@ Item {
       ? root.optimistic["dictation"] : probe !== "off")
     readonly property string icon: enabled ? "󰍬" : "󰍭"
     readonly property string status: root.optimistic["dictation"] !== undefined
-      ? (enabled ? "Listening" : "Off") : TilesModel.dictationStatus(probe)
+      ? (enabled ? root.tr("status.listening") : root.tr("status.off")) : TilesModel.dictationStatus(probe, root.tr)
     // The chevron (and a long press, as on Wi-Fi and Bluetooth): the voice
     // settings (omamobile.voice), through the CLI, since a plugin only
     // summons its own panels. A tap on the body opens or finishes the bar.
@@ -680,10 +687,10 @@ Item {
     readonly property bool details: true
     function openDetails() { root.openWifiPanel() }
     readonly property string status: {
-      if (!backendAvailable) return "NetworkManager not running"
-      if (!device) return "No Wi-Fi radio"
-      if (!Networking.wifiEnabled) return "Off"
-      return network ? network.name : "Not connected"
+      if (!backendAvailable) return root.tr("status.networkManagerDown")
+      if (!device) return root.tr("status.noWifiRadio")
+      if (!Networking.wifiEnabled) return root.tr("status.off")
+      return network ? network.name : root.tr("status.notConnected")
     }
 
     function toggle() {
@@ -753,10 +760,10 @@ Item {
       return null
     }
     readonly property string status: {
-      if (!available) return "No adapter"
-      if (pending) return enabled ? "Turning off…" : "Turning on…"
-      if (!enabled) return "Off"
-      return connected ? (connected.name || "Connected") : "On"
+      if (!available) return root.tr("status.noAdapter")
+      if (pending) return enabled ? root.tr("status.turningOff") : root.tr("status.turningOn")
+      if (!enabled) return root.tr("status.off")
+      return connected ? (connected.name || root.tr("status.connected")) : root.tr("status.on")
     }
 
     onEnabledChanged: pending = false
@@ -800,7 +807,7 @@ Item {
     property bool enabled: false
     readonly property bool available: true
     readonly property string icon: enabled ? "󰂛" : "󰂚"
-    readonly property string status: enabled ? "On" : "Off"
+    readonly property string status: enabled ? root.tr("status.on") : root.tr("status.off")
 
     function toggle() {
       enabled = !enabled
@@ -1053,8 +1060,8 @@ Item {
     // Bars from the signal sitd reports; crossed out with no modem, data
     // off, or no network (TilesModel.dataIcon).
     readonly property string icon: TilesModel.dataIcon(available, enabled, root.probed.data_signal)
-    readonly property string status: !available ? (root.probed.data_status || "No modem")
-      : !enabled ? "Off" : (root.probed.data_status || "On")
+    readonly property string status: !available ? (root.probed.data_status || root.tr("status.noModem"))
+      : !enabled ? root.tr("status.off") : (root.probed.data_status || root.tr("status.on"))
     function toggle() { if (available) root.runTileAction("mobile-data", !enabled) }
     // The chevron (and a long press): the Mobile network page
     // (omamobile.mobilenetwork), through the CLI, since a plugin only
@@ -1078,7 +1085,7 @@ Item {
     property bool available: false
     property bool enabled: false
     readonly property string icon: "󰑵"
-    readonly property string status: !available ? "No sensor" : enabled ? "Locked" : "Auto-rotate"
+    readonly property string status: !available ? root.tr("status.noSensor") : enabled ? root.tr("status.locked") : root.tr("status.autoRotate")
 
     function refresh() {
       if (!rotationRead.running) rotationRead.running = true
@@ -1126,7 +1133,7 @@ Item {
     property bool enabled: false
     property bool running: false
     readonly property string icon: enabled ? "󰍎" : "󰍐"
-    readonly property string status: !available ? "No GNSS" : !enabled ? "Off" : running ? "In use" : "On"
+    readonly property string status: !available ? root.tr("status.noGnss") : !enabled ? root.tr("status.off") : running ? root.tr("status.inUse") : root.tr("status.on")
 
     function refresh() {
       if (!locationRead.running) locationRead.running = true
@@ -1172,7 +1179,7 @@ Item {
     property bool available: false
     property bool enabled: false
     readonly property string icon: "󰎖"
-    readonly property string status: !available ? "No NFC" : enabled ? "On" : "Off"
+    readonly property string status: !available ? root.tr("status.noNfc") : enabled ? root.tr("status.on") : root.tr("status.off")
 
     function refresh() {
       if (!nfcRead.running) nfcRead.running = true
@@ -1215,8 +1222,8 @@ Item {
     property int count: 0
     readonly property bool enabled: available && count > 0
     readonly property string icon: "󰈷"
-    readonly property string status: !available ? "No sensor"
-      : count === 0 ? "Set up" : count === 1 ? "1 added" : count + " added"
+    readonly property string status: !available ? root.tr("status.noSensor")
+      : count === 0 ? root.tr("status.setUp") : root.trn("status.fingerprintsAdded", count)
 
     function refresh() {
       if (!fingerprintRead.running) fingerprintRead.running = true
@@ -1257,7 +1264,7 @@ Item {
     property bool available: false
     property bool enabled: false
     readonly property string icon: "󰌌"
-    readonly property string status: !available ? "No keyboard" : enabled ? "Shown" : "Hidden"
+    readonly property string status: !available ? root.tr("status.noKeyboard") : enabled ? root.tr("status.shown") : root.tr("status.hidden")
 
     function refresh() {
       if (!keyboardRead.running) keyboardRead.running = true
@@ -1297,7 +1304,7 @@ Item {
     property bool available: false
     property bool enabled: false
     readonly property string icon: "󰉄"
-    readonly property string status: !available ? "No flash LED" : enabled ? "On" : "Off"
+    readonly property string status: !available ? root.tr("status.noFlash") : enabled ? root.tr("status.on") : root.tr("status.off")
 
     function refresh() {
       if (!torchRead.running) torchRead.running = true
@@ -1540,23 +1547,44 @@ Item {
 
             Text {
               anchors.left: parent.left
+              anchors.right: editButtons.left
+              anchors.rightMargin: Style.spacing.lg
               anchors.verticalCenter: parent.verticalCenter
+              elide: Text.ElideRight
               textFormat: Text.PlainText
-              text: "Edit tiles"
+              text: root.tr("edit.title")
               color: root.foreground
               font.family: Style.font.family
               font.pixelSize: Style.font.title
               font.bold: true
             }
 
+            // Room for the longer of the two reset labels, so the button
+            // keeps its width when it asks to confirm.
+            TextMetrics {
+              id: resetLabel
+              font.family: Style.font.family
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+              text: root.tr("edit.reset")
+            }
+
+            TextMetrics {
+              id: resetConfirmLabel
+              font: resetLabel.font
+              text: root.tr("edit.resetConfirm")
+            }
+
             Row {
+              id: editButtons
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.spacing.lg
 
               SheetButton {
-                width: Math.max(80, Style.space(88))
-                label: root.confirmReset ? "Reset?" : "Reset"
+                width: Math.max(80, Style.space(88),
+                  Math.ceil(Math.max(resetLabel.advanceWidth, resetConfirmLabel.advanceWidth)) + 2 * Style.spacing.lg)
+                label: root.confirmReset ? root.tr("edit.resetConfirm") : root.tr("edit.reset")
                 danger: root.confirmReset
                 foreground: root.foreground
                 enabled: !TilesModel.sameLayout(root.layout, TilesModel.DEFAULT_LAYOUT)
@@ -1566,7 +1594,7 @@ Item {
               SheetButton {
                 id: doneButton
                 width: Math.max(80, Style.space(88))
-                label: "Done"
+                label: root.tr("edit.done")
                 primary: true
                 foreground: root.foreground
                 onTapped: root.finishEditing()
@@ -1597,7 +1625,7 @@ Item {
 
               Text {
                 textFormat: Text.PlainText
-                text: Qt.formatDateTime(clock.date, "dddd, d MMMM")
+                text: Qt.locale(Commons.I18n.formatLocale).toString(clock.date, root.tr("sheet.dateFormat"))
                 color: Qt.darker(root.foreground, 1.4)
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
@@ -1696,7 +1724,7 @@ Item {
                 visible: modelData.length === 0
                 anchors.centerIn: parent
                 textFormat: Text.PlainText
-                text: "No tiles. Tap 󰏫 to add some."
+                text: root.tr("sheet.noTiles")
                 color: Qt.darker(root.foreground, 1.4)
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
@@ -1755,7 +1783,7 @@ Item {
               Text {
                 width: parent.width
                 textFormat: Text.PlainText
-                text: "Tap a tile to remove it. Hold and drag to move it."
+                text: root.tr("edit.hint")
                 color: Qt.darker(root.foreground, 1.4)
                 font.family: Style.font.family
                 font.pixelSize: Readable.px(Style.font.caption)
@@ -1792,7 +1820,7 @@ Item {
                       width: parent.width - root.gap
                       height: root.editTileHeight
                       icon: root.backends[model.tileId] ? root.backends[model.tileId].icon : ""
-                      label: TilesModel.label(model.tileId)
+                      label: TilesModel.label(model.tileId, root.tr)
                       lifted: editGrid.dragIndex === index
                     }
                   }
@@ -1802,7 +1830,7 @@ Item {
                   visible: editModel.count === 0
                   anchors.centerIn: parent
                   textFormat: Text.PlainText
-                  text: "No tiles on the sheet"
+                  text: root.tr("edit.noTilesOnSheet")
                   color: Qt.darker(root.foreground, 1.4)
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
@@ -1852,7 +1880,7 @@ Item {
 
               Text {
                 textFormat: Text.PlainText
-                text: "Add tiles"
+                text: root.tr("edit.addTiles")
                 color: root.foreground
                 font.family: Style.font.family
                 font.pixelSize: Style.font.subtitle
@@ -1862,7 +1890,7 @@ Item {
               Text {
                 visible: root.spareTiles.length === 0
                 textFormat: Text.PlainText
-                text: "Every tile is on the sheet"
+                text: root.tr("edit.allOnSheet")
                 color: Qt.darker(root.foreground, 1.4)
                 font.family: Style.font.family
                 font.pixelSize: Readable.px(Style.font.caption)
@@ -1885,7 +1913,7 @@ Item {
                       width: parent.width - root.gap
                       height: root.editTileHeight
                       icon: root.backends[modelData] ? root.backends[modelData].icon : ""
-                      label: TilesModel.label(modelData)
+                      label: TilesModel.label(modelData, root.tr)
                       adding: true
                       opacity: spareTouch.pressed ? 0.7 : 1
                     }
@@ -1915,7 +1943,7 @@ Item {
               icon: "󰃠"
               value: brightness.percent / 100
               available: brightness.available
-              unavailableText: "No backlight"
+              unavailableText: root.tr("sheet.noBacklight")
               onMoved: function(value) { brightness.set(value) }
             }
 
@@ -1925,7 +1953,7 @@ Item {
               icon: audio.icon
               value: audio.volume
               available: audio.available
-              unavailableText: "No audio output"
+              unavailableText: root.tr("sheet.noAudioOutput")
               onMoved: function(value) { audio.setVolume(value) }
               onIconClicked: audio.toggleMute()
             }
@@ -2036,7 +2064,7 @@ Item {
             anchors.rightMargin: Style.spacing.lg
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: NotificationsModel.title(root.notifications.length)
+            text: NotificationsModel.title(root.notifications.length, root.tr)
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.subtitle
@@ -2050,7 +2078,7 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(104, Style.space(112))
-            label: root.confirmClear ? "Clear all?" : "Clear all"
+            label: root.confirmClear ? root.tr("notifications.clearAllConfirm") : root.tr("notifications.clearAll")
             danger: root.confirmClear
             foreground: root.foreground
             enabled: root.notifications.length > 0
@@ -2063,7 +2091,7 @@ Item {
           visible: root.notifications.length === 0
           width: parent.width
           textFormat: Text.PlainText
-          text: "No notifications"
+          text: root.tr("notifications.none")
           color: Qt.darker(root.foreground, 1.4)
           font.family: Style.font.family
           font.pixelSize: Style.font.body
@@ -2108,7 +2136,7 @@ Item {
     readonly property var backend: host && host.backends[tileId] ? host.backends[tileId] : null
 
     icon: backend ? backend.icon : ""
-    label: TilesModel.label(tileId)
+    label: TilesModel.label(tileId, root.tr)
     status: backend ? backend.status : ""
     active: !!backend && backend.enabled
     available: !!backend && backend.available

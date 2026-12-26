@@ -16,8 +16,13 @@ import "Readable.js" as Readable
 Item {
   id: row
 
-  // The quick-settings sheet: foreground, nowMs, openNotification(entry)
-  // and forgetNotification(entry).
+  // Text in the language picked under Setup > Language, through the
+  // sheet's catalog, so the rows don't each load it again. Without a host
+  // (as in the tests) the English stays.
+  function tr(key, english) { return host && host.tr ? host.tr(key, english) : english }
+
+  // The quick-settings sheet: foreground, nowMs, tr(key, english),
+  // openNotification(entry) and forgetNotification(entry).
   property var host: null
   property var entry: ({})
   // Off while the list is scrolling.
@@ -88,7 +93,7 @@ Item {
       Text {
         width: parent.width
         textFormat: Text.PlainText
-        text: [row.entry.app, NotificationsModel.ago(row.entry.timestamp, row.host ? row.host.nowMs : Date.now())]
+        text: [row.entry.app, NotificationsModel.ago(row.entry.timestamp, row.host ? row.host.nowMs : Date.now(), row.tr)]
           .filter(function(part) { return !!part }).join(" · ")
         color: Qt.darker(row.foreground, 1.4)
         font.family: Style.font.family

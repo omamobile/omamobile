@@ -42,6 +42,10 @@ import "Readable.js" as Readable
 Item {
   id: root
 
+  // Text in the language picked under Setup > Language (i18n/<code>.json).
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+
   property bool opened: false
   property var adapter: null
   property bool powerPending: false
@@ -65,7 +69,7 @@ Item {
     showUnnamed = false
     failureAddress = ""
     failureText = ""
-    pairing = BluetoothModel.pairingStep(null, { event: "reset" })
+    pairing = BluetoothModel.pairingStep(null, { event: "reset" }, root.tr)
     cancelSheet()
     helperError = ""
     // Pairable is the panel's to turn on and off only if it was off when the
@@ -82,7 +86,7 @@ Item {
     // while it still runs.
     opened = false
     cancelSheet()
-    pairing = BluetoothModel.pairingStep(null, { event: "reset" })
+    pairing = BluetoothModel.pairingStep(null, { event: "reset" }, root.tr)
     // Ending the helper ends its agent and its discovery session.
     agent.running = false
     if (actionKind !== "") finishAction()
@@ -143,7 +147,7 @@ Item {
 
   // The agent's state machine (BluetoothModel.pairingStep).
   property var pairing: ({ phase: "idle", address: "", request: null, error: "" })
-  readonly property var agentSheet: pairing.request ? BluetoothModel.requestSheet(pairing.request) : null
+  readonly property var agentSheet: pairing.request ? BluetoothModel.requestSheet(pairing.request, root.tr) : null
 
   // "" | "actions" | "rename"; an agent request takes over as "agent".
   property string sheet: ""
@@ -184,7 +188,7 @@ Item {
   function syncRows(force) {
     if (!opened) return
     if (holdSync && !force) return
-    var next = BluetoothModel.listEntries(BluetoothModel.buildLists(currentRows()), showUnnamed, enabled)
+    var next = BluetoothModel.listEntries(BluetoothModel.buildLists(currentRows()), showUnnamed, enabled, root.tr)
     if (JSON.stringify(next) !== JSON.stringify(entries)) entries = next
     checkAction()
   }
@@ -230,7 +234,7 @@ Item {
       root.helperReady = false
       // Its agent is gone, so pairing goes off (BlueZ does it too).
       if (root.opened && root.pairableOwned && root.adapter && root.adapter.pairable) root.adapter.pairable = false
-      if (exitCode !== 0 && root.opened && !root.helperError) root.helperError = "Pairing helper stopped"
+      if (exitCode !== 0 && root.opened && !root.helperError) root.helperError = root.tr("bluetooth.helperStopped")
     }
   }
 
@@ -248,7 +252,7 @@ Item {
       break
     case "error":
       helperReady = false
-      helperError = String(event.message || "Pairing helper failed")
+      helperError = String(event.message || root.tr("bluetooth.helperFailed"))
       break
     case "device":
       extras[String(event.address).toUpperCase()] = { rssi: event.rssi, appearance: event.appearance, "class": event["class"] }
@@ -258,13 +262,13 @@ Item {
       break
     case "request":
       event.label = labelFor(event.address)
-      pairing = BluetoothModel.pairingStep(pairing, event)
+      pairing = BluetoothModel.pairingStep(pairing, event, root.tr)
       if (event.type === "pin" || event.type === "passkey")
         Qt.callLater(function() { codeField.forceActiveFocus() })
       break
     case "cancel":
       var wasOurs = pairing.phase !== "idle" && pairing.address !== ""
-      pairing = BluetoothModel.pairingStep(pairing, event)
+      pairing = BluetoothModel.pairingStep(pairing, event, root.tr)
       if (wasOurs && actionKind === "pair") fail(pairing.address, pairing.error)
       break
     case "result":
@@ -275,16 +279,16 @@ Item {
 
   function helperResult(event) {
     if (event.op === "pair") {
-      pairing = BluetoothModel.pairingStep(pairing, event)
+      pairing = BluetoothModel.pairingStep(pairing, event, root.tr)
       if (pairing.phase === "done") return finishAction()
       // Paired, but the connect after it failed: say why, keep it paired.
-      var text = event.stage === "connect" ? BluetoothModel.errorMessage("connect", event.error, event.message) : pairing.error
-      pairing = BluetoothModel.pairingStep(null, { event: "reset" })
+      var text = event.stage === "connect" ? BluetoothModel.errorMessage("connect", event.error, event.message, root.tr) : pairing.error
+      pairing = BluetoothModel.pairingStep(null, { event: "reset" }, root.tr)
       fail(event.address, text)
       return
     }
     if (event.ok || BluetoothModel.isHarmless(event.error)) finishAction()
-    else fail(event.address, BluetoothModel.errorMessage(event.op, event.error, event.message))
+    else fail(event.address, BluetoothModel.errorMessage(event.op, event.error, event.message, root.tr))
   }
 
   // If the helper failed, discovery is Quickshell's: keep it on while open and
@@ -405,7 +409,7 @@ Item {
     actionKind = ""
     actionAddress = ""
     failureAddress = address
-    failureText = text || "Something went wrong"
+    failureText = text || root.tr("bluetooth.somethingWrong")
     syncRows(true)
   }
 
@@ -430,8 +434,8 @@ Item {
   Timer {
     id: actionTimeout
     onTriggered: {
-      if (root.actionKind === "pair") root.pairing = BluetoothModel.pairingStep(null, { event: "reset" })
-      root.fail(root.actionAddress, root.actionKind === "pair" ? "Pairing timed out" : "Timed out. Is it in range?")
+      if (root.actionKind === "pair") root.pairing = BluetoothModel.pairingStep(null, { event: "reset" }, root.tr)
+      root.fail(root.actionAddress, root.actionKind === "pair" ? root.tr("bluetooth.pairingTimedOut") : root.tr("bluetooth.timedOutRange"))
     }
   }
 
@@ -458,12 +462,12 @@ Item {
     // call: a pairing keeps its key only while the adapter is pairable.
     if (!runAction("pair", address)) return
     if (helperReady) {
-      pairing = BluetoothModel.pairingStep(pairing, { event: "start", address: address })
+      pairing = BluetoothModel.pairingStep(pairing, { event: "start", address: address }, root.tr)
       send({ cmd: "pair", address: address })
       return
     }
     var device = deviceFor(address)
-    if (!device) return fail(address, "Device out of range")
+    if (!device) return fail(address, root.tr("bluetooth.outOfRange"))
     fallbackConnectSent = false
     device.pair()
   }
@@ -472,7 +476,7 @@ Item {
     if (!runAction("connect", address)) return
     if (helperReady) return send({ cmd: "connect", address: address })
     var device = deviceFor(address)
-    if (!device) return fail(address, "Device out of range")
+    if (!device) return fail(address, root.tr("bluetooth.outOfRange"))
     if (device.blocked) device.blocked = false
     if (!device.trusted) device.trusted = true
     device.connect()
@@ -507,7 +511,7 @@ Item {
   function submitRename() {
     var name = renameField.text.trim()
     if (!name) {
-      sheetError = "Enter a name"
+      sheetError = root.tr("bluetooth.enterName")
       return
     }
     var device = deviceFor(sheetAddress)
@@ -524,21 +528,21 @@ Item {
     if (/^display/.test(request.type)) {
       // Nothing to answer; cancelling stops the pairing itself.
       if (!accept) send({ cmd: "cancel-pair", address: request.address })
-      pairing = BluetoothModel.pairingStep(pairing, { event: "answered", accept: accept })
-      if (!accept) fail(request.address, "Pairing canceled")
+      pairing = BluetoothModel.pairingStep(pairing, { event: "answered", accept: accept }, root.tr)
+      if (!accept) fail(request.address, root.tr("bluetooth.pairingCanceled"))
       return
     }
     var value = codeField.text
     if (accept && agentSheet.input && !BluetoothModel.validInput(agentSheet.input, value)) {
-      sheetError = agentSheet.input === "passkey" ? "Enter up to 6 digits" : "Enter 1 to 16 characters"
+      sheetError = agentSheet.input === "passkey" ? root.tr("bluetooth.passkeyLength") : root.tr("bluetooth.pinLength")
       return
     }
     send(JSON.parse(BluetoothModel.replyCommand(request, accept, value)))
     value = ""
     codeField.text = ""
     sheetError = ""
-    pairing = BluetoothModel.pairingStep(pairing, { event: "answered", accept: accept })
-    if (!accept && actionKind === "pair") fail(request.address, "Pairing canceled")
+    pairing = BluetoothModel.pairingStep(pairing, { event: "answered", accept: accept }, root.tr)
+    if (!accept && actionKind === "pair") fail(request.address, root.tr("bluetooth.pairingCanceled"))
   }
 
   // ---------------------------------------------------------------- sheets
@@ -651,7 +655,7 @@ Item {
             anchors.right: refresh.left
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: "Bluetooth"
+            text: root.tr("bluetooth.title")
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title
@@ -677,8 +681,8 @@ Item {
           anchors.topMargin: Style.spacing.lg
           anchors.left: parent.left
           anchors.right: parent.right
-          label: "Use Bluetooth"
-          detail: root.powerPending ? (root.enabled ? "Turning off…" : "Turning on…") : ""
+          label: root.tr("bluetooth.use")
+          detail: root.powerPending ? (root.enabled ? root.tr("bluetooth.turningOff") : root.tr("bluetooth.turningOn")) : ""
           checked: root.enabled
           available: !!root.adapter && !root.powerPending
           onToggled: root.powerToggleRequested()
@@ -693,10 +697,10 @@ Item {
           anchors.left: parent.left
           anchors.right: parent.right
           height: visible ? implicitHeight : 0
-          label: "Make visible to other devices"
+          label: root.tr("bluetooth.makeVisible")
           detail: root.adapter && root.adapter.discoverable && root.visibleRemaining > 0
-            ? "\"" + root.adapter.name + "\" · " + BluetoothModel.visibilityText(root.visibleRemaining)
-            : "This phone is \"" + (root.adapter ? root.adapter.name : "") + "\""
+            ? root.tr("bluetooth.nameVisible").replace("%1", function() { return root.adapter.name }).replace("%2", function() { return BluetoothModel.visibilityText(root.visibleRemaining, root.tr) })
+            : root.tr("bluetooth.thisPhoneIs").replace("%1", function() { return root.adapter ? root.adapter.name : "" })
           checked: !!root.adapter && root.adapter.discoverable
           onToggled: root.setVisible(!checked)
         }
@@ -706,7 +710,7 @@ Item {
           id: banner
           readonly property string message: root.failureText
             ? (root.failureAddress ? root.labelFor(root.failureAddress) + ": " : "") + root.failureText
-            : (root.helperError && root.enabled ? root.helperError + ". Only simple pairing works." : "")
+            : (root.helperError && root.enabled ? root.tr("bluetooth.helperLimited").replace("%1", function() { return root.helperError }) : "")
           visible: message !== ""
           anchors.top: visibleRow.bottom
           anchors.topMargin: visible ? Style.spacing.lg : 0
@@ -746,7 +750,7 @@ Item {
           anchors.right: parent.right
           horizontalAlignment: Text.AlignHCenter
           textFormat: Text.PlainText
-          text: root.adapter ? "Turn on Bluetooth to see devices" : "No Bluetooth adapter"
+          text: root.adapter ? root.tr("bluetooth.turnOnToSee") : root.tr("bluetooth.noAdapter")
           color: Qt.darker(root.foreground, 1.4)
           font.family: Style.font.family
           font.pixelSize: Style.font.body
@@ -883,7 +887,7 @@ Item {
                   width: parent.width
                   visible: text !== ""
                   textFormat: Text.PlainText
-                  text: BluetoothModel.rowStatus(entryItem.row, entryItem.busy ? root.actionKind : "", entryItem.failure)
+                  text: BluetoothModel.rowStatus(entryItem.row, entryItem.busy ? root.actionKind : "", entryItem.failure, root.tr)
                   color: entryItem.failure ? Commons.Color.urgent : Qt.darker(root.foreground, 1.4)
                   font.family: Style.font.family
                   font.pixelSize: Readable.px(Style.font.caption)
@@ -1005,7 +1009,7 @@ Item {
               verticalAlignment: TextInput.AlignVCenter
               font.pixelSize: Style.font.title
               foreground: root.foreground
-              placeholderText: root.agentSheet && root.agentSheet.input === "passkey" ? "Passkey" : "PIN"
+              placeholderText: root.agentSheet && root.agentSheet.input === "passkey" ? root.tr("bluetooth.passkey") : root.tr("bluetooth.pin")
               maximumLength: root.agentSheet && root.agentSheet.input === "passkey" ? 6 : 16
               inputMethodHints: root.agentSheet && root.agentSheet.input === "passkey"
                 ? Qt.ImhDigitsOnly | Qt.ImhNoPredictiveText
@@ -1024,7 +1028,7 @@ Item {
               verticalAlignment: TextInput.AlignVCenter
               font.pixelSize: Style.font.title
               foreground: root.foreground
-              placeholderText: "Name"
+              placeholderText: root.tr("bluetooth.name")
               maximumLength: 248
               onAccepted: root.submitRename()
               onTextEdited: root.sheetError = ""
@@ -1039,7 +1043,7 @@ Item {
               spacing: Style.spacing.lg
               layoutDirection: Qt.RightToLeft
 
-              readonly property string acceptLabel: root.activeSheet === "rename" ? "Rename"
+              readonly property string acceptLabel: root.activeSheet === "rename" ? root.tr("bluetooth.rename")
                 : root.agentSheet ? root.agentSheet.accept : ""
 
               SheetButton {
@@ -1052,7 +1056,7 @@ Item {
 
               SheetButton {
                 width: parent.acceptLabel !== "" ? (parent.width - parent.spacing) / 2 : parent.width
-                label: "Cancel"
+                label: root.tr("bluetooth.cancel")
                 onTapped: root.cancelSheet()
               }
             }
@@ -1061,21 +1065,21 @@ Item {
             SheetButton {
               visible: root.activeSheet === "actions" && root.sheetPaired
               width: parent.width
-              label: root.sheetConnected ? "Disconnect" : "Connect"
+              label: root.sheetConnected ? root.tr("bluetooth.disconnect") : root.tr("bluetooth.connect")
               onTapped: root.sheetConnected ? root.disconnectSheet() : root.connectSheet()
             }
 
             SheetButton {
               visible: root.activeSheet === "actions" && root.sheetPaired
               width: parent.width
-              label: "Rename"
+              label: root.tr("bluetooth.rename")
               onTapped: root.openRename()
             }
 
             SheetButton {
               visible: root.activeSheet === "actions" && root.sheetPaired
               width: parent.width
-              label: "Forget"
+              label: root.tr("bluetooth.forget")
               danger: true
               onTapped: root.forgetSheet()
             }
@@ -1083,7 +1087,7 @@ Item {
             SheetButton {
               visible: root.activeSheet === "actions"
               width: parent.width
-              label: "Cancel"
+              label: root.tr("bluetooth.cancel")
               onTapped: root.cancelSheet()
             }
           }

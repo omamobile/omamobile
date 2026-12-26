@@ -13,6 +13,9 @@ import qs.Ui
 Item {
   id: root
 
+  // Text in the language picked under Setup > Language (i18n/<code>.json).
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
   property bool opened: false
   property color foreground: Commons.Color.popups.text
   // "system" | "mic" | "none"; the last choice is kept for the next time.
@@ -30,9 +33,9 @@ Item {
   function close() { opened = false }
 
   readonly property var choices: [
-    { id: "system", glyph: "󰕾", title: "Device audio", detail: "What the phone plays: videos, apps, games" },
-    { id: "mic", glyph: "󰍬", title: "Microphone", detail: "Your voice, for narration" },
-    { id: "none", glyph: "󰝟", title: "No audio", detail: "Video only" }
+    { id: "system", glyph: "󰕾", title: strings.t("record.systemTitle"), detail: strings.t("record.systemDetail") },
+    { id: "mic", glyph: "󰍬", title: strings.t("record.micTitle"), detail: strings.t("record.micDetail") },
+    { id: "none", glyph: "󰝟", title: strings.t("record.noneTitle"), detail: strings.t("record.noneDetail") }
   ]
 
   property real reveal: opened ? 1 : 0
@@ -110,7 +113,7 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: "Screen record"
+            text: strings.t("record.title")
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title
@@ -130,7 +133,7 @@ Item {
             width: parent.width
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
-            text: "Record the screen with"
+            text: strings.t("record.with")
             color: root.foreground
             opacity: 0.7
             font.family: Style.font.family
@@ -218,7 +221,7 @@ Item {
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.bottom: parent.bottom
-          label: "Start recording"
+          label: strings.t("record.start")
           primary: true
           foreground: root.foreground
           onTapped: root.startRequested(root.audio)

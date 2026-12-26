@@ -468,6 +468,7 @@ if command -v node >/dev/null; then
   node test/media-model.js >/dev/null || { node test/media-model.js; fail "the shade's media card model"; }
   node test/home-model.js || fail "home screen model"
   node test/back-model.js || fail "back gesture model"
+  python3 -B test/i18n-catalogs.py >/dev/null || { python3 -B test/i18n-catalogs.py | grep -v '^ok'; fail "plugin string catalogs (test/i18n-catalogs.py)"; }
   node test/back-link.js >/dev/null || { node test/back-link.js | grep -v '^ok'; fail "Back's list (BackLink.js)"; }
   node test/switcher-model.js || fail "recent apps' app names"
   # Our OWL runtime's core: probes against the reference runtime's recorded

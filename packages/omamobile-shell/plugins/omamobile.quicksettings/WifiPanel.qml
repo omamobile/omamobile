@@ -32,6 +32,10 @@ import "Readable.js" as Readable
 Item {
   id: root
 
+  // Text in the language picked under Setup > Language (i18n/<code>.json).
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+
   property bool opened: false
   property var device: null
   property color foreground: Commons.Color.popups.text
@@ -138,7 +142,7 @@ Item {
     var visible = rows.available.slice()
     if (rows.connected) visible.push(rows.connected)
     savedRows = WifiModel.savedOutOfRange(savedProfiles, visible)
-    var next = WifiModel.listEntries(rows, savedRows, wifiOn)
+    var next = WifiModel.listEntries(rows, savedRows, wifiOn, root.tr)
     if (!WifiModel.sameRows(next, entries)) entries = next
     checkAction()
   }
@@ -221,7 +225,7 @@ Item {
     if (actionKind !== "") return false
     var network = networkForSsid(ssid)
     if (!network) {
-      fail(ssid, "Network out of range")
+      fail(ssid, root.tr("wifi.outOfRange"))
       return false
     }
     actionKind = kind
@@ -269,7 +273,7 @@ Item {
       if (root.actionKind !== "connect") return
       var ssid = root.actionSsid
       var secured = root.actionSecured
-      root.fail(ssid, WifiModel.failureMessage(reason, secured, root.failReasons))
+      root.fail(ssid, WifiModel.failureMessage(reason, secured, root.failReasons, root.tr))
       if (WifiModel.shouldReprompt(reason, secured, root.failReasons)) root.openPassword(ssid, root.failureText)
     }
     function onConnectedChanged() { root.checkAction() }
@@ -283,8 +287,8 @@ Item {
     id: actionTimeout
     interval: 30000
     onTriggered: {
-      var verb = root.actionKind === "connect" ? "connecting" : root.actionKind === "disconnect" ? "disconnecting" : "forgetting"
-      root.fail(root.actionSsid, "Timed out " + verb)
+      root.fail(root.actionSsid, root.actionKind === "connect" ? root.tr("wifi.timedOutConnecting")
+                : root.actionKind === "disconnect" ? root.tr("wifi.timedOutDisconnecting") : root.tr("wifi.timedOutForgetting"))
     }
   }
 
@@ -312,7 +316,7 @@ Item {
     if (!ssid || psk.length === 0 || actionKind !== "") return
     // WPA passphrases are 8-63 characters; NetworkManager rejects others.
     if (psk.length < 8) {
-      sheetError = "Passwords are at least 8 characters"
+      sheetError = root.tr("wifi.passwordTooShort")
       return
     }
     passwordField.text = ""
@@ -350,9 +354,9 @@ Item {
         root.checkAction()
         return
       }
-      var message = WifiModel.nmcliFailureMessage(pskConnectErrors.text)
+      var message = WifiModel.nmcliFailureMessage(pskConnectErrors.text, root.tr)
       root.fail(ssid, message)
-      if (message === "Wrong password") root.openPassword(ssid, message)
+      if (message === root.tr("wifi.wrongPassword")) root.openPassword(ssid, message)
     }
   }
 
@@ -492,7 +496,7 @@ Item {
             anchors.right: refresh.left
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: "Wi-Fi"
+            text: root.tr("wifi.title")
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title
@@ -531,7 +535,7 @@ Item {
             anchors.right: radioSwitch.left
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: "Use Wi-Fi"
+            text: root.tr("wifi.use")
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.subtitle
@@ -600,7 +604,7 @@ Item {
           anchors.right: parent.right
           horizontalAlignment: Text.AlignHCenter
           textFormat: Text.PlainText
-          text: root.device ? "Turn on Wi-Fi to see networks in range" : "No Wi-Fi radio"
+          text: root.device ? root.tr("wifi.turnOnToSee") : root.tr("wifi.noRadio")
           color: Qt.darker(root.foreground, 1.4)
           font.family: Style.font.family
           font.pixelSize: Style.font.body
@@ -632,7 +636,7 @@ Item {
               y: -height - Style.spacing.lg
               visible: list.contentY < list.originY - Style.space(10)
               textFormat: Text.PlainText
-              text: list.contentY < list.originY - list.pullThreshold ? "Release to scan" : "Pull to scan"
+              text: list.contentY < list.originY - list.pullThreshold ? root.tr("wifi.releaseToScan") : root.tr("wifi.pullToScan")
               color: Qt.darker(root.foreground, 1.4)
               font.family: Style.font.family
               font.pixelSize: Readable.px(Style.font.caption)
@@ -726,8 +730,8 @@ Item {
                 Text {
                   width: parent.width
                   textFormat: Text.PlainText
-                  text: entryItem.isSaved ? (entryItem.failure || "Saved")
-                    : WifiModel.rowStatus(entryItem.row, entryItem.busy ? root.actionKind : "", entryItem.failure)
+                  text: entryItem.isSaved ? (entryItem.failure || root.tr("wifi.saved"))
+                    : WifiModel.rowStatus(entryItem.row, entryItem.busy ? root.actionKind : "", entryItem.failure, root.tr)
                   color: entryItem.failure ? Commons.Color.urgent : Qt.darker(root.foreground, 1.4)
                   font.family: Style.font.family
                   font.pixelSize: Readable.px(Style.font.caption)
@@ -836,7 +840,7 @@ Item {
                 verticalAlignment: TextInput.AlignVCenter
                 font.pixelSize: Style.font.title
                 foreground: root.foreground
-                placeholderText: "Password"
+                placeholderText: root.tr("wifi.password")
                 password: !root.showPassword
                 inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhPreferLowercase
                 onAccepted: root.submitPassword()
@@ -862,7 +866,7 @@ Item {
 
               SheetButton {
                 width: (parent.width - parent.spacing) / 2
-                label: "Connect"
+                label: root.tr("wifi.connect")
                 primary: true
                 enabled: passwordField.text.length > 0
                 onTapped: root.submitPassword()
@@ -870,7 +874,7 @@ Item {
 
               SheetButton {
                 width: (parent.width - parent.spacing) / 2
-                label: "Cancel"
+                label: root.tr("wifi.cancel")
                 onTapped: root.cancelSheet()
               }
             }
@@ -879,14 +883,14 @@ Item {
             SheetButton {
               visible: root.sheet === "actions" && root.sheetConnected
               width: parent.width
-              label: "Disconnect"
+              label: root.tr("wifi.disconnect")
               onTapped: root.disconnectSheet()
             }
 
             SheetButton {
               visible: root.sheet === "actions" && (root.sheetKnown || root.sheetConnected)
               width: parent.width
-              label: "Forget"
+              label: root.tr("wifi.forget")
               danger: true
               onTapped: root.forgetSheet()
             }
@@ -894,7 +898,7 @@ Item {
             SheetButton {
               visible: root.sheet === "actions"
               width: parent.width
-              label: "Cancel"
+              label: root.tr("wifi.cancel")
               onTapped: root.cancelSheet()
             }
           }

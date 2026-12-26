@@ -18,6 +18,10 @@ import "Readable.js" as Readable
 BorderSurface {
   id: card
 
+  // Text in the language picked under Setup > Language (i18n/<code>.json).
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+
   // An MprisPlayer, or null (the card then hides).
   property var player: null
   property color foreground: Commons.Color.popups.text
@@ -60,7 +64,7 @@ BorderSurface {
   borderSpec: Border.controlSpec("normal", card.foreground, Commons.Color.accent)
 
   Accessible.role: Accessible.Grouping
-  Accessible.name: MediaModel.accessibleName(player)
+  Accessible.name: MediaModel.accessibleName(player, card.tr)
 
   // A tap that is not a drag (the shade's list scrolls under it) on the card
   // outside its controls: those take their own taps first.
@@ -216,7 +220,7 @@ BorderSurface {
         fillColor: Commons.Color.accent
         knobColor: card.foreground
         Accessible.role: Accessible.Slider
-        Accessible.name: "Seek"
+        Accessible.name: strings.t("media.seek")
         onReleased: function(value) {
           if (card.player && card.player.canSeek) card.player.position = value * card.player.length
         }
@@ -243,7 +247,7 @@ BorderSurface {
       MediaButton {
         objectName: "mediaPrevious"
         glyph: "󰒮"
-        name: "Previous track"
+        name: strings.t("media.previous")
         enabled: !!card.player && !!card.player.canGoPrevious
         onTapped: card.player.previous()
       }
@@ -251,7 +255,7 @@ BorderSurface {
       MediaButton {
         objectName: "mediaPlayPause"
         glyph: card.isPlaying ? "󰏤" : "󰐊"
-        name: MediaModel.playPauseName(card.player)
+        name: MediaModel.playPauseName(card.player, card.tr)
         primary: true
         enabled: MediaModel.canPlayPause(card.player)
         onTapped: {
@@ -265,7 +269,7 @@ BorderSurface {
       MediaButton {
         objectName: "mediaNext"
         glyph: "󰒭"
-        name: "Next track"
+        name: strings.t("media.next")
         enabled: !!card.player && !!card.player.canGoNext
         onTapped: card.player.next()
       }
