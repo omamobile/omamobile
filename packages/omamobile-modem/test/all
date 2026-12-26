@@ -539,6 +539,26 @@ printf '%s boot %s\n' "$(date -Is)" "$(cat /proc/sys/kernel/random/boot_id)" > "
 out=$(SERVICE_RESULT=success bash $s --stopped 2>&1) || fail "--stopped exits 0"
 [[ ! -e $m/up && ! -e $m/up.refused-x && $out == *"modem stopped (success)"* ]] || fail "this boot's modem-up marker and the copies are removed by a clean stop: $out"
 bash $s --stopped >/dev/null 2>&1 || fail "--stopped with no marker exits 0"
+# A stop in the middle of a bring-up (a restart in a boot's first seconds):
+# the start-up marker goes, but only this boot's, only after a stop that
+# systemd calls a success, and not once cbd has given up (modem_mark_failed).
+fresh() { printf '%s boot %s\n' "$(date -Is)" "$(cat /proc/sys/kernel/random/boot_id)" > "$m/latch"; }
+mark_failed() { env OMAMOBILE_MODEM_MARK="$m/latch" OMAMOBILE_MODEM_RUN="$m/run" INVOCATION_ID="$1" bash -c '
+  eval "$(sed -n "/^modem_mark_failed() {$/,/^}$/p" profiles/modem.conf)"; modem_mark_failed'; }
+fresh; out=$(SERVICE_RESULT=success bash $s --stopped 2>&1) || fail "--stopped exits 0 during a bring-up"
+[[ ! -e $m/latch && $out == *"stopped cleanly during the bring-up"* ]] || fail "a clean stop before ONLINE removes this boot's start-up marker: $out"
+for res in exit-code timeout watchdog ''; do
+  fresh; SERVICE_RESULT=$res bash $s --stopped >/dev/null 2>&1; [[ -e $m/latch ]] || fail "a stop that ended in '$res' keeps the start-up marker"
+done
+printf '%s boot %s\n' 2026-01-01T00:00:00+00:00 00000000-0000-0000-0000-000000000000 > "$m/latch"
+SERVICE_RESULT=success bash $s --stopped >/dev/null 2>&1; [[ -e $m/latch ]] || fail "another boot's start-up marker is kept by --stopped"
+fresh; mark_failed aaaa; SERVICE_RESULT=success bash $s --stopped >/dev/null 2>&1
+[[ $(cat "$m/latch") == *"boot $(cat /proc/sys/kernel/random/boot_id) not ONLINE" ]] || fail "a bring-up that failed keeps its marker across a clean stop"
+out=$(start) && fail "and the next boot still refuses"
+fresh; : > "$m/run/intent-aaaa"; mark_failed aaaa; SERVICE_RESULT=success bash $s --stopped >/dev/null 2>&1
+[[ ! -e $m/latch ]] || fail "a cbd ended by the stop itself is no failed bring-up: $(cat "$m/latch")"
+rm -f "$m/run/intent-aaaa"
+grep -A5 'Left as it is for diagnosis' profiles/modem.conf | grep -c '^    modem_mark_failed$' >/dev/null || fail "profile_start marks a bring-up that never reached ONLINE"
 # --retry clears both markers and the refused copies, then goes on to start
 # (here: to the test stop point, past both marker checks, the hold flag
 # notwithstanding).

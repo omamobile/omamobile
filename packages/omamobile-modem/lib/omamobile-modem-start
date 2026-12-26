@@ -9,7 +9,8 @@
 #                                    below and the refused copies
 #   omamobile-modem-start --stopped  the unit's ExecStopPost: a clean stop
 #                                    removes this boot's modem-up marker and
-#                                    the refused copies
+#                                    the refused copies, or the bring-up
+#                                    marker when it came before ONLINE
 #
 # Two markers, both under /var/lib/omamobile, keep a hang from becoming a
 # reset loop (CONTRIBUTING.md 3.4; the 9a's starter does the same):
@@ -21,7 +22,10 @@
 #    the bring-up itself is the one case nothing should repeat on its own.
 #    A profile check that refuses (read-only, after the drivers) removes it
 #    again: a refusal is not a hang, and must not cost the next boot its
-#    modem. A cbd that never reaches ONLINE leaves it: look first.
+#    modem. A clean stop during the bring-up (a restart in the first 10-30 s
+#    of a boot) removes it too: the phone was alive to the end. A cbd that
+#    never reaches ONLINE leaves it, also across a clean stop (the profile
+#    then adds "not ONLINE" to its line): look first.
 #  - modem-up: written by the watcher at ONLINE, removed by --stopped when
 #    the unit stops (the reboot's shutdown, or a stop by hand) and the
 #    marker is this boot's. A boot that ends with the modem up and no stop,
@@ -126,6 +130,13 @@ refused_copies() { local c; c=$(compgen -G "$UP.refused-*" 2>/dev/null) || true;
 # the marker is a boot that ends without this running at all. A clean stop
 # of this boot's marker ends the streak: the refused copies go with it.
 stopped() {
+  # Stopped before ONLINE. Only for this boot's own marker, still as it was
+  # written (cbd hadn't given up), and a stop that systemd calls a success.
+  if [[ -e $MARK && ${SERVICE_RESULT:-} == success ]] && grep -q "boot $(boot_id)\$" "$MARK"; then
+    rm -f "$MARK"
+    sync
+    say "stopped cleanly during the bring-up: $MARK removed, the next boot starts the modem"
+  fi
   [[ -e $UP ]] || return 0
   if ! grep -q "boot $(boot_id)\$" "$UP"; then
     say "$UP is another boot's ($(cat "$UP")): not a stop of this boot's modem, kept"
