@@ -21,6 +21,7 @@ license=(MIT)
 depends=(alsa-ucm-conf bash bluez-utils python systemd linux-firmware-qcom linux-firmware-atheros
          rmtfs tqftpserv qrtr modemmanager libqmi networkmanager mobile-broadband-provider-info
          hexagonrpc libssc iio-sensor-proxy e2fsprogs util-linux)
+optdepends=('omamobile-gnss: GPS through the modem (QMI LOC)')
 makedepends=(alsa-utils m4)
 # AudioReach topology macros (BSD-3-Clause) for the loudspeaker topology,
 # which is the SM8450 HDK one: same WSA macro and WSA883x amplifiers.
@@ -96,6 +97,8 @@ package() {
   # Mobile data: a carrier-neutral NetworkManager profile (APN from the SIM).
   install -Dm600 "$startdir/omamobile-cellular.nmconnection" \
     "$pkgdir/usr/lib/NetworkManager/system-connections/omamobile-cellular.nmconnection"
+  # GNSS: the modem's engine over QMI LOC (omamobile-gnss reads this file)
+  install -Dm644 "$startdir/qmi-loc.conf" "$pkgdir/usr/share/omamobile/gnss/qmi-loc.conf"
   # Sensors: the SLPI's tree (built once on the phone), hexagonrpcd serving
   # it, and iio-sensor-proxy's sensor types on fastrpc-sdsp.
   install -Dm755 "$startdir/omamobile-ingot-sensors" "$pkgdir/usr/bin/omamobile-ingot-sensors"

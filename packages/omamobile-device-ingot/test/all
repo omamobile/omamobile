@@ -76,3 +76,6 @@ grep -q "^ExecStop=/usr/bin/omamobile-ingot-rtc save\$" omamobile-ingot-rtc.serv
 grep -qF 'ENV{SYSTEMD_WANTS}+="omamobile-ingot-rtc.service"' 82-omamobile-ingot-rtc.rules
 for f in omamobile-ingot-rtc 82-omamobile-ingot-rtc.rules omamobile-ingot-rtc-save.timer; do grep -qF "$f" PKGBUILD; done
 echo ok rtc
+grep -qx "ENGINE_UNLOCK=1" qmi-loc.conf
+grep -qF '"$pkgdir/usr/share/omamobile/gnss/qmi-loc.conf"' PKGBUILD
+echo ok gnss
