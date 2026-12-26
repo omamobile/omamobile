@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: MIT
+# Menu: no on-screen keyboard on open for touch-only devices (the lock-keypad
+# toggle). Opening the menu focused its search line, so squeekboard unfolded
+# under it; but the menu is a full-screen overlay that maps after the
+# keyboard, so its scrim sits above it and the first tap on a key cancels the
+# menu. The keyboard could never be typed on. Holding the power key showed it
+# every time (issue #1518).
+#
+# On a touch-only device, open(), openDmenu() and cancelDelete() now focus
+# keyCatcher, which already takes every key the search line forwards, so a
+# hardware keyboard still moves and picks rows; only typing to filter is
+# gone, and nothing asks for the on-screen keyboard. A dmenu in input mode,
+# which needs text, still focuses the search line. Without the toggle
+# nothing changes.
+
+diff --git i/shell/plugins/menu/Menu.qml w/shell/plugins/menu/Menu.qml
+--- i/shell/plugins/menu/Menu.qml
++++ w/shell/plugins/menu/Menu.qml
+@@ -72,6 +72,14 @@
+   property bool userMenuSettled: false
+   property bool opened: false
+   property string mode: "menu"
++  // Touch-only devices (the lock-keypad toggle): the search line keeps no
++  // focus, so no on-screen keyboard unfolds under a menu that covers it.
++  // Rows are tapped; a dmenu that asks for text still focuses the line.
++  property bool touchOnly: false
++  function focusKeys() {
++    if (touchOnly && mode !== "input") keyCatcher.forceActiveFocus()
++    else filterInput.forceActiveFocus()
++  }
+   readonly property bool dmenuActive: mode === "select" || mode === "input"
+   property string dmenuPrompt: ""
+   property var dmenuOptions: []
+@@ -916,7 +924,7 @@
+     root.deleteTarget = null
+     deleteConfirm.selectedIndex = 1
+     root.disarmPointer()
+-    Qt.callLater(function() { filterInput.forceActiveFocus() })
++    Qt.callLater(root.focusKeys)
+   }
+ 
+   function confirmDelete() {
+@@ -971,7 +979,7 @@
+     // their icons. Refresh here even when the desktop entry list did not change.
+     if (root.appLibrary) root.appLibrary.refreshIcons()
+ 
+-    Qt.callLater(function() { filterInput.forceActiveFocus() })
++    Qt.callLater(root.focusKeys)
+   }
+ 
+   function openDmenu(payload) {
+@@ -1001,7 +1009,7 @@
+     opened = true
+     rebuildDisplay()
+ 
+-    Qt.callLater(function() { filterInput.forceActiveFocus() })
++    Qt.callLater(root.focusKeys)
+   }
+   ListModel { id: displayModel }
+ 
+@@ -1189,6 +1197,16 @@
+     onFileChanged: reload()
+   }
+ 
++  FileView {
++    id: touchOnlyToggle
++    path: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/omarchy/toggles/lock-keypad"
++    watchChanges: true
++    printErrors: false
++    onLoaded: root.touchOnly = true
++    onLoadFailed: root.touchOnly = false
++    onFileChanged: reload()
++  }
++
+   // ---------------------------------------------------------------- guards
+   //
+   // `when:` (visibility) and `checked:` (✓ marker) are bash expressions the
