@@ -8,6 +8,7 @@
 #   omamobile-ingot-modem start      start the MPSS once rmtfs and tqftpserv run,
 #                                    wait for QMI, set it online, bring up the SIM
 #   omamobile-ingot-modem sim        bring up the SIM only (pull-up, power, session)
+#   omamobile-ingot-modem watch      open the SIM session again after a hot swap
 set -euo pipefail
 efs=/var/lib/omamobile/modem-efs
 # rmtfs -o names (storage.c): modem_fs1 <- modemst1 ...
@@ -90,15 +91,37 @@ sim() {
     echo "no SIM card"
     return 0
   fi
-  # Stock Android's RIL activates the primary GW session; ModemManager does
-  # not, and fails with "GW primary session index unknown" (sim-missing).
-  local slot=${found%% *} aid=${found#* }
+  session "$found"
+}
+
+# Stock Android's RIL activates the primary GW session; ModemManager does
+# not, and fails with "GW primary session index unknown" (sim-missing).
+# $1 is "slot aid" from first_usim.
+session() {
+  local slot=${1%% *} aid=${1#* }
   if "${qmi[@]}" --uim-get-card-status 2>/dev/null | grep -q "Primary GW:   slot"; then
     echo "SIM in slot $slot, session already active"
   else
     "${qmi[@]}" --uim-change-provisioning-session="session-type=primary-gw-provisioning,activate=yes,slot=$slot,aid=$aid" >/dev/null
     echo "SIM in slot $slot, primary session activated"
   fi
+}
+
+# A SIM inserted while the phone runs: the modem sees the card (the pull-up
+# holds) but opens no session, so ModemManager stays at sim-missing. Every
+# 10 s, over QMI only (no register access, no power cycle), open the primary
+# session when a USIM is present without one; ModemManager then re-probes
+# the modem on its own and NetworkManager reconnects.
+watch() {
+  local st found
+  while :; do
+    st=$("${qmi[@]}" --uim-get-card-status 2>/dev/null) || st=
+    if [[ -n $st && $st == *"Primary GW:   session doesn't exist"* ]]; then
+      found=$(first_usim) || found=
+      [[ -n $found ]] && session "$found"
+    fi
+    sleep 10
+  done
 }
 
 modem_rproc() {
@@ -143,5 +166,6 @@ case ${1:-} in
   efs-init) efs_init ;;
   start) start ;;
   sim) sim ;;
-  *) echo "Usage: omamobile-ingot-modem efs-init|start|sim" >&2; exit 2 ;;
+  watch) watch ;;
+  *) echo "Usage: omamobile-ingot-modem efs-init|start|sim|watch" >&2; exit 2 ;;
 esac

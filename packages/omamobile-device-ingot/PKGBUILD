@@ -90,7 +90,7 @@ package() {
   # Modem: EFS copies served read-only by rmtfs, then the MPSS started.
   install -Dm755 "$startdir/omamobile-ingot-modem" "$pkgdir/usr/bin/omamobile-ingot-modem"
   local u
-  for u in omamobile-ingot-modem-efs omamobile-ingot-rmtfs omamobile-ingot-modem; do
+  for u in omamobile-ingot-modem-efs omamobile-ingot-rmtfs omamobile-ingot-modem omamobile-ingot-sim-watch; do
     install -Dm644 "$startdir/$u.service" "$pkgdir/usr/lib/systemd/system/$u.service"
   done
   # Mobile data: a carrier-neutral NetworkManager profile (APN from the SIM).
@@ -122,6 +122,7 @@ package() {
   ln -s ../sshd.service "$wants/sshd.service"
   ln -s ../omamobile-qcom-boot-success.service "$wants/omamobile-qcom-boot-success.service"
   ln -s ../omamobile-ingot-modem.service "$wants/omamobile-ingot-modem.service"
+  ln -s ../omamobile-ingot-sim-watch.service "$wants/omamobile-ingot-sim-watch.service"
   ln -s ../ModemManager.service "$wants/ModemManager.service"
   ln -s ../omamobile-ingot-sensors.service "$wants/omamobile-ingot-sensors.service"
   install -d "$pkgdir/usr/lib/systemd/system/timers.target.wants"

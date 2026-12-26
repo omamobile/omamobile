@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Open the SIM's primary session again when a card is inserted while the
+# phone runs (ModemManager does not, and stays at sim-missing). QMI only.
+[Unit]
+Description=Solana Saga SIM hot-swap session
+ConditionPathExists=!/etc/omamobile/modem.disable
+BindsTo=omamobile-ingot-modem.service
+After=omamobile-ingot-modem.service ModemManager.service
+
+[Service]
+ExecStart=/usr/bin/omamobile-ingot-modem watch
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
