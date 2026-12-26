@@ -350,6 +350,7 @@ class Service:
         # start-up.
         self.apn = dict(value='', source='', attach='', attach_source='')
         self.next_poll = 0
+        self.poll_due = True
         self.published = None
         self.subscribers = []
         self.broadcast_line = None
@@ -478,6 +479,7 @@ class Service:
             if len(packet) >= 12:
                 self.radio = RADIO.get(struct.unpack_from('<I', packet, 8)[0], 'unknown')
             self.next_poll = 0
+            self.poll_due = True
             self.publish()
         elif ident == 0x0804:
             # IND_PHONE_RESET: the CP asks for a reset (after a carrier
@@ -487,6 +489,7 @@ class Service:
         elif ident == 0x0210:
             # IND_SIM_STATUS_CHANGED carries nothing we read: poll again.
             self.next_poll = 0
+            self.poll_due = True
         elif ident == 0x0905:
             # IND_NITZ_TIME_RECEIVED: the network's time zone, for whoever
             # sets the phone's zone from it. Kept as sent, with when it came.
@@ -536,11 +539,13 @@ class Service:
             # IND_NTW_STATE_CHANGED: read the registration again soon (it
             # can come every second or two while the modem searches).
             self.next_poll = min(self.next_poll, time.monotonic() + 5)
+            self.poll_due = True
         elif ident == 0x074a:
             domain, cause, additional = registration_failure(packet)
             print('Registration failed: domain', domain, 'cause', cause,
                   'additional cause', additional, flush=True)
             self.next_poll = 0
+            self.poll_due = True
         elif ident == 0x0d01:
             if len(packet) < 13:
                 raise ValueError('Truncated incoming call')
@@ -680,9 +685,19 @@ class Service:
         self.publish()
 
     def poll(self):
-        """Read-only network status every 30 s (and at once after a change)."""
+        """Read-only network status every 30 s (and at once after a change).
+
+        Skipped while the screen is known off unless an indication or state
+        change marked a poll due, so idle screen-off time does not wake the
+        modem's PCIe link every 30 s. Note that the sleep hook's
+        screen-state(on=False, hold=10) call also sets screen_on=False while
+        the panel is still lit, pausing periodic polls during that hold too.
+        """
+        if self.screen_on is False and not self.poll_due:
+            return
         if time.monotonic() < self.next_poll:
             return
+        self.poll_due = False
         self.next_poll = time.monotonic() + 30
         # GET_SIM_STATUS and GET_RADIO_POWER: the probe's read-only requests.
         try:
@@ -927,6 +942,9 @@ class Service:
                 # reporting. Cache only after both replies succeed.
                 self.client.request(0x0928, struct.pack('<I', 0xffffffff if on else 0), timeout=5)
                 self.screen_on = on
+                if on:
+                    self.next_poll = 0
+                    self.poll_due = True
             if hold:
                 # The sleep hook's "off" with the panel still lit: keep
                 # follow_screen from taking it back before the freeze.
@@ -942,6 +960,7 @@ class Service:
                 raise RuntimeError('Call in progress')
             radio(on)
             self.next_poll = 0
+            self.poll_due = True
             return dict(radio='on' if on else 'off')
         if action == 'power-status':
             return dict(screen_on=self.screen_on, indications=dict(self.indication_counts))
@@ -1214,7 +1233,7 @@ def main():
         SOCKET.unlink(missing_ok=True)
         server.bind(str(SOCKET))
         server.listen(16)
-        server.settimeout(.1)
+        server.setblocking(False)
         # The control group reaches the socket through the directory's group
         # bit; the rest of /run/omamobile-sit stays root's (0600 files).
         clients, gid = allowed_uids(settings['control'].get('group', 'wheel'))
@@ -1245,16 +1264,34 @@ def main():
                 if not cp.online():
                     raise RuntimeError('CP left ONLINE; the modem unit keeps its crash record')
                 next_cp_check = time.monotonic() + 2
-            # next_indication(0) drains queued packets, but a positive timeout
-            # is needed to read newly arrived device bytes.
-            packet = client.next_indication(.05)
-            if packet:
-                service.event(packet)
+            # Wait on both the control socket and the modem IPC fd in a single
+            # select() instead of waking on short polling timeouts while idle.
+            # Keep the 1.0 s cap unless every future timer is also listed in
+            # deadlines: the cap makes a forgotten timer harmless.
+            now = time.monotonic()
+            deadlines = [next_cp_check]
+            if service.screen_on is not False or service.poll_due:
+                deadlines.append(service.next_poll)
+            if args.bringup:
+                if service.follow:
+                    deadlines.append(service.next_screen_check)
+                if service.reconnect_at is not None:
+                    deadlines.append(service.reconnect_at)
+            if service.hangup_deadline is not None:
+                deadlines.append(service.hangup_deadline)
+            wait = 0.0 if (client.indications or len(client.buffer) >= 6) else max(0.0, min(1.0, min(deadlines) - now))
+            readable, _, _ = select.select([server, client.fd], [], [], wait)
+            if client.fd in readable or client.indications or len(client.buffer) >= 6:
+                packet = client.next_indication(0.05)
+                if packet:
+                    service.event(packet)
             service.reap()
             service.broadcast()
+            if server not in readable:
+                continue
             try:
                 connection, _ = server.accept()
-            except socket.timeout:
+            except BlockingIOError:
                 continue
             if not serve_one(service, connection, clients):
                 connection.close()

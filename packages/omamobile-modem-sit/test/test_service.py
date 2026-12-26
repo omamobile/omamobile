@@ -225,6 +225,45 @@ class ServiceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.service.dispatch(dict(action='screen-state',on=False,hold=bad))
 
+    def test_periodic_poll_pauses_while_screen_is_off_and_resumes_on_events_or_wake(self):
+        self.client.request.return_value = b'\x00' * 16
+        # Initial poll runs once and clears poll_due.
+        with patch.object(app_service.time, 'monotonic', return_value=100):
+            self.service.poll()
+        self.assertGreater(self.client.request.call_count, 0)
+        self.assertFalse(self.service.poll_due)
+        # Screen off: periodic 30 s poll does not wake the modem PCIe link.
+        self.service.screen_on = False
+        self.client.request.reset_mock()
+        with patch.object(app_service.time, 'monotonic', return_value=200):
+            self.service.poll()
+        self.client.request.assert_not_called()
+        # Unsolicited network change still triggers a poll even while dark.
+        pkt = struct.pack('<BBHH', 2, 0, 0x070e, 8)
+        with patch.object(app_service.time, 'monotonic', return_value=200):
+            self.service.event(pkt)
+            self.assertTrue(self.service.poll_due)
+        with patch.object(app_service.time, 'monotonic', return_value=206):
+            self.service.poll()
+        self.assertGreater(self.client.request.call_count, 0)
+        self.assertFalse(self.service.poll_due)
+        # Radio state indication (0x0802) marks a poll due while dark.
+        self.service.event(struct.pack('<BBHHI', 2, 0, 0x0802, 12, 1))
+        self.assertTrue(self.service.poll_due)
+        self.assertEqual(self.service.next_poll, 0)
+        self.service.poll_due = False
+        # Radio action also marks a poll due while dark.
+        with patch.object(app_service, 'radio'):
+            self.service.dispatch(dict(action='radio', on=True))
+        self.assertTrue(self.service.poll_due)
+        self.assertEqual(self.service.next_poll, 0)
+        self.service.poll_due = False
+        # Turning screen back on schedules an immediate refresh poll.
+        self.client.request.reset_mock()
+        self.service.dispatch(dict(action='screen-state', on=True))
+        self.assertTrue(self.service.poll_due)
+        self.assertEqual(self.service.next_poll, 0)
+
     def test_public_state_has_no_numbers(self):
         self.service.new_call('+12025550123','incoming','ringing-in',7)
         state=json.loads((self.root/'state.json').read_text())
