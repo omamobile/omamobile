@@ -1,0 +1,1951 @@
+# Opt-in dual-panel monitor handoff ("overlap the announcement, not the
+# hardware") for dual-DSI folding hardware where enabling a second DSI
+# output requires disabling the outgoing one first (dc9x00 active_mask == 0).
+# Off by default on non-folding devices unless opted in via
+# `hl.monitor({ ..., handoff = true })` or `OMAMOBILE_MONITOR_HANDOFF=1`
+# (and `OMAMOBILE_SINGLE_LOGICAL_MONITOR` != 0 when handoff is active).
+
+diff --git a/src/config/lua/bindings/LuaBindingsConfigRules.cpp b/src/config/lua/bindings/LuaBindingsConfigRules.cpp
+index 25b1c04..0aa5967 100644
+--- a/src/config/lua/bindings/LuaBindingsConfigRules.cpp
++++ b/src/config/lua/bindings/LuaBindingsConfigRules.cpp
+@@ -175,6 +175,11 @@ namespace {
+              p.rule().m_maxAvgLuminance = sc<int>(*sc<const Config::INTEGER*>(v->data()));
+              return true;
+          }},
++        {"handoff", []() -> ILuaConfigValue* { return new CLuaConfigBool(false); },
++         [](ILuaConfigValue* v, CMonitorRuleParser& p) {
++             p.rule().m_handoff = *sc<const Config::BOOL*>(v->data());
++             return true;
++         }},
+     };
+ 
+     static_assert(sizeof(Internal::WINDOW_RULE_EFFECT_DESCS) / sizeof(Internal::SWindowRuleEffectDesc) == Internal::WE::WINDOW_RULE_EFFECT_LAST_STATIC - 1);
+diff --git a/src/config/shared/monitor/MonitorRule.hpp b/src/config/shared/monitor/MonitorRule.hpp
+index b5ebb48..6af65cd 100644
+--- a/src/config/shared/monitor/MonitorRule.hpp
++++ b/src/config/shared/monitor/MonitorRule.hpp
+@@ -67,5 +67,6 @@ namespace Config {
+ 
+         drmModeModeInfo    m_drmMode = {};
+         std::optional<int> m_vrr;
++        bool               m_handoff = false;
+     };
+ };
+diff --git a/src/config/shared/monitor/MonitorRuleManager.cpp b/src/config/shared/monitor/MonitorRuleManager.cpp
+index dcb08f6..5c715f7 100644
+--- a/src/config/shared/monitor/MonitorRuleManager.cpp
++++ b/src/config/shared/monitor/MonitorRuleManager.cpp
+@@ -5,12 +5,17 @@
+ #include "../../../output/Monitor.hpp"
+ #include "../../../Compositor.hpp"
+ #include "../../../event/EventBus.hpp"
++#include "../../../managers/ProtocolManager.hpp"
++#include "../../../managers/SessionLockManager.hpp"
+ #include "../../../managers/eventLoop/EventLoopManager.hpp"
+ #include "../../../managers/fullscreen/FullscreenController.hpp"
++#include "../../../render/Renderer.hpp"
+ #include "../../../state/MonitorLayoutController.hpp"
+ #include "../../../state/MonitorState.hpp"
+ 
++#include <cstdlib>
+ #include <ranges>
++#include <string_view>
+ #include <hyprutils/utils/ScopeGuard.hpp>
+ 
+ using namespace Config;
+@@ -128,12 +133,50 @@ void CMonitorRuleManager::scheduleReload() {
+         return;
+ 
+     m_reloadScheduled = true;
++
++    static const bool ENV_HANDOFF = [] {
++        const char* env = getenv("OMAMOBILE_MONITOR_HANDOFF");
++        return env && std::string_view{env} == "1";
++    }();
++    const bool ANY_RULE_HANDOFF = std::ranges::any_of(m_rules, [](const auto& r) { return r.m_handoff; });
++    const bool HANDOFF_ACTIVE   = g_pProtocolManager && g_pProtocolManager->isMonitorHandoffActive();
++
++    if (!(ENV_HANDOFF || ANY_RULE_HANDOFF || HANDOFF_ACTIVE))
++        return;
++
++    const bool ALL_DPMS_OFF = std::ranges::all_of(State::monitorState()->monitors(), [](const auto& m) { return !m || !m->m_dpmsStatus; });
++
++    if ((!g_pCompositor || !g_pCompositor->m_isShuttingDown) && g_pEventLoopManager &&
++        (ENV_HANDOFF || ALL_DPMS_OFF || State::monitorState()->monitors().empty() || HANDOFF_ACTIVE)) {
++        g_pEventLoopManager->doLater([this] {
++            if (m_reloadScheduled) {
++                m_reloadScheduled = false;
++                ensureMonitorStatus();
++            }
++        });
++    }
+ }
+ 
+ void CMonitorRuleManager::ensureMonitorStatus() {
+-    std::vector<PHLMONITOR>       monsForRefresh;
++    struct SPendingMonitorRule {
++        PHLMONITOR                   monitor;
++        CMonitorRule                 rule;
++        eMonitorRuleComparisonResult cmp           = COMPARISON_FULL_MATCH;
++        bool                         mustApplySoft = false;
++    };
++
++    static const bool ENV_HANDOFF = [] {
++        const char* env = getenv("OMAMOBILE_MONITOR_HANDOFF");
++        return env && std::string_view{env} == "1";
++    }();
++
++    std::vector<SPendingMonitorRule> pendingRules;
++    std::vector<PHLMONITOR>          monsForRefresh;
++    size_t                           disablingCount   = 0;
++    size_t                           enablingCount    = 0;
++    bool                             handoffRequested = false;
+ 
+-    Hyprutils::Utils::CScopeGuard x([this] { m_events.stateReloaded.emit(); });
++    Hyprutils::Utils::CScopeGuard    x([this] { m_events.stateReloaded.emit(); });
+ 
+     for (auto const& m : State::monitorState()->allMonitors()) {
+         if (!m || !m->m_output || m->m_isUnsafeFallback)
+@@ -158,19 +201,89 @@ void CMonitorRuleManager::ensureMonitorStatus() {
+         if (!mustApplySoft && cmp == COMPARISON_FULL_MATCH)
+             continue;
+ 
++        if (m->m_enabled && rule.m_disabled) {
++            disablingCount++;
++            if (rule.m_handoff)
++                handoffRequested = true;
++        } else if (!m->m_enabled && !rule.m_disabled) {
++            enablingCount++;
++            if (rule.m_handoff)
++                handoffRequested = true;
++        }
++
++        pendingRules.emplace_back(SPendingMonitorRule{
++            .monitor       = m,
++            .rule          = std::move(rule),
++            .cmp           = cmp,
++            .mustApplySoft = mustApplySoft,
++        });
++    }
++
++    static const bool SINGLE_LOGICAL = ENV_HANDOFF && [] {
++        const char* env = getenv("OMAMOBILE_SINGLE_LOGICAL_MONITOR");
++        return !(env && std::string_view{env} == "0");
++    }();
++
++    if (SINGLE_LOGICAL && disablingCount == 1 && enablingCount == 1 && State::monitorState()->monitors().size() == 1) {
++        SPendingMonitorRule* outgoing = nullptr;
++        SPendingMonitorRule* incoming = nullptr;
++        for (auto& pending : pendingRules) {
++            if (pending.rule.m_disabled && pending.monitor && pending.monitor->m_enabled)
++                outgoing = &pending;
++            else if (!pending.rule.m_disabled && pending.monitor && !pending.monitor->m_enabled)
++                incoming = &pending;
++        }
++        if (outgoing && incoming && outgoing->monitor->rebindOutputFrom(incoming->monitor, Config::CMonitorRule{outgoing->rule}, Config::CMonitorRule{incoming->rule})) {
++            m_reloadScheduled = false;
++            return;
++        }
++    }
++
++    const bool USE_HANDOFF_ORDER = handoffRequested || ENV_HANDOFF;
++
++    if (USE_HANDOFF_ORDER && disablingCount > 0 && g_pProtocolManager) {
++        if ((enablingCount > 0 || State::monitorState()->monitors().size() <= 1) && g_pHyprRenderer &&
++            (!g_pSessionLockManager || !g_pSessionLockManager->isSessionLocked())) {
++            for (auto const& pending : pendingRules) {
++                if (pending.rule.m_disabled && pending.monitor && pending.monitor->m_enabled) {
++                    g_pHyprRenderer->captureMonitorHandoffSnapshot(pending.monitor);
++                    break;
++                }
++            }
++        }
++        if (enablingCount > 0)
++            g_pProtocolManager->beginMonitorHandoff();
++    }
++
++    auto applyPending = [&](SPendingMonitorRule& pending) {
++        auto& m     = pending.monitor;
+         m->m_splash = nullptr;
+ 
+         monsForRefresh.emplace_back(m);
+ 
+-        if (cmp != COMPARISON_NO_MATCH) {
+-            m->applyMonitorRuleSoft(Config::CMonitorRule{rule});
+-            continue;
++        if (pending.cmp != COMPARISON_NO_MATCH) {
++            m->applyMonitorRuleSoft(Config::CMonitorRule{pending.rule});
++            return;
+         }
+ 
+-        if (!m->applyMonitorRule(Config::CMonitorRule{rule})) {
++        if (!m->applyMonitorRule(Config::CMonitorRule{pending.rule})) {
+             LOG(Log::ERR, "[MonitorRuleManager] failed to apply rule to {}!", m->m_name);
+-            continue;
++            return;
++        }
++    };
++
++    if (USE_HANDOFF_ORDER) {
++        // Disable outgoing monitors before configuring/enabling incoming ones so single-CRTC
++        // or dual-DSI hardware (e.g. dc9x00 active_mask == 0) never sees overlapping active outputs.
++        for (const bool disablePass : {true, false}) {
++            for (auto& pending : pendingRules) {
++                if (pending.rule.m_disabled == disablePass)
++                    applyPending(pending);
++            }
+         }
++    } else {
++        for (auto& pending : pendingRules)
++            applyPending(pending);
+     }
+ 
+     m_reloadScheduled = false;
+@@ -178,12 +291,24 @@ void CMonitorRuleManager::ensureMonitorStatus() {
+     if (monsForRefresh.empty())
+         return;
+ 
+-    for (const auto& m : monsForRefresh) {
++    auto refreshMonitor = [](const PHLMONITOR& m) {
+         if (!m->m_output)
+-            continue;
++            return;
+ 
+         if (m->m_enabled == m->m_activeMonitorRule.m_disabled)
+             m->m_activeMonitorRule.m_disabled ? m->onDisconnect() : m->onConnect(true);
++    };
++
++    if (USE_HANDOFF_ORDER) {
++        for (const bool disablePass : {true, false}) {
++            for (const auto& m : monsForRefresh) {
++                if (m->m_activeMonitorRule.m_disabled == disablePass)
++                    refreshMonitor(m);
++            }
++        }
++    } else {
++        for (const auto& m : monsForRefresh)
++            refreshMonitor(m);
+     }
+ 
+     // a rule's vrr only takes effect through ensureVRR, which a config reload runs
+diff --git a/src/managers/ProtocolManager.cpp b/src/managers/ProtocolManager.cpp
+index fe15539..2d111ae 100644
+--- a/src/managers/ProtocolManager.cpp
++++ b/src/managers/ProtocolManager.cpp
+@@ -77,8 +77,13 @@
+ #include "../event/EventBus.hpp"
+ #include "../render/Renderer.hpp"
+ #include "../Compositor.hpp"
++#include "../managers/SessionLockManager.hpp"
++#include "../managers/eventLoop/EventLoopManager.hpp"
++#include "../state/FallbackState.hpp"
+ #include "content-type-v1.hpp"
+ 
++#include <algorithm>
++#include <chrono>
+ #include <aquamarine/buffer/Buffer.hpp>
+ #include <xf86drm.h>
+ #include <aquamarine/backend/Backend.hpp>
+@@ -109,6 +114,164 @@ static void retireOutputGlobal(const std::string& name) {
+     PROTO::defunctOutputs.emplace_back(old);
+ }
+ 
++static constexpr auto MONITOR_HANDOFF_TIMEOUT       = std::chrono::milliseconds(2000);
++static constexpr auto MONITOR_HANDOFF_RETIRE_SETTLE = std::chrono::milliseconds(50);
++static constexpr auto MONITOR_HANDOFF_RETIRE_MAX    = std::chrono::milliseconds(5000);
++
++void CProtocolManager::beginMonitorHandoff() {
++    if (g_pCompositor && g_pCompositor->m_isShuttingDown)
++        return;
++
++    m_monitorHandoffActive = true;
++
++    m_retireOutputBoundListener.reset();
++    m_retireTargetOutput.reset();
++
++    if (m_retireTimer) {
++        if (g_pEventLoopManager)
++            g_pEventLoopManager->removeTimer(m_retireTimer);
++        m_retireTimer.reset();
++    }
++
++    if (m_handoffTimer && g_pEventLoopManager)
++        g_pEventLoopManager->removeTimer(m_handoffTimer);
++
++    m_handoffTimer = makeShared<CEventLoopTimer>(
++        MONITOR_HANDOFF_TIMEOUT,
++        [this](SP<CEventLoopTimer>, void*) {
++            if (!g_pProtocolManager || g_pProtocolManager.get() != this)
++                return;
++
++            LOG(Log::WARN, "Monitor handoff timed out after {}ms without replacement output; completing cleanup", MONITOR_HANDOFF_TIMEOUT.count());
++            endMonitorHandoff();
++        },
++        nullptr);
++
++    if (g_pEventLoopManager)
++        g_pEventLoopManager->addTimer(m_handoffTimer);
++}
++
++void CProtocolManager::endMonitorHandoff() {
++    const bool WAS_ACTIVE  = m_monitorHandoffActive;
++    m_monitorHandoffActive = false;
++
++    if (m_handoffTimer) {
++        if (g_pEventLoopManager)
++            g_pEventLoopManager->removeTimer(m_handoffTimer);
++        m_handoffTimer.reset();
++    }
++
++    flushDeferredOutputRetirements();
++
++    if (g_pHyprRenderer)
++        g_pHyprRenderer->clearMonitorHandoffBackdrop();
++
++    if (WAS_ACTIVE && (!g_pCompositor || !g_pCompositor->m_isShuttingDown)) {
++        if (State::fallbackState())
++            State::fallbackState()->ensureFallbackIfEmpty();
++
++        if (g_pSessionLockManager)
++            g_pSessionLockManager->onMonitorHandoffTimeout();
++    }
++}
++
++bool CProtocolManager::isMonitorHandoffActive() const {
++    return m_monitorHandoffActive;
++}
++
++bool CProtocolManager::allDeferredClientsBoundTo(const SP<CWLOutputProtocol>& replacement) const {
++    if (!replacement)
++        return true;
++
++    for (auto const& entry : m_deferredOutputRetirements) {
++        if (!entry.proto)
++            continue;
++
++        for (auto* c : entry.proto->boundClients()) {
++            if (replacement->outputResourcesFrom(c).empty())
++                return false;
++        }
++    }
++
++    return true;
++}
++
++void CProtocolManager::armRetireTimer(std::chrono::milliseconds delay) {
++    if (m_retireTimer) {
++        if (g_pEventLoopManager)
++            g_pEventLoopManager->removeTimer(m_retireTimer);
++        m_retireTimer.reset();
++    }
++
++    if ((g_pCompositor && g_pCompositor->m_isShuttingDown) || !g_pEventLoopManager) {
++        flushDeferredOutputRetirements();
++        return;
++    }
++
++    m_retireTimer = makeShared<CEventLoopTimer>(
++        delay,
++        [this](SP<CEventLoopTimer>, void*) {
++            if (!g_pProtocolManager || g_pProtocolManager.get() != this)
++                return;
++
++            m_retireTimer.reset();
++            flushDeferredOutputRetirements();
++        },
++        nullptr);
++
++    g_pEventLoopManager->addTimer(m_retireTimer);
++}
++
++void CProtocolManager::scheduleDeferredOutputRetirements(SP<CWLOutputProtocol> replacement) {
++    m_retireOutputBoundListener.reset();
++    m_retireTargetOutput.reset();
++
++    if (m_deferredOutputRetirements.empty())
++        return;
++
++    if (!replacement || allDeferredClientsBoundTo(replacement)) {
++        armRetireTimer(MONITOR_HANDOFF_RETIRE_SETTLE);
++        return;
++    }
++
++    m_retireTargetOutput = replacement;
++    armRetireTimer(MONITOR_HANDOFF_RETIRE_MAX);
++
++    m_retireOutputBoundListener = replacement->m_events.outputBound.listen([this](SP<CWLOutputResource>) {
++        auto target = m_retireTargetOutput.lock();
++        if (!target || allDeferredClientsBoundTo(target)) {
++            m_retireOutputBoundListener.reset();
++            m_retireTargetOutput.reset();
++            armRetireTimer(MONITOR_HANDOFF_RETIRE_SETTLE);
++        }
++    });
++}
++
++void CProtocolManager::flushDeferredOutputRetirements() {
++    m_retireOutputBoundListener.reset();
++    m_retireTargetOutput.reset();
++
++    if (m_retireTimer) {
++        if (g_pEventLoopManager)
++            g_pEventLoopManager->removeTimer(m_retireTimer);
++        m_retireTimer.reset();
++    }
++
++    auto pending = std::move(m_deferredOutputRetirements);
++    m_deferredOutputRetirements.clear();
++
++    for (auto const& entry : pending) {
++        if (PROTO::outputs.contains(entry.name) && PROTO::outputs.at(entry.name) == entry.proto)
++            PROTO::outputs.erase(entry.name);
++
++        if (entry.proto && !entry.proto->isDefunct())
++            entry.proto->remove();
++
++        if (entry.proto)
++            PROTO::defunctOutputs.emplace_back(entry.proto);
++    }
++}
++
+ void CProtocolManager::onMonitorModeChange(PHLMONITOR pMonitor) {
+     const bool ISMIRROR = pMonitor->isMirror();
+ 
+@@ -145,20 +308,64 @@ CProtocolManager::CProtocolManager() {
+         if (M->isMirror())
+             return;
+ 
+-        retireOutputGlobal(M->m_name);
++        // Overlap wl_output global announcements during handoff: create the replacement
++        // global before retiring the outgoing/deferred global so Wayland clients never see
++        // 0 outputs and tear down/rebuild shell surfaces into placeholder screens.
++        SP<CWLOutputProtocol> existingOld;
++        if (PROTO::outputs.contains(M->m_name)) {
++            if (m_monitorHandoffActive) {
++                existingOld = PROTO::outputs.at(M->m_name);
++                PROTO::outputs.erase(M->m_name);
++            } else
++                retireOutputGlobal(M->m_name);
++        }
+ 
+         auto ref = makeShared<CWLOutputProtocol>(&wl_output_interface, 4, std::format("WLOutput ({})", M->m_name), M->m_self.lock());
+         PROTO::outputs.emplace(M->m_name, ref);
+         ref->m_self = ref;
+ 
+         m_modeChangeListeners[M->m_name] = M->m_events.modeChanged.listen([this, M] { onMonitorModeChange(M); });
++
++        if (!M->m_isUnsafeFallback && m_monitorHandoffActive) {
++            if (existingOld && !std::ranges::any_of(m_deferredOutputRetirements, [&](const auto& e) { return e.proto == existingOld; }))
++                m_deferredOutputRetirements.emplace_back(SDeferredOutputRetirement{M->m_name, existingOld});
++
++            if (g_pSessionLockManager)
++                g_pSessionLockManager->onMonitorHandoffComplete(M);
++
++            if (g_pHyprRenderer)
++                g_pHyprRenderer->beginMonitorHandoffBackdrop(M);
++
++            m_monitorHandoffActive = false;
++            if (m_handoffTimer) {
++                if (g_pEventLoopManager)
++                    g_pEventLoopManager->removeTimer(m_handoffTimer);
++                m_handoffTimer.reset();
++            }
++
++            scheduleDeferredOutputRetirements(ref);
++        } else if (existingOld) {
++            if (!existingOld->isDefunct())
++                existingOld->remove();
++            PROTO::defunctOutputs.emplace_back(existingOld);
++        }
+     });
+ 
+     static auto P2 = Event::bus()->m_events.monitor.removed.listen([this](PHLMONITOR M) {
++        m_modeChangeListeners.erase(M->m_name);
++
+         if (!PROTO::outputs.contains(M->m_name))
+             return;
++
++        if (m_monitorHandoffActive && !M->m_isUnsafeFallback) {
++            auto proto = PROTO::outputs.at(M->m_name);
++            if (!std::ranges::any_of(m_deferredOutputRetirements, [&](const auto& e) { return e.proto == proto; }))
++                m_deferredOutputRetirements.emplace_back(SDeferredOutputRetirement{M->m_name, proto});
++            LOG(Log::DEBUG, "Monitor handoff: deferring wl_output removal for {}", M->m_name);
++            return;
++        }
++
+         PROTO::outputs.at(M->m_name)->remove();
+-        m_modeChangeListeners.erase(M->m_name);
+     });
+ 
+     // Core
+@@ -267,6 +474,18 @@ CProtocolManager::CProtocolManager() {
+ 
+ CProtocolManager::~CProtocolManager() {
+     // this is dumb but i don't want to replace all 600 PROTO with the right thing
++    m_monitorHandoffActive = false;
++    if (g_pHyprRenderer)
++        g_pHyprRenderer->clearMonitorHandoffBackdrop();
++    m_retireOutputBoundListener.reset();
++    m_retireTargetOutput.reset();
++    if (m_handoffTimer && g_pEventLoopManager)
++        g_pEventLoopManager->removeTimer(m_handoffTimer);
++    m_handoffTimer.reset();
++    if (m_retireTimer && g_pEventLoopManager)
++        g_pEventLoopManager->removeTimer(m_retireTimer);
++    m_retireTimer.reset();
++    m_deferredOutputRetirements.clear();
+ 
+     // Output
+     PROTO::outputs.clear();
+diff --git a/src/managers/ProtocolManager.hpp b/src/managers/ProtocolManager.hpp
+index 86c6c0d..3a96306 100644
+--- a/src/managers/ProtocolManager.hpp
++++ b/src/managers/ProtocolManager.hpp
+@@ -3,7 +3,14 @@
+ #include "../defines.hpp"
+ #include "../helpers/memory/Memory.hpp"
+ #include "../helpers/signal/Signal.hpp"
++#include "eventLoop/EventLoopTimer.hpp"
++#include <chrono>
++#include <string>
++#include <string_view>
+ #include <unordered_map>
++#include <vector>
++
++class CWLOutputProtocol;
+ 
+ class CProtocolManager {
+   public:
+@@ -12,10 +19,29 @@ class CProtocolManager {
+ 
+     bool isGlobalPrivileged(const wl_global* global);
+ 
++    void beginMonitorHandoff();
++    void endMonitorHandoff();
++    bool isMonitorHandoffActive() const;
++
+   private:
++    struct SDeferredOutputRetirement {
++        std::string           name;
++        SP<CWLOutputProtocol> proto;
++    };
++
+     std::unordered_map<std::string, CHyprSignalListener> m_modeChangeListeners;
++    std::vector<SDeferredOutputRetirement>               m_deferredOutputRetirements;
++    bool                                                 m_monitorHandoffActive = false;
++    SP<CEventLoopTimer>                                  m_handoffTimer;
++    SP<CEventLoopTimer>                                  m_retireTimer;
++    WP<CWLOutputProtocol>                                m_retireTargetOutput;
++    CHyprSignalListener                                  m_retireOutputBoundListener;
+ 
+     void                                                 onMonitorModeChange(PHLMONITOR pMonitor);
++    void                                                 scheduleDeferredOutputRetirements(SP<CWLOutputProtocol> replacement);
++    bool                                                 allDeferredClientsBoundTo(const SP<CWLOutputProtocol>& replacement) const;
++    void                                                 armRetireTimer(std::chrono::milliseconds delay);
++    void                                                 flushDeferredOutputRetirements();
+ };
+ 
+ inline UP<CProtocolManager> g_pProtocolManager;
+diff --git a/src/managers/SessionLockManager.cpp b/src/managers/SessionLockManager.cpp
+index 960127b..32e3072 100644
+--- a/src/managers/SessionLockManager.cpp
++++ b/src/managers/SessionLockManager.cpp
+@@ -6,6 +6,7 @@
+ #include "../render/Renderer.hpp"
+ #include "../desktop/state/FocusState.hpp"
+ #include "../desktop/view/SessionLock.hpp"
++#include "../managers/ProtocolManager.hpp"
+ #include "../managers/SeatManager.hpp"
+ #include "../managers/input/InputManager.hpp"
+ #include "../managers/eventLoop/EventLoopManager.hpp"
+@@ -19,6 +20,9 @@ SSessionLockSurface::SSessionLockSurface(SP<CSessionLockSurface> surface_) : sur
+     listeners.map = surface_->m_events.map.listen([this] {
+         mapped = true;
+ 
++        if (g_pSessionLockManager)
++            g_pSessionLockManager->onLockSurfaceMapped(this);
++
+         g_pInputManager->simulateMouseMovement();
+ 
+         const auto PMONITOR = State::monitorState()->query().id(iMonitorID).run();
+@@ -80,6 +84,8 @@ void CSessionLockManager::onNewSessionLock(SP<CSessionLock> pLock) {
+     m_sessionLock->listeners.unlock = pLock->m_events.unlockAndDestroy.listen([this] {
+         m_events.unlock.emit();
+ 
++        m_handoffGraceActive = false;
++        m_handoffMonitor.reset();
+         m_sessionLock.reset();
+         g_pInputManager->refocus();
+ 
+@@ -88,6 +94,8 @@ void CSessionLockManager::onNewSessionLock(SP<CSessionLock> pLock) {
+     });
+ 
+     m_sessionLock->listeners.destroy = pLock->m_events.destroyed.listen([this] {
++        m_handoffGraceActive = false;
++        m_handoffMonitor.reset();
+         m_sessionLock.reset();
+         Desktop::focusState()->rawSurfaceFocus(nullptr);
+ 
+@@ -148,6 +156,20 @@ WP<SSessionLockSurface> CSessionLockManager::getSessionLockSurfaceForMonitor(uin
+     if (!m_sessionLock)
+         return {};
+ 
++    static const bool ENV_HANDOFF = [] {
++        const char* env = getenv("OMAMOBILE_MONITOR_HANDOFF");
++        return env && std::string_view{env} == "1";
++    }();
++    const bool USE_REVERSE = ENV_HANDOFF || m_handoffGraceActive || (g_pProtocolManager && g_pProtocolManager->isMonitorHandoffActive());
++
++    if (USE_REVERSE) {
++        for (auto const& sls : m_sessionLock->vSessionLockSurfaces | std::views::reverse) {
++            if (sls->iMonitorID == id && sls->mapped)
++                return sls;
++        }
++        return {};
++    }
++
+     for (auto const& sls : m_sessionLock->vSessionLockSurfaces) {
+         if (sls->iMonitorID == id) {
+             if (sls->mapped)
+@@ -222,6 +244,8 @@ bool CSessionLockManager::clientDenied() {
+ 
+ void CSessionLockManager::clearSessionLock() {
+     m_events.unlock.emit();
++    m_handoffGraceActive = false;
++    m_handoffMonitor.reset();
+     m_sessionLock = {};
+ }
+ 
+@@ -249,3 +273,70 @@ bool CSessionLockManager::shallConsiderLockMissing() {
+ 
+     return m_sessionLock->lockTimer.getMillis() > *LOCKDEAD_SCREEN_DELAY;
+ }
++
++bool CSessionLockManager::isHandoffGraceActive() {
++    if (!m_sessionLock) {
++        m_handoffGraceActive = false;
++        m_handoffMonitor.reset();
++        return false;
++    }
++
++    if (g_pProtocolManager && g_pProtocolManager->isMonitorHandoffActive())
++        return true;
++
++    if (!m_handoffGraceActive)
++        return false;
++
++    static auto LOCKDEAD_SCREEN_DELAY = CConfigValue<Config::INTEGER>("misc:lockdead_screen_delay");
++    const auto  GRACE_MS              = std::max<long long>(*LOCKDEAD_SCREEN_DELAY, 1500);
++    if (m_handoffGraceTimer.getMillis() > GRACE_MS) {
++        m_handoffGraceActive = false;
++        m_handoffMonitor.reset();
++        return false;
++    }
++
++    return true;
++}
++
++void CSessionLockManager::onMonitorHandoffComplete(PHLMONITOR pMonitor) {
++    if (!m_sessionLock || !pMonitor || pMonitor->m_isUnsafeFallback)
++        return;
++
++    m_handoffGraceActive = true;
++    m_handoffGraceTimer.reset();
++    m_handoffMonitor = pMonitor;
++
++    g_pHyprRenderer->damageMonitor(pMonitor);
++}
++
++void CSessionLockManager::onMonitorHandoffTimeout() {
++    m_handoffGraceActive = false;
++    m_handoffMonitor.reset();
++
++    if (!m_sessionLock)
++        return;
++
++    for (auto const& m : State::monitorState()->monitors())
++        g_pHyprRenderer->damageMonitor(m);
++}
++
++void CSessionLockManager::onLockSurfaceMapped(SSessionLockSurface* pSLS) {
++    if (!m_sessionLock || !pSLS)
++        return;
++
++    const bool MATCHED_HANDOFF = m_handoffMonitor && pSLS->iMonitorID == m_handoffMonitor->m_id;
++    const bool IN_HANDOFF      = m_handoffGraceActive || MATCHED_HANDOFF || (g_pProtocolManager && g_pProtocolManager->isMonitorHandoffActive());
++    if (!IN_HANDOFF)
++        return;
++
++    if (MATCHED_HANDOFF) {
++        m_handoffGraceActive = false;
++        m_handoffMonitor.reset();
++    }
++
++    const auto CURRENT_FOCUS = Desktop::focusState()->surface();
++    if (!CURRENT_FOCUS || isSurfaceSessionLock(CURRENT_FOCUS)) {
++        if (const auto TARGET_SURF = pSLS->pWlrSurface.lock())
++            Desktop::focusState()->rawSurfaceFocus(TARGET_SURF);
++    }
++}
+diff --git a/src/managers/SessionLockManager.hpp b/src/managers/SessionLockManager.hpp
+index cd312d5..f5461dd 100644
+--- a/src/managers/SessionLockManager.hpp
++++ b/src/managers/SessionLockManager.hpp
+@@ -72,6 +72,10 @@ class CSessionLockManager {
+     void                    onLockscreenRenderedOnMonitor(uint64_t id);
+ 
+     bool                    shallConsiderLockMissing();
++    bool                    isHandoffGraceActive();
++    void                    onMonitorHandoffComplete(PHLMONITOR pMonitor);
++    void                    onMonitorHandoffTimeout();
++    void                    onLockSurfaceMapped(SSessionLockSurface* pSLS);
+ 
+     struct {
+         CSignalT<> lock;
+@@ -80,6 +84,9 @@ class CSessionLockManager {
+ 
+   private:
+     UP<SSessionLock> m_sessionLock;
++    bool             m_handoffGraceActive = false;
++    CTimer           m_handoffGraceTimer;
++    PHLMONITORREF    m_handoffMonitor;
+ 
+     struct {
+         CHyprSignalListener newLock;
+diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
+index f8de990..80ab0bc 100644
+--- a/src/output/Monitor.cpp
++++ b/src/output/Monitor.cpp
+@@ -23,9 +23,13 @@
+ #include "../pointer/PointerManager.hpp"
+ #include "../pointer/PointerController.hpp"
+ #include "../layout/target/Target.hpp"
++#include "../managers/ProtocolManager.hpp"
++#include "../managers/SessionLockManager.hpp"
+ #include "../managers/eventLoop/EventLoopManager.hpp"
++#include <cstdlib>
+ #include "../protocols/core/Compositor.hpp"
+ #include "../protocols/core/DataDevice.hpp"
++#include "../protocols/FractionalScale.hpp"
+ #include "../render/Renderer.hpp"
+ #include "../ipc/s2/S2.hpp"
+ #include "../managers/screenshare/ScreenshareManager.hpp"
+@@ -113,25 +117,33 @@ CMonitor::~CMonitor() {
+         g_pHyprRenderer->glBackend()->destroyMonitorResources(m_self);
+ }
+ 
+-void CMonitor::onConnect(bool noRule) {
+-    Event::bus()->m_events.monitor.preAdded.emit(m_self.lock());
+-    CScopeGuard x = {[]() { State::monitorLayoutController()->arrange(); }};
++void CMonitor::attachDestroyListener() {
++    if (!m_output)
++        return;
+ 
+-    m_zoomAnimProgress->setValueAndWarp(0.F);
+-    m_zoomAnimFrameCounter = 0;
++    m_listeners.destroy = m_output->events.destroy.listen([this] {
++        LOG(Log::DEBUG, "Destroy called for monitor {}", m_name);
+ 
+-    g_pEventLoopManager->doLater([] {
+-        State::Workspace::placementController()->ensurePersistentWorkspacesPresent(
+-            nullptr, [](PHLWORKSPACE ws, PHLMONITOR mon, bool noWarp) { State::Workspace::placementController()->moveWorkspaceToMonitor(ws, mon, noWarp); });
+-        State::Workspace::placementController()->ensureWorkspacesOnAssignedMonitors(
+-            [](PHLWORKSPACE ws, PHLMONITOR mon, bool noWarp) { State::Workspace::placementController()->moveWorkspaceToMonitor(ws, mon, noWarp); });
++        m_listeners = {};
++
++        onDisconnect(true);
++
++        m_output              = nullptr;
++        m_renderingInitPassed = false;
++
++        State::monitorState()->remove(m_self.lock());
+     });
++}
++
++void CMonitor::attachOutputListeners() {
++    if (!m_output)
++        return;
+ 
+-    m_listeners.frame        = m_output->events.frame.listen([this] {
++    m_listeners.frame = m_output->events.frame.listen([this] {
+         if (m_frameScheduler)
+             m_frameScheduler->onFrame();
+     });
+-    m_listeners.commit       = m_output->events.commit.listen([this] {
++    m_listeners.commit = m_output->events.commit.listen([this] {
+         if (!m_commitCoordinator->shouldForwardCommitEvent())
+             return;
+ 
+@@ -214,18 +226,7 @@ void CMonitor::onConnect(bool noRule) {
+         m_events.presented.emit(Time::fromTimespec(&ts));
+     });
+ 
+-    m_listeners.destroy = m_output->events.destroy.listen([this] {
+-        LOG(Log::DEBUG, "Destroy called for monitor {}", m_name);
+-
+-        m_listeners = {};
+-
+-        onDisconnect(true);
+-
+-        m_output              = nullptr;
+-        m_renderingInitPassed = false;
+-
+-        State::monitorState()->remove(m_self.lock());
+-    });
++    attachDestroyListener();
+ 
+     m_listeners.state = m_output->events.state.listen([this](const Aquamarine::IOutput::SStateEvent& event) {
+         if (event.size == Vector2D{}) {
+@@ -258,6 +259,101 @@ void CMonitor::onConnect(bool noRule) {
+         applyMonitorRule(std::move(rule));
+         State::monitorLayoutController()->scheduleRecheck();
+     });
++}
++
++bool CMonitor::rebindOutputFrom(PHLMONITOR donor, Config::CMonitorRule&& outgoingRule, Config::CMonitorRule&& incomingRule) {
++    if (!donor || donor.get() == this || !m_enabled || donor->m_enabled || !m_output || !donor->m_output || m_isUnsafeFallback || donor->m_isUnsafeFallback)
++        return false;
++
++    if (m_output->getBackend()->type() != Aquamarine::AQ_BACKEND_DRM || donor->m_output->getBackend()->type() != Aquamarine::AQ_BACKEND_DRM)
++        return false;
++
++    LOG(Log::DEBUG, "Single logical monitor {}: rebinding output {} -> {} (donor {})", m_name, m_output->name, donor->m_output->name, donor->m_name);
++
++    m_commitCoordinator->cancelPending();
++    clearModeRetry();
++    m_inFence.reset();
++    m_listeners        = {};
++    donor->m_listeners = {};
++
++    m_output->state->resetExplicitFences();
++    m_output->state->setAdaptiveSync(false);
++    m_output->state->setEnabled(false);
++    if (!m_state.commit())
++        LOG(Log::WARN, "rebindOutputFrom: failed to disable outgoing output {}", m_output->name);
++
++    m_resources.reset();
++    if (g_pHyprRenderer && g_pHyprRenderer->glBackend())
++        g_pHyprRenderer->glBackend()->destroyMonitorResources(m_self);
++
++    std::swap(m_output, donor->m_output);
++
++    donor->m_enabled           = false;
++    donor->m_dpmsStatus        = false;
++    donor->m_activeMonitorRule = std::move(outgoingRule);
++    donor->m_description       = donor->m_output->description;
++    std::erase(donor->m_description, ',');
++    donor->m_shortDescription = trim(std::format("{} {} {}", donor->m_output->make, donor->m_output->model, donor->m_output->serial));
++    std::erase(donor->m_shortDescription, ',');
++    donor->attachDestroyListener();
++
++    attachOutputListeners();
++
++    m_frameScheduler         = makeUnique<CMonitorFrameScheduler>(m_self.lock());
++    m_frameScheduler->m_self = WP<CMonitorFrameScheduler>(m_frameScheduler);
++
++    m_tearingState.canTear = m_output->getBackend()->type() == Aquamarine::AQ_BACKEND_DRM;
++    m_description          = m_output->description;
++    std::erase(m_description, ',');
++    m_shortDescription = trim(std::format("{} {} {}", m_output->make, m_output->model, m_output->serial));
++    std::erase(m_shortDescription, ',');
++
++    m_enabled        = true;
++    m_dpmsStatus     = true;
++    m_outputRebound  = true;
++    m_output->state->resetExplicitFences();
++    m_output->state->setEnabled(true);
++
++    if (!applyMonitorRule(std::move(incomingRule)))
++        LOG(Log::ERR, "rebindOutputFrom: applyMonitorRule failed for {}", m_output->name);
++
++    State::monitorLayoutController()->arrange();
++
++    updateSurfaceScaleTransformDetails();
++
++    if (g_pSessionLockManager) {
++        if (const auto LOCKSURF = g_pSessionLockManager->getSessionLockSurfaceForMonitor(m_id).lock(); LOCKSURF && !LOCKSURF->pWlrSurface.expired())
++            PROTO::fractional->sendScale(LOCKSURF->pWlrSurface.lock(), m_scale);
++    }
++
++    g_layoutManager->recalculateMonitor(m_self.lock());
++
++    if (g_pHyprRenderer)
++        g_pHyprRenderer->onMonitorLogicalRebind(m_self.lock());
++    Config::monitorRuleMgr()->ensureVRR(m_self.lock());
++    PROTO::gamma->applyGammaToState(m_self.lock());
++
++    m_forceFullFrames = 3;
++    m_damage.damageEntire();
++    scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEW_MONITOR);
++    return true;
++}
++
++void CMonitor::onConnect(bool noRule) {
++    Event::bus()->m_events.monitor.preAdded.emit(m_self.lock());
++    CScopeGuard x = {[]() { State::monitorLayoutController()->arrange(); }};
++
++    m_zoomAnimProgress->setValueAndWarp(0.F);
++    m_zoomAnimFrameCounter = 0;
++
++    g_pEventLoopManager->doLater([] {
++        State::Workspace::placementController()->ensurePersistentWorkspacesPresent(
++            nullptr, [](PHLWORKSPACE ws, PHLMONITOR mon, bool noWarp) { State::Workspace::placementController()->moveWorkspaceToMonitor(ws, mon, noWarp); });
++        State::Workspace::placementController()->ensureWorkspacesOnAssignedMonitors(
++            [](PHLWORKSPACE ws, PHLMONITOR mon, bool noWarp) { State::Workspace::placementController()->moveWorkspaceToMonitor(ws, mon, noWarp); });
++    });
++
++    attachOutputListeners();
+ 
+     m_frameScheduler         = makeUnique<CMonitorFrameScheduler>(m_self.lock());
+     m_frameScheduler->m_self = WP<CMonitorFrameScheduler>(m_frameScheduler);
+@@ -382,6 +478,19 @@ void CMonitor::onConnect(bool noRule) {
+ }
+ 
+ void CMonitor::onDisconnect(bool destroy) {
++    if (m_enabled && !g_pCompositor->m_isShuttingDown && !destroy && !m_isUnsafeFallback && m_output &&
++        m_output->getBackend()->type() == Aquamarine::AQ_BACKEND_DRM && g_pProtocolManager && !g_pProtocolManager->isMonitorHandoffActive()) {
++        static const bool ENV_HANDOFF = [] {
++            const char* env = getenv("OMAMOBILE_MONITOR_HANDOFF");
++            return env && std::string_view{env} == "1";
++        }();
++        if ((ENV_HANDOFF || m_activeMonitorRule.m_handoff) && State::monitorState()->monitors().size() <= 1) {
++            if (g_pHyprRenderer && !g_pHyprRenderer->hasMonitorHandoffSnapshot() && (!g_pSessionLockManager || !g_pSessionLockManager->isSessionLocked()))
++                g_pHyprRenderer->captureMonitorHandoffSnapshot(m_self.lock());
++            g_pProtocolManager->beginMonitorHandoff();
++        }
++    }
++
+     Event::bus()->m_events.monitor.preRemoved.emit(m_self.lock());
+     CScopeGuard x = {[this]() {
+         if (g_pCompositor->m_isShuttingDown)
+@@ -1154,7 +1263,7 @@ bool CMonitor::matchesStaticSelector(std::string_view selector) const {
+         return m_description.starts_with(DESCRIPTIONSELECTOR) || m_shortDescription.starts_with(DESCRIPTIONSELECTOR);
+     } else {
+         // match by selector
+-        return m_name == selector;
++        return (m_outputRebound && m_output) ? std::string_view{m_output->name} == selector : std::string_view{m_name} == selector;
+     }
+ }
+ 
+diff --git a/src/output/Monitor.hpp b/src/output/Monitor.hpp
+index c37e48c..bf27ffb 100644
+--- a/src/output/Monitor.hpp
++++ b/src/output/Monitor.hpp
+@@ -262,6 +262,7 @@ namespace Monitor {
+         // methods
+         void         onConnect(bool noRule);
+         void         onDisconnect(bool destroy = false);
++        bool         rebindOutputFrom(PHLMONITOR donor, Config::CMonitorRule&& outgoingRule, Config::CMonitorRule&& incomingRule);
+         void         applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdrEotf);
+         void         addDamage(const pixman_region32_t* rg);
+         void         addDamage(const CRegion& rg);
+@@ -388,6 +389,8 @@ namespace Monitor {
+ 
+       private:
+         void                updateMatrix();
++        void                attachDestroyListener();
++        void                attachOutputListeners();
+         Mat3x3              m_projMatrix;
+         Mat3x3              m_projOutputMatrix;
+ 
+@@ -400,6 +403,7 @@ namespace Monitor {
+ 
+         bool                m_doneScheduled  = false;
+         bool                m_vcgtRampsSet   = false;
++        bool                m_outputRebound  = false;
+         int                 m_modeRetryCount = 0;
+         SP<CEventLoopTimer> m_modeRetryTimer;
+ 
+diff --git a/src/protocols/core/Output.cpp b/src/protocols/core/Output.cpp
+index 4d41b08..42e5af0 100644
+--- a/src/protocols/core/Output.cpp
++++ b/src/protocols/core/Output.cpp
+@@ -158,6 +158,28 @@ std::vector<SP<CWLOutputResource>> CWLOutputProtocol::outputResourcesFrom(wl_cli
+     return ret;
+ }
+ 
++std::vector<wl_client*> CWLOutputProtocol::boundClients() {
++    std::vector<wl_client*> ret;
++
++    for (auto const& r : m_outputs) {
++        auto* c = r->client();
++        if (!c)
++            continue;
++
++        bool seen = false;
++        for (auto* existing : ret) {
++            if (existing == c) {
++                seen = true;
++                break;
++            }
++        }
++        if (!seen)
++            ret.emplace_back(c);
++    }
++
++    return ret;
++}
++
+ void CWLOutputProtocol::remove() {
+     if UNLIKELY (m_defunct)
+         return;
+diff --git a/src/protocols/core/Output.hpp b/src/protocols/core/Output.hpp
+index b0d435a..9264ab2 100644
+--- a/src/protocols/core/Output.hpp
++++ b/src/protocols/core/Output.hpp
+@@ -38,6 +38,7 @@ class CWLOutputProtocol : public IWaylandProtocol {
+     virtual void                       bindManager(wl_client* client, void* data, uint32_t ver, uint32_t id);
+ 
+     std::vector<SP<CWLOutputResource>> outputResourcesFrom(wl_client* client);
++    std::vector<wl_client*>            boundClients();
+     void                               sendDone();
+ 
+     PHLMONITORREF                      m_monitor;
+diff --git a/src/render/OpenGL.cpp b/src/render/OpenGL.cpp
+index 3a175c4..ead15c6 100644
+--- a/src/render/OpenGL.cpp
++++ b/src/render/OpenGL.cpp
+@@ -798,6 +798,8 @@ bool CHyprOpenGLImpl::begin(CRenderContext& ctx, PHLMONITOR pMonitor, const CReg
+ }
+ 
+ bool omamobileRotationAnim(PHLMONITOR monitor, float& enterRot, float& enterA, SP<Render::ITexture>& exitTex, float& exitRot, float& exitA);
++bool omamobileFoldFadeIn(PHLMONITOR monitor, float& alpha);
++bool omamobileHandoffBackdrop(PHLMONITOR monitor, SP<Render::ITexture>& tex, CBox& box, CBox& fillBox, bool& hasWings, float& alpha);
+ 
+ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
+     static auto PZOOMDISABLEAA = CConfigValue<Config::INTEGER>("cursor:zoom_disable_aa");
+@@ -913,6 +915,7 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
+ 
+             float      enterRot = 0.F, enterA = 1.F, exitRot = 0.F, exitA = 0.F;
+             SP<ITexture> exitTex;
++            float      foldAlpha = 1.F;
+             if (omamobileRotationAnim(PMONITOR.lock(), enterRot, enterA, exitTex, exitRot, exitA)) {
+                 // the turn: black behind, the new frame turning in, the old one turning out
+                 glClearColor(0.F, 0.F, 0.F, 1.F);
+@@ -927,11 +930,33 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
+                     exitBox.rot  = exitRot;
+                     renderTexture(ctx, exitTex, exitBox, {.a = exitA});
+                 }
++            } else if (omamobileFoldFadeIn(PMONITOR.lock(), foldAlpha)) {
++                glClearColor(0.F, 0.F, 0.F, 1.F);
++                glClear(GL_COLOR_BUFFER_BIT);
++                blend(true);
++                if (foldAlpha > 0.F)
++                    renderTexture(ctx, finalTexture, finalBox, {.a = foldAlpha, .finalMonitorCM = NEEDS_CM && !finalCMComplete});
+             } else if (NEEDS_CM && !finalCMComplete)
+                 renderTexture(ctx, finalTexture, finalBox, {.finalMonitorCM = true});
+             else
+                 renderTexturePrimitive(ctx, finalTexture, finalBox);
+ 
++            SP<ITexture> snapTex;
++            CBox         snapBox;
++            CBox         snapFillBox;
++            bool         snapHasWings = false;
++            float        snapA        = 0.F;
++            if (omamobileHandoffBackdrop(PMONITOR.lock(), snapTex, snapBox, snapFillBox, snapHasWings, snapA) && snapTex && snapA > 0.F) {
++                if (snapHasWings) {
++                    blend(snapA < 0.999F);
++                    renderRect(ctx, finalBox, CHyprColor(0.F, 0.F, 0.F, snapA), {});
++                    blend(true);
++                    renderTexture(ctx, snapTex, snapFillBox, {.a = 0.35F * snapA});
++                }
++                blend(snapA < 0.999F);
++                renderTexture(ctx, snapTex, snapBox, {.a = snapA});
++            }
++
+             for (size_t i = 0; i < postProcessCount; ++i)
+                 postProcessFBs[i]->setImageDescription(savedDescriptions[i]);
+ 
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+index a29e3c9..596bd47 100644
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -24,6 +24,7 @@
+ #include "../desktop/view/GlobalViewMethods.hpp"
+ #include "../desktop/state/FocusState.hpp"
+ #include "../desktop/state/FadingOutState.hpp"
++#include "../managers/SessionLockManager.hpp"
+ #include "../protocols/SessionLock.hpp"
+ #include "../protocols/LayerShell.hpp"
+ #include "../protocols/PresentationTime.hpp"
+@@ -385,12 +386,145 @@ namespace {
+ 
+     std::unordered_map<MONITORID, SRotationHold> rotationHolds;
+ 
++    constexpr auto  HANDOFF_BACKDROP_MAX_HOLD  = std::chrono::milliseconds(1500);
++    constexpr auto  HANDOFF_BACKDROP_BG_SETTLE = std::chrono::milliseconds(350);
++    constexpr float HANDOFF_BACKDROP_FADE_MS   = 150.F;
++
++    struct SHandoffBackdrop {
++        SP<IFramebuffer>    snapshot;
++        wl_output_transform capturedTransform   = WL_OUTPUT_TRANSFORM_NORMAL;
++        Vector2D            capturedUprightSize = {};
++        MONITORID           targetMonitorId     = MONITOR_INVALID;
++        PHLMONITORREF       targetMonitor;
++        bool                active              = false;
++        bool                fading              = false;
++        Time::steady_tp     activatedAt         = {};
++        Time::steady_tp     fadeStart           = {};
++        const void*         bgFirstBuffer       = nullptr;
++        int                 bgCommitCount       = 0;
++        Time::steady_tp     bgFirstSeenAt       = {};
++        SP<CEventLoopTimer> deadlineTimer;
++        SP<CEventLoopTimer> settleTimer;
++    };
++
++    SHandoffBackdrop handoffBackdrop;
++
++    bool handoffBackdropActiveFor(PHLMONITOR monitor) {
++        return monitor && handoffBackdrop.active && handoffBackdrop.snapshot && handoffBackdrop.targetMonitorId == monitor->m_id;
++    }
++
++    bool layerHasBuffer(PHLMONITOR monitor, int level, std::string_view ns) {
++        if (!monitor || level < 0 || level >= sc<int>(monitor->m_layerSurfaceLayers.size()))
++            return false;
++
++        for (auto const& ref : monitor->m_layerSurfaceLayers[level]) {
++            const auto LS = ref.lock();
++            if (!LS || !LS->mapped() || !LS->m_layerSurface)
++                continue;
++            if (!ns.empty() && LS->m_namespace != ns)
++                continue;
++            const auto SURFACE = LS->m_layerSurface->m_surface.lock();
++            if (!SURFACE)
++                continue;
++            if (SURFACE->m_current.buffer.m_buffer && SURFACE->m_current.bufferSize.x > 0 && SURFACE->m_current.bufferSize.y > 0)
++                return true;
++        }
++        return false;
++    }
++
++    bool handoffBackdropReady(PHLMONITOR monitor, const Time::steady_tp& now) {
++        if (!monitor)
++            return false;
++
++        for (auto const& ref : monitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND]) {
++            const auto LS = ref.lock();
++            if (!LS || !LS->mapped() || !LS->m_layerSurface)
++                continue;
++            const auto SURFACE = LS->m_layerSurface->m_surface.lock();
++            if (!SURFACE)
++                continue;
++            const auto BUF = SURFACE->m_current.buffer.m_buffer.get();
++            if (!BUF || SURFACE->m_current.bufferSize.x <= 0 || SURFACE->m_current.bufferSize.y <= 0)
++                continue;
++
++            if (handoffBackdrop.bgCommitCount == 0) {
++                handoffBackdrop.bgFirstBuffer = BUF;
++                handoffBackdrop.bgCommitCount = 1;
++                handoffBackdrop.bgFirstSeenAt = now;
++                if (!handoffBackdrop.settleTimer && g_pEventLoopManager) {
++                    handoffBackdrop.settleTimer = makeShared<CEventLoopTimer>(
++                        std::nullopt,
++                        [](SP<CEventLoopTimer>, void*) {
++                            if (!handoffBackdrop.active || handoffBackdrop.fading)
++                                return;
++                            const auto MON = handoffBackdrop.targetMonitor.lock();
++                            if (!MON)
++                                return;
++                            MON->m_damage.damageEntire();
++                            MON->scheduleFrame();
++                        },
++                        nullptr);
++                    g_pEventLoopManager->addTimer(handoffBackdrop.settleTimer);
++                }
++                if (handoffBackdrop.settleTimer)
++                    handoffBackdrop.settleTimer->updateTimeout(HANDOFF_BACKDROP_BG_SETTLE);
++            } else if (BUF != handoffBackdrop.bgFirstBuffer) {
++                handoffBackdrop.bgCommitCount++;
++                if (handoffBackdrop.settleTimer)
++                    handoffBackdrop.settleTimer->updateTimeout(std::nullopt);
++            }
++            break;
++        }
++
++        const bool BG_READY   = (handoffBackdrop.bgCommitCount >= 2) ||
++            (handoffBackdrop.bgCommitCount == 1 && (now - handoffBackdrop.bgFirstSeenAt >= HANDOFF_BACKDROP_BG_SETTLE));
++        const bool BAR_READY  = layerHasBuffer(monitor, ZWLR_LAYER_SHELL_V1_LAYER_TOP, "omarchy-bar");
++        const bool DOCK_READY = layerHasBuffer(monitor, ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM, "omamobile-dock");
++        return BG_READY && BAR_READY && DOCK_READY;
++    }
++
+     // A client's first frame at its new size can still be laid out for the old one (Qt:
+     // half an empty page, a wallpaper not decoded again yet), so a layer that had to redraw
+     // counts as done from its second buffer at the new size, or once its first one has stood
+     // for SETTLE (a layer with nothing more to draw sends no second one).
+     constexpr int  NEW_SIZE_COMMITS = 2;
+     constexpr auto SETTLE           = std::chrono::milliseconds(50);
++    constexpr auto FOLD_RESIZE_HOLD = std::chrono::milliseconds(1000);
++    constexpr auto FOLD_SETTLE      = std::chrono::milliseconds(60);
++    constexpr float FOLD_FADE_IN_MS = 120.F;
++
++    struct SFoldSurfaceTarget {
++        Vector2D        wantSize;
++        const void*     lastBuffer       = nullptr;
++        int             newSizeCommits   = 0;
++        bool            requireTwoCommits = true;
++        Time::steady_tp firstAtNewSize;
++    };
++
++    struct SFoldResizeHold {
++        bool                                         active = false;
++        bool                                         fading = false;
++        Time::steady_tp                              since;
++        Time::steady_tp                              fadeSince;
++        Time::steady_tp                              lastFrameEvents;
++        SP<CEventLoopTimer>                          timer;
++        SP<CEventLoopTimer>                          frameTickTimer;
++        std::unordered_map<void*, SFoldSurfaceTarget> layers;
++        std::unordered_map<void*, SFoldSurfaceTarget> windows;
++        std::unordered_map<void*, SFoldSurfaceTarget> lockSurfaces;
++    };
++
++    std::unordered_map<MONITORID, SFoldResizeHold> foldResizeHolds;
++
++    bool isFoldTrackedLayer(const PHLLS& ls) {
++        if (!ls || !ls->mapped() || !ls->m_layerSurface)
++            return false;
++        if (ls->m_namespace == "omamobile-back" || ls->m_namespace == "omarchy-notifications")
++            return false;
++        if (ls->m_namespace == "omamobile-launcher" || ls->m_namespace == "omarchy-dock")
++            return ls->m_layerSurface->m_current.keyboardInteractivity != ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
++        return true;
++    }
+ 
+     // the first mapped layer surface on the monitor that hasn't drawn at its new size yet
+     PHLLS layerBehindRotation(PHLMONITOR monitor, SRotationHold& hold) {
+@@ -435,6 +569,192 @@ namespace {
+         return nullptr;
+     }
+ 
++    bool foldSurfacesBehind(PHLMONITOR monitor, SFoldResizeHold& hold, std::string& behindDetail) {
++        const auto NOW          = Time::steadyNow();
++        auto       checkSurface = [&](const std::string& desc, SP<CWLSurfaceResource> surface, SFoldSurfaceTarget& target, const Vector2D& liveWant) -> bool {
++            if (liveWant.x > 0 && liveWant.y > 0)
++                target.wantSize = liveWant;
++            const auto& wantSize = target.wantSize;
++            const auto  HAVE     = surface->m_current.size;
++            const auto  BUFFER   = surface->m_current.bufferSize;
++            const auto  PIXELS   = surface->m_current.transform % 2 == 1 ? Vector2D{BUFFER.y, BUFFER.x} : BUFFER;
++            const auto  WANTPX_F = wantSize * monitor->m_scale;
++            const int   S_SCALE  = std::max(1, sc<int>(surface->m_current.scale));
++            const auto  WANTPX_I = wantSize * sc<double>(S_SCALE);
++            const void* TOKEN    = surface->m_current.buffer.m_buffer ? rc<const void*>(surface->m_current.buffer.m_buffer.get()) : rc<const void*>(surface->m_current.texture.get());
++
++            auto recordDetail = [&]() {
++                if (!behindDetail.empty())
++                    return;
++                behindDetail = std::format("{} want={}x{} have={}x{} px={}x{} wantpx={}x{} scale={:.2f} sScale={} vp={} commits={} hasTex={} hasBuf={}", desc, wantSize.x,
++                                           wantSize.y, HAVE.x, HAVE.y, PIXELS.x, PIXELS.y, WANTPX_F.x, WANTPX_F.y, monitor->m_scale, S_SCALE,
++                                           surface->m_current.viewport.hasDestination ? 1 : 0, target.newSizeCommits, surface->m_current.texture ? 1 : 0,
++                                           surface->m_current.buffer.m_buffer ? 1 : 0);
++            };
++
++            if (std::abs(HAVE.x - wantSize.x) > 2.0 || std::abs(HAVE.y - wantSize.y) > 2.0) {
++                target.lastBuffer     = nullptr;
++                target.newSizeCommits = target.requireTwoCommits ? -NEW_SIZE_COMMITS : -1;
++                recordDetail();
++                return true;
++            }
++            const auto SLACK      = std::max(3.0, monitor->m_scale * 2.0);
++            const bool PX_MATCH_F = std::abs(PIXELS.x - WANTPX_F.x) <= SLACK && std::abs(PIXELS.y - WANTPX_F.y) <= SLACK;
++            const bool PX_MATCH_I =
++                !surface->m_current.viewport.hasDestination && std::abs(PIXELS.x - WANTPX_I.x) <= SLACK && std::abs(PIXELS.y - WANTPX_I.y) <= SLACK;
++            if (PIXELS.x <= 0 || (!PX_MATCH_F && !PX_MATCH_I)) {
++                target.lastBuffer     = nullptr;
++                target.newSizeCommits = target.requireTwoCommits ? -NEW_SIZE_COMMITS : -1;
++                recordDetail();
++                return true;
++            }
++            if (!TOKEN) {
++                recordDetail();
++                return true;
++            }
++            if (!target.requireTwoCommits)
++                return false;
++            if (TOKEN != target.lastBuffer) {
++                if (!target.lastBuffer)
++                    target.firstAtNewSize = NOW;
++                target.lastBuffer = TOKEN;
++                target.newSizeCommits++;
++            }
++            if (target.newSizeCommits >= 0 || (target.lastBuffer && NOW - target.firstAtNewSize >= FOLD_SETTLE))
++                return false;
++            recordDetail();
++            return true;
++        };
++
++        bool anyBehind = false;
++
++        for (auto const& level : monitor->m_layerSurfaceLayers) {
++            for (auto const& ref : level) {
++                const auto LS = ref.lock();
++                if (!LS || !LS->mapped() || !LS->m_layerSurface)
++                    continue;
++                auto it = hold.layers.find(LS.get());
++                if (it == hold.layers.end())
++                    continue;
++                const auto SURFACE = LS->m_layerSurface->m_surface.lock();
++                if (!SURFACE)
++                    continue;
++                const auto LIVE_WANT =
++                    (LS->m_layerSurface->m_size.x > 0 && LS->m_layerSurface->m_size.y > 0) ? LS->m_layerSurface->m_size : LS->m_geometry.size();
++                if (checkSurface("layer " + LS->m_namespace, SURFACE, it->second, LIVE_WANT))
++                    anyBehind = true;
++            }
++        }
++
++        for (auto const& w : Desktop::windowState()->windows()) {
++            if (!w || !w->mapped() || w->isHidden() || w->isBlockedByFullscreen() || w->m_monitor != monitor)
++                continue;
++            if (w->m_workspace != monitor->m_activeWorkspace && (!monitor->m_activeSpecialWorkspace || w->m_workspace != monitor->m_activeSpecialWorkspace))
++                continue;
++            auto it = hold.windows.find(w.get());
++            if (it == hold.windows.end() || !w->wlSurface())
++                continue;
++            const auto SURFACE = w->wlSurface()->resource();
++            if (!SURFACE)
++                continue;
++            const auto LIVE_WANT = w->size(Desktop::View::IGeometric::GEOMETRIC_GOAL);
++            if (checkSurface("window " + w->metadata().appID(), SURFACE, it->second, LIVE_WANT))
++                anyBehind = true;
++        }
++
++        if (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked()) {
++            if (const auto LOCKSURF = g_pSessionLockManager->getSessionLockSurfaceForMonitor(monitor->m_id).lock();
++                LOCKSURF && LOCKSURF->mapped && !LOCKSURF->pWlrSurface.expired()) {
++                auto it = hold.lockSurfaces.find(LOCKSURF.get());
++                if (it != hold.lockSurfaces.end()) {
++                    if (checkSurface("locksurface", LOCKSURF->pWlrSurface.lock(), it->second, monitor->m_size))
++                        anyBehind = true;
++                }
++            }
++        }
++
++        return anyBehind;
++    }
++
++    void sendFoldHoldFrameEvents(PHLMONITOR monitor, const SFoldResizeHold& hold, const Time::steady_tp& now) {
++        for (auto const& level : monitor->m_layerSurfaceLayers) {
++            for (auto const& ref : level) {
++                const auto LS = ref.lock();
++                if (!LS || !LS->mapped() || !LS->m_layerSurface || !hold.layers.contains(LS.get()))
++                    continue;
++                if (const auto SURFACE = LS->m_layerSurface->m_surface.lock())
++                    SURFACE->frame(now);
++            }
++        }
++        for (auto const& w : Desktop::windowState()->windows()) {
++            if (!w || !w->mapped() || w->isHidden() || w->isBlockedByFullscreen() || w->m_monitor != monitor)
++                continue;
++            if (w->m_workspace != monitor->m_activeWorkspace && (!monitor->m_activeSpecialWorkspace || w->m_workspace != monitor->m_activeSpecialWorkspace))
++                continue;
++            if (!hold.windows.contains(w.get()) || !w->wlSurface())
++                continue;
++            if (const auto SURFACE = w->wlSurface()->resource())
++                SURFACE->frame(now);
++        }
++        if (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked()) {
++            if (const auto LOCKSURF = g_pSessionLockManager->getSessionLockSurfaceForMonitor(monitor->m_id).lock();
++                LOCKSURF && LOCKSURF->mapped && !LOCKSURF->pWlrSurface.expired() && hold.lockSurfaces.contains(LOCKSURF.get())) {
++                LOCKSURF->pWlrSurface.lock()->frame(now);
++            }
++        }
++    }
++
++    void sendFrameEventsToMonitor(PHLMONITOR monitor, const Time::steady_tp& now) {
++        for (auto const& level : monitor->m_layerSurfaceLayers) {
++            for (auto const& ref : level) {
++                if (const auto LS = ref.lock(); LS && LS->mapped() && LS->m_layerSurface)
++                    if (const auto SURFACE = LS->m_layerSurface->m_surface.lock())
++                        SURFACE->frame(now);
++            }
++        }
++        if (monitor->m_activeWorkspace)
++            g_pHyprRenderer->sendFrameEventsToWorkspace(monitor, monitor->m_activeWorkspace, now);
++        if (monitor->m_activeSpecialWorkspace)
++            g_pHyprRenderer->sendFrameEventsToWorkspace(monitor, monitor->m_activeSpecialWorkspace, now);
++    }
++
++    bool holdFrameForFoldResize(PHLMONITOR monitor) {
++        const auto IT = foldResizeHolds.find(monitor->m_id);
++        if (IT == foldResizeHolds.end() || !IT->second.active)
++            return false;
++
++        auto&       hold = IT->second;
++        std::string behindDetail;
++        const bool  BEHIND = foldSurfacesBehind(monitor, hold, behindDetail);
++        const auto  WAITED = Time::steadyNow() - hold.since;
++        if (BEHIND && WAITED < FOLD_RESIZE_HOLD) {
++            const auto NOW       = Time::steadyNow();
++            hold.lastFrameEvents = NOW;
++            sendFoldHoldFrameEvents(monitor, hold, NOW);
++            if (hold.frameTickTimer)
++                hold.frameTickTimer->updateTimeout(std::chrono::milliseconds(16));
++            monitor->m_output->needsFrame = false;
++            return true;
++        }
++
++        if (BEHIND)
++            LOG(Log::WARN, "Fold resize of {}: {} after {}ms", monitor->m_name, behindDetail,
++                std::chrono::duration_cast<std::chrono::milliseconds>(WAITED).count());
++        else
++            LOG(Log::DEBUG, "Fold resize of {}: surfaces drawn after {}ms (layers={}, windows={})", monitor->m_name,
++                std::chrono::duration_cast<std::chrono::milliseconds>(WAITED).count(), hold.layers.size(), hold.windows.size());
++
++        hold.active    = false;
++        hold.fading    = false;
++        hold.fadeSince = Time::steadyNow();
++        if (hold.timer)
++            hold.timer->updateTimeout(std::nullopt);
++        if (hold.frameTickTimer)
++            hold.frameTickTimer->updateTimeout(std::nullopt);
++        monitor->m_damage.damageEntire();
++        return false;
++    }
++
+     // true while this frame should not be rendered
+     bool holdFrameForRotation(PHLMONITOR monitor) {
+         if (!ROTATION_HOLD_ON)
+@@ -478,17 +798,7 @@ namespace {
+             const auto NOW = Time::steadyNow();
+             if (NOW - hold.lastFrameEvents >= std::chrono::microseconds(sc<int>(1000000 / std::max(1.F, monitor->m_refreshRate)))) {
+                 hold.lastFrameEvents = NOW;
+-                for (auto const& level : monitor->m_layerSurfaceLayers) {
+-                    for (auto const& ref : level) {
+-                        if (const auto LS = ref.lock(); LS && LS->mapped() && LS->m_layerSurface)
+-                            if (const auto SURFACE = LS->m_layerSurface->m_surface.lock())
+-                                SURFACE->frame(NOW);
+-                    }
+-                }
+-                if (monitor->m_activeWorkspace)
+-                    g_pHyprRenderer->sendFrameEventsToWorkspace(monitor, monitor->m_activeWorkspace, NOW);
+-                if (monitor->m_activeSpecialWorkspace)
+-                    g_pHyprRenderer->sendFrameEventsToWorkspace(monitor, monitor->m_activeSpecialWorkspace, NOW);
++                sendFrameEventsToMonitor(monitor, NOW);
+             }
+             monitor->m_output->needsFrame = false;
+             return true;
+@@ -538,6 +848,331 @@ bool omamobileRotationAnim(PHLMONITOR monitor, float& enterRot, float& enterA, S
+     return true;
+ }
+ 
++bool omamobileFoldFadeIn(PHLMONITOR monitor, float& alpha) {
++    if (!monitor)
++        return false;
++
++    const auto IT = foldResizeHolds.find(monitor->m_id);
++    if (IT == foldResizeHolds.end() || IT->second.active || !IT->second.fading)
++        return false;
++
++    const float MS = std::chrono::duration<float, std::milli>(Time::steadyNow() - IT->second.fadeSince).count();
++    const float T  = std::clamp(MS / FOLD_FADE_IN_MS, 0.F, 1.F);
++    if (T >= 1.F)
++        return false;
++
++    alpha = T * T * (3.F - 2.F * T);
++    return true;
++}
++
++void IHyprRenderer::onMonitorLogicalRebind(PHLMONITOR pMonitor) {
++    clearMonitorHandoffBackdrop();
++
++    if (!pMonitor)
++        return;
++
++    auto& rotHold             = rotationHolds[pMonitor->m_id];
++    rotHold.active            = false;
++    rotHold.snapshot.reset();
++    rotHold.layers.clear();
++    if (rotHold.timer)
++        rotHold.timer->updateTimeout(std::nullopt);
++    rotHold.renderedTransform = pMonitor->m_transform;
++
++    auto& foldHold            = foldResizeHolds[pMonitor->m_id];
++    foldHold.active           = true;
++    foldHold.fading           = false;
++    foldHold.since            = Time::steadyNow();
++    foldHold.lastFrameEvents  = {};
++    foldHold.layers.clear();
++    foldHold.windows.clear();
++    foldHold.lockSurfaces.clear();
++
++    for (auto const& w : Desktop::windowState()->windows()) {
++        if (!w || !w->mapped() || w->isHidden() || w->isBlockedByFullscreen() || w->m_monitor != pMonitor)
++            continue;
++        if (w->m_workspace != pMonitor->m_activeWorkspace && (!pMonitor->m_activeSpecialWorkspace || w->m_workspace != pMonitor->m_activeSpecialWorkspace))
++            continue;
++        if (!w->wlSurface() || !w->wlSurface()->resource())
++            continue;
++        const auto GOAL = w->size(Desktop::View::IGeometric::GEOMETRIC_GOAL);
++        if (GOAL.x <= 0 || GOAL.y <= 0)
++            continue;
++        foldHold.windows[w.get()] = SFoldSurfaceTarget{
++            .wantSize          = GOAL,
++            .newSizeCommits    = -1,
++            .requireTwoCommits = false,
++        };
++    }
++
++    for (auto const& level : pMonitor->m_layerSurfaceLayers) {
++        for (auto const& ref : level) {
++            const auto LS = ref.lock();
++            if (!isFoldTrackedLayer(LS))
++                continue;
++            if (LS->m_namespace == "omamobile-home" && !foldHold.windows.empty())
++                continue;
++            const auto SURFACE = LS->m_layerSurface->m_surface.lock();
++            if (!SURFACE)
++                continue;
++            const auto WANT = (LS->m_layerSurface->m_size.x > 0 && LS->m_layerSurface->m_size.y > 0) ? LS->m_layerSurface->m_size : LS->m_geometry.size();
++            if (WANT.x <= 0 || WANT.y <= 0)
++                continue;
++            const bool TWO = (LS->m_namespace != "omarchy-background" && LS->m_namespace != "osk");
++            foldHold.layers[LS.get()] = SFoldSurfaceTarget{
++                .wantSize          = WANT,
++                .newSizeCommits    = TWO ? -NEW_SIZE_COMMITS : -1,
++                .requireTwoCommits = TWO,
++            };
++        }
++    }
++
++    if (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked()) {
++        if (const auto LOCKSURF = g_pSessionLockManager->getSessionLockSurfaceForMonitor(pMonitor->m_id).lock();
++            LOCKSURF && LOCKSURF->mapped && !LOCKSURF->pWlrSurface.expired()) {
++            if (pMonitor->m_size.x > 0 && pMonitor->m_size.y > 0) {
++                foldHold.lockSurfaces[LOCKSURF.get()] = SFoldSurfaceTarget{
++                    .wantSize          = pMonitor->m_size,
++                    .newSizeCommits    = -NEW_SIZE_COMMITS,
++                    .requireTwoCommits = true,
++                };
++            }
++        }
++    }
++    if (!foldHold.timer && g_pEventLoopManager) {
++        foldHold.timer = makeShared<CEventLoopTimer>(
++            std::nullopt,
++            [ref = PHLMONITORREF{pMonitor}](SP<CEventLoopTimer>, void*) {
++                if (const auto MON = ref.lock()) {
++                    MON->m_damage.damageEntire();
++                    MON->scheduleFrame();
++                }
++            },
++            nullptr);
++        g_pEventLoopManager->addTimer(foldHold.timer);
++    }
++    if (!foldHold.frameTickTimer && g_pEventLoopManager) {
++        foldHold.frameTickTimer = makeShared<CEventLoopTimer>(
++            std::nullopt,
++            [ref = PHLMONITORREF{pMonitor}](SP<CEventLoopTimer>, void*) {
++                const auto MON = ref.lock();
++                if (!MON)
++                    return;
++                const auto IT = foldResizeHolds.find(MON->m_id);
++                if (IT == foldResizeHolds.end() || !IT->second.active)
++                    return;
++                sendFoldHoldFrameEvents(MON, IT->second, Time::steadyNow());
++                MON->m_damage.damageEntire();
++                MON->scheduleFrame();
++                IT->second.frameTickTimer->updateTimeout(std::chrono::milliseconds(16));
++            },
++            nullptr);
++        g_pEventLoopManager->addTimer(foldHold.frameTickTimer);
++    }
++    if (foldHold.timer)
++        foldHold.timer->updateTimeout(FOLD_RESIZE_HOLD);
++    if (foldHold.frameTickTimer)
++        foldHold.frameTickTimer->updateTimeout(std::chrono::milliseconds(16));
++    sendFoldHoldFrameEvents(pMonitor, foldHold, foldHold.since);
++    if (g_pCompositor && g_pCompositor->m_wlDisplay)
++        wl_display_flush_clients(g_pCompositor->m_wlDisplay);
++}
++
++bool IHyprRenderer::hasMonitorHandoffSnapshot() const {
++    return handoffBackdrop.snapshot != nullptr;
++}
++
++void IHyprRenderer::clearMonitorHandoffBackdrop() {
++    handoffBackdrop.snapshot.reset();
++    handoffBackdrop.active              = false;
++    handoffBackdrop.fading              = false;
++    handoffBackdrop.targetMonitorId     = MONITOR_INVALID;
++    handoffBackdrop.targetMonitor.reset();
++    handoffBackdrop.capturedTransform   = WL_OUTPUT_TRANSFORM_NORMAL;
++    handoffBackdrop.capturedUprightSize = {};
++    handoffBackdrop.bgFirstBuffer       = nullptr;
++    handoffBackdrop.bgCommitCount       = 0;
++    handoffBackdrop.bgFirstSeenAt       = {};
++    if (handoffBackdrop.deadlineTimer)
++        handoffBackdrop.deadlineTimer->updateTimeout(std::nullopt);
++    if (handoffBackdrop.settleTimer)
++        handoffBackdrop.settleTimer->updateTimeout(std::nullopt);
++}
++
++void IHyprRenderer::captureMonitorHandoffSnapshot(PHLMONITOR pMonitor) {
++    clearMonitorHandoffBackdrop();
++
++    if (!pMonitor || !pMonitor->m_output || m_context.active()) {
++        LOG(Log::DEBUG, "Monitor handoff backdrop: capture skipped (invalid state: mon={}, active={})", !!pMonitor, m_context.active());
++        return;
++    }
++
++    if (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked()) {
++        LOG(Log::DEBUG, "Monitor handoff backdrop: capture skipped on {} (session locked)", pMonitor->m_name);
++        return;
++    }
++
++    const auto BUFFER = pMonitor->m_output->state->state().buffer;
++    const auto SIZE   = pMonitor->m_pixelSize;
++    if (!BUFFER || SIZE.x < 1 || SIZE.y < 1 || pMonitor->m_transformedSize.x < 1 || pMonitor->m_transformedSize.y < 1) {
++        LOG(Log::DEBUG, "Monitor handoff backdrop: capture skipped on {} (buffer={}, size={}x{})", pMonitor->m_name, !!BUFFER, SIZE.x, SIZE.y);
++        return;
++    }
++
++    if (const auto GL = glBackend())
++        GL->makeEGLCurrent();
++
++    const auto TEX = createTexture(BUFFER);
++    if (TEX && TEX->m_type == Render::TEXTURE_RGBA)
++        TEX->m_type = Render::TEXTURE_RGBX;
++    const auto FB  = TEX ? createFB("handoff snapshot") : nullptr;
++    CRegion    whole{0, 0, sc<int>(SIZE.x), sc<int>(SIZE.y)};
++    if (FB && FB->alloc(SIZE.x, SIZE.y, DRM_FORMAT_ARGB8888)) {
++        FB->setImageDescription(pMonitor->workBufferImageDescription());
++        if (beginFullFakeRender(pMonitor, whole, FB)) {
++            setProjectionType(m_context, Render::RPT_EXPORT);
++            m_context.m_data.fbSize          = SIZE;
++            m_context.m_data.transformDamage = false;
++            m_context.m_data.noSimplify      = true;
++            setViewport(0, 0, SIZE.x, SIZE.y);
++            const auto OLDMODIF                 = m_context.m_data.renderModif.enabled;
++            m_context.m_data.renderModif.enabled = false;
++            startRenderPass(m_context);
++            draw(m_context, CTexPassElement::SRenderData{.tex = TEX, .box = {0, 0, SIZE.x, SIZE.y}}, whole);
++            m_context.m_data.renderModif.enabled = OLDMODIF;
++            endRender();
++            if (const auto FBTEX = FB->getTexture(); FBTEX && FBTEX->ok()) {
++                if (FBTEX->m_type == Render::TEXTURE_RGBA)
++                    FBTEX->m_type = Render::TEXTURE_RGBX;
++                FBTEX->m_opaque = true;
++                handoffBackdrop.snapshot            = FB;
++                handoffBackdrop.capturedTransform   = pMonitor->m_transform;
++                handoffBackdrop.capturedUprightSize = pMonitor->m_transformedSize;
++                LOG(Log::DEBUG, "Monitor handoff backdrop: captured {} ({}x{}, upright {}x{}, transform={})", pMonitor->m_name, SIZE.x, SIZE.y, pMonitor->m_transformedSize.x,
++                    pMonitor->m_transformedSize.y, sc<int>(pMonitor->m_transform));
++            } else
++                LOG(Log::WARN, "Monitor handoff backdrop: captured FB texture invalid on {}", pMonitor->m_name);
++        } else
++            LOG(Log::WARN, "Monitor handoff backdrop: beginFullFakeRender failed on {}", pMonitor->m_name);
++    } else
++        LOG(Log::WARN, "Monitor handoff backdrop: failed to allocate snapshot FB (tex={}, fb={})", !!TEX, !!FB);
++}
++
++void IHyprRenderer::beginMonitorHandoffBackdrop(PHLMONITOR pMonitor) {
++    if (!pMonitor || !handoffBackdrop.snapshot) {
++        LOG(Log::DEBUG, "Monitor handoff backdrop: activation skipped (mon={}, snap={})", !!pMonitor, !!handoffBackdrop.snapshot);
++        return;
++    }
++
++    if (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked()) {
++        LOG(Log::DEBUG, "Monitor handoff backdrop: activation skipped on {} (session locked)", pMonitor->m_name);
++        clearMonitorHandoffBackdrop();
++        return;
++    }
++
++    handoffBackdrop.targetMonitorId = pMonitor->m_id;
++    handoffBackdrop.targetMonitor   = pMonitor;
++    handoffBackdrop.active          = true;
++    handoffBackdrop.fading          = false;
++    handoffBackdrop.activatedAt     = Time::steadyNow();
++    handoffBackdrop.bgFirstBuffer   = nullptr;
++    handoffBackdrop.bgCommitCount   = 0;
++    handoffBackdrop.bgFirstSeenAt   = {};
++    if (handoffBackdrop.settleTimer)
++        handoffBackdrop.settleTimer->updateTimeout(std::nullopt);
++
++    if (!handoffBackdrop.deadlineTimer && g_pEventLoopManager) {
++        handoffBackdrop.deadlineTimer = makeShared<CEventLoopTimer>(
++            std::nullopt,
++            [](SP<CEventLoopTimer>, void*) {
++                if (!handoffBackdrop.active)
++                    return;
++                const auto MON = handoffBackdrop.targetMonitor.lock();
++                if (!MON) {
++                    if (g_pHyprRenderer)
++                        g_pHyprRenderer->clearMonitorHandoffBackdrop();
++                    return;
++                }
++                MON->m_damage.damageEntire();
++                MON->scheduleFrame();
++            },
++            nullptr);
++        g_pEventLoopManager->addTimer(handoffBackdrop.deadlineTimer);
++    }
++    if (handoffBackdrop.deadlineTimer)
++        handoffBackdrop.deadlineTimer->updateTimeout(HANDOFF_BACKDROP_MAX_HOLD);
++
++    LOG(Log::DEBUG, "Monitor handoff backdrop: activated on {} (id={})", pMonitor->m_name, pMonitor->m_id);
++    pMonitor->m_damage.damageEntire();
++    pMonitor->scheduleFrame();
++}
++
++bool omamobileHandoffBackdrop(PHLMONITOR monitor, SP<Render::ITexture>& tex, CBox& box, CBox& fillBox, bool& hasWings, float& alpha) {
++    if (!handoffBackdropActiveFor(monitor))
++        return false;
++
++    if (g_pSessionLockManager && g_pSessionLockManager->isSessionLocked()) {
++        if (g_pHyprRenderer)
++            g_pHyprRenderer->clearMonitorHandoffBackdrop();
++        return false;
++    }
++
++    const auto NOW = Time::steadyNow();
++    if (!handoffBackdrop.fading) {
++        const bool READY   = handoffBackdropReady(monitor, NOW);
++        const auto ELAPSED = std::chrono::duration_cast<std::chrono::milliseconds>(NOW - handoffBackdrop.activatedAt);
++        if (READY || ELAPSED >= HANDOFF_BACKDROP_MAX_HOLD) {
++            handoffBackdrop.fading    = true;
++            handoffBackdrop.fadeStart = NOW;
++            if (handoffBackdrop.deadlineTimer)
++                handoffBackdrop.deadlineTimer->updateTimeout(std::nullopt);
++            if (handoffBackdrop.settleTimer)
++                handoffBackdrop.settleTimer->updateTimeout(std::nullopt);
++            LOG(Log::DEBUG, "Monitor handoff backdrop: starting 150ms fade on {} after {}ms (ready={}, bgCommits={})", monitor->m_name, ELAPSED.count(), READY,
++                handoffBackdrop.bgCommitCount);
++        }
++    }
++
++    if (handoffBackdrop.fading) {
++        const float MS = std::chrono::duration<float, std::milli>(NOW - handoffBackdrop.fadeStart).count();
++        const float T  = std::clamp(MS / HANDOFF_BACKDROP_FADE_MS, 0.F, 1.F);
++        if (T >= 1.F)
++            return false;
++        const float SMOOTH = T * T * (3.F - 2.F * T);
++        alpha              = 1.F - SMOOTH;
++    } else
++        alpha = 1.F;
++
++    tex = handoffBackdrop.snapshot->getTexture();
++    if (!tex)
++        return false;
++
++    const double SRC_W = handoffBackdrop.capturedUprightSize.x;
++    const double SRC_H = handoffBackdrop.capturedUprightSize.y;
++    const double DST_W = monitor->m_transformedSize.x;
++    const double DST_H = monitor->m_transformedSize.y;
++    if (SRC_W <= 0 || SRC_H <= 0 || DST_W <= 0 || DST_H <= 0)
++        return false;
++
++    tex->m_transform = Math::wlTransformToHyprutils(handoffBackdrop.capturedTransform);
++
++    const double HEIGHT_SCALE = DST_H / SRC_H;
++    const double DRAW_W       = SRC_W * HEIGHT_SCALE;
++    const double DRAW_H       = DST_H;
++    box                       = CBox{(DST_W - DRAW_W) * 0.5, 0.0, DRAW_W, DRAW_H};
++    hasWings                  = DRAW_W < DST_W - 1.0;
++
++    if (hasWings) {
++        const double FILL_SCALE = std::max(DST_W / SRC_W, DST_H / SRC_H);
++        const double FILL_W     = SRC_W * FILL_SCALE;
++        const double FILL_H     = SRC_H * FILL_SCALE;
++        fillBox                 = CBox{(DST_W - FILL_W) * 0.5, (DST_H - FILL_H) * 0.5, FILL_W, FILL_H};
++    } else
++        fillBox = box;
++
++    return true;
++}
++
+ bool IHyprRenderer::shouldRenderMonitor(PHLMONITOR monitor) {
+     static auto PDAMAGETRACKINGMODE = CConfigValue<Config::INTEGER>("debug:damage_tracking");
+     bool        hasChanged          = monitor->m_output->needsFrame || monitor->m_damage.hasChanged();
+@@ -1427,7 +2062,8 @@ void IHyprRenderer::renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR
+     if UNLIKELY (g_pSessionLockManager->isSessionLocked() && !*PSESSIONLOCKXRAY) {
+         // We stop to render workspaces as soon as the lockscreen was sent the "locked" or "finished" (aka denied) event.
+         // In addition we make sure to stop rendering workspaces after misc:lockdead_screen_delay has passed.
+-        if (g_pSessionLockManager->shallConsiderLockMissing() || g_pSessionLockManager->clientLocked() || g_pSessionLockManager->clientDenied())
++        if (g_pSessionLockManager->isHandoffGraceActive() || g_pSessionLockManager->shallConsiderLockMissing() || g_pSessionLockManager->clientLocked() ||
++            g_pSessionLockManager->clientDenied())
+             return;
+     }
+ 
+@@ -2003,12 +2639,13 @@ void IHyprRenderer::renderLockscreen(CRenderContext& ctx, PHLMONITOR pMonitor, c
+         return;
+     }
+ 
+-    const bool RENDERPRIMER = g_pSessionLockManager->shallConsiderLockMissing() || g_pSessionLockManager->clientLocked() || g_pSessionLockManager->clientDenied();
++    const bool HANDOFFGRACE = g_pSessionLockManager->isHandoffGraceActive();
++    const bool RENDERPRIMER = HANDOFFGRACE || g_pSessionLockManager->shallConsiderLockMissing() || g_pSessionLockManager->clientLocked() || g_pSessionLockManager->clientDenied();
+     if (RENDERPRIMER)
+         renderSessionLockPrimer(ctx, pMonitor);
+ 
+     const auto PSLS              = g_pSessionLockManager->getSessionLockSurfaceForMonitor(pMonitor->m_id);
+-    const bool RENDERLOCKMISSING = (PSLS.expired() || g_pSessionLockManager->clientDenied()) && g_pSessionLockManager->shallConsiderLockMissing();
++    const bool RENDERLOCKMISSING = !HANDOFFGRACE && (PSLS.expired() || g_pSessionLockManager->clientDenied()) && g_pSessionLockManager->shallConsiderLockMissing();
+ 
+     ensureLockTexturesRendered(RENDERLOCKMISSING);
+ 
+@@ -2558,6 +3195,9 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
+     if (holdFrameForRotation(pMonitor))
+         return;
+ 
++    if (holdFrameForFoldResize(pMonitor))
++        return;
++
+     if (!pMonitor->m_commitCoordinator->canBeginFrame()) {
+         pMonitor->m_pendingFrame = true;
+         return;
+@@ -2568,7 +3208,7 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
+ 
+     // tearing and DS first
+     bool       shouldTear              = pMonitor->updateTearing();
+-    const bool canAttemptDirectScanout = pMonitor->canAttemptDirectScanoutFast();
++    const bool canAttemptDirectScanout = !handoffBackdropActiveFor(pMonitor) && pMonitor->canAttemptDirectScanoutFast();
+     const auto presentationMode =
+         shouldTear ? Aquamarine::eOutputPresentationMode::AQ_OUTPUT_PRESENTATION_IMMEDIATE : Aquamarine::eOutputPresentationMode::AQ_OUTPUT_PRESENTATION_VSYNC;
+     if (pMonitor->m_output->state->state().presentationMode != presentationMode)
+@@ -2642,7 +3282,7 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
+ 
+     // if we have no tracking or full tracking, invalidate the entire monitor
+     if (*PDAMAGETRACKINGMODE == DAMAGE_TRACKING_NONE || *PDAMAGETRACKINGMODE == DAMAGE_TRACKING_MONITOR || pMonitor->m_forceFullFrames > 0 || damageBlinkCleanup > 0 ||
+-        ZOOM_DAMAGE_ENTIRE)
++        ZOOM_DAMAGE_ENTIRE || handoffBackdropActiveFor(pMonitor))
+         damage = {0, 0, sc<int>(pMonitor->m_transformedSize.x) * 10, sc<int>(pMonitor->m_transformedSize.y) * 10};
+ 
+     finalDamage = damage;
+@@ -2722,6 +3362,30 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
+         }
+     }
+ 
++    if (auto& hold = foldResizeHolds[pMonitor->m_id]; hold.fading && !hold.active) {
++        float foldAlpha = 1.F;
++        if (!omamobileFoldFadeIn(pMonitor, foldAlpha))
++            hold.fading = false;
++        else {
++            pMonitor->m_damage.damageEntire();
++            pMonitor->scheduleFrame();
++        }
++    }
++
++    if (handoffBackdropActiveFor(pMonitor)) {
++        SP<ITexture> snapTex;
++        CBox         snapBox;
++        CBox         snapFillBox;
++        bool         snapHasWings = false;
++        float        snapA        = 0.F;
++        if (!omamobileHandoffBackdrop(pMonitor, snapTex, snapBox, snapFillBox, snapHasWings, snapA))
++            clearMonitorHandoffBackdrop();
++        else if (handoffBackdrop.fading) {
++            pMonitor->m_damage.damageEntire();
++            pMonitor->scheduleFrame();
++        }
++    }
++
+     if (pMonitor->m_dpmsBlackOpacity->value() != 0.F) {
+         // render the DPMS black if we are animating
+         CRectPassElement::SRectData data;
+diff --git a/src/render/Renderer.hpp b/src/render/Renderer.hpp
+index a5307fa..b42880c 100644
+--- a/src/render/Renderer.hpp
++++ b/src/render/Renderer.hpp
+@@ -92,6 +92,11 @@ namespace Render {
+         WP<Render::GL::CHyprOpenGLImpl> glBackend();
+ 
+         void                            renderMonitor(PHLMONITOR pMonitor, bool commit = true);
++        void                            onMonitorLogicalRebind(PHLMONITOR pMonitor);
++        bool                            hasMonitorHandoffSnapshot() const;
++        void                            captureMonitorHandoffSnapshot(PHLMONITOR pMonitor);
++        void                            beginMonitorHandoffBackdrop(PHLMONITOR pMonitor);
++        void                            clearMonitorHandoffBackdrop();
+         void                            arrangeLayersForMonitor(const MONITORID&);
+         void                            damageSurface(SP<CWLSurfaceResource>, double, double, double scale = 1.0);
+         void                            damageWindow(PHLWINDOW, bool forceFull = false);
+diff --git a/src/state/FallbackState.cpp b/src/state/FallbackState.cpp
+index f68c446..dc3864e 100644
+--- a/src/state/FallbackState.cpp
++++ b/src/state/FallbackState.cpp
+@@ -4,6 +4,7 @@
+ #include "../Compositor.hpp"
+ #include "../event/EventBus.hpp"
+ #include "../output/Monitor.hpp"
++#include "../managers/ProtocolManager.hpp"
+ #include "../managers/eventLoop/EventLoopManager.hpp"
+ 
+ #include <aquamarine/backend/Headless.hpp>
+@@ -34,6 +35,11 @@ void CFallbackStateKeeper::initSignals() {
+         if (removed == m_fallbackOutput)
+             return;
+ 
++        if (g_pProtocolManager && g_pProtocolManager->isMonitorHandoffActive()) {
++            LOG(Log::DEBUG, "[FallbackStateKeeper] Monitor {} removed during active handoff, suppressing fallback", removed->m_name);
++            return;
++        }
++
+         LOG(Log::DEBUG, "[FallbackStateKeeper] Monitor {} removed, entering fallback", removed->m_name);
+ 
+         setFallbackActive(true);
+@@ -72,6 +78,11 @@ void CFallbackStateKeeper::initSignals() {
+         m_launchTimer = makeShared<CEventLoopTimer>(
+             std::chrono::milliseconds(READY_TIMEOUT_TO_UNSAFE_MS),
+             [this](SP<CEventLoopTimer> self, void* data) {
++                if (g_pProtocolManager && g_pProtocolManager->isMonitorHandoffActive()) {
++                    m_launchTimer.reset();
++                    return;
++                }
++
+                 if (!State::monitorState()->monitors().empty() && (State::monitorState()->monitors().size() > 1 || State::monitorState()->monitors().front() != m_fallbackOutput)) {
+                     LOG(Log::WARN, "[FallbackStateKeeper] Launch timeout of {}ms exceeded, but we have monitors?!", READY_TIMEOUT_TO_UNSAFE_MS);
+                     m_launchTimer.reset();
+@@ -146,3 +157,13 @@ void CFallbackStateKeeper::setFallbackActive(bool enabled) {
+ PHLMONITOR CFallbackStateKeeper::fallbackOutput() const {
+     return m_fallbackOutput;
+ }
++
++void CFallbackStateKeeper::ensureFallbackIfEmpty() {
++    if (g_pProtocolManager && g_pProtocolManager->isMonitorHandoffActive())
++        return;
++
++    if (State::monitorState()->monitors().empty()) {
++        LOG(Log::WARN, "[FallbackStateKeeper] No active monitors after handoff, entering fallback");
++        setFallbackActive(true);
++    }
++}
+diff --git a/src/state/FallbackState.hpp b/src/state/FallbackState.hpp
+index 1795ef5..1662bf9 100644
+--- a/src/state/FallbackState.hpp
++++ b/src/state/FallbackState.hpp
+@@ -17,6 +17,7 @@ namespace State {
+         CFallbackStateKeeper(CFallbackStateKeeper&)        = delete;
+ 
+         PHLMONITOR fallbackOutput() const;
++        void       ensureFallbackIfEmpty();
+ 
+       private:
+         void                initSignals();
+diff --git a/src/state/MonitorQueryCore.cpp b/src/state/MonitorQueryCore.cpp
+index d9497f3..3d80308 100644
+--- a/src/state/MonitorQueryCore.cpp
++++ b/src/state/MonitorQueryCore.cpp
+@@ -5,6 +5,8 @@
+ #include "../macros.hpp"
+ 
+ #include <algorithm>
++#include <aquamarine/output/Output.hpp>
++#include <cstdlib>
+ #include <hyprutils/string/Numeric.hpp>
+ #include <hyprutils/string/String.hpp>
+ #include <utility>
+@@ -75,7 +77,12 @@ SP<Monitor::IMonitorQueryable> CMonitorQueryCore::run() && {
+         if (m_desc && !m->description().starts_with(*m_desc))
+             continue;
+ 
+-        if (m_name && *m_name != m->name())
++        static const bool ENV_HANDOFF = [] {
++            const char* env = getenv("OMAMOBILE_MONITOR_HANDOFF");
++            return env && std::string_view{env} == "1";
++        }();
++
++        if (m_name && *m_name != m->name() && (!ENV_HANDOFF || !m->output() || *m_name != m->output()->name))
+             continue;
+ 
+         if (m_id && *m_id != m->id())

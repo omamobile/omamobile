@@ -15,6 +15,7 @@ reported the screen off, but the CRTC never turned off. See
 | `0001-dpms-keep-retrying-a-refused-dpms-commit.patch` | The Omamobile change to `src/output/Monitor.cpp` |
 | `0002-render-hold-the-last-frame-across-a-rotation.patch` | The Omamobile change to `src/render/Renderer.cpp` and `src/render/OpenGL.cpp` (the rotation hold, below) |
 | `0003-session-lock-configure-the-lock-surface-on-a-turn.patch` | The Omamobile change to `src/protocols/SessionLock.cpp` and `SessionLock.hpp` (a turned monitor configures its lock surface, below) |
+| `0004-monitor-handoff-suppress-zero-output.patch` | Opt-in dual-panel monitor handoff and single-logical-monitor output rebinding (`OMAMOBILE_MONITOR_HANDOFF=1` / `handoff = true`, below) |
 
 ## What differs from Omarchy's `hyprland` 0.57.0-2
 
@@ -62,6 +63,31 @@ reported the screen off, but the CRTC never turned off. See
   (0003), since 3.4 is published; `.7` a rebuild, with no source change,
   against hyprgraphics 0.8.0 (`libhyprgraphics.so=7`, built 2026-12-06),
   which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302).
+- `0.57.2-2.1`: bumped `pkgver` from `0.57.0` to `0.57.2` (tag `v0.57.2`,
+  commit `11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947`), set `pkgrel=2.1` to
+  sort above Arch Linux ARM's `0.57.2-2`, and kept all six existing
+  patches unchanged (`--fuzz=0`).
+- Monitor handoff (`0004`, `pkgrel=2.2`). Dual-DSI folding devices backed by
+  a shared display controller that requires `active_mask == 0` before
+  switching DSI outputs must disable the outgoing DSI connector before
+  enabling the incoming one. Without coordination, that non-overlapping
+  DRM transition exposes a `0`-output state (`CFallbackStateKeeper` can
+  spawn a `1920x1080` `FALLBACK` monitor, `renderLockscreen` can flash
+  `lockdead.png`, and `wl_global_remove` destroys the old `wl_output` before
+  announcing its replacement). `0004` is **off by default** unless opted in
+  via `hl.monitor({ ..., handoff = true })` or `OMAMOBILE_MONITOR_HANDOFF=1`:
+  - suppresses `1920x1080` `FALLBACK` creation during active handoff and
+    disables outgoing monitors before configuring incoming ones;
+  - defers `retireOutputGlobal` (`wl_global_remove`) until clients bind to the
+    replacement `wl_output` (or a `5000 ms` safety ceiling);
+  - maintains session-lock grace behind the session-lock primer until the new
+    lock surface commits;
+  - when `OMAMOBILE_MONITOR_HANDOFF=1` and
+    `OMAMOBILE_SINGLE_LOGICAL_MONITOR` is not `"0"`, rebinds the incoming
+    DRM output directly onto the existing logical `CMonitor` (with a bounded
+    backdrop/resize hold) so workspaces and layers keep their identity;
+    setting `OMAMOBILE_SINGLE_LOGICAL_MONITOR=0` uses two-output
+    announcement overlap instead. Non-folding devices remain unchanged.
 - `arch=(aarch64)` only.
 - `build()` runs the two cmake steps of `make release` itself:
   - with Arch's `-DCMAKE_SKIP_RPATH=ON` (Arch's PKGBUILD seds it into the
@@ -79,6 +105,15 @@ of hyprwm/Hyprland#16343. 0.57.0 includes that change
 Omarchy dropped the patch, so it is gone here too.
 
 ## Status
+
+**0.57.2-2.2: opt-in dual-panel monitor handoff (`0004`).** All seven patches
+apply cleanly with `--fuzz=0` against `v0.57.2`; handoff, two-pass ordering,
+deferred reload scheduling, and single-logical-monitor rebinding are strictly
+gated behind `OMAMOBILE_MONITOR_HANDOFF=1` or `handoff = true`. Built/checked
+offline in container; not yet re-run on phone hardware after gating cleanup.
+
+**0.57.2-2.1: bumped to upstream Hyprland `v0.57.2` with no patch logic changes.**
+Built in the Arch Linux ARM container (`omamobile-userspace-ci:aarch64`) against current Arch Linux ARM libraries; all six existing patches apply cleanly with `--fuzz=0`. Not run on a phone yet.
 
 **0.57.0-3.7: 3.5 rebuilt against hyprgraphics 0.8.0 (2026-12-07), no
 source change.** Built in an Arch Linux ARM container (qemu aarch64) on a
