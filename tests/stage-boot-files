@@ -172,6 +172,8 @@ DESC
     refuses_rd "etc/omamobile-nfsroot as a symlink to an NFS root" "$nfs" etc/nfs=192.0.2.1:/srv/nfs/sample etc/omamobile-nfsroot@nfs
     refuses_rd "etc/omamobile-nfsroot as a directory" "$nfs" etc/omamobile-nfsroot/
     mode="carries a root mode (INITRAMFS_ROOT_MODE, bring-up only): build it with --release"
+    refuses_rd "the USB serial shell's marker" "carries etc/omamobile-usb-shell" etc/omamobile-usb-shell=
+    refuses_rd "the USB serial shell's marker as a symlink" "carries etc/omamobile-usb-shell" etc/omamobile-usb-shell@passwd
     refuses_rd "root mode persistent-development" "$mode" etc/omamobile-root-label=omamobile-root etc/omamobile-root-mode=persistent-development
     refuses_rd "an empty root mode, which the init holds in RAM" "$mode" etc/omamobile-root-mode=
     usb="carries an etc/omamobile-usb-recovery that is not one file saying yes (INITRAMFS_USB_RECOVERY, bring-up only): build it with --release"

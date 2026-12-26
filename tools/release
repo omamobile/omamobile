@@ -447,13 +447,18 @@ st_images() {
       die "$bf/dtbo.img differs from the bundle's dtbo.img: the device package and the bundle would boot different dtbos (bump packages/$dpkg/version, then run this stage again)"
     note "the bundle's dtbo.img is the device package's ($bf)"
   fi
-  # The release initramfs has no builder keys (make-bundle checks it again)
+  # The release initramfs has no builder keys and no USB shell (make-bundle
+  # checks both again)
   if lz4 -dc "$RELEASE_KERNEL_OUT/initramfs.cpio.lz4" | cpio -t --quiet 2>/dev/null |
        grep -cE '^(\./)?root/\.ssh(/|$)|^(\./)?etc/dropbear/dropbear_.*_host_key$' >/dev/null; then
     die "the initramfs holds SSH keys: it is not a release initramfs"
   fi
+  if lz4 -dc "$RELEASE_KERNEL_OUT/initramfs.cpio.lz4" | cpio -t --quiet 2>/dev/null |
+       grep -cxE '(\./)?etc/omamobile-usb-shell' >/dev/null; then
+    die "the initramfs opens a root shell on the USB serial port: it is not a release initramfs"
+  fi
   sed 's/^/    /' "$rel/images.sha256.1"
-  note "$n images, identical in both builds; the initramfs holds no SSH keys"
+  note "$n images, identical in both builds; the initramfs holds no SSH keys and no USB shell"
   put images_done "$n images reproducible"
 }
 

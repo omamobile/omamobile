@@ -63,6 +63,13 @@ expect_refusal 'holds images for' --unsigned
 echo 'ok - unsigned development bundle may pass the key guard'
 
 rm -rf "$t/ramdisk/root/.ssh"
+mkdir -p "$t/ramdisk/etc" && : > "$t/ramdisk/etc/omamobile-usb-shell"
+pack
+expect_refusal 'opens a root shell on the USB serial port'
+expect_refusal 'holds images for' --unsigned
+echo 'ok - signed bundle refuses the USB serial shell; an unsigned development bundle may have it'
+
+rm "$t/ramdisk/etc/omamobile-usb-shell"
 pack
 expect_refusal 'holds images for'
 echo 'ok - release initramfs passes the key guard'

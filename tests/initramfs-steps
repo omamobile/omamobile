@@ -129,6 +129,23 @@ pass "the USB switch writes only 0x09, only when open, only on its own board"
 grep -q 'if \[ -f /etc/omamobile-fb-wait \]; then' "$init" || fail "the splash waits for fb0 only with the marker"
 pass "the fb0 wait follows its marker"
 
+# The root shell on the USB serial port: only with its marker, which only a
+# development image has. Any other line that opens one would get past this.
+sed -n '/^usb_shell() {$/,/^}$/p' "$init" > "$t/usb-shell.sh"
+grep -q '^usb_shell$' "$init" || fail "the init runs usb_shell"
+[[ $(grep -v '^ *#' "$init" | grep -c 'ttyGS0') == 1 && $(grep -c 'getty .*ttyGS0' "$t/usb-shell.sh") == 1 ]] || fail "only usb_shell opens a shell on ttyGS0"
+sed -i -e "s|/etc/omamobile-|$t/etc/omamobile-|g" -e 's|while true; do \(.*\); sleep 1; done|\1|' "$t/usb-shell.sh"
+printf '#!/bin/sh\necho "$*" >> "%s/hw.log"\n' "$t" > "$t/bin/setsid" && chmod +x "$t/bin/setsid"
+usb_shell() { rm -f "$t/hw.log"; PATH="$t/bin:$PATH" sh -c ". '$t/usb-shell.sh'; usb_shell; wait"; }
+usb_shell || fail "no marker: the init goes on"
+[[ ! -e $t/hw.log ]] || fail "no marker opens no shell"
+: > "$t/etc/omamobile-usb-shell"
+usb_shell
+[[ $(cat "$t/hw.log") == "getty -n -l /bin/sh 115200 ttyGS0 vt100" ]] || fail "the marker opens the shell"
+awk '/^  if \(\(release\)\); then$/ { r=1; e=0 } r && /^  else$/ { e=1 } /^  fi$/ { r=0 }
+     /: > "\$stage\/etc\/omamobile-usb-shell"/ { n++; ok = r && e } END { exit !(n == 1 && ok) }' bin/omamobile || fail "bin/omamobile packs the marker only without --release"
+pass "the USB serial shell opens only with its marker, which --release doesn't pack"
+
 # Pack time, INITRAMFS_MODULES: a .ko is packed in order, a module the
 # kernel has built in is left out (nothing to load), a missing one stops.
 pack() {

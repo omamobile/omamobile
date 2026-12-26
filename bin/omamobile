@@ -929,9 +929,11 @@ cmd_initramfs() {
   fi
   rm -rf "$stage/root/.ssh"
   if ((release)); then
-    rm -f "$stage/etc/dropbear"/dropbear_*_host_key
-    say "Release initramfs: no builder SSH keys"
+    rm -f "$stage/etc/dropbear"/dropbear_*_host_key "$stage/etc/omamobile-usb-shell"
+    say "Release initramfs: no builder SSH keys, no shell on the USB serial port"
   else
+    # The init opens a root shell on the USB serial port only with this file
+    : > "$stage/etc/omamobile-usb-shell"
     mkdir -p "$stage/root/.ssh"
     cat "$HOME"/.ssh/*.pub > "$stage/root/.ssh/authorized_keys"
     chmod 700 "$stage/root/.ssh" && chmod 600 "$stage/root/.ssh/authorized_keys"
