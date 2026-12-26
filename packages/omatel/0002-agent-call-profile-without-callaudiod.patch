@@ -1,0 +1,717 @@
+From ae678a4d061d7ff1785c7a0157b7df03dedfdb21 Mon Sep 17 00:00:00 2001
+From: Martin Lund <mrlund@hotmail.com>
+Date: Fri, 4 Dec 2026 13:17:32 +0100
+Subject: [PATCH] agent: switch to the device's call profile when callaudiod
+ doesn't run
+
+A phone whose UCM has no Voice Call verb (OnePlus dodge: separate HiFi
+profiles per output) gets no call audio routing from callaudiod, which
+needs a Voice Call profile or one sink with both earpiece and speaker
+ports, nor from WirePlumber's find-voice-call-profile.lua, which needs a
+"Voice Call" profile and follows ModemManager calls only.
+
+The agent already knows when a call turns active and when the last one
+ends, for modem and IMS calls alike. When callaudiod isn't on the bus
+and OMATEL_CALL_PROFILE names a card profile, call_mode() now switches
+the card offering it to that profile through pactl and puts the
+replaced profile back after the last call. The replaced profile is kept
+in $XDG_RUNTIME_DIR/omatel/call-profile: imsd going away ends its calls
+and restores; a restarted agent restores when no call shows up within
+5 s, and switches again for a call it finds already active. A profile
+changed during the call is left alone. Volumes and mute are not
+touched. Without OMATEL_CALL_PROFILE nothing changes.
+
+tests/call_audio.rs drives it with a scripted pactl.
+
+Signed-off-by: Martin Lund <mrlund@hotmail.com>
+Assisted-by: Grok Bot
+---
+ apps/omatel-agent/src/audio.rs        | 178 ++++++++++++++-
+ apps/omatel-agent/src/calls.rs        |  13 +-
+ apps/omatel-agent/src/lib.rs          |   6 +
+ apps/omatel-agent/tests/agent.rs      |   2 +
+ apps/omatel-agent/tests/call_audio.rs | 306 ++++++++++++++++++++++++++
+ apps/omatel-agent/tests/chain.rs      |   1 +
+ apps/omatel-agent/tests/ims.rs        |   1 +
+ docs/architecture.md                  |  15 +-
+ 8 files changed, 512 insertions(+), 10 deletions(-)
+ create mode 100644 apps/omatel-agent/tests/call_audio.rs
+
+diff --git a/apps/omatel-agent/src/audio.rs b/apps/omatel-agent/src/audio.rs
+index 158c406..9f8cc4e 100644
+--- a/apps/omatel-agent/src/audio.rs
++++ b/apps/omatel-agent/src/audio.rs
+@@ -9,8 +9,18 @@
+ //!   to the call-audio phase (T4 of the telephony plan: earpiece mode, the
+ //!   UCM verb, callaudiod). Until it runs, mute and the route are recorded
+ //!   and reported, but change nothing (`AudioRouting` is false).
++//! - Without callaudiod, a **card profile** named by the device
++//!   (`OMATEL_CALL_PROFILE`, e.g. dodge's `HiFi (Earpiece, Mic)`) is
++//!   switched to through PipeWire's PulseAudio API (`pactl`) while a call
++//!   is active, and the profile it replaced is put back after the last
++//!   call. The replaced profile is kept in `$XDG_RUNTIME_DIR` so a
++//!   restarted agent still restores it. Volumes are never touched.
+ 
+ use std::collections::HashMap;
++use std::path::{Path, PathBuf};
++use std::process::Command;
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
+ 
+ use zbus::zvariant::Value;
+ use zbus::Connection;
+@@ -87,18 +97,172 @@ pub async fn routing_available(session: &Connection) -> bool {
+     has_owner(session, "org.mobian_project.CallAudio").await
+ }
+ 
+-/// Call mode on (1) or back to the default profile (0).
+-pub async fn call_mode(session: &Connection, on: bool) {
+-    if !routing_available(session).await {
++/// Call mode on (1) or back to the default profile (0): through
++/// callaudiod when it runs, else through the device's call profile.
++pub(crate) async fn call_mode(agent: &crate::Agent, on: bool) {
++    if routing_available(&agent.session).await {
++        if let Ok(p) = CallAudioProxy::new(&agent.session).await {
++            if let Err(e) = p.select_mode(u32::from(on)).await {
++                tracing::warn!(error = %e, "callaudiod: mode");
++            }
++        }
+         return;
+     }
+-    if let Ok(p) = CallAudioProxy::new(session).await {
+-        if let Err(e) = p.select_mode(u32::from(on)).await {
+-            tracing::warn!(error = %e, "callaudiod: mode");
+-        }
++    let Some(cp) = agent.cfg.call_profile.clone() else {
++        return;
++    };
++    let done = tokio::task::spawn_blocking(move || if on { cp.enter() } else { cp.leave() }).await;
++    match done {
++        Ok(Ok(Some(what))) => tracing::info!(on, "call audio: {what}"),
++        Ok(Ok(None)) => {}
++        Ok(Err(e)) => tracing::warn!(on, error = %e, "call audio: profile not switched"),
++        Err(e) => tracing::warn!(error = %e, "call audio: task failed"),
+     }
+ }
+ 
++/// After a restart: if a call profile was left behind and no call shows
++/// up within `settle`, put the replaced profile back.
++pub(crate) fn restore_after_start(agent: Arc<crate::Agent>) {
++    let Some(cp) = agent.cfg.call_profile.clone() else {
++        return;
++    };
++    if !cp.state.exists() {
++        return;
++    }
++    tokio::spawn(async move {
++        tokio::time::sleep(cp.settle).await;
++        if agent.calls.lock().unwrap().is_empty() {
++            call_mode(&agent, false).await;
++        }
++    });
++}
++
++/// The card profile a call uses when callaudiod doesn't run.
++#[derive(Debug, Clone)]
++pub struct CallProfile {
++    /// The profile's name as `pactl list cards` shows it.
++    pub profile: String,
++    /// The `pactl` to run (PipeWire's PulseAudio API).
++    pub pactl: PathBuf,
++    /// Where the replaced profile is kept while a call lasts.
++    pub state: PathBuf,
++    /// How long a restarted agent waits for calls before it restores.
++    pub settle: Duration,
++}
++
++/// One `enter`/`leave` at a time.
++static SWITCHING: Mutex<()> = Mutex::new(());
++
++impl CallProfile {
++    /// `OMATEL_CALL_PROFILE` names the profile (unset or empty: off);
++    /// `OMATEL_PACTL` overrides `pactl`.
++    pub fn from_environment() -> Option<CallProfile> {
++        let profile = std::env::var("OMATEL_CALL_PROFILE").ok()?;
++        if profile.trim().is_empty() {
++            return None;
++        }
++        let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
++        Some(CallProfile {
++            profile,
++            pactl: std::env::var_os("OMATEL_PACTL")
++                .map(PathBuf::from)
++                .unwrap_or_else(|| "pactl".into()),
++            state: runtime.join("omatel/call-profile"),
++            settle: Duration::from_secs(5),
++        })
++    }
++
++    /// Switch the card that has the call profile to it, keeping the
++    /// profile it replaces (only the first time: a second call, or a
++    /// restart in a call, keeps the original).
++    pub fn enter(&self) -> anyhow::Result<Option<String>> {
++        let _one = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
++        let cards = self.cards()?;
++        let Some(card) = cards.iter().find(|c| {
++            c["profiles"]
++                .get(&self.profile)
++                .is_some_and(|p| p["available"] != serde_json::Value::Bool(false))
++        }) else {
++            anyhow::bail!("no card offers the profile {:?}", self.profile);
++        };
++        let name = card["name"].as_str().unwrap_or_default();
++        let active = card["active_profile"].as_str().unwrap_or_default();
++        if active == self.profile {
++            return Ok(None);
++        }
++        if read_state(&self.state).is_none() {
++            write_state(&self.state, name, active)?;
++        }
++        self.set(name, &self.profile)?;
++        Ok(Some(format!("{name}: {active} -> {}", self.profile)))
++    }
++
++    /// Put the replaced profile back, if the card is still on the call
++    /// profile (a profile chosen during the call, e.g. headphones, stays).
++    pub fn leave(&self) -> anyhow::Result<Option<String>> {
++        let _one = SWITCHING.lock().unwrap_or_else(|e| e.into_inner());
++        let Some((name, previous)) = read_state(&self.state) else {
++            return Ok(None);
++        };
++        let cards = self.cards()?;
++        let active = cards
++            .iter()
++            .find(|c| c["name"] == name.as_str())
++            .and_then(|c| c["active_profile"].as_str())
++            .unwrap_or_default()
++            .to_string();
++        let what = if active == self.profile {
++            self.set(&name, &previous)?;
++            Some(format!("{name}: {active} -> {previous}"))
++        } else {
++            Some(format!(
++                "{name}: left on {active:?}, changed during the call"
++            ))
++        };
++        let _ = std::fs::remove_file(&self.state);
++        Ok(what)
++    }
++
++    fn cards(&self) -> anyhow::Result<Vec<serde_json::Value>> {
++        let out = Command::new(&self.pactl)
++            .args(["-f", "json", "list", "cards"])
++            .output()?;
++        if !out.status.success() {
++            anyhow::bail!("pactl list cards: {}", out.status);
++        }
++        Ok(serde_json::from_slice(&out.stdout)?)
++    }
++
++    fn set(&self, card: &str, profile: &str) -> anyhow::Result<()> {
++        let st = Command::new(&self.pactl)
++            .args(["set-card-profile", card, profile])
++            .status()?;
++        if !st.success() {
++            anyhow::bail!("pactl set-card-profile {card} {profile:?}: {st}");
++        }
++        Ok(())
++    }
++}
++
++/// The kept profile: the card's name, then the profile, one per line.
++fn read_state(path: &Path) -> Option<(String, String)> {
++    let s = std::fs::read_to_string(path).ok()?;
++    let mut lines = s.lines();
++    let card = lines.next()?.to_string();
++    let profile = lines.next()?.to_string();
++    (!card.is_empty() && !profile.is_empty()).then_some((card, profile))
++}
++
++fn write_state(path: &Path, card: &str, profile: &str) -> anyhow::Result<()> {
++    if let Some(dir) = path.parent() {
++        std::fs::create_dir_all(dir)?;
++    }
++    let tmp = path.with_extension("tmp");
++    std::fs::write(&tmp, format!("{card}\n{profile}\n"))?;
++    std::fs::rename(&tmp, path)?;
++    Ok(())
++}
++
+ pub async fn set_mute(session: &Connection, mute: bool) -> bool {
+     if !routing_available(session).await {
+         return false;
+diff --git a/apps/omatel-agent/src/calls.rs b/apps/omatel-agent/src/calls.rs
+index cee2c2b..2077df2 100644
+--- a/apps/omatel-agent/src/calls.rs
++++ b/apps/omatel-agent/src/calls.rs
+@@ -110,6 +110,10 @@ pub async fn track(agent: Arc<Agent>, path: OwnedObjectPath) {
+     } else {
+         emit_state(&agent, &key).await;
+     }
++    if state == mm::CallState::Active {
++        // Already active when first seen (an agent restart in a call).
++        audio::call_mode(&agent, true).await;
++    }
+     let watcher = agent.clone();
+     tokio::spawn(async move {
+         while let Some(sig) = changes.next().await {
+@@ -290,7 +294,7 @@ pub(crate) async fn changed(agent: &Arc<Agent>, key: &str, state: mm::CallState,
+     tracing::info!(path = key, state = state.name(), "call state");
+     stop_alerting(agent, feedback, note).await;
+     if first_active {
+-        audio::call_mode(&agent.session, true).await;
++        audio::call_mode(agent, true).await;
+     }
+     emit_state(agent, key).await;
+     if !post_dial.is_empty() {
+@@ -361,7 +365,7 @@ pub async fn ended(agent: &Arc<Agent>, key: &str, reason: u32) {
+         iface::missed_calls_changed(agent).await;
+     }
+     if agent.calls.lock().unwrap().is_empty() {
+-        audio::call_mode(&agent.session, false).await;
++        audio::call_mode(agent, false).await;
+         iface::reset_audio(agent).await;
+     }
+     if t.backend == Backend::Modem {
+@@ -544,6 +548,11 @@ pub(crate) async fn track_ims(agent: Arc<Agent>, call: mm::ims::ImsCall) {
+     } else {
+         emit_state(&agent, &key).await;
+     }
++    if state == mm::CallState::Active {
++        // Already active when first seen (an agent restart in a call, or
++        // our own Dial racing its first state).
++        audio::call_mode(&agent, true).await;
++    }
+ }
+ 
+ fn backend_of(agent: &Agent, key: &str) -> Option<Backend> {
+diff --git a/apps/omatel-agent/src/lib.rs b/apps/omatel-agent/src/lib.rs
+index 50ed28d..b474ea0 100644
+--- a/apps/omatel-agent/src/lib.rs
++++ b/apps/omatel-agent/src/lib.rs
+@@ -45,6 +45,7 @@ use omatel_store::{BlockList, CallLog, MessageStore};
+ use zbus::zvariant::OwnedObjectPath;
+ use zbus::Connection;
+ 
++pub use audio::CallProfile;
+ pub use util::Launcher;
+ 
+ /// How the agent finds out whether the phone is locked (for notification
+@@ -76,6 +77,9 @@ pub struct Config {
+     /// default; `OMATEL_IMS=0` in the agent's environment turns it off, and
+     /// every call then goes through ModemManager as before.
+     pub ims: bool,
++    /// The card profile for calls when callaudiod doesn't run
++    /// (`OMATEL_CALL_PROFILE`; none: call audio is left alone).
++    pub call_profile: Option<audio::CallProfile>,
+ }
+ 
+ impl Config {
+@@ -91,6 +95,7 @@ impl Config {
+                 .unwrap_or_default()
+                 .join(".local/state/omarchy/notifications.json"),
+             ims: std::env::var("OMATEL_IMS").map_or(true, |v| v != "0"),
++            call_profile: audio::CallProfile::from_environment(),
+         }
+     }
+ }
+@@ -342,6 +347,7 @@ pub async fn start(
+     });
+     iface::serve(&agent).await?;
+     tokio::spawn(iface::notification_events(agent.clone()));
++    audio::restore_after_start(agent.clone());
+     tracing::info!("serving org.omamobile.Phone1 and org.omamobile.Messages1");
+     Ok(agent)
+ }
+diff --git a/apps/omatel-agent/tests/agent.rs b/apps/omatel-agent/tests/agent.rs
+index d5f1913..32d8a95 100644
+--- a/apps/omatel-agent/tests/agent.rs
++++ b/apps/omatel-agent/tests/agent.rs
+@@ -78,6 +78,7 @@ async fn rig_with(locked: bool, inline_reply: bool) -> Rig {
+         lock_probe: LockProbe::Fixed(locked),
+         dnd_path: dir.path().join("omarchy/notifications.json"),
+         ims: false,
++        call_profile: None,
+     };
+     let sys = system.connect().await.unwrap();
+     let ses = session.connect().await.unwrap();
+@@ -573,6 +574,7 @@ async fn modem_appearing_later_and_open_conversation() {
+         lock_probe: LockProbe::Fixed(false),
+         dnd_path: dir.path().join("omarchy/notifications.json"),
+         ims: false,
++        call_profile: None,
+     };
+     let (sys, ses) = (
+         system.connect().await.unwrap(),
+diff --git a/apps/omatel-agent/tests/call_audio.rs b/apps/omatel-agent/tests/call_audio.rs
+new file mode 100644
+index 0000000..409b57d
+--- /dev/null
++++ b/apps/omatel-agent/tests/call_audio.rs
+@@ -0,0 +1,306 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! Call audio without callaudiod: the agent switches the card to the
++//! device's call profile (`Config::call_profile`) through `pactl` while a
++//! call is active and puts the replaced profile back after the last call.
++//! `pactl` is a script that plays a card with dodge's profiles and logs
++//! every invocation; the scripted ModemManager and imsd carry the calls.
++//!
++//! What is pinned: an IMS call and a modem call each switch to the call
++//! profile once active (not while ringing) and restore the previous one
++//! when they end; imsd going away mid-call restores; a restarted agent
++//! restores a profile left behind when no call shows up, and keeps the
++//! call profile when it finds the call still active (and switches to it
++//! for a call it finds active); a profile chosen
++//! during the call is left alone; and nothing but the card profile is
++//! ever touched (no volume, no mute).
++
++use std::path::{Path, PathBuf};
++use std::time::Duration;
++
++use omatel_agent::{CallProfile, Config, Launcher, LockProbe};
++use omatel_api::Phone1Proxy;
++use omatel_mock::bus::PrivateBus;
++use omatel_mock::ims::MockIms;
++use omatel_mock::mm::MockModem;
++use omatel_mock::notifications::MockNotifications;
++
++const FRIEND: &str = "+12025550100";
++const CARD: &str = "alsa_card.platform-sound";
++const SPEAKER: &str = "HiFi (Mic, Speaker)";
++const EARPIECE: &str = "HiFi (Earpiece, Mic)";
++
++/// A `pactl` with one card: `-f json list cards` and `set-card-profile`.
++fn fake_pactl(dir: &Path, active: &str) -> PathBuf {
++    std::fs::write(dir.join("active"), active).unwrap();
++    let script = dir.join("pactl");
++    let body = format!(
++        r#"#!/bin/sh
++d='{d}'
++echo "$*" >> "$d/log"
++if [ "$1 $2 $3 $4" = "-f json list cards" ]; then
++  a=$(cat "$d/active")
++  printf '[{{"index":47,"name":"{CARD}","active_profile":"%s","profiles":{{"off":{{"available":true}},"HiFi (Headphones, Mic)":{{"available":false}},"{SPEAKER}":{{"available":true}},"{EARPIECE}":{{"available":true}}}}}}]' "$a"
++  exit 0
++fi
++if [ "$1" = set-card-profile ] && [ "$2" = "{CARD}" ]; then
++  printf '%s' "$3" > "$d/active"
++  exit 0
++fi
++exit 1
++"#,
++        d = dir.display()
++    );
++    std::fs::write(&script, body).unwrap();
++    use std::os::unix::fs::PermissionsExt;
++    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
++    script
++}
++
++enum Before {
++    Nothing,
++    /// A previous agent left the card on the call profile.
++    LeftOver,
++    /// ... and imsd still has the call, active.
++    LeftOverInCall,
++    /// imsd has an active call the agent hasn't seen, on the speaker
++    /// profile (the agent and PipeWire restarted during a call).
++    InCall,
++}
++
++struct Rig {
++    _system: PrivateBus,
++    _session: PrivateBus,
++    dir: tempfile::TempDir,
++    modem: MockModem,
++    ims: MockIms,
++    _notes: MockNotifications,
++    phone: Phone1Proxy<'static>,
++    state: PathBuf,
++}
++
++impl Rig {
++    fn active(&self) -> String {
++        std::fs::read_to_string(self.dir.path().join("active")).unwrap()
++    }
++
++    fn pactl_log(&self) -> Vec<String> {
++        std::fs::read_to_string(self.dir.path().join("log"))
++            .unwrap_or_default()
++            .lines()
++            .map(str::to_string)
++            .collect()
++    }
++
++    async fn call_is(&self, id: &str, state: &str) {
++        eventually(|| async {
++            self.phone
++                .list_calls()
++                .await
++                .unwrap()
++                .iter()
++                .any(|c| c.id == id && c.state == state)
++        })
++        .await;
++    }
++}
++
++async fn rig(before: Before) -> Rig {
++    let system = PrivateBus::start().unwrap();
++    let session = PrivateBus::start().unwrap();
++    let dir = tempfile::tempdir().unwrap();
++    let state = dir.path().join("run/omatel/call-profile");
++    let left_over = matches!(before, Before::LeftOver | Before::LeftOverInCall);
++    let pactl = fake_pactl(dir.path(), if left_over { EARPIECE } else { SPEAKER });
++    if left_over {
++        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
++        std::fs::write(&state, format!("{CARD}\n{SPEAKER}\n")).unwrap();
++    }
++    let modem = MockModem::start(system.connect().await.unwrap())
++        .await
++        .unwrap();
++    let ims = MockIms::start(system.connect().await.unwrap(), true)
++        .await
++        .unwrap();
++    if matches!(before, Before::LeftOverInCall | Before::InCall) {
++        let uni = ims.ring(FRIEND).await.unwrap();
++        ims.remote_answer(&uni).await.unwrap();
++    }
++    let notes = MockNotifications::start(session.connect().await.unwrap(), true)
++        .await
++        .unwrap();
++    let cfg = Config {
++        data_dir: dir.path().join("data"),
++        contacts_dir: dir.path().join("contacts"),
++        settings_path: dir.path().join("config/settings.toml"),
++        launcher: Launcher::Record(Default::default()),
++        lock_probe: LockProbe::Fixed(false),
++        dnd_path: dir.path().join("omarchy/notifications.json"),
++        ims: true,
++        call_profile: Some(CallProfile {
++            profile: EARPIECE.into(),
++            pactl,
++            state: state.clone(),
++            settle: Duration::from_millis(700),
++        }),
++    };
++    let sys = system.connect().await.unwrap();
++    let ses = session.connect().await.unwrap();
++    tokio::spawn(async move {
++        omatel_agent::run(cfg, sys, ses).await.unwrap();
++    });
++    let client = session.connect().await.unwrap();
++    let dbus = zbus::fdo::DBusProxy::new(&client).await.unwrap();
++    for _ in 0..200 {
++        if dbus
++            .name_has_owner("org.omamobile.Phone1".try_into().unwrap())
++            .await
++            .unwrap()
++        {
++            break;
++        }
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
++    let phone = Phone1Proxy::builder(&client)
++        .cache_properties(zbus::proxy::CacheProperties::No)
++        .build()
++        .await
++        .unwrap();
++    let r = Rig {
++        _system: system,
++        _session: session,
++        dir,
++        modem,
++        ims,
++        _notes: notes,
++        phone,
++        state,
++    };
++    eventually(|| async { r.phone.modem_state().await.ok().as_deref() == Some("ready") }).await;
++    tokio::time::sleep(Duration::from_millis(300)).await;
++    r
++}
++
++async fn eventually<F, Fut>(f: F)
++where
++    F: Fn() -> Fut,
++    Fut: std::future::Future<Output = bool>,
++{
++    for _ in 0..250 {
++        if f().await {
++            return;
++        }
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
++    panic!("condition not reached in 5 s");
++}
++
++/// Only the card's profile was read and set: no volume, no mute.
++fn only_profiles(log: &[String]) {
++    for l in log {
++        assert!(
++            l == "-f json list cards" || l.starts_with(&format!("set-card-profile {CARD} ")),
++            "unexpected pactl call: {l}"
++        );
++    }
++}
++
++#[tokio::test]
++async fn ims_call_uses_the_earpiece_and_restores() {
++    let r = rig(Before::Nothing).await;
++    let uni = r.ims.ring(FRIEND).await.unwrap();
++    let id = format!("ims:{uni}");
++    r.call_is(&id, "ringing-in").await;
++    assert_eq!(r.active(), SPEAKER, "ringing keeps the speaker");
++    r.phone.answer(&id).await.unwrap();
++    r.call_is(&id, "active").await;
++    eventually(|| async { r.active() == EARPIECE }).await;
++    assert_eq!(
++        std::fs::read_to_string(&r.state).unwrap(),
++        format!("{CARD}\n{SPEAKER}\n")
++    );
++    r.ims.remote_hangup(&uni).await.unwrap();
++    eventually(|| async { r.active() == SPEAKER }).await;
++    eventually(|| async { !r.state.exists() }).await;
++    only_profiles(&r.pactl_log());
++}
++
++#[tokio::test]
++async fn modem_call_uses_the_earpiece_and_restores() {
++    let r = rig(Before::Nothing).await;
++    // A modem call: imsd isn't registered, the network delivers it CS.
++    let path = r.modem.ring(FRIEND).await.unwrap();
++    let id = path.to_string();
++    r.call_is(&id, "ringing-in").await;
++    r.phone.answer(&id).await.unwrap();
++    r.call_is(&id, "active").await;
++    eventually(|| async { r.active() == EARPIECE }).await;
++    r.modem.remote_hangup(&path).await.unwrap();
++    eventually(|| async { r.active() == SPEAKER }).await;
++    assert!(!r.state.exists());
++    only_profiles(&r.pactl_log());
++}
++
++#[tokio::test]
++async fn imsd_going_away_restores() {
++    let r = rig(Before::Nothing).await;
++    let uni = r.ims.ring(FRIEND).await.unwrap();
++    let id = format!("ims:{uni}");
++    r.call_is(&id, "ringing-in").await;
++    r.phone.answer(&id).await.unwrap();
++    eventually(|| async { r.active() == EARPIECE }).await;
++    r.ims.stop().await.unwrap();
++    eventually(|| async { r.active() == SPEAKER }).await;
++    assert!(!r.state.exists());
++}
++
++#[tokio::test]
++async fn restarted_agent_restores_a_left_over_profile() {
++    let r = rig(Before::LeftOver).await;
++    eventually(|| async { r.active() == SPEAKER }).await;
++    assert!(!r.state.exists());
++    only_profiles(&r.pactl_log());
++}
++
++#[tokio::test]
++async fn restarted_agent_in_a_call_keeps_the_earpiece() {
++    let r = rig(Before::LeftOverInCall).await;
++    let calls = r.phone.list_calls().await.unwrap();
++    assert_eq!(calls.len(), 1, "the call is followed again");
++    assert_eq!(calls[0].state, "active");
++    // Past the settle time: still the call profile, the original kept.
++    tokio::time::sleep(Duration::from_millis(900)).await;
++    assert_eq!(r.active(), EARPIECE);
++    assert_eq!(
++        std::fs::read_to_string(&r.state).unwrap(),
++        format!("{CARD}\n{SPEAKER}\n")
++    );
++    let uni = calls[0].id.trim_start_matches("ims:").to_string();
++    r.ims.remote_hangup(&uni).await.unwrap();
++    eventually(|| async { r.active() == SPEAKER }).await;
++}
++
++#[tokio::test]
++async fn a_call_found_active_uses_the_earpiece() {
++    let r = rig(Before::InCall).await;
++    eventually(|| async { r.active() == EARPIECE }).await;
++    let calls = r.phone.list_calls().await.unwrap();
++    let uni = calls[0].id.trim_start_matches("ims:").to_string();
++    r.ims.remote_hangup(&uni).await.unwrap();
++    eventually(|| async { r.active() == SPEAKER }).await;
++    assert!(!r.state.exists());
++}
++
++#[tokio::test]
++async fn a_profile_chosen_during_the_call_stays() {
++    let r = rig(Before::Nothing).await;
++    let uni = r.ims.ring(FRIEND).await.unwrap();
++    let id = format!("ims:{uni}");
++    r.call_is(&id, "ringing-in").await;
++    r.phone.answer(&id).await.unwrap();
++    eventually(|| async { r.active() == EARPIECE }).await;
++    // Headphones (or the user) took over during the call.
++    std::fs::write(r.dir.path().join("active"), "HiFi (Headphones, Mic)").unwrap();
++    r.ims.remote_hangup(&uni).await.unwrap();
++    eventually(|| async { !r.state.exists() }).await;
++    assert_eq!(r.active(), "HiFi (Headphones, Mic)");
++}
+diff --git a/apps/omatel-agent/tests/chain.rs b/apps/omatel-agent/tests/chain.rs
+index 4f42604..eebcae9 100644
+--- a/apps/omatel-agent/tests/chain.rs
++++ b/apps/omatel-agent/tests/chain.rs
+@@ -192,6 +192,7 @@ async fn agent_over_the_real_bridge_and_ril() {
+         lock_probe: LockProbe::Fixed(false),
+         dnd_path: dir.path().join("omarchy/notifications.json"),
+         ims: false,
++        call_profile: None,
+     };
+     let (sys, ses) = (
+         system.connect().await.unwrap(),
+diff --git a/apps/omatel-agent/tests/ims.rs b/apps/omatel-agent/tests/ims.rs
+index 39815fb..cd46552 100644
+--- a/apps/omatel-agent/tests/ims.rs
++++ b/apps/omatel-agent/tests/ims.rs
+@@ -80,6 +80,7 @@ async fn rig(registered: bool) -> Rig {
+         lock_probe: LockProbe::Fixed(false),
+         dnd_path: dir.path().join("omarchy/notifications.json"),
+         ims: true,
++        call_profile: None,
+     };
+     let sys = system.connect().await.unwrap();
+     let ses = session.connect().await.unwrap();
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 0877357..ab86973 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -90,7 +90,8 @@ An incoming call:
+    hands the call to a Phone that is already running.
+ 4. A call that turns active stops the ringing and withdraws the
+    notification. The agent then switches callaudiod to call mode, if
+-   callaudiod runs, and sends any post-dial touch tones.
++   callaudiod runs (else the device's call profile, below), and sends
++   any post-dial touch tones.
+ 5. When the call ends, the agent writes the call log entry (answered,
+    missed, declined, blocked, unanswered or failed). A missed call raises
+    a missed-call notification. The call object is then deleted from
+@@ -107,6 +108,18 @@ when it runs (`AudioRouting` is then true). Until then the agent records
+ the choice and reports it, and the in-call screen says that routing
+ arrives with call audio support.
+ 
++Where callaudiod doesn't run, a device can name a **call profile** in the
++agent's environment (`OMATEL_CALL_PROFILE`, e.g. `HiFi (Earpiece, Mic)` on
++a card whose UCM has no Voice Call verb). While a call is active (IMS or
++modem), the agent switches the card that offers it to that profile with
++`pactl set-card-profile`, and puts the replaced profile back after the
++last call. The replaced profile is kept in
++`$XDG_RUNTIME_DIR/omatel/call-profile` until then: imsd going away ends
++its calls and so restores; a restarted agent restores it when no call
++shows up within 5 s, and switches again for a call it finds active. A
++profile changed during the call (headphones) is left alone. Volumes and
++mute are never touched.
++
+ ## Messages
+ 
+ **Receiving.** A `Messaging.Added` message is read with one GetAll. What
+-- 
+2.56.0
+

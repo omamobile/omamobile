@@ -16,7 +16,7 @@
 # cross-compiles instead (omatel's bin/cross).
 pkgname=omatel-agent
 pkgver=0.2.4
-pkgrel=2
+pkgrel=7
 pkgdesc="Phone and Messages background service: rings, call log, SMS storage, notifications"
 arch=(aarch64)
 url="https://github.com/omamobile/omatel"
@@ -30,16 +30,41 @@ depends=(gcc-libs glibc sqlite dbus systemd feedbackd sound-theme-freedesktop)
 optdepends=('omaphone: the Phone app'
             'omamessages: the Messages app'
             'omamobile-mmd: the modem (ModemManager API) on Omamobile phones'
-            'callaudiod: call audio routing (speaker, mute), with call audio (T4)')
+            'callaudiod: call audio routing (speaker, mute), with call audio (T4)'
+            'imsd: calls over IMS (VoLTE) where the modem has none (docs/adr/0001)'
+            'libpulse: pactl, for the call profile without callaudiod (docs/adr/0002)')
 makedepends=(cargo pkgconf sqlite)
 checkdepends=(dbus)
 install=omatel-agent.install
 options=('!debug' '!lto')
-source=("omatel-$pkgver.tar.gz::https://github.com/omamobile/omatel/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('e02986f33b70e89accb67bf62c4d4e1b695b2d12acc801008db80c1bf6242670')
+# 0001 (pkgrel 3, dodge): calls over IMS through imsd (net.catcrafts.IMS1)
+# beside ModemManager, a call backend seam in the agent; Phone1 unchanged
+# (docs/adr/0001-ims-call-backend.md). Off with OMATEL_IMS=0; inert without
+# imsd. Adds no crate (Cargo.lock unchanged).
+# 0002 (pkgrel 4, dodge): without callaudiod, a call switches the card to
+# the profile OMATEL_CALL_PROFILE names (device/dodge/ims sets it) through
+# pactl and restores the replaced one after the last call
+# (docs/adr/0002-dodge-call-audio-profile.md). Inert when unset.
+# 0003 (pkgrel 5, dodge): that switch happens on Answer and Dial, before
+# imsd starts its media (a switch on the active state raced it: ADR 0002).
+source=("omatel-$pkgver.tar.gz::https://github.com/omamobile/omatel/archive/refs/tags/v$pkgver.tar.gz"
+
+        0001-agent-calls-over-IMS-through-imsd.patch
+        0002-agent-call-profile-without-callaudiod.patch
+        0003-agent-call-profile-on-answer-and-dial.patch
+        0004-agent-call-audio-and-ims-dial-timeout-fixes.patch)
+sha256sums=('e02986f33b70e89accb67bf62c4d4e1b695b2d12acc801008db80c1bf6242670'
+            '97f2023a43798936c52db33b30be980a8e710b1143c32f6dde5c646d2417a946'
+            '9f51a55ae112c662f46e94b3e9aa03889c473cd5b32a9b036642e5fa257e0f3d'
+            '54c8fded527bd87cb6ee14964ebcb377c6c2bb6e4a00cb02d23bc01a4c801555'
+            'e9c121a8d26284bc71da9acad849d8de054a0473efbe5ff361a449e1b6a34842')
 
 prepare() {
   cd "omatel-$pkgver"
+  patch -Np1 < ../0001-agent-calls-over-IMS-through-imsd.patch
+  patch -Np1 < ../0002-agent-call-profile-without-callaudiod.patch
+  patch -Np1 < ../0003-agent-call-profile-on-answer-and-dial.patch
+  patch -Np1 < ../0004-agent-call-audio-and-ims-dial-timeout-fixes.patch
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
@@ -56,6 +81,9 @@ check() {
   # the API types (the D-Bus and chain tests run on the laptop:
   # scripts/check.sh, scripts/chain-test.sh).
   cargo test --frozen -p omatel-contacts -p omatel-store -p omatel-api --lib
+  # imsd's call states and dictionaries (0001); the agent's IMS tests need a
+  # session bus and run on the laptop (scripts/check.sh)
+  cargo test --frozen -p omatel-mm --lib ims
 }
 
 package() {

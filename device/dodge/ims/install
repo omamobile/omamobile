@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run as root on the phone from device/dodge/ims, after device/dodge/modem's
+# install and with the imsd package installed. Installs the IMS PDN unit,
+# imsd's drop-in and omatel-agent's call-audio drop-in. Enables nothing and
+# creates no flag: see README.md for the switch. Changes nothing on the
+# modem, the SIM or a partition.
+set -eu
+cd "$(dirname "$0")"
+command -v imsd >/dev/null || { echo "imsd is not installed" >&2; exit 1; }
+[ -x /usr/libexec/ims-pdn-up.sh ] || { echo "missing /usr/libexec/ims-pdn-up.sh (imsd package)" >&2; exit 1; }
+install -Dm644 omamobile-ims-pdn.service /etc/systemd/system/omamobile-ims-pdn.service
+install -Dm644 imsd-omamobile.conf /etc/systemd/system/imsd.service.d/omamobile.conf
+install -Dm644 omatel-call-audio.conf /etc/systemd/user/omatel-agent.service.d/omamobile-call-audio.conf
+systemctl daemon-reload
+echo "installed, not enabled; the switch is in README.md"

@@ -1,0 +1,92 @@
+# Catcrafts imsd: userspace IMS/VoLTE client (SIP + IPsec AKA via ISIM/USIM,
+# RTP AMR-WB/AMR/G.711, audio through PipeWire). Upstream only ships an
+# Alpine (musl) binary APK built with crafter-build; this builds the same
+# products from source with plain clang + libc++ (build-imsd.sh).
+# The systemd unit is shipped but NOT enabled; first runs are manual.
+pkgbase=imsd
+pkgname=(imsd imsd-ofono)
+pkgver=1.2.5
+pkgrel=6
+_commit=640d26124885ae955e132c4d4bea1c1006cd3d88
+pkgdesc="Userspace IMS/VoLTE daemon for mainline Linux phones"
+arch=(aarch64)
+url="https://forgejo.catcrafts.net/Catcrafts/imsd"
+license=(GPL-3.0-only)
+makedepends=(git clang lld libc++ glib2 glib2-devel gcc libqmi libqrtr-glib)
+options=(!lto !debug)
+source=("imsd::git+https://forgejo.catcrafts.net/Catcrafts/imsd.git#commit=$_commit"
+        build-imsd.sh
+        0001-aka-qmi-uim-authenticate-fallback.patch
+        0002-media-helpers-end-with-the-call.patch
+        0003-do-not-log-imsi.patch
+        imsd-uim-auth.c)
+b2sums=('SKIP'
+        '518a36e7deb103a89f9c9adafb6264ea4ae20a7a1f9b1db1ad1bf0b577e4fc5a98a97a4845b2d003a24db901621b3e303c611d7ce44266cb989bb591f28a0e9a'
+        '018508829a29c358facf8f433746db5ed599cf8ac2d95d8695f265a5de3bd5719f49725c8571ea7ce1e5f22dd46c7c55d34ea0f43ffa5f386f2b7814e2bbe328'
+        '49f9776fc834cd4ab8c247d21cc701eaac18975dcca70e8222a52c7aea169a1e0b1972b0f6f240e0da8e61a0a51860493fb278c75ca0f5fa725e3ff906fb7d8b'
+        '23d6b2acc1186bbc899d477307b4a9bea465549a721905ddfb7932ba29803c2adac7a348595a6ae0ab0b07b575635525bc76e810e3d0ce6d641683f36ee379da'
+        '126074d4f8d3f6afb20aef2470d45bd01b323c40439028f946ba4eced18590cc46a29909aa4fb2757403354a5ecee8b05620f7f3ce90c1de8dc5fa4516c4e2e6')
+
+prepare() {
+  # USIM AKA through QMI UIM Authenticate when the card opens no logical
+  # channel to its USIM (SELECT answers 6A82 on a new channel; dodge/TDC)
+  patch -d imsd -Np1 < 0001-aka-qmi-uim-authenticate-fallback.patch
+  # imsd-media's pw-record/pw-play end with the call: default signal
+  # dispositions (no inherited ignored SIGPIPE), own process group stopped
+  # as a whole (sudo no longer orphans the recorder), close-on-exec pipes
+  patch -d imsd -Np1 < 0002-media-helpers-end-with-the-call.patch
+  # Keep the SIM IMSI, IMEI, identities, AOR, P-Associated-URIs and phone
+  # numbers out of the journal (logs end up in public issues)
+  patch -d imsd -Np1 < 0003-do-not-log-imsi.patch
+}
+
+pkgver() {
+  sed -n 's/.*char\* Version = "\(.*\)".*/\1/p' imsd/implementations/main.cpp
+}
+
+build() {
+  BUILD_TESTS=1 sh build-imsd.sh imsd out
+  ${CC:-cc} $CFLAGS -Wall -Wextra $LDFLAGS -o out/imsd-uim-auth imsd-uim-auth.c \
+    $(pkg-config --cflags --libs qmi-glib qrtr-glib)
+}
+
+check() {
+  cd out
+  for t in Util Aka Ipsec Qmi Sip Sdp Sms Messages Engine Proc; do ./test-$t; done
+}
+
+package_imsd() {
+  depends=(modemmanager libqmi iproute2 glib2 libc++ libc++abi polkit
+           pipewire opencore-amr vo-amrwbenc systemd sudo libqrtr-glib)
+  optdepends=('nftables: only used when an inet filter table exists')
+  backup=()
+  cd imsd/packaging
+  install -Dm755 ../../out/imsd       "$pkgdir"/usr/bin/imsd
+  install -Dm755 ../../out/imsd-media "$pkgdir"/usr/libexec/imsd-media
+  install -Dm755 ../../out/imsd-pcscf "$pkgdir"/usr/libexec/imsd-pcscf
+  install -Dm755 ../../out/imsd-uim-auth "$pkgdir"/usr/libexec/imsd-uim-auth
+  install -Dm755 ims-pdn-up.sh        "$pkgdir"/usr/libexec/ims-pdn-up.sh
+  install -Dm755 imsd-handover.sh     "$pkgdir"/usr/libexec/imsd-handover.sh
+  install -Dm644 imsd.service         "$pkgdir"/usr/lib/systemd/system/imsd.service
+  install -Dm644 net.catcrafts.IMS1.conf \
+    "$pkgdir"/usr/share/dbus-1/system.d/net.catcrafts.IMS1.conf
+  install -Dm644 net.catcrafts.IMS1.policy \
+    "$pkgdir"/usr/share/polkit-1/actions/net.catcrafts.IMS1.policy
+  # imsd-media runs pw-play/pw-record as the seat0 user via sudo -u when root
+  # Plasma dialer bridge: shipped as a binary only, no autostart (omaphone
+  # is the dialer here)
+  install -Dm755 ../../out/imsd-dialerd "$pkgdir"/usr/bin/imsd-dialerd
+  install -Dm644 ../README.md "$pkgdir"/usr/share/doc/imsd/README.md
+  install -Dm644 ../AGENTS.md "$pkgdir"/usr/share/doc/imsd/AGENTS.md
+}
+
+package_imsd-ofono() {
+  pkgdesc="org.ofono shim over imsd (for GNOME Calls)"
+  depends=(imsd glib2 libc++)
+  conflicts=(ofono)
+  cd imsd/packaging
+  install -Dm755 ../../out/imsd-ofonod "$pkgdir"/usr/bin/imsd-ofonod
+  install -Dm755 imsd-ofono-restart-calls.sh "$pkgdir"/usr/libexec/imsd-ofono-restart-calls.sh
+  install -Dm644 imsd-ofonod.service "$pkgdir"/usr/lib/systemd/system/imsd-ofonod.service
+  install -Dm644 org.ofono.conf "$pkgdir"/usr/share/dbus-1/system.d/org.ofono.conf
+}

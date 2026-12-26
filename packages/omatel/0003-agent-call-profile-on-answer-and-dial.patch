@@ -1,0 +1,210 @@
+From fdf322e918a8e58d3e477a515e797fd5ef95c54e Mon Sep 17 00:00:00 2001
+From: Martin Lund <mrlund@hotmail.com>
+Date: Fri, 4 Dec 2026 13:51:21 +0100
+Subject: [PATCH] agent: switch the call profile on answer and dial, before
+ media starts
+
+On dodge the first test call was silent both ways: imsd spawned
+pw-play and pw-record as the call turned active, the agent switched the
+card profile about 40 ms later on the same active state, and the
+streams, still connecting to the old profile's nodes, ended (imsd:
+"mic: pw-record EOF; silence fallback", rx_played=0). The second call
+won the race and worked.
+
+Switch when the call is answered (before the backend's Accept) and when
+it is dialled (before the backend places it), so the card is on the
+call profile before any media starts. The switch on the active state
+stays as a no-op backstop for calls first seen active. Refused dials
+(emergency, empty) switch nothing; a dial no backend placed puts the
+profile back.
+
+Signed-off-by: Martin Lund <mrlund@hotmail.com>
+Assisted-by: Grok Bot
+---
+ apps/omatel-agent/src/audio.rs        |  5 +-
+ apps/omatel-agent/src/calls.rs        | 17 +++++++
+ apps/omatel-agent/tests/call_audio.rs | 67 ++++++++++++++++++++++++++-
+ docs/architecture.md                  |  8 ++--
+ 4 files changed, 91 insertions(+), 6 deletions(-)
+
+diff --git a/apps/omatel-agent/src/audio.rs b/apps/omatel-agent/src/audio.rs
+index 9f8cc4e..79d9a89 100644
+--- a/apps/omatel-agent/src/audio.rs
++++ b/apps/omatel-agent/src/audio.rs
+@@ -11,8 +11,9 @@
+ //!   and reported, but change nothing (`AudioRouting` is false).
+ //! - Without callaudiod, a **card profile** named by the device
+ //!   (`OMATEL_CALL_PROFILE`, e.g. dodge's `HiFi (Earpiece, Mic)`) is
+-//!   switched to through PipeWire's PulseAudio API (`pactl`) while a call
+-//!   is active, and the profile it replaced is put back after the last
++//!   switched to through PipeWire's PulseAudio API (`pactl`) when a call
++//!   is answered or dialled (before imsd starts its media), and the
++//!   profile it replaced is put back after the last
+ //!   call. The replaced profile is kept in `$XDG_RUNTIME_DIR` so a
+ //!   restarted agent still restores it. Volumes are never touched.
+ 
+diff --git a/apps/omatel-agent/src/calls.rs b/apps/omatel-agent/src/calls.rs
+index 2077df2..75abe30 100644
+--- a/apps/omatel-agent/src/calls.rs
++++ b/apps/omatel-agent/src/calls.rs
+@@ -422,6 +422,15 @@ pub enum DialError {
+ /// Place a call. Emergency numbers are refused: emergency calling isn't
+ /// supported until the telephony plan's §3.3 tests pass.
+ pub async fn dial(agent: &Arc<Agent>, raw: &str) -> Result<String, DialError> {
++    let placed = place(agent, raw).await;
++    if placed.is_err() && agent.calls.lock().unwrap().is_empty() {
++        // Nothing was placed: put back the profile switched to below.
++        audio::call_mode(agent, false).await;
++    }
++    placed
++}
++
++async fn place(agent: &Arc<Agent>, raw: &str) -> Result<String, DialError> {
+     let dial = number::sanitize_dial_string(raw);
+     let (main, post) = number::dial_part(&dial);
+     if main.chars().filter(|c| c.is_ascii_digit()).count() == 0 {
+@@ -437,6 +446,10 @@ pub async fn dial(agent: &Arc<Agent>, raw: &str) -> Result<String, DialError> {
+         .chars()
+         .filter(|c| c.is_ascii_digit() || matches!(c, '*' | '#'))
+         .collect();
++    // Call audio before the call exists: imsd starts its player and
++    // recorder the moment the call turns active, and a profile switched
++    // under them then ends them (the old card's nodes go away).
++    audio::call_mode(agent, true).await;
+     // Domain selection: IMS while imsd holds a registration, the modem
+     // (circuit-switched, CSFB on LTE) otherwise, and the modem as well
+     // when imsd refuses the call outright.
+@@ -602,6 +615,10 @@ pub async fn answer(agent: &Arc<Agent>, id: &str) -> zbus::Result<bool> {
+     if !known(agent, id) {
+         return Ok(false);
+     }
++    // Call audio before accepting, not on the active state: imsd starts
++    // its player and recorder as the call turns active, and a profile
++    // switched under them ends them.
++    audio::call_mode(agent, true).await;
+     accept_call(agent, id).await?;
+     Ok(true)
+ }
+diff --git a/apps/omatel-agent/tests/call_audio.rs b/apps/omatel-agent/tests/call_audio.rs
+index 409b57d..61e846a 100644
+--- a/apps/omatel-agent/tests/call_audio.rs
++++ b/apps/omatel-agent/tests/call_audio.rs
+@@ -6,7 +6,8 @@
+ //! every invocation; the scripted ModemManager and imsd carry the calls.
+ //!
+ //! What is pinned: an IMS call and a modem call each switch to the call
+-//! profile once active (not while ringing) and restore the previous one
++//! profile when answered or dialled, before the backend accepts or places
++//! it (not while an incoming call rings), a refused dial switches nothing, and restore the previous one
+ //! when they end; imsd going away mid-call restores; a restarted agent
+ //! restores a profile left behind when no call shows up, and keeps the
+ //! call profile when it finds the call still active (and switches to it
+@@ -43,6 +44,7 @@ if [ "$1 $2 $3 $4" = "-f json list cards" ]; then
+   exit 0
+ fi
+ if [ "$1" = set-card-profile ] && [ "$2" = "{CARD}" ]; then
++  [ -e "$d/slow" ] && sleep 0.4
+   printf '%s' "$3" > "$d/active"
+   exit 0
+ fi
+@@ -224,6 +226,66 @@ async fn ims_call_uses_the_earpiece_and_restores() {
+     only_profiles(&r.pactl_log());
+ }
+ 
++#[tokio::test]
++async fn the_switch_comes_before_the_call_is_accepted() {
++    // imsd starts its player and recorder as the call turns active; a
++    // profile switched after that ends them (seen on dodge, 2026-12-04).
++    let r = rig(Before::Nothing).await;
++    std::fs::write(r.dir.path().join("slow"), "").unwrap();
++    let uni = r.ims.ring(FRIEND).await.unwrap();
++    let id = format!("ims:{uni}");
++    r.call_is(&id, "ringing-in").await;
++    let phone = r.phone.clone();
++    let aid = id.clone();
++    let answering = tokio::spawn(async move { phone.answer(&aid).await });
++    eventually(|| async {
++        r.pactl_log()
++            .iter()
++            .any(|l| l.starts_with("set-card-profile") && l.ends_with(EARPIECE))
++    })
++    .await;
++    assert!(
++        r.ims.accepted().is_empty(),
++        "the profile is switched before imsd is asked to accept"
++    );
++    answering.await.unwrap().unwrap();
++    assert_eq!(r.ims.accepted(), vec![uni.clone()]);
++    assert_eq!(r.active(), EARPIECE);
++    r.ims.remote_hangup(&uni).await.unwrap();
++    eventually(|| async { r.active() == SPEAKER }).await;
++}
++
++#[tokio::test]
++async fn an_outgoing_call_switches_before_it_is_answered() {
++    let r = rig(Before::Nothing).await;
++    r.ims.set_auto_answer(false);
++    let id = r.phone.dial("2025550101").await.unwrap();
++    let uni = id.trim_start_matches("ims:").to_string();
++    eventually(|| async { r.ims.state_of(&uni).as_deref() == Some("ringing") }).await;
++    assert_eq!(r.active(), EARPIECE, "switched at Dial, before media");
++    // Unanswered: the profile comes back.
++    r.ims.remote_hangup(&uni).await.unwrap();
++    eventually(|| async { r.active() == SPEAKER }).await;
++    assert!(!r.state.exists());
++}
++
++#[tokio::test]
++async fn a_refused_dial_leaves_the_profile_alone() {
++    let r = rig(Before::Nothing).await;
++    // Emergency and empty numbers are refused before any switch.
++    assert!(r.phone.dial("112").await.is_err());
++    assert!(r.phone.dial("abc").await.is_err());
++    assert_eq!(r.active(), SPEAKER);
++    assert!(!r.state.exists());
++    assert!(
++        !r.pactl_log()
++            .iter()
++            .any(|l| l.starts_with("set-card-profile")),
++        "{:?}",
++        r.pactl_log()
++    );
++}
++
+ #[tokio::test]
+ async fn modem_call_uses_the_earpiece_and_restores() {
+     let r = rig(Before::Nothing).await;
+@@ -297,7 +359,10 @@ async fn a_profile_chosen_during_the_call_stays() {
+     let id = format!("ims:{uni}");
+     r.call_is(&id, "ringing-in").await;
+     r.phone.answer(&id).await.unwrap();
++    r.call_is(&id, "active").await;
+     eventually(|| async { r.active() == EARPIECE }).await;
++    // Let the active state's own (no-op) switch pass first.
++    tokio::time::sleep(Duration::from_millis(300)).await;
+     // Headphones (or the user) took over during the call.
+     std::fs::write(r.dir.path().join("active"), "HiFi (Headphones, Mic)").unwrap();
+     r.ims.remote_hangup(&uni).await.unwrap();
+diff --git a/docs/architecture.md b/docs/architecture.md
+index ab86973..8c6ac3f 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -110,10 +110,12 @@ arrives with call audio support.
+ 
+ Where callaudiod doesn't run, a device can name a **call profile** in the
+ agent's environment (`OMATEL_CALL_PROFILE`, e.g. `HiFi (Earpiece, Mic)` on
+-a card whose UCM has no Voice Call verb). While a call is active (IMS or
+-modem), the agent switches the card that offers it to that profile with
++a card whose UCM has no Voice Call verb). When a call is answered or
++dialled (IMS or modem), before the backend accepts or places it, the
++agent switches the card that offers it to that profile with
+ `pactl set-card-profile`, and puts the replaced profile back after the
+-last call. The replaced profile is kept in
++last call. Switching first matters: imsd starts its player and recorder
++as the call turns active, and a profile switched under them ends them. The replaced profile is kept in
+ `$XDG_RUNTIME_DIR/omatel/call-profile` until then: imsd going away ends
+ its calls and so restores; a restarted agent restores it when no call
+ shows up within 5 s, and switches again for a call it finds active. A
+-- 
+2.56.0
+

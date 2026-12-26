@@ -1,0 +1,1626 @@
+From c375563cea5a9fc2240e2462c69fa89eebe22b40 Mon Sep 17 00:00:00 2001
+From: Martin Lund <mrlund@hotmail.com>
+Date: Fri, 4 Dec 2026 11:54:18 +0100
+Subject: [PATCH] agent: calls over IMS through imsd, with the modem as
+ fallback
+
+Follow imsd (net.catcrafts.IMS1 on the system bus), the userspace
+IMS/VoLTE client, beside ModemManager. A call now has a backend: the
+modem's Voice API or imsd. Ringing, blocking, Do Not Disturb, the
+notifications, the call log and org.omamobile.Phone1 stay the same for
+both; only placing a call and acting on one go to its backend.
+
+- Outgoing calls go over IMS while imsd holds a registration, and
+  through the modem (circuit-switched, CSFB on LTE) when it doesn't,
+  when imsd refuses the Dial, or when it isn't running. A call that
+  fails after imsd took it is logged failed; there is no silent redial.
+- Incoming IMS calls ring like the modem's: IncomingCall, the
+  notification with Answer and Decline, Phone's answer page. Answer is
+  imsd's Accept; Decline and Hangup are its HangUp (486 while ringing).
+  Blocked callers are refused at once.
+- An IMS call's id is "ims:<uni>"; Phone treats ids as opaque, so Phone
+  needs no change.
+- imsd going away ends its calls and leaves the modem's alone; the
+  modem going away leaves IMS calls alone.
+- OMATEL_IMS=0 turns the backend off.
+
+omatel-mm gains the IMS1 proxy (from imsd's frozen D-Bus ABI) with the
+state and reason mapping onto ModemManager's; omatel-mock gains a
+scripted imsd; tests/ims.rs drives the agent against both mocks.
+
+Signed-off-by: Martin Lund <mrlund@hotmail.com>
+Assisted-by: Grok Bot
+---
+ apps/omatel-agent/src/calls.rs   | 177 +++++++++++++--
+ apps/omatel-agent/src/ims.rs     | 192 ++++++++++++++++
+ apps/omatel-agent/src/lib.rs     |  57 ++++-
+ apps/omatel-agent/tests/agent.rs |   2 +
+ apps/omatel-agent/tests/chain.rs |   1 +
+ apps/omatel-agent/tests/ims.rs   | 364 +++++++++++++++++++++++++++++++
+ crates/omatel-mm/src/ims.rs      | 174 +++++++++++++++
+ crates/omatel-mm/src/lib.rs      |   1 +
+ crates/omatel-mock/src/ims.rs    | 347 +++++++++++++++++++++++++++++
+ crates/omatel-mock/src/lib.rs    |   2 +
+ 10 files changed, 1291 insertions(+), 26 deletions(-)
+ create mode 100644 apps/omatel-agent/src/ims.rs
+ create mode 100644 apps/omatel-agent/tests/ims.rs
+ create mode 100644 crates/omatel-mm/src/ims.rs
+ create mode 100644 crates/omatel-mock/src/ims.rs
+
+diff --git a/apps/omatel-agent/src/calls.rs b/apps/omatel-agent/src/calls.rs
+index 3ed9d14..cee2c2b 100644
+--- a/apps/omatel-agent/src/calls.rs
++++ b/apps/omatel-agent/src/calls.rs
+@@ -2,6 +2,14 @@
+ //! Calls: follow each Call object from CallAdded to its end, ring and
+ //! notify for incoming ones, hang up on blocked numbers, place outgoing
+ //! calls (never emergency ones, yet), and write the call log.
++//!
++//! A call has a backend ([`Backend`]): ModemManager's Voice API, or imsd
++//! over IMS (VoLTE). Everything above the backend (ringing, blocking, the
++//! notifications, the call log, the session-bus API) is the same for both;
++//! only placing a call and acting on one ([`accept_call`], [`hangup_call`],
++//! [`dtmf_call`]) go to the call's own backend. Outgoing calls go over IMS
++//! while imsd is registered and through ModemManager otherwise
++//! (docs/adr/0001-ims-call-backend.md in Omarchy Mobile's dodge tree).
+ 
+ use std::sync::Arc;
+ 
+@@ -14,7 +22,7 @@ use omatel_store::{CallDirection, CallOutcome, CallRecord};
+ use zbus::zvariant::OwnedObjectPath;
+ 
+ use crate::util::now_ms;
+-use crate::{audio, iface, Agent, Target, Tracked};
++use crate::{audio, iface, ims, Agent, Backend, Target, Tracked};
+ 
+ /// The name Omarchy Mobile's shell call card owns while it runs
+ /// (omamobile-shell's omamobile-call-watch).
+@@ -85,6 +93,7 @@ pub async fn track(agent: Arc<Agent>, path: OwnedObjectPath) {
+             Tracked {
+                 info,
+                 path: path.clone(),
++                backend: Backend::Modem,
+                 declined: false,
+                 blocked: false,
+                 silenced: false,
+@@ -140,13 +149,8 @@ async fn ringing(agent: &Arc<Agent>, key: &str) {
+         if let Some(t) = agent.calls.lock().unwrap().get_mut(key) {
+             t.blocked = true;
+         }
+-        match proxy(agent, key).await {
+-            Ok(c) => {
+-                if let Err(e) = c.hangup().await {
+-                    tracing::warn!(error = %e, "hang-up of a blocked call failed");
+-                }
+-            }
+-            Err(e) => tracing::warn!(error = %e, "hang-up of a blocked call failed"),
++        if let Err(e) = hangup_call(agent, key).await {
++            tracing::warn!(error = %e, "hang-up of a blocked call failed");
+         }
+         return;
+     }
+@@ -254,7 +258,7 @@ async fn stop_alerting(agent: &Agent, feedback: Option<u32>, note: Option<u32>)
+     }
+ }
+ 
+-async fn changed(agent: &Arc<Agent>, key: &str, state: mm::CallState, reason: u32) {
++pub(crate) async fn changed(agent: &Arc<Agent>, key: &str, state: mm::CallState, reason: u32) {
+     if state == mm::CallState::Terminated {
+         ended(agent, key, reason).await;
+         return;
+@@ -290,10 +294,8 @@ async fn changed(agent: &Arc<Agent>, key: &str, state: mm::CallState, reason: u3
+     }
+     emit_state(agent, key).await;
+     if !post_dial.is_empty() {
+-        if let Ok(c) = proxy(agent, key).await {
+-            if let Err(e) = c.send_dtmf(&post_dial).await {
+-                tracing::warn!(error = %e, "post-dial tones failed");
+-            }
++        if let Err(e) = dtmf_call(agent, key, &post_dial).await {
++            tracing::warn!(error = %e, "post-dial tones failed");
+         }
+     }
+ }
+@@ -362,8 +364,10 @@ pub async fn ended(agent: &Arc<Agent>, key: &str, reason: u32) {
+         audio::call_mode(&agent.session, false).await;
+         iface::reset_audio(agent).await;
+     }
+-    if let Some(v) = agent.modem_handle().and_then(|m| m.voice) {
+-        let _ = v.delete_call(&t.path.as_ref()).await;
++    if t.backend == Backend::Modem {
++        if let Some(v) = agent.modem_handle().and_then(|m| m.voice) {
++            let _ = v.delete_call(&t.path.as_ref()).await;
++        }
+     }
+ }
+ 
+@@ -425,6 +429,43 @@ pub async fn dial(agent: &Arc<Agent>, raw: &str) -> Result<String, DialError> {
+         );
+         return Err(DialError::Emergency);
+     }
++    let post: String = post
++        .chars()
++        .filter(|c| c.is_ascii_digit() || matches!(c, '*' | '#'))
++        .collect();
++    // Domain selection: IMS while imsd holds a registration, the modem
++    // (circuit-switched, CSFB on LTE) otherwise, and the modem as well
++    // when imsd refuses the call outright.
++    if let Some(proxy) = agent.ims_for_calls() {
++        match proxy.dial(main).await {
++            Ok(uni) => {
++                let key = ims::key(&uni);
++                track_ims(
++                    agent.clone(),
++                    mm::ims::ImsCall {
++                        uni,
++                        number: main.to_string(),
++                        state: "dialing".into(),
++                        incoming: false,
++                    },
++                )
++                .await;
++                if let Some(t) = agent.calls.lock().unwrap().get_mut(&key) {
++                    t.post_dial = post;
++                }
++                tracing::info!(path = %key, "outgoing call placed over IMS");
++                return Ok(key);
++            }
++            Err(e) => {
++                tracing::warn!(error = %e, "imsd refused the call: placing it through the modem");
++            }
++        }
++    }
++    dial_modem(agent, main, post).await
++}
++
++/// Place a call through ModemManager's Voice API.
++async fn dial_modem(agent: &Arc<Agent>, main: &str, post: String) -> Result<String, DialError> {
+     let voice = agent
+         .modem_handle()
+         .and_then(|m| m.voice)
+@@ -435,10 +476,6 @@ pub async fn dial(agent: &Arc<Agent>, raw: &str) -> Result<String, DialError> {
+         .map_err(|e| DialError::Failed(e.to_string()))?;
+     track(agent.clone(), path.clone()).await;
+     let key = path.to_string();
+-    let post: String = post
+-        .chars()
+-        .filter(|c| c.is_ascii_digit() || matches!(c, '*' | '#'))
+-        .collect();
+     if let Some(t) = agent.calls.lock().unwrap().get_mut(&key) {
+         t.post_dial = post;
+     }
+@@ -454,6 +491,100 @@ pub async fn dial(agent: &Arc<Agent>, raw: &str) -> Result<String, DialError> {
+     Ok(key)
+ }
+ 
++/// Start following an IMS call (idempotent): an incoming one rings like a
++/// modem call; its state changes arrive through [`ims::watch`].
++pub(crate) async fn track_ims(agent: Arc<Agent>, call: mm::ims::ImsCall) {
++    let key = ims::key(&call.uni);
++    let state = mm::ims::call_state(&call.state);
++    if state == mm::CallState::Terminated {
++        return;
++    }
++    let info = CallInfo {
++        id: key.clone(),
++        number: call.number.clone(),
++        name: agent.name_for(&call.number),
++        direction: if call.incoming {
++            "incoming"
++        } else {
++            "outgoing"
++        }
++        .into(),
++        state: state.name().into(),
++        started_ms: now_ms(),
++        answered_ms: if state == mm::CallState::Active {
++            now_ms()
++        } else {
++            0
++        },
++    };
++    {
++        let mut calls = agent.calls.lock().unwrap();
++        if calls.contains_key(&key) {
++            return;
++        }
++        calls.insert(
++            key.clone(),
++            Tracked {
++                info,
++                path: OwnedObjectPath::try_from("/").expect("root path"),
++                backend: Backend::Ims(call.uni.clone()),
++                declined: false,
++                blocked: false,
++                silenced: false,
++                post_dial: String::new(),
++                feedback: None,
++                notification: None,
++                logged: false,
++            },
++        );
++    }
++    tracing::info!(path = %key, incoming = call.incoming, state = state.name(), "IMS call");
++    if call.incoming && matches!(state, mm::CallState::RingingIn | mm::CallState::Waiting) {
++        ringing(&agent, &key).await;
++    } else {
++        emit_state(&agent, &key).await;
++    }
++}
++
++fn backend_of(agent: &Agent, key: &str) -> Option<Backend> {
++    agent
++        .calls
++        .lock()
++        .unwrap()
++        .get(key)
++        .map(|t| t.backend.clone())
++}
++
++fn ims_proxy(agent: &Agent) -> zbus::Result<mm::ims::ImsProxy<'static>> {
++    agent
++        .ims_proxy()
++        .ok_or_else(|| zbus::Error::Failure("imsd is not running".into()))
++}
++
++/// Answer a ringing call on its backend.
++pub(crate) async fn accept_call(agent: &Agent, key: &str) -> zbus::Result<()> {
++    match backend_of(agent, key) {
++        Some(Backend::Ims(uni)) => ims_proxy(agent)?.accept(&uni).await,
++        _ => proxy(agent, key).await?.accept().await,
++    }
++}
++
++/// End (or refuse) a call on its backend.
++pub(crate) async fn hangup_call(agent: &Agent, key: &str) -> zbus::Result<()> {
++    match backend_of(agent, key) {
++        Some(Backend::Ims(uni)) => ims_proxy(agent)?.hang_up(&uni).await,
++        _ => proxy(agent, key).await?.hangup().await,
++    }
++}
++
++/// Send touch tones on a call's backend.
++pub(crate) async fn dtmf_call(agent: &Agent, key: &str, keys: &str) -> zbus::Result<()> {
++    match backend_of(agent, key) {
++        Some(Backend::Ims(uni)) => ims_proxy(agent)?.send_dtmf(&uni, keys).await,
++        _ => proxy(agent, key).await?.send_dtmf(keys).await,
++    }
++}
++
+ fn known(agent: &Agent, id: &str) -> bool {
+     agent.calls.lock().unwrap().contains_key(id)
+ }
+@@ -462,7 +593,7 @@ pub async fn answer(agent: &Arc<Agent>, id: &str) -> zbus::Result<bool> {
+     if !known(agent, id) {
+         return Ok(false);
+     }
+-    proxy(agent, id).await?.accept().await?;
++    accept_call(agent, id).await?;
+     Ok(true)
+ }
+ 
+@@ -471,7 +602,7 @@ pub async fn decline(agent: &Arc<Agent>, id: &str) -> zbus::Result<bool> {
+         Some(t) => t.declined = true,
+         None => return Ok(false),
+     }
+-    proxy(agent, id).await?.hangup().await?;
++    hangup_call(agent, id).await?;
+     Ok(true)
+ }
+ 
+@@ -490,7 +621,7 @@ pub async fn hangup(agent: &Arc<Agent>, id: &str) -> zbus::Result<bool> {
+                 t.declined = true;
+             }
+         }
+-        proxy(agent, &i).await?.hangup().await?;
++        hangup_call(agent, &i).await?;
+     }
+     Ok(true)
+ }
+@@ -499,7 +630,7 @@ pub async fn send_dtmf(agent: &Arc<Agent>, id: &str, keys: &str) -> zbus::Result
+     if !known(agent, id) {
+         return Ok(false);
+     }
+-    proxy(agent, id).await?.send_dtmf(keys).await?;
++    dtmf_call(agent, id, keys).await?;
+     Ok(true)
+ }
+ 
+diff --git a/apps/omatel-agent/src/ims.rs b/apps/omatel-agent/src/ims.rs
+new file mode 100644
+index 0000000..8b7a63b
+--- /dev/null
++++ b/apps/omatel-agent/src/ims.rs
+@@ -0,0 +1,192 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! Follow imsd (`net.catcrafts.IMS1` on the system bus), the userspace IMS
++//! (VoLTE) client, the way `watch_modems` follows ModemManager: attach
++//! whenever its name has an owner, read its registration and calls, then
++//! track CallAdded, CallStateChanged, CallDeleted and RegistrationChanged
++//! until it goes away. Its calls become [`crate::Backend::Ims`] calls,
++//! keyed `ims:<uni>`, and run through the same ringing, blocking,
++//! notification and call-log code as the modem's ([`crate::calls`]).
++//!
++//! imsd is optional: without it (not installed, not started, or
++//! `OMATEL_IMS=0`) the agent behaves exactly as before.
++
++use std::sync::Arc;
++use std::time::Duration;
++
++use futures_util::StreamExt;
++use mm::ims::{ImsCall, ImsProxy};
++use omatel_mm as mm;
++
++use crate::{calls, Agent, Backend};
++
++/// imsd as the agent sees it.
++#[derive(Default)]
++pub(crate) struct ImsState {
++    pub proxy: Option<ImsProxy<'static>>,
++    pub registered: bool,
++}
++
++/// The agent's call id for an imsd call.
++pub(crate) fn key(uni: &str) -> String {
++    format!("ims:{uni}")
++}
++
++/// Follow imsd for as long as the agent runs.
++pub async fn watch(agent: Arc<Agent>) {
++    loop {
++        if let Err(e) = wait_for_owner(&agent).await {
++            tracing::warn!(error = %e, "cannot watch imsd");
++            tokio::time::sleep(Duration::from_secs(5)).await;
++            continue;
++        }
++        match attach(&agent).await {
++            Ok(()) => tracing::info!("imsd gone"),
++            Err(e) => tracing::warn!(error = %e, "imsd watch ended"),
++        }
++        detach(&agent).await;
++        tokio::time::sleep(Duration::from_millis(500)).await;
++    }
++}
++
++async fn wait_for_owner(agent: &Agent) -> zbus::Result<()> {
++    let dbus = zbus::fdo::DBusProxy::new(&agent.system).await?;
++    let mut changes = dbus.receive_name_owner_changed().await?;
++    if dbus
++        .name_has_owner(mm::ims::SERVICE.try_into().expect("valid name"))
++        .await?
++    {
++        return Ok(());
++    }
++    while let Some(sig) = changes.next().await {
++        if let Ok(a) = sig.args() {
++            if a.name() == mm::ims::SERVICE && a.new_owner().is_some() {
++                return Ok(());
++            }
++        }
++    }
++    Err(zbus::Error::Failure("the bus closed".into()))
++}
++
++async fn set_registered(agent: &Agent, on: bool) {
++    let changed = {
++        let mut s = agent.ims.lock().unwrap();
++        let changed = s.registered != on;
++        s.registered = on;
++        changed
++    };
++    if changed {
++        tracing::info!(registered = on, "IMS registration");
++    }
++}
++
++async fn attach(agent: &Arc<Agent>) -> anyhow::Result<()> {
++    let proxy = ImsProxy::builder(&agent.system)
++        .cache_properties(zbus::proxy::CacheProperties::No)
++        .build()
++        .await?;
++    // Subscribe first, so nothing slips between the reads and the signals.
++    let mut added = proxy.receive_call_added().await?;
++    let mut states = proxy.receive_ims_call_state_changed().await?;
++    let mut deleted = proxy.receive_call_deleted().await?;
++    let mut registration = proxy.receive_registration_changed().await?;
++    let dbus = zbus::fdo::DBusProxy::new(&agent.system).await?;
++    let mut owners = dbus.receive_name_owner_changed().await?;
++
++    agent.ims.lock().unwrap().proxy = Some(proxy.clone());
++    let status = proxy.get_status().await?;
++    set_registered(agent, mm::ims::registered(&status)).await;
++    tracing::info!("imsd found");
++    for d in proxy.get_calls().await.unwrap_or_default() {
++        calls::track_ims(agent.clone(), ImsCall::from_dict("", &d)).await;
++    }
++
++    loop {
++        tokio::select! {
++            Some(sig) = added.next() => {
++                if let Ok(a) = sig.args() {
++                    let call = ImsCall::from_dict(&a.call_uni, &a.info);
++                    calls::track_ims(agent.clone(), call).await;
++                }
++            }
++            Some(sig) = states.next() => {
++                if let Ok(a) = sig.args() {
++                    state_changed(agent, &proxy, &a.call_uni, &a.state, &a.reason).await;
++                }
++            }
++            Some(sig) = deleted.next() => {
++                if let Ok(a) = sig.args() {
++                    // A call imsd dropped without a terminated state.
++                    calls::ended(agent, &key(&a.call_uni), mm::call_reason::UNKNOWN).await;
++                }
++            }
++            Some(sig) = registration.next() => {
++                if let Ok(a) = sig.args() {
++                    set_registered(agent, a.registered).await;
++                }
++            }
++            Some(sig) = owners.next() => {
++                if let Ok(a) = sig.args() {
++                    if a.name() == mm::ims::SERVICE && a.new_owner().is_none() {
++                        return Ok(());
++                    }
++                }
++            }
++            else => return Ok(()),
++        }
++    }
++}
++
++async fn state_changed(
++    agent: &Arc<Agent>,
++    proxy: &ImsProxy<'static>,
++    uni: &str,
++    state: &str,
++    reason: &str,
++) {
++    let k = key(uni);
++    let new = mm::ims::call_state(state);
++    if new == mm::CallState::Unknown {
++        return;
++    }
++    let known = agent.calls.lock().unwrap().contains_key(&k);
++    if !known {
++        if new == mm::CallState::Terminated {
++            return;
++        }
++        // A state before we tracked the call (our own Dial racing its
++        // signals): follow it as GetCalls describes it now.
++        let found = proxy
++            .get_calls()
++            .await
++            .unwrap_or_default()
++            .iter()
++            .map(|d| ImsCall::from_dict("", d))
++            .find(|c| c.uni == uni);
++        if let Some(c) = found {
++            calls::track_ims(agent.clone(), c).await;
++        }
++        return;
++    }
++    calls::changed(agent, &k, new, mm::ims::call_reason(reason)).await;
++}
++
++/// imsd went away: its calls are gone with it, and new calls go through
++/// the modem.
++async fn detach(agent: &Arc<Agent>) {
++    {
++        let mut s = agent.ims.lock().unwrap();
++        s.proxy = None;
++        s.registered = false;
++    }
++    let keys: Vec<String> = agent
++        .calls
++        .lock()
++        .unwrap()
++        .iter()
++        .filter(|(_, t)| matches!(t.backend, Backend::Ims(_)))
++        .map(|(k, _)| k.clone())
++        .collect();
++    for k in keys {
++        calls::ended(agent, &k, mm::call_reason::ERROR).await;
++    }
++}
+diff --git a/apps/omatel-agent/src/lib.rs b/apps/omatel-agent/src/lib.rs
+index 2a7969a..50ed28d 100644
+--- a/apps/omatel-agent/src/lib.rs
++++ b/apps/omatel-agent/src/lib.rs
+@@ -14,7 +14,11 @@
+ //!   modem; duplicates filtered), notifies per conversation with an inline
+ //!   reply, sends messages and records delivery reports;
+ //! - serves `org.omamobile.Phone1` and `org.omamobile.Messages1` on the
+-//!   session bus for the apps and the shell ([`omatel_api`]).
++//!   session bus for the apps and the shell ([`omatel_api`]);
++//! - follows imsd (`net.catcrafts.IMS1`), a userspace IMS client, when one
++//!   runs: calls go over IMS (VoLTE) while it is registered and through
++//!   ModemManager otherwise, and its incoming calls ring like the modem's
++//!   (`ims`, the call backends in `calls`).
+ //!
+ //! Logs carry states, counts and object paths, never a number, a name or
+ //! message text.
+@@ -22,6 +26,7 @@
+ mod audio;
+ mod calls;
+ mod iface;
++mod ims;
+ mod sms;
+ mod util;
+ 
+@@ -67,6 +72,10 @@ pub struct Config {
+     /// Omarchy's notification settings (`~/.local/state/omarchy/
+     /// notifications.json`), whose `dnd` is Do Not Disturb.
+     pub dnd_path: PathBuf,
++    /// Follow imsd (`net.catcrafts.IMS1`) for calls over IMS. On by
++    /// default; `OMATEL_IMS=0` in the agent's environment turns it off, and
++    /// every call then goes through ModemManager as before.
++    pub ims: bool,
+ }
+ 
+ impl Config {
+@@ -81,15 +90,28 @@ impl Config {
+                 .map(PathBuf::from)
+                 .unwrap_or_default()
+                 .join(".local/state/omarchy/notifications.json"),
++            ims: std::env::var("OMATEL_IMS").map_or(true, |v| v != "0"),
+         }
+     }
+ }
+ 
++/// Which service carries a call: the agent drives each call through the
++/// one that placed or delivered it.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) enum Backend {
++    /// ModemManager's Voice API: the call object at `Tracked::path`.
++    Modem,
++    /// imsd over IMS: the call's uni (`ims-call-N`).
++    Ims(String),
++}
++
+ /// A call the agent follows.
+ #[derive(Debug, Clone)]
+ pub(crate) struct Tracked {
+     pub info: CallInfo,
++    /// ModemManager's call object ("/" for an IMS call).
+     pub path: OwnedObjectPath,
++    pub backend: Backend,
+     /// Declined here (logged as rejected rather than missed).
+     pub declined: bool,
+     /// From a blocked number: hung up, logged, never shown.
+@@ -135,6 +157,8 @@ pub struct Agent {
+     pub(crate) contacts: Mutex<AddressBook>,
+     pub(crate) notifier: Notifier,
+     pub(crate) modem: Mutex<Option<ModemHandle>>,
++    /// imsd, when it runs, and whether it holds a registration.
++    pub(crate) ims: Mutex<ims::ImsState>,
+     pub(crate) calls: Mutex<HashMap<String, Tracked>>,
+     pub(crate) notes: Mutex<Notes>,
+     pub(crate) modem_state: Mutex<String>,
+@@ -213,6 +237,22 @@ impl Agent {
+         self.modem.lock().unwrap().clone()
+     }
+ 
++    /// imsd's proxy while it runs (registered or not).
++    pub(crate) fn ims_proxy(&self) -> Option<mm::ims::ImsProxy<'static>> {
++        self.ims.lock().unwrap().proxy.clone()
++    }
++
++    /// imsd's proxy when new calls should go over IMS: it runs and holds
++    /// a registration.
++    pub(crate) fn ims_for_calls(&self) -> Option<mm::ims::ImsProxy<'static>> {
++        let s = self.ims.lock().unwrap();
++        if s.registered {
++            s.proxy.clone()
++        } else {
++            None
++        }
++    }
++
+     pub(crate) fn emergency_numbers(&self) -> Vec<String> {
+         let mut out: Vec<String> = number::FIXED_EMERGENCY
+             .iter()
+@@ -253,6 +293,9 @@ impl Agent {
+ /// Run the agent until the process is stopped.
+ pub async fn run(cfg: Config, system: Connection, session: Connection) -> anyhow::Result<()> {
+     let agent = start(cfg, system, session).await?;
++    if agent.cfg.ims {
++        tokio::spawn(ims::watch(agent.clone()));
++    }
+     watch_modems(agent).await;
+     Ok(())
+ }
+@@ -287,6 +330,7 @@ pub async fn start(
+         contacts: Mutex::new(contacts),
+         notifier,
+         modem: Mutex::new(None),
++        ims: Mutex::new(ims::ImsState::default()),
+         calls: Mutex::new(HashMap::new()),
+         notes: Mutex::new(Notes::default()),
+         modem_state: Mutex::new("no-modem".into()),
+@@ -479,8 +523,15 @@ async fn refresh_emergency(agent: &Agent, modem: &mm::ModemProxy<'static>) {
+ 
+ async fn detach(agent: &Arc<Agent>) {
+     *agent.modem.lock().unwrap() = None;
+-    // Calls on a modem that went away have ended.
+-    let paths: Vec<String> = agent.calls.lock().unwrap().keys().cloned().collect();
++    // Calls on a modem that went away have ended; IMS calls go on.
++    let paths: Vec<String> = agent
++        .calls
++        .lock()
++        .unwrap()
++        .iter()
++        .filter(|(_, t)| t.backend == Backend::Modem)
++        .map(|(k, _)| k.clone())
++        .collect();
+     for p in paths {
+         calls::ended(agent, &p, mm::call_reason::ERROR).await;
+     }
+diff --git a/apps/omatel-agent/tests/agent.rs b/apps/omatel-agent/tests/agent.rs
+index 1d9ccf1..d5f1913 100644
+--- a/apps/omatel-agent/tests/agent.rs
++++ b/apps/omatel-agent/tests/agent.rs
+@@ -77,6 +77,7 @@ async fn rig_with(locked: bool, inline_reply: bool) -> Rig {
+         launcher: Launcher::Record(launches.clone()),
+         lock_probe: LockProbe::Fixed(locked),
+         dnd_path: dir.path().join("omarchy/notifications.json"),
++        ims: false,
+     };
+     let sys = system.connect().await.unwrap();
+     let ses = session.connect().await.unwrap();
+@@ -571,6 +572,7 @@ async fn modem_appearing_later_and_open_conversation() {
+         launcher: Launcher::Record(launches.clone()),
+         lock_probe: LockProbe::Fixed(false),
+         dnd_path: dir.path().join("omarchy/notifications.json"),
++        ims: false,
+     };
+     let (sys, ses) = (
+         system.connect().await.unwrap(),
+diff --git a/apps/omatel-agent/tests/chain.rs b/apps/omatel-agent/tests/chain.rs
+index 0fe77af..4f42604 100644
+--- a/apps/omatel-agent/tests/chain.rs
++++ b/apps/omatel-agent/tests/chain.rs
+@@ -191,6 +191,7 @@ async fn agent_over_the_real_bridge_and_ril() {
+         launcher: Launcher::Off,
+         lock_probe: LockProbe::Fixed(false),
+         dnd_path: dir.path().join("omarchy/notifications.json"),
++        ims: false,
+     };
+     let (sys, ses) = (
+         system.connect().await.unwrap(),
+diff --git a/apps/omatel-agent/tests/ims.rs b/apps/omatel-agent/tests/ims.rs
+new file mode 100644
+index 0000000..39815fb
+--- /dev/null
++++ b/apps/omatel-agent/tests/ims.rs
+@@ -0,0 +1,364 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! The agent with imsd (`net.catcrafts.IMS1`) beside ModemManager: the
++//! scripted imsd and the scripted ModemManager share a private "system"
++//! bus, the recording notification server sits on a private "session"
++//! bus, and the agent is driven through `org.omamobile.Phone1` exactly as
++//! Phone and the shell use it. Every number is a fictional 555-01xx one.
++//!
++//! What is pinned: calls go over IMS while imsd is registered and through
++//! the modem when it isn't, when it refuses a call, or when it isn't
++//! running; incoming IMS calls ring, can be answered, declined and hung up
++//! and are logged like modem calls; blocked IMS callers are refused; imsd
++//! going away ends its calls and leaves the modem's alone; and emergency
++//! numbers still never reach either backend.
++
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++use futures_util::StreamExt;
++use omatel_agent::{Config, Launcher, LockProbe};
++use omatel_api::Phone1Proxy;
++use omatel_mock::bus::PrivateBus;
++use omatel_mock::ims::MockIms;
++use omatel_mock::mm::MockModem;
++use omatel_mock::notifications::MockNotifications;
++use omatel_store::{BlockList, CallLog, CallOutcome};
++
++const FRIEND: &str = "+12025550100";
++const OTHER: &str = "+12025550101";
++const STRANGER: &str = "+12025550150";
++
++struct Rig {
++    _system: PrivateBus,
++    _session: PrivateBus,
++    dir: tempfile::TempDir,
++    modem: MockModem,
++    ims: MockIms,
++    notes: MockNotifications,
++    phone: Phone1Proxy<'static>,
++    launches: Arc<Mutex<Vec<Vec<String>>>>,
++}
++
++impl Rig {
++    fn log(&self) -> CallLog {
++        CallLog::open(&self.dir.path().join("data/calls.db")).unwrap()
++    }
++
++    fn launched(&self) -> Vec<Vec<String>> {
++        self.launches.lock().unwrap().clone()
++    }
++}
++
++async fn rig(registered: bool) -> Rig {
++    let system = PrivateBus::start().unwrap();
++    let session = PrivateBus::start().unwrap();
++    let dir = tempfile::tempdir().unwrap();
++    let mut book = omatel_contacts::AddressBook::open(dir.path().join("contacts"), "US");
++    let mut c = omatel_contacts::Contact::new("Alex Example");
++    c.phones.push(omatel_contacts::Phone {
++        number: "(202) 555-0100".into(),
++        kind: omatel_contacts::PhoneKind::Mobile,
++        label: String::new(),
++    });
++    book.save(&c).unwrap();
++
++    let modem = MockModem::start(system.connect().await.unwrap())
++        .await
++        .unwrap();
++    let ims = MockIms::start(system.connect().await.unwrap(), registered)
++        .await
++        .unwrap();
++    let notes = MockNotifications::start(session.connect().await.unwrap(), true)
++        .await
++        .unwrap();
++    let launches = Arc::new(Mutex::new(Vec::new()));
++    let cfg = Config {
++        data_dir: dir.path().join("data"),
++        contacts_dir: dir.path().join("contacts"),
++        settings_path: dir.path().join("config/settings.toml"),
++        launcher: Launcher::Record(launches.clone()),
++        lock_probe: LockProbe::Fixed(false),
++        dnd_path: dir.path().join("omarchy/notifications.json"),
++        ims: true,
++    };
++    let sys = system.connect().await.unwrap();
++    let ses = session.connect().await.unwrap();
++    tokio::spawn(async move {
++        omatel_agent::run(cfg, sys, ses).await.unwrap();
++    });
++    let client = session.connect().await.unwrap();
++    let dbus = zbus::fdo::DBusProxy::new(&client).await.unwrap();
++    for _ in 0..200 {
++        if dbus
++            .name_has_owner("org.omamobile.Phone1".try_into().unwrap())
++            .await
++            .unwrap()
++        {
++            break;
++        }
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
++    let phone = Phone1Proxy::builder(&client)
++        .cache_properties(zbus::proxy::CacheProperties::No)
++        .build()
++        .await
++        .unwrap();
++    let r = Rig {
++        _system: system,
++        _session: session,
++        dir,
++        modem,
++        ims,
++        notes,
++        phone,
++        launches,
++    };
++    eventually(|| async { r.phone.modem_state().await.ok().as_deref() == Some("ready") }).await;
++    // Let the agent attach to imsd and read its registration.
++    tokio::time::sleep(Duration::from_millis(300)).await;
++    r
++}
++
++async fn eventually<F, Fut>(f: F)
++where
++    F: Fn() -> Fut,
++    Fut: std::future::Future<Output = bool>,
++{
++    for _ in 0..250 {
++        if f().await {
++            return;
++        }
++        tokio::time::sleep(Duration::from_millis(20)).await;
++    }
++    panic!("condition not reached in 5 s");
++}
++
++async fn next<S: futures_util::Stream + Unpin>(s: &mut S) -> S::Item {
++    tokio::time::timeout(Duration::from_secs(5), s.next())
++        .await
++        .expect("timed out")
++        .expect("stream ended")
++}
++
++#[tokio::test]
++async fn outgoing_goes_over_ims_while_registered() {
++    let r = rig(true).await;
++    let mut states = r.phone.receive_call_state_changed().await.unwrap();
++    let id = r.phone.dial("+1 (202) 555-0101,12#").await.unwrap();
++    assert!(
++        id.starts_with("ims:"),
++        "the call's id names its backend: {id}"
++    );
++    assert_eq!(r.ims.dialed(), vec![OTHER]);
++    assert!(r.modem.calls().is_empty(), "nothing reached the modem");
++    let mut seen = Vec::new();
++    while seen.last().map(String::as_str) != Some("active") {
++        seen.push(next(&mut states).await.args().unwrap().call.state);
++    }
++    assert!(seen.contains(&"ringing-out".to_string()), "{seen:?}");
++    // Post-dial tones go to imsd once the call is active.
++    eventually(|| async { r.ims.dtmf() == vec!["12#"] }).await;
++    r.phone.hangup(&id).await.unwrap();
++    let uni = id.trim_start_matches("ims:").to_string();
++    eventually(|| async { r.ims.hung_up().contains(&uni) }).await;
++    eventually(|| async { r.log().recent(10).unwrap().len() == 1 }).await;
++    let c = &r.log().recent(1).unwrap()[0];
++    assert_eq!(c.outcome, CallOutcome::Answered);
++    assert_eq!(c.number, OTHER);
++    assert!(r.phone.list_calls().await.unwrap().is_empty());
++    assert!(
++        r.modem.deleted_calls().is_empty(),
++        "no modem call to delete"
++    );
++}
++
++#[tokio::test]
++async fn outgoing_falls_back_to_the_modem() {
++    // imsd runs but isn't registered: circuit-switched through the modem.
++    let r = rig(false).await;
++    let id = r.phone.dial("2025550101").await.unwrap();
++    assert!(
++        id.starts_with("/org/freedesktop/ModemManager1/Call/"),
++        "{id}"
++    );
++    assert!(r.ims.dialed().is_empty());
++    r.phone.hangup(&id).await.unwrap();
++    eventually(|| async { r.log().recent(10).unwrap().len() == 1 }).await;
++
++    // Registered: over IMS. Then the registration drops: the modem again.
++    r.ims.set_registered(true).await.unwrap();
++    tokio::time::sleep(Duration::from_millis(100)).await;
++    let id = r.phone.dial("2025550101").await.unwrap();
++    assert!(id.starts_with("ims:"), "{id}");
++    r.phone.hangup(&id).await.unwrap();
++    eventually(|| async { r.log().recent(10).unwrap().len() == 2 }).await;
++    r.ims.set_registered(false).await.unwrap();
++    tokio::time::sleep(Duration::from_millis(100)).await;
++    let id = r.phone.dial("2025550101").await.unwrap();
++    assert!(id.starts_with("/org/freedesktop/"), "{id}");
++    r.phone.hangup(&id).await.unwrap();
++    eventually(|| async { r.log().recent(10).unwrap().len() == 3 }).await;
++
++    // imsd refuses the call outright: placed through the modem instead.
++    r.ims.set_registered(true).await.unwrap();
++    r.ims.set_fail_dial(true);
++    tokio::time::sleep(Duration::from_millis(100)).await;
++    let id = r.phone.dial("2025550101").await.unwrap();
++    assert!(id.starts_with("/org/freedesktop/"), "{id}");
++    r.phone.hangup(&id).await.unwrap();
++    eventually(|| async { r.log().recent(10).unwrap().len() == 4 }).await;
++    assert_eq!(
++        r.ims.dialed().len(),
++        1,
++        "only the registered dial reached imsd"
++    );
++
++    // imsd stops: the modem.
++    r.ims.set_fail_dial(false);
++    r.ims.stop().await.unwrap();
++    tokio::time::sleep(Duration::from_millis(200)).await;
++    let id = r.phone.dial("2025550101").await.unwrap();
++    assert!(id.starts_with("/org/freedesktop/"), "{id}");
++}
++
++#[tokio::test]
++async fn ims_call_that_fails_is_logged_failed() {
++    let r = rig(true).await;
++    r.ims.set_auto_answer(false);
++    let id = r.phone.dial("2025550101").await.unwrap();
++    let uni = id.trim_start_matches("ims:").to_string();
++    eventually(|| async { r.ims.state_of(&uni).as_deref() == Some("ringing") }).await;
++    r.ims.fail(&uni).await.unwrap();
++    eventually(|| async { r.log().recent(10).unwrap().len() == 1 }).await;
++    assert_eq!(r.log().recent(1).unwrap()[0].outcome, CallOutcome::Failed);
++    // No silent redial over the modem.
++    assert!(r.modem.calls().is_empty());
++
++    // Busy: refused by the far end.
++    let id = r.phone.dial("2025550102").await.unwrap();
++    let uni = id.trim_start_matches("ims:").to_string();
++    eventually(|| async { r.ims.state_of(&uni).as_deref() == Some("ringing") }).await;
++    r.ims.remote_hangup(&uni).await.unwrap();
++    eventually(|| async { r.log().recent(10).unwrap().len() == 2 }).await;
++    assert_eq!(
++        r.log().recent(1).unwrap()[0].outcome,
++        CallOutcome::Unanswered
++    );
++}
++
++#[tokio::test]
++async fn incoming_ims_call_rings_and_is_answered() {
++    let r = rig(true).await;
++    let mut incoming = r.phone.receive_incoming_call().await.unwrap();
++    let uni = r.ims.ring(FRIEND).await.unwrap();
++    let id = format!("ims:{uni}");
++    let a = next(&mut incoming).await;
++    let a = a.args().unwrap();
++    assert_eq!(a.id, id);
++    assert_eq!(a.number, FRIEND);
++    assert_eq!(a.name, "Alex Example");
++    eventually(|| async { r.notes.open().iter().any(|n| n.summary == "Incoming call") }).await;
++    eventually(|| async {
++        r.launched()
++            .contains(&vec!["omaphone".into(), "--incoming".into(), id.clone()])
++    })
++    .await;
++    let calls = r.phone.list_calls().await.unwrap();
++    assert_eq!(calls.len(), 1);
++    assert_eq!(calls[0].state, "ringing-in");
++
++    r.phone.answer(&id).await.unwrap();
++    assert_eq!(r.ims.accepted(), vec![uni.clone()]);
++    eventually(|| async {
++        r.phone
++            .list_calls()
++            .await
++            .unwrap()
++            .first()
++            .map(|c| c.state.clone())
++            == Some("active".into())
++    })
++    .await;
++    // Answering withdraws the incoming-call notification.
++    eventually(|| async { !r.notes.open().iter().any(|n| n.summary == "Incoming call") }).await;
++
++    r.ims.remote_hangup(&uni).await.unwrap();
++    eventually(|| async { r.log().recent(10).unwrap().len() == 1 }).await;
++    let c = &r.log().recent(1).unwrap()[0];
++    assert_eq!(c.outcome, CallOutcome::Answered);
++    assert_eq!(c.number, FRIEND);
++    assert!(r.modem.accepted().is_empty() && r.modem.hung_up().is_empty());
++}
++
++#[tokio::test]
++async fn incoming_ims_call_declined_missed_and_blocked() {
++    let r = rig(true).await;
++    // Declined: imsd is told to hang up (it answers 486), logged rejected.
++    let uni = r.ims.ring(FRIEND).await.unwrap();
++    let id = format!("ims:{uni}");
++    eventually(|| async { r.phone.list_calls().await.unwrap().len() == 1 }).await;
++    r.phone.decline(&id).await.unwrap();
++    eventually(|| async { r.ims.hung_up().contains(&uni) }).await;
++    eventually(|| async { r.log().recent(10).unwrap().len() == 1 }).await;
++    assert_eq!(r.log().recent(1).unwrap()[0].outcome, CallOutcome::Rejected);
++
++    // Hung up while ringing (the in-call screen's red button) declines too.
++    let uni = r.ims.ring(FRIEND).await.unwrap();
++    eventually(|| async { r.phone.list_calls().await.unwrap().len() == 1 }).await;
++    r.phone.hangup(&format!("ims:{uni}")).await.unwrap();
++    eventually(|| async { r.log().recent(10).unwrap().len() == 2 }).await;
++    assert_eq!(r.log().recent(1).unwrap()[0].outcome, CallOutcome::Rejected);
++
++    // The caller gives up: missed, with a missed-call notification.
++    let uni = r.ims.ring(FRIEND).await.unwrap();
++    eventually(|| async { r.phone.list_calls().await.unwrap().len() == 1 }).await;
++    r.ims.remote_hangup(&uni).await.unwrap();
++    eventually(|| async { r.log().recent(10).unwrap().len() == 3 }).await;
++    assert_eq!(r.log().recent(1).unwrap()[0].outcome, CallOutcome::Missed);
++    eventually(|| async { r.notes.open().iter().any(|n| n.summary == "Missed call") }).await;
++
++    // Blocked: refused at once, logged, never announced.
++    BlockList::open(&r.dir.path().join("data/blocked.db"))
++        .unwrap()
++        .add("202-555-0150", "US")
++        .unwrap();
++    let mut incoming = r.phone.receive_incoming_call().await.unwrap();
++    let blocked = r.ims.ring(STRANGER).await.unwrap();
++    eventually(|| async { r.ims.hung_up().contains(&blocked) }).await;
++    eventually(|| async { r.log().recent(10).unwrap().len() == 4 }).await;
++    assert_eq!(r.log().recent(1).unwrap()[0].outcome, CallOutcome::Blocked);
++    assert!(
++        tokio::time::timeout(Duration::from_millis(300), incoming.next())
++            .await
++            .is_err()
++    );
++}
++
++#[tokio::test]
++async fn imsd_going_away_ends_only_its_calls() {
++    let r = rig(true).await;
++    r.ims.set_auto_answer(false);
++    r.modem.set_auto_answer(false);
++    // One call on each backend.
++    let ims_id = r.phone.dial("2025550101").await.unwrap();
++    assert!(ims_id.starts_with("ims:"));
++    let modem_call = r.modem.ring(FRIEND).await.unwrap();
++    eventually(|| async { r.phone.list_calls().await.unwrap().len() == 2 }).await;
++
++    r.ims.stop().await.unwrap();
++    eventually(|| async { r.phone.list_calls().await.unwrap().len() == 1 }).await;
++    let left = r.phone.list_calls().await.unwrap();
++    assert_eq!(left[0].id, modem_call.as_str(), "the modem's call goes on");
++    eventually(|| async { r.log().recent(10).unwrap().len() == 1 }).await;
++    assert_eq!(r.log().recent(1).unwrap()[0].outcome, CallOutcome::Failed);
++}
++
++#[tokio::test]
++async fn emergency_numbers_reach_neither_backend() {
++    let r = rig(true).await;
++    for n in ["112", "911"] {
++        assert!(r.phone.dial(n).await.is_err());
++    }
++    assert!(r.ims.dialed().is_empty());
++    assert!(r.modem.calls().is_empty());
++}
+diff --git a/crates/omatel-mm/src/ims.rs b/crates/omatel-mm/src/ims.rs
+new file mode 100644
+index 0000000..b8b9d85
+--- /dev/null
++++ b/crates/omatel-mm/src/ims.rs
+@@ -0,0 +1,174 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! imsd's call API, `net.catcrafts.IMS1` on the system bus: a userspace
++//! IMS (VoLTE) client that places and answers calls over the ims PDN
++//! itself, beside ModemManager rather than through it. Written by hand from
++//! imsd's introspection XML and its README's "D-Bus ABI" table, which imsd
++//! declares frozen. Only the call members are declared; imsd's
++//! `net.catcrafts.IMS1.Messaging` (SMS over IMS) is not used.
++//!
++//! Calls are named by a "uni" string (`ims-call-N`), not object paths.
++//! States are strings: `dialing`, `ringing` (outgoing, the far end
++//! alerting), `incoming`, `active`, `held`, `terminated`. A terminated
++//! call's reason is `local-hangup`, `remote-hangup`, `refused-or-busy` or
++//! `error`.
++
++use std::collections::HashMap;
++
++use zbus::proxy;
++use zbus::zvariant::OwnedValue;
++
++use crate::{call_reason, CallState};
++
++pub const SERVICE: &str = "net.catcrafts.IMS1";
++pub const PATH: &str = "/net/catcrafts/IMS1";
++
++#[proxy(
++    interface = "net.catcrafts.IMS1",
++    default_service = "net.catcrafts.IMS1",
++    default_path = "/net/catcrafts/IMS1"
++)]
++pub trait Ims {
++    fn dial(&self, number: &str) -> zbus::Result<String>;
++    fn hang_up(&self, call_uni: &str) -> zbus::Result<()>;
++    fn accept(&self, call_uni: &str) -> zbus::Result<()>;
++    fn send_dtmf(&self, call_uni: &str, tones: &str) -> zbus::Result<()>;
++    fn get_calls(&self) -> zbus::Result<Vec<HashMap<String, OwnedValue>>>;
++    fn get_status(&self) -> zbus::Result<HashMap<String, OwnedValue>>;
++
++    #[zbus(signal)]
++    fn call_added(&self, call_uni: String, info: HashMap<String, OwnedValue>) -> zbus::Result<()>;
++    #[zbus(signal, name = "CallStateChanged")]
++    fn ims_call_state_changed(
++        &self,
++        call_uni: String,
++        state: String,
++        reason: String,
++    ) -> zbus::Result<()>;
++    #[zbus(signal)]
++    fn call_deleted(&self, call_uni: String) -> zbus::Result<()>;
++    #[zbus(signal)]
++    fn registration_changed(&self, registered: bool) -> zbus::Result<()>;
++}
++
++/// imsd's state string as ModemManager's call state, the agent's one
++/// vocabulary. Unknown strings stay `Unknown` (a newer imsd's state).
++pub fn call_state(s: &str) -> CallState {
++    match s {
++        "dialing" => CallState::Dialing,
++        "ringing" => CallState::RingingOut,
++        "incoming" => CallState::RingingIn,
++        "active" => CallState::Active,
++        "held" => CallState::Held,
++        "terminated" => CallState::Terminated,
++        _ => CallState::Unknown,
++    }
++}
++
++/// imsd's end reason as ModemManager's MMCallStateReason.
++pub fn call_reason(s: &str) -> u32 {
++    match s {
++        "refused-or-busy" => call_reason::REFUSED_OR_BUSY,
++        "error" => call_reason::ERROR,
++        "local-hangup" | "remote-hangup" => call_reason::TERMINATED,
++        _ => call_reason::UNKNOWN,
++    }
++}
++
++/// A call as `GetCalls` and `CallAdded` describe it.
++#[derive(Debug, Clone, PartialEq, Eq, Default)]
++pub struct ImsCall {
++    pub uni: String,
++    pub number: String,
++    pub state: String,
++    pub incoming: bool,
++}
++
++impl ImsCall {
++    pub fn from_dict(uni: &str, d: &HashMap<String, OwnedValue>) -> ImsCall {
++        let s = |k: &str| {
++            d.get(k)
++                .and_then(|v| String::try_from(v.try_clone().ok()?).ok())
++                .unwrap_or_default()
++        };
++        let uni = if uni.is_empty() {
++            s("uni")
++        } else {
++            uni.to_string()
++        };
++        ImsCall {
++            uni,
++            number: s("number"),
++            state: s("state"),
++            incoming: s("direction") == "incoming",
++        }
++    }
++}
++
++/// Whether a `GetStatus` answer says imsd holds a registration.
++pub fn registered(status: &HashMap<String, OwnedValue>) -> bool {
++    status
++        .get("registered")
++        .and_then(|v| bool::try_from(v).ok())
++        .unwrap_or(false)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use zbus::zvariant::Value;
++
++    fn dict(pairs: &[(&str, Value<'_>)]) -> HashMap<String, OwnedValue> {
++        pairs
++            .iter()
++            .map(|(k, v)| (k.to_string(), v.try_to_owned().unwrap()))
++            .collect()
++    }
++
++    #[test]
++    fn states_map_onto_modemmanagers() {
++        assert_eq!(call_state("dialing"), CallState::Dialing);
++        assert_eq!(call_state("ringing"), CallState::RingingOut);
++        assert_eq!(call_state("incoming"), CallState::RingingIn);
++        assert_eq!(call_state("active"), CallState::Active);
++        assert_eq!(call_state("held"), CallState::Held);
++        assert_eq!(call_state("terminated"), CallState::Terminated);
++        assert_eq!(call_state("early-media"), CallState::Unknown);
++    }
++
++    #[test]
++    fn reasons_map_onto_modemmanagers() {
++        assert_eq!(call_reason("error"), call_reason::ERROR);
++        assert_eq!(call_reason("refused-or-busy"), call_reason::REFUSED_OR_BUSY);
++        assert_eq!(call_reason("remote-hangup"), call_reason::TERMINATED);
++        assert_eq!(call_reason("local-hangup"), call_reason::TERMINATED);
++        assert_eq!(call_reason(""), call_reason::UNKNOWN);
++    }
++
++    #[test]
++    fn a_call_dict_reads() {
++        let d = dict(&[
++            ("uni", Value::from("ims-call-3")),
++            ("number", Value::from("+12025550100")),
++            ("state", Value::from("incoming")),
++            ("direction", Value::from("incoming")),
++            ("startedAt", Value::from(5i64)),
++        ]);
++        let c = ImsCall::from_dict("", &d);
++        assert_eq!(c.uni, "ims-call-3");
++        assert_eq!(c.number, "+12025550100");
++        assert!(c.incoming);
++        let out = ImsCall::from_dict(
++            "ims-call-4",
++            &dict(&[("direction", Value::from("outgoing"))]),
++        );
++        assert_eq!(out.uni, "ims-call-4");
++        assert!(!out.incoming);
++    }
++
++    #[test]
++    fn status_reads_registered() {
++        assert!(registered(&dict(&[("registered", Value::from(true))])));
++        assert!(!registered(&dict(&[("registered", Value::from(false))])));
++        assert!(!registered(&dict(&[])));
++    }
++}
+diff --git a/crates/omatel-mm/src/lib.rs b/crates/omatel-mm/src/lib.rs
+index f7db011..63675e7 100644
+--- a/crates/omatel-mm/src/lib.rs
++++ b/crates/omatel-mm/src/lib.rs
+@@ -8,6 +8,7 @@
+ //! the values follow `include/ModemManager-enums.h`. Only the members we
+ //! use are declared (zbus proxies may leave the rest out).
+ 
++pub mod ims;
+ pub mod proxies;
+ 
+ use std::collections::HashMap;
+diff --git a/crates/omatel-mock/src/ims.rs b/crates/omatel-mock/src/ims.rs
+new file mode 100644
+index 0000000..2e0f651
+--- /dev/null
++++ b/crates/omatel-mock/src/ims.rs
+@@ -0,0 +1,347 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! A scripted imsd (`net.catcrafts.IMS1`, the userspace IMS/VoLTE client)
++//! on a (private) bus, beside the mock ModemManager.
++//!
++//! The network side is the test's: [`MockIms::set_registered`] flips the
++//! registration (and sends RegistrationChanged), [`MockIms::ring`] makes
++//! an incoming call, [`MockIms::remote_answer`] and
++//! [`MockIms::remote_hangup`] are the far end, and [`MockIms::stop`]
++//! drops the bus name as an exiting imsd would. Outgoing calls go
++//! dialing, then ringing, and with `auto_answer` active. What clients did
++//! is recorded: dialled numbers, accepts, hang-ups and touch tones. The
++//! member names, signatures and state strings follow imsd's frozen ABI.
++
++use std::collections::HashMap;
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++use zbus::fdo;
++use zbus::object_server::SignalEmitter;
++use zbus::zvariant::{OwnedValue, Value};
++use zbus::{interface, Connection};
++
++pub const SERVICE: &str = "net.catcrafts.IMS1";
++pub const PATH: &str = "/net/catcrafts/IMS1";
++
++#[derive(Debug, Clone)]
++struct Call {
++    number: String,
++    state: String,
++    incoming: bool,
++}
++
++#[derive(Default)]
++struct Shared {
++    registered: bool,
++    auto_answer: bool,
++    fail_dial: bool,
++    next: u32,
++    calls: HashMap<String, Call>,
++    dialed: Vec<String>,
++    accepted: Vec<String>,
++    hung_up: Vec<String>,
++    dtmf: Vec<String>,
++}
++
++type State = Arc<Mutex<Shared>>;
++
++#[derive(Clone)]
++pub struct MockIms {
++    conn: Connection,
++    state: State,
++}
++
++struct ImsIface {
++    state: State,
++}
++
++fn info(uni: &str, c: &Call) -> HashMap<String, OwnedValue> {
++    let v = |x: Value<'_>| x.try_to_owned().expect("owned value");
++    HashMap::from([
++        ("uni".to_string(), v(Value::from(uni))),
++        ("number".to_string(), v(Value::from(c.number.as_str()))),
++        ("state".to_string(), v(Value::from(c.state.as_str()))),
++        ("reason".to_string(), v(Value::from(""))),
++        ("startedAt".to_string(), v(Value::from(0i64))),
++        ("answeredAt".to_string(), v(Value::from(0i64))),
++        (
++            "direction".to_string(),
++            v(Value::from(if c.incoming {
++                "incoming"
++            } else {
++                "outgoing"
++            })),
++        ),
++    ])
++}
++
++#[interface(name = "net.catcrafts.IMS1")]
++impl ImsIface {
++    async fn dial(
++        &self,
++        number: &str,
++        #[zbus(connection)] conn: &Connection,
++    ) -> fdo::Result<String> {
++        let (uni, auto) = {
++            let mut s = self.state.lock().unwrap();
++            if s.fail_dial {
++                return Err(fdo::Error::Failed("not registered".into()));
++            }
++            s.next += 1;
++            let uni = format!("ims-call-{}", s.next);
++            s.dialed.push(number.to_string());
++            s.calls.insert(
++                uni.clone(),
++                Call {
++                    number: number.to_string(),
++                    state: "dialing".into(),
++                    incoming: false,
++                },
++            );
++            (uni, s.auto_answer)
++        };
++        let (conn, state, u) = (conn.clone(), self.state.clone(), uni.clone());
++        // imsd answers Dial at once and reports the call afterwards.
++        std::thread::spawn(move || {
++            let c = state.lock().unwrap().calls.get(&u).cloned();
++            if let Some(c) = c {
++                let _ = zbus::block_on(emit_added(&conn, &u, &c));
++            }
++            std::thread::sleep(Duration::from_millis(50));
++            let _ = zbus::block_on(transition(&conn, &state, &u, "ringing", ""));
++            if auto {
++                std::thread::sleep(Duration::from_millis(100));
++                let _ = zbus::block_on(transition(&conn, &state, &u, "active", ""));
++            }
++        });
++        Ok(uni)
++    }
++
++    async fn hang_up(
++        &self,
++        call_uni: &str,
++        #[zbus(connection)] conn: &Connection,
++    ) -> fdo::Result<()> {
++        let known = {
++            let mut s = self.state.lock().unwrap();
++            s.hung_up.push(call_uni.to_string());
++            s.calls.contains_key(call_uni)
++        };
++        if known {
++            let (conn, state, u) = (conn.clone(), self.state.clone(), call_uni.to_string());
++            std::thread::spawn(move || {
++                let _ = zbus::block_on(end(&conn, &state, &u, "local-hangup"));
++            });
++        }
++        Ok(())
++    }
++
++    async fn accept(
++        &self,
++        call_uni: &str,
++        #[zbus(connection)] conn: &Connection,
++    ) -> fdo::Result<()> {
++        let ringing = {
++            let mut s = self.state.lock().unwrap();
++            s.accepted.push(call_uni.to_string());
++            s.calls
++                .get(call_uni)
++                .map(|c| c.state == "incoming")
++                .unwrap_or(false)
++        };
++        if ringing {
++            let (conn, state, u) = (conn.clone(), self.state.clone(), call_uni.to_string());
++            std::thread::spawn(move || {
++                let _ = zbus::block_on(transition(&conn, &state, &u, "active", ""));
++            });
++        }
++        Ok(())
++    }
++
++    fn send_dtmf(&self, call_uni: &str, tones: &str) -> fdo::Result<()> {
++        let _ = call_uni;
++        self.state.lock().unwrap().dtmf.push(tones.to_string());
++        Ok(())
++    }
++
++    fn get_calls(&self) -> Vec<HashMap<String, OwnedValue>> {
++        let s = self.state.lock().unwrap();
++        s.calls.iter().map(|(u, c)| info(u, c)).collect()
++    }
++
++    fn get_status(&self) -> HashMap<String, OwnedValue> {
++        let r = self.state.lock().unwrap().registered;
++        HashMap::from([(
++            "registered".to_string(),
++            Value::from(r).try_to_owned().expect("owned value"),
++        )])
++    }
++
++    #[zbus(signal)]
++    async fn call_added(
++        emitter: &SignalEmitter<'_>,
++        call_uni: &str,
++        info: HashMap<String, OwnedValue>,
++    ) -> zbus::Result<()>;
++    #[zbus(signal)]
++    async fn call_state_changed(
++        emitter: &SignalEmitter<'_>,
++        call_uni: &str,
++        state: &str,
++        reason: &str,
++    ) -> zbus::Result<()>;
++    #[zbus(signal)]
++    async fn call_deleted(emitter: &SignalEmitter<'_>, call_uni: &str) -> zbus::Result<()>;
++    #[zbus(signal)]
++    async fn registration_changed(
++        emitter: &SignalEmitter<'_>,
++        registered: bool,
++    ) -> zbus::Result<()>;
++}
++
++async fn emitter(conn: &Connection) -> zbus::Result<SignalEmitter<'static>> {
++    let iface = conn.object_server().interface::<_, ImsIface>(PATH).await?;
++    Ok(iface.signal_emitter().clone())
++}
++
++async fn emit_added(conn: &Connection, uni: &str, c: &Call) -> zbus::Result<()> {
++    ImsIface::call_added(&emitter(conn).await?, uni, info(uni, c)).await
++}
++
++async fn transition(
++    conn: &Connection,
++    state: &State,
++    uni: &str,
++    to: &str,
++    reason: &str,
++) -> zbus::Result<()> {
++    {
++        let mut s = state.lock().unwrap();
++        match s.calls.get_mut(uni) {
++            Some(c) if c.state != "terminated" => c.state = to.to_string(),
++            _ => return Ok(()),
++        }
++    }
++    ImsIface::call_state_changed(&emitter(conn).await?, uni, to, reason).await
++}
++
++async fn end(conn: &Connection, state: &State, uni: &str, reason: &str) -> zbus::Result<()> {
++    transition(conn, state, uni, "terminated", reason).await?;
++    state.lock().unwrap().calls.remove(uni);
++    ImsIface::call_deleted(&emitter(conn).await?, uni).await
++}
++
++impl MockIms {
++    /// Serve the mock on `conn` and take imsd's bus name.
++    pub async fn start(conn: Connection, registered: bool) -> zbus::Result<MockIms> {
++        let state: State = Arc::new(Mutex::new(Shared {
++            registered,
++            auto_answer: true,
++            ..Shared::default()
++        }));
++        conn.object_server()
++            .at(
++                PATH,
++                ImsIface {
++                    state: state.clone(),
++                },
++            )
++            .await?;
++        conn.request_name(SERVICE).await?;
++        Ok(MockIms { conn, state })
++    }
++
++    /// Drop the bus name, as imsd stopping does.
++    pub async fn stop(&self) -> zbus::Result<()> {
++        self.conn.release_name(SERVICE).await?;
++        Ok(())
++    }
++
++    pub async fn set_registered(&self, on: bool) -> zbus::Result<()> {
++        self.state.lock().unwrap().registered = on;
++        ImsIface::registration_changed(&emitter(&self.conn).await?, on).await
++    }
++
++    pub fn set_auto_answer(&self, on: bool) {
++        self.state.lock().unwrap().auto_answer = on;
++    }
++
++    /// Make Dial fail with a D-Bus error (imsd refusing the call).
++    pub fn set_fail_dial(&self, on: bool) {
++        self.state.lock().unwrap().fail_dial = on;
++    }
++
++    /// An incoming call, ringing.
++    pub async fn ring(&self, number: &str) -> zbus::Result<String> {
++        let (uni, c) = {
++            let mut s = self.state.lock().unwrap();
++            s.next += 1;
++            let uni = format!("ims-call-{}", s.next);
++            let c = Call {
++                number: number.to_string(),
++                state: "incoming".into(),
++                incoming: true,
++            };
++            s.calls.insert(uni.clone(), c.clone());
++            (uni, c)
++        };
++        emit_added(&self.conn, &uni, &c).await?;
++        Ok(uni)
++    }
++
++    pub async fn remote_answer(&self, uni: &str) -> zbus::Result<()> {
++        transition(&self.conn, &self.state, uni, "active", "").await
++    }
++
++    /// The far end hangs up (or, before answering, refuses).
++    pub async fn remote_hangup(&self, uni: &str) -> zbus::Result<()> {
++        let active = self
++            .state
++            .lock()
++            .unwrap()
++            .calls
++            .get(uni)
++            .map(|c| c.state == "active")
++            .unwrap_or(false);
++        let reason = if active {
++            "remote-hangup"
++        } else {
++            "refused-or-busy"
++        };
++        end(&self.conn, &self.state, uni, reason).await
++    }
++
++    /// A call that fails on the network side (SIP error, setup deadline).
++    pub async fn fail(&self, uni: &str) -> zbus::Result<()> {
++        end(&self.conn, &self.state, uni, "error").await
++    }
++
++    pub fn state_of(&self, uni: &str) -> Option<String> {
++        self.state
++            .lock()
++            .unwrap()
++            .calls
++            .get(uni)
++            .map(|c| c.state.clone())
++    }
++
++    pub fn calls(&self) -> Vec<String> {
++        self.state.lock().unwrap().calls.keys().cloned().collect()
++    }
++
++    pub fn dialed(&self) -> Vec<String> {
++        self.state.lock().unwrap().dialed.clone()
++    }
++
++    pub fn accepted(&self) -> Vec<String> {
++        self.state.lock().unwrap().accepted.clone()
++    }
++
++    pub fn hung_up(&self) -> Vec<String> {
++        self.state.lock().unwrap().hung_up.clone()
++    }
++
++    pub fn dtmf(&self) -> Vec<String> {
++        self.state.lock().unwrap().dtmf.clone()
++    }
++}
+diff --git a/crates/omatel-mock/src/lib.rs b/crates/omatel-mock/src/lib.rs
+index 8250296..1f03e86 100644
+--- a/crates/omatel-mock/src/lib.rs
++++ b/crates/omatel-mock/src/lib.rs
+@@ -4,10 +4,12 @@
+ //! - [`demo`]: fictional contacts, calls and messages for screenshots;
+ //! - [`bus`]: a private dbus-daemon for tests (never the machine's buses);
+ //! - [`mm`]: a scripted ModemManager (calls, SMS, delivery reports);
++//! - [`ims`]: a scripted imsd (`net.catcrafts.IMS1`, calls over IMS);
+ //! - [`notifications`]: an org.freedesktop.Notifications server that
+ //!   records what it is sent and can answer with actions and replies.
+ 
+ pub mod bus;
+ pub mod demo;
++pub mod ims;
+ pub mod mm;
+ pub mod notifications;
+-- 
+2.56.0
+

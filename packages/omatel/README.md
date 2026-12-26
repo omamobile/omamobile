@@ -22,6 +22,32 @@ package builds a pinned release from it.
 - The agent's user unit ships disabled, and that is the design: D-Bus
   activation starts it when Phone or Messages opens. 0.2.4-2 changes only
   the install message, which used to tell users to enable it.
+- **0.2.4-3 (dodge)** carries one patch, `0001-agent-calls-over-IMS-through-imsd.patch`:
+  the agent also follows `imsd` (`net.catcrafts.IMS1`) and places a call
+  over IMS while imsd is registered, through ModemManager otherwise; IMS
+  calls ring, are answered, declined and hung up as modem calls are
+  ([ADR 0001](../../docs/adr/0001-ims-call-backend.md)). Without imsd
+  nothing changes; `OMATEL_IMS=0` turns it off. The patch is the omatel
+  commit of the same name; it goes away once omatel releases it.
+- **0.2.4-4 (dodge)** adds `0002-agent-call-profile-without-callaudiod.patch`:
+  where callaudiod doesn't run and `OMATEL_CALL_PROFILE` names a card
+  profile, a call (IMS or modem) switches the card to it with `pactl` once
+  active and puts the replaced profile back after the last call, also
+  after imsd goes away or the agent restarts
+  ([ADR 0002](../../docs/adr/0002-dodge-call-audio-profile.md)). Unset, as
+  everywhere but dodge with `device/dodge/ims` installed, nothing changes.
+  Volumes are not touched.
+- **0.2.4-5 (dodge)** adds `0003-agent-call-profile-on-answer-and-dial.patch`:
+  the switch happens when a call is answered or dialled, before imsd
+  starts its player and recorder; switching on the active state raced
+  them and the first phone test call was silent. Confirmed on the phone
+  the same day: one incoming IMS call was two-way from the start
+  (ADR 0002). On dodge with `device/dodge/ims`, this **works** (TDC,
+  2026-12-04: VoLTE out/in/reject, AMR-WB, automatic earpiece switching,
+  the microphone released, boots and registers unattended on slot B;
+  ADR 0001 and 0002). Known gaps: speakerphone and mute need callaudiod;
+  CSFB fallback, a modem call with audio and a mid-call agent restart
+  are not tested on the phone.
 
 **Emergency calls are not supported.** The agent refuses emergency numbers
 until the plan's §3.3 tests pass.

@@ -1,0 +1,420 @@
+diff --git a/implementations/dialerd.cpp b/implementations/dialerd.cpp
+index 6dea8a7..7d51ff1 100644
+--- a/implementations/dialerd.cpp
++++ b/implementations/dialerd.cpp
+@@ -68,7 +68,111 @@ constexpr int RsUnknown = 0, RsOutgoing = 1, RsIncoming = 2, RsAccepted = 3,
+ // DialerTypes::CallDirection
+ constexpr int DirIncoming = 1, DirOutgoing = 2;
+ 
+-void Log(std::string_view m) { std::println("imsd-dialerd: {}", m); std::fflush(stdout); }
++// ---- log redaction (the same as imsd::util::RedactLog in imsd) ---------------------------------------------------
++// Journal lines end up in public bug reports, so Log() passes every line
++// through RedactLog first: the subscriber's IMSI and IMEI, the private
++// and public identities, the AOR, the P-Associated-URIs and every phone
++// number (the owner's, the other party's, an SMS sender's, the service
++// centre's) become "<redacted>", while what debugging needs stays: the
++// URI scheme, the domain, header parameters, status codes, ids and
++// addresses. Applied to the finished line, it also covers the SIP and
++// reginfo bodies imsd logs whole.
++constexpr std::string_view Redacted = "<redacted>";
++
++constexpr bool IsDigit(char c) { return c >= '0' && c <= '9'; }
++constexpr bool IsAlnum(char c) { return IsDigit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
++// RFC 3261 user / RFC 3966 digits, plus the "%" of escapes
++constexpr bool IsUserChar(char c) {
++    if (IsAlnum(c)) return true;
++    return std::string_view("-_.!~*'()&=+$,;?/:%").contains(c);
++}
++constexpr char Lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
++
++// s[i..] starts with w, ignoring case
++constexpr bool StartsWithNoCase(std::string_view s, std::size_t i, std::string_view w) {
++    if (s.size() - i < w.size()) return false;
++    for (std::size_t k = 0; k < w.size(); k++)
++        if (Lower(s[i + k]) != w[k]) return false;
++    return true;
++}
++
++// Where the user starts when a scheme in s[b..at) precedes it, else npos
++constexpr std::size_t user_scheme(std::string_view s, std::size_t b, std::size_t at, std::string_view scheme) {
++    for (std::size_t k = b; k + scheme.size() <= at; k++)
++        if (StartsWithNoCase(s, k, scheme)) return k + scheme.size();
++    return std::string_view::npos;
++}
++
++// The user part of the URI or address that ends at s[at] ('@'), masked
++// unless it is empty or masked already: an IMSI, a phone number or a name
++void MaskUserBefore(std::string& s, std::size_t at) {
++    std::size_t b = at;
++    while (b > 0 && IsUserChar(s[b - 1])) b--;
++    // a scheme before it is not part of the user
++    for (std::string_view scheme : {"sips:", "sip:", "tel:"})
++        if (std::size_t k = user_scheme(s, b, at, scheme); k != std::string_view::npos) { b = k; break; }
++    if (b > 0 && s[b - 1] == '+') b--;   // a tel URI's global number
++    std::string_view user(s.data() + b, at - b);
++    if (user.empty() || user == Redacted) return;
++    s.replace(b, at - b, Redacted);
++}
++
++std::string RedactLog(std::string_view line) {
++    std::string s(line);
++    // 1. the IMEI in a +sip.instance URN, plain or percent-encoded in a URI
++    for (std::string_view urn : {"urn:gsma:imei:", "urn%3agsma%3aimei%3a"}) {
++        for (std::size_t from = 0; from < s.size();) {
++            const auto hit = std::ranges::search(std::string_view(s).substr(from), urn, [](char a, char b) { return Lower(a) == Lower(b); });
++            if (hit.begin() == hit.end()) break;
++            const std::size_t i = from + static_cast<std::size_t>(hit.begin() - std::string_view(s).substr(from).begin());
++            std::size_t b = i + urn.size(), e = b;
++            while (e < s.size() && (IsDigit(s[e]) || s[e] == '-')) e++;
++            if (e > b) s.replace(b, e - b, Redacted);
++            from = b;
++        }
++    }
++    // 2. tel: URIs: the number, global or local, up to its parameters
++    for (std::size_t i = 0; i + 4 <= s.size(); i++) {
++        if (!StartsWithNoCase(s, i, "tel:") || (i > 0 && IsAlnum(s[i - 1]))) continue;
++        std::size_t b = i + 4, e = b;
++        if (e < s.size() && s[e] == '+') e++;
++        while (e < s.size() && (IsDigit(s[e]) || s[e] == '-' || s[e] == '.' || s[e] == '(' || s[e] == ')')) e++;
++        std::string_view n(s.data() + b, e - b);
++        if (n.empty() || n == Redacted || !std::ranges::any_of(n, IsDigit)) continue;
++        s.replace(b, e - b, Redacted);
++        i = b + Redacted.size() - 1;
++    }
++    // 3. sip:/sips: URIs and bare private identities: the user before '@'
++    for (std::size_t at = s.find('@'); at != std::string::npos; at = s.find('@', at + 1))
++        MaskUserBefore(s, at);
++    // 4. bare numbers: +<digits>, or a run of 7+ digits that stands alone
++    //    (not inside an id such as ims-sms-in-<run>-<epoch>-<n>, a token or
++    //    a hex SPI)
++    std::string out;
++    out.reserve(s.size());
++    for (std::size_t i = 0; i < s.size();) {
++        const bool plus = s[i] == '+' && i + 1 < s.size() && IsDigit(s[i + 1]) && (i == 0 || !(IsAlnum(s[i - 1]) || s[i - 1] == '+'));
++        if (plus || (IsDigit(s[i]) && (i == 0 || !IsDigit(s[i - 1])))) {
++            std::size_t b = plus ? i + 1 : i, e = b;
++            while (e < s.size() && IsDigit(s[e])) e++;
++            const bool joinedBefore = !plus && i > 0 && (IsAlnum(s[i - 1]) || s[i - 1] == '-' || s[i - 1] == '_' || s[i - 1] == '.' || s[i - 1] == ':');
++            // a decimal SPI (spi-c=…, spi-s=…) is no phone number
++            const bool spi = i >= 6 && (s.compare(i - 6, 6, "spi-c=") == 0 || s.compare(i - 6, 6, "spi-s=") == 0);
++            const bool joinedAfter = e < s.size() && (IsAlnum(s[e]) || ((s[e] == '-' || s[e] == '_' || s[e] == '.') && e + 1 < s.size() && IsAlnum(s[e + 1])) || (s[e] == ':' && e + 1 < s.size() && IsDigit(s[e + 1])));
++            if ((plus && e - b >= 3) || (!plus && e - b >= 7 && !joinedBefore && !joinedAfter && !spi)) {
++                out += Redacted;
++            } else {
++                out.append(s, i, e - i);
++            }
++            i = e;
++            continue;
++        }
++        out += s[i++];
++    }
++    return out;
++}
++
++void Log(std::string_view m) { std::println("imsd-dialerd: {}", RedactLog(m)); std::fflush(stdout); }
+ 
+ int StateOf(std::string_view s, int fallback) {
+     if (s == "dialing") return StDialing;
+diff --git a/implementations/main.cpp b/implementations/main.cpp
+index 7b4ddd5..06595af 100644
+--- a/implementations/main.cpp
++++ b/implementations/main.cpp
+@@ -73,7 +73,7 @@ std::string EnvOr(const char* k, std::string d) {
+ 
+ std::string SelfDir;  // dir of argv[0], for locating imsd-media
+ 
+-void Log(std::string_view m) { std::println("imsd: {}", m); std::fflush(stdout); }
++void Log(std::string_view m) { std::println("imsd: {}", imsd::util::RedactLog(m)); std::fflush(stdout); }
+ 
+ bool Is6(std::string_view a) { return a.contains(':'); }
+ 
+@@ -2228,7 +2228,7 @@ private:
+         }
+         isimOwed_ = app && !TakeIsimIdentity(*app) ? app : std::nullopt;
+         ctx_.id = cardId_;
+-        Log(std::format("SIM slot={} IMSI={} domain={}", sel->slot, info->imsi, ctx_.id.domain));
++        Log(std::format("SIM slot={} domain={}", sel->slot, ctx_.id.domain));
+         ctx_.smsOverIp = smsOverIp_;
+         if (smsOverIp_) LoadSmsParameters();
+         RefreshPani();
+diff --git a/implementations/ofonod.cpp b/implementations/ofonod.cpp
+index 8a84152..e719200 100644
+--- a/implementations/ofonod.cpp
++++ b/implementations/ofonod.cpp
+@@ -79,7 +79,111 @@ constexpr const char* ErrNotImplemented = "org.ofono.Error.NotImplemented";
+ constexpr const char* ErrNotSupported = "org.ofono.Error.NotSupported";
+ constexpr const char* ErrInvalidArgs = "org.ofono.Error.InvalidArguments";
+ 
+-void Log(std::string_view m) { std::println("imsd-ofonod: {}", m); std::fflush(stdout); }
++// ---- log redaction (the same as imsd::util::RedactLog in imsd) ---------------------------------------------------
++// Journal lines end up in public bug reports, so Log() passes every line
++// through RedactLog first: the subscriber's IMSI and IMEI, the private
++// and public identities, the AOR, the P-Associated-URIs and every phone
++// number (the owner's, the other party's, an SMS sender's, the service
++// centre's) become "<redacted>", while what debugging needs stays: the
++// URI scheme, the domain, header parameters, status codes, ids and
++// addresses. Applied to the finished line, it also covers the SIP and
++// reginfo bodies imsd logs whole.
++constexpr std::string_view Redacted = "<redacted>";
++
++constexpr bool IsDigit(char c) { return c >= '0' && c <= '9'; }
++constexpr bool IsAlnum(char c) { return IsDigit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
++// RFC 3261 user / RFC 3966 digits, plus the "%" of escapes
++constexpr bool IsUserChar(char c) {
++    if (IsAlnum(c)) return true;
++    return std::string_view("-_.!~*'()&=+$,;?/:%").contains(c);
++}
++constexpr char Lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
++
++// s[i..] starts with w, ignoring case
++constexpr bool StartsWithNoCase(std::string_view s, std::size_t i, std::string_view w) {
++    if (s.size() - i < w.size()) return false;
++    for (std::size_t k = 0; k < w.size(); k++)
++        if (Lower(s[i + k]) != w[k]) return false;
++    return true;
++}
++
++// Where the user starts when a scheme in s[b..at) precedes it, else npos
++constexpr std::size_t user_scheme(std::string_view s, std::size_t b, std::size_t at, std::string_view scheme) {
++    for (std::size_t k = b; k + scheme.size() <= at; k++)
++        if (StartsWithNoCase(s, k, scheme)) return k + scheme.size();
++    return std::string_view::npos;
++}
++
++// The user part of the URI or address that ends at s[at] ('@'), masked
++// unless it is empty or masked already: an IMSI, a phone number or a name
++void MaskUserBefore(std::string& s, std::size_t at) {
++    std::size_t b = at;
++    while (b > 0 && IsUserChar(s[b - 1])) b--;
++    // a scheme before it is not part of the user
++    for (std::string_view scheme : {"sips:", "sip:", "tel:"})
++        if (std::size_t k = user_scheme(s, b, at, scheme); k != std::string_view::npos) { b = k; break; }
++    if (b > 0 && s[b - 1] == '+') b--;   // a tel URI's global number
++    std::string_view user(s.data() + b, at - b);
++    if (user.empty() || user == Redacted) return;
++    s.replace(b, at - b, Redacted);
++}
++
++std::string RedactLog(std::string_view line) {
++    std::string s(line);
++    // 1. the IMEI in a +sip.instance URN, plain or percent-encoded in a URI
++    for (std::string_view urn : {"urn:gsma:imei:", "urn%3agsma%3aimei%3a"}) {
++        for (std::size_t from = 0; from < s.size();) {
++            const auto hit = std::ranges::search(std::string_view(s).substr(from), urn, [](char a, char b) { return Lower(a) == Lower(b); });
++            if (hit.begin() == hit.end()) break;
++            const std::size_t i = from + static_cast<std::size_t>(hit.begin() - std::string_view(s).substr(from).begin());
++            std::size_t b = i + urn.size(), e = b;
++            while (e < s.size() && (IsDigit(s[e]) || s[e] == '-')) e++;
++            if (e > b) s.replace(b, e - b, Redacted);
++            from = b;
++        }
++    }
++    // 2. tel: URIs: the number, global or local, up to its parameters
++    for (std::size_t i = 0; i + 4 <= s.size(); i++) {
++        if (!StartsWithNoCase(s, i, "tel:") || (i > 0 && IsAlnum(s[i - 1]))) continue;
++        std::size_t b = i + 4, e = b;
++        if (e < s.size() && s[e] == '+') e++;
++        while (e < s.size() && (IsDigit(s[e]) || s[e] == '-' || s[e] == '.' || s[e] == '(' || s[e] == ')')) e++;
++        std::string_view n(s.data() + b, e - b);
++        if (n.empty() || n == Redacted || !std::ranges::any_of(n, IsDigit)) continue;
++        s.replace(b, e - b, Redacted);
++        i = b + Redacted.size() - 1;
++    }
++    // 3. sip:/sips: URIs and bare private identities: the user before '@'
++    for (std::size_t at = s.find('@'); at != std::string::npos; at = s.find('@', at + 1))
++        MaskUserBefore(s, at);
++    // 4. bare numbers: +<digits>, or a run of 7+ digits that stands alone
++    //    (not inside an id such as ims-sms-in-<run>-<epoch>-<n>, a token or
++    //    a hex SPI)
++    std::string out;
++    out.reserve(s.size());
++    for (std::size_t i = 0; i < s.size();) {
++        const bool plus = s[i] == '+' && i + 1 < s.size() && IsDigit(s[i + 1]) && (i == 0 || !(IsAlnum(s[i - 1]) || s[i - 1] == '+'));
++        if (plus || (IsDigit(s[i]) && (i == 0 || !IsDigit(s[i - 1])))) {
++            std::size_t b = plus ? i + 1 : i, e = b;
++            while (e < s.size() && IsDigit(s[e])) e++;
++            const bool joinedBefore = !plus && i > 0 && (IsAlnum(s[i - 1]) || s[i - 1] == '-' || s[i - 1] == '_' || s[i - 1] == '.' || s[i - 1] == ':');
++            // a decimal SPI (spi-c=…, spi-s=…) is no phone number
++            const bool spi = i >= 6 && (s.compare(i - 6, 6, "spi-c=") == 0 || s.compare(i - 6, 6, "spi-s=") == 0);
++            const bool joinedAfter = e < s.size() && (IsAlnum(s[e]) || ((s[e] == '-' || s[e] == '_' || s[e] == '.') && e + 1 < s.size() && IsAlnum(s[e + 1])) || (s[e] == ':' && e + 1 < s.size() && IsDigit(s[e + 1])));
++            if ((plus && e - b >= 3) || (!plus && e - b >= 7 && !joinedBefore && !joinedAfter && !spi)) {
++                out += Redacted;
++            } else {
++                out.append(s, i, e - i);
++            }
++            i = e;
++            continue;
++        }
++        out += s[i++];
++    }
++    return out;
++}
++
++void Log(std::string_view m) { std::println("imsd-ofonod: {}", RedactLog(m)); std::fflush(stdout); }
+ 
+ std::string EnvOr(const char* k, std::string d) {
+     const char* v = std::getenv(k);
+diff --git a/interfaces/Imsd-Util.cppm b/interfaces/Imsd-Util.cppm
+index 3578ba9..b8fe057 100644
+--- a/interfaces/Imsd-Util.cppm
++++ b/interfaces/Imsd-Util.cppm
+@@ -385,4 +385,108 @@ export namespace imsd::util {
+             state_[0] += a; state_[1] += b; state_[2] += c; state_[3] += d;
+         }
+     };
++
++    // ---- log redaction ---------------------------------------------------
++    // Journal lines end up in public bug reports, so Log() passes every line
++    // through RedactLog first: the subscriber's IMSI and IMEI, the private
++    // and public identities, the AOR, the P-Associated-URIs and every phone
++    // number (the owner's, the other party's, an SMS sender's, the service
++    // centre's) become "<redacted>", while what debugging needs stays: the
++    // URI scheme, the domain, header parameters, status codes, ids and
++    // addresses. Applied to the finished line, it also covers the SIP and
++    // reginfo bodies imsd logs whole.
++    inline constexpr std::string_view Redacted = "<redacted>";
++
++    constexpr bool IsDigit(char c) { return c >= '0' && c <= '9'; }
++    constexpr bool IsAlnum(char c) { return IsDigit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
++    // RFC 3261 user / RFC 3966 digits, plus the "%" of escapes
++    constexpr bool IsUserChar(char c) {
++        if (IsAlnum(c)) return true;
++        return std::string_view("-_.!~*'()&=+$,;?/:%").contains(c);
++    }
++    constexpr char Lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
++
++    // s[i..] starts with w, ignoring case
++    constexpr bool StartsWithNoCase(std::string_view s, std::size_t i, std::string_view w) {
++        if (s.size() - i < w.size()) return false;
++        for (std::size_t k = 0; k < w.size(); k++)
++            if (Lower(s[i + k]) != w[k]) return false;
++        return true;
++    }
++
++    // Where the user starts when a scheme in s[b..at) precedes it, else npos
++    constexpr std::size_t user_scheme(std::string_view s, std::size_t b, std::size_t at, std::string_view scheme) {
++        for (std::size_t k = b; k + scheme.size() <= at; k++)
++            if (StartsWithNoCase(s, k, scheme)) return k + scheme.size();
++        return std::string_view::npos;
++    }
++
++    // The user part of the URI or address that ends at s[at] ('@'), masked
++    // unless it is empty or masked already: an IMSI, a phone number or a name
++    void MaskUserBefore(std::string& s, std::size_t at) {
++        std::size_t b = at;
++        while (b > 0 && IsUserChar(s[b - 1])) b--;
++        // a scheme before it is not part of the user
++        for (std::string_view scheme : {"sips:", "sip:", "tel:"})
++            if (std::size_t k = user_scheme(s, b, at, scheme); k != std::string_view::npos) { b = k; break; }
++        if (b > 0 && s[b - 1] == '+') b--;   // a tel URI's global number
++        std::string_view user(s.data() + b, at - b);
++        if (user.empty() || user == Redacted) return;
++        s.replace(b, at - b, Redacted);
++    }
++
++    std::string RedactLog(std::string_view line) {
++        std::string s(line);
++        // 1. the IMEI in a +sip.instance URN, plain or percent-encoded in a URI
++        for (std::string_view urn : {"urn:gsma:imei:", "urn%3agsma%3aimei%3a"}) {
++            for (std::size_t from = 0; from < s.size();) {
++                const auto hit = std::ranges::search(std::string_view(s).substr(from), urn, [](char a, char b) { return Lower(a) == Lower(b); });
++                if (hit.begin() == hit.end()) break;
++                const std::size_t i = from + static_cast<std::size_t>(hit.begin() - std::string_view(s).substr(from).begin());
++                std::size_t b = i + urn.size(), e = b;
++                while (e < s.size() && (IsDigit(s[e]) || s[e] == '-')) e++;
++                if (e > b) s.replace(b, e - b, Redacted);
++                from = b;
++            }
++        }
++        // 2. tel: URIs: the number, global or local, up to its parameters
++        for (std::size_t i = 0; i + 4 <= s.size(); i++) {
++            if (!StartsWithNoCase(s, i, "tel:") || (i > 0 && IsAlnum(s[i - 1]))) continue;
++            std::size_t b = i + 4, e = b;
++            if (e < s.size() && s[e] == '+') e++;
++            while (e < s.size() && (IsDigit(s[e]) || s[e] == '-' || s[e] == '.' || s[e] == '(' || s[e] == ')')) e++;
++            std::string_view n(s.data() + b, e - b);
++            if (n.empty() || n == Redacted || !std::ranges::any_of(n, IsDigit)) continue;
++            s.replace(b, e - b, Redacted);
++            i = b + Redacted.size() - 1;
++        }
++        // 3. sip:/sips: URIs and bare private identities: the user before '@'
++        for (std::size_t at = s.find('@'); at != std::string::npos; at = s.find('@', at + 1))
++            MaskUserBefore(s, at);
++        // 4. bare numbers: +<digits>, or a run of 7+ digits that stands alone
++        //    (not inside an id such as ims-sms-in-<run>-<epoch>-<n>, a token or
++        //    a hex SPI)
++        std::string out;
++        out.reserve(s.size());
++        for (std::size_t i = 0; i < s.size();) {
++            const bool plus = s[i] == '+' && i + 1 < s.size() && IsDigit(s[i + 1]) && (i == 0 || !(IsAlnum(s[i - 1]) || s[i - 1] == '+'));
++            if (plus || (IsDigit(s[i]) && (i == 0 || !IsDigit(s[i - 1])))) {
++                std::size_t b = plus ? i + 1 : i, e = b;
++                while (e < s.size() && IsDigit(s[e])) e++;
++                const bool joinedBefore = !plus && i > 0 && (IsAlnum(s[i - 1]) || s[i - 1] == '-' || s[i - 1] == '_' || s[i - 1] == '.' || s[i - 1] == ':');
++                // a decimal SPI (spi-c=…, spi-s=…) is no phone number
++                const bool spi = i >= 6 && (s.compare(i - 6, 6, "spi-c=") == 0 || s.compare(i - 6, 6, "spi-s=") == 0);
++                const bool joinedAfter = e < s.size() && (IsAlnum(s[e]) || ((s[e] == '-' || s[e] == '_' || s[e] == '.') && e + 1 < s.size() && IsAlnum(s[e + 1])) || (s[e] == ':' && e + 1 < s.size() && IsDigit(s[e + 1])));
++                if ((plus && e - b >= 3) || (!plus && e - b >= 7 && !joinedBefore && !joinedAfter && !spi)) {
++                    out += Redacted;
++                } else {
++                    out.append(s, i, e - i);
++                }
++                i = e;
++                continue;
++            }
++            out += s[i++];
++        }
++        return out;
++    }
+ }
+diff --git a/tests/Util/main.cpp b/tests/Util/main.cpp
+index 15b1925..9c7d6c1 100644
+--- a/tests/Util/main.cpp
++++ b/tests/Util/main.cpp
+@@ -146,6 +146,46 @@ int main() {
+             Check(!WholeSeconds(s), std::format("seconds: '{}' is no count of seconds", s));
+     }
+ 
++
++    // ---- RedactLog: identities, URIs, IMEI and phone numbers out of journal lines
++    // (the values below are made up)
++    {
++        const std::pair<std::string_view, std::string_view> cases[] = {
++            {"SIM slot=1 IMSI=001010000000001 domain=ims.mnc001.mcc001.3gppnetwork.org",
++             "SIM slot=1 IMSI=<redacted> domain=ims.mnc001.mcc001.3gppnetwork.org"},
++            {"identity: the ISIM's (application state 7): private identity 001010000000001@ims.example.org, home domain ims.example.org, public identity sip:001010000000001@ims.example.org; the names the IMSI gives",
++             "identity: the ISIM's (application state 7): private identity <redacted>@ims.example.org, home domain ims.example.org, public identity sip:<redacted>@ims.example.org; the names the IMSI gives"},
++            {"identity: private identity user.name@ims.example.org, home domain ims.example.org, public identity sip:+15550100@ims.example.org;user=phone",
++             "identity: private identity <redacted>@ims.example.org, home domain ims.example.org, public identity sip:<redacted>@ims.example.org;user=phone"},
++            {"200 P-Associated-URI: <sip:+15550100@ims.example.org>", "200 P-Associated-URI: <sip:<redacted>@ims.example.org>"},
++            {"200 P-Associated-URI: <tel:+15550100>", "200 P-Associated-URI: <tel:<redacted>>"},
++            {"self AOR: tel:5550100;phone-context=ims.example.org", "self AOR: tel:<redacted>;phone-context=ims.example.org"},
++            {"self AOR: sip:001010000000001@ims.example.org", "self AOR: sip:<redacted>@ims.example.org"},
++            {"incoming call ims-call-2 from +15550199", "incoming call ims-call-2 from <redacted>"},
++            {"incoming call ims-call-2 from 5550199", "incoming call ims-call-2 from <redacted>"},
++            {"dial(+15550199) refused: call in progress", "dial(<redacted>) refused: call in progress"},
++            {"sms ims-sms-in-0a1b2c3d-1798000000-1: from +15550199 via +15550123, 12 bytes of text",
++             "sms ims-sms-in-0a1b2c3d-1798000000-1: from <redacted> via <redacted>, 12 bytes of text"},
++            {"sms: service centre +15550123 (EF_SMSP)", "sms: service centre <redacted> (EF_SMSP)"},
++            {"binding: <sip:6f1c2a3e-1111-4222-8333-444455556666@[2001:db8::10]:5060>;+sip.instance=<urn:gsma:imei:99000000-000001-0>;expires=600000",
++             "binding: <sip:<redacted>@[2001:db8::10]:5060>;+sip.instance=<urn:gsma:imei:<redacted>>;expires=600000"},
++            {"<unknown-param name=\"+sip.instance\">&lt;urn%3Agsma%3Aimei%3A99000000-000001-0&gt;</unknown-param>",
++             "<unknown-param name=\"+sip.instance\">&lt;urn%3Agsma%3Aimei%3A<redacted>&gt;</unknown-param>"},
++            {"<registration aor=\"sip:001010000000001@ims.example.org\" id=\"1\" state=\"active\">",
++             "<registration aor=\"sip:<redacted>@ims.example.org\" id=\"1\" state=\"active\">"},
++            // kept: status codes, SPIs, addresses, anonymous callers, ids
++            {"unprotected REGISTER -> 401 (provisional); waiting for the final", "unprotected REGISTER -> 401 (provisional); waiting for the final"},
++            {"SA: alg=hmac-sha-1-96 ealg=aes-cbc spi-c=0x0a1b2c3d spi-s=4123456789 port-c=5060 port-s=5060",
++             "SA: alg=hmac-sha-1-96 ealg=aes-cbc spi-c=0x0a1b2c3d spi-s=4123456789 port-c=5060 port-s=5060"},
++            {"LOCAL=2001:db8::10 P-CSCF=[2001:db8::1]:5060", "LOCAL=2001:db8::10 P-CSCF=[2001:db8::1]:5060"},
++            {"incoming call ims-call-1 from anonymous", "incoming call ims-call-1 from anonymous"},
++            {"sms ims-sms-0a1b2c3d-1798000000-2: delivered", "sms ims-sms-0a1b2c3d-1798000000-2: delivered"},
++        };
++        for (const auto& [in, want] : cases)
++            Check(RedactLog(in) == want, std::format("redact: '{}' -> '{}', want '{}'", in, RedactLog(in), want));
++        for (const auto& [in, want] : cases) Check(RedactLog(RedactLog(in)) == RedactLog(in), std::format("redact: idempotent on '{}'", in));
++    }
++
+     if (Failures == 0) std::println("Util: all tests passed");
+     return Failures != 0;   // not the count: `crafter-build test` takes an exit status of 77 for a skipped suite, and an exit status keeps 8 bits
+ }
