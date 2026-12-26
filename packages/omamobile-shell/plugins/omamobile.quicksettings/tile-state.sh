@@ -46,8 +46,11 @@ else
   echo "airplane=none"
 fi
 
-# hotspot
-if have nmcli; then
+# hotspot: NetworkManager's "Hotspot" connection, or omamobile-hotspot.service
+# (hostapd, on brcmfmac Wi-Fi; tile-action.sh)
+if have systemctl && t systemctl is-active --quiet omamobile-hotspot.service; then
+  echo "hotspot=on"
+elif have nmcli; then
   if t nmcli -t -f NAME connection show --active | grep -cx Hotspot >/dev/null; then
     echo "hotspot=on"
   else
