@@ -152,12 +152,21 @@ mv "$ml.new" "$ml" && chmod 644 "$ml"
 [[ $(grep -c '^[[:space:]]*Server' "$ml") == 1 ]] && grep -qxF "Server = $server" "$ml" ||
   die "could not set the [omamobile] channel to $CHANNEL in the mirrorlist"
 echo "    [omamobile] channel: $CHANNEL ($server)"
-# The image's sync databases match its pacman.conf. [omamobile]'s index is
-# the build's own, from file://: kept for the local channel; otherwise
-# dropped, since pacman's If-Modified-Since refresh would keep it while it is
-# newer than the channel's, and the first refresh fetches the real one.
+# The image's sync databases match its pacman.conf, except that a build
+# mirrorlist (below) leaves out Arch Linux ARM's: nothing at first boot needs
+# them. [omamobile]'s index is the build's own, from file://: kept for the
+# local channel; otherwise dropped, since pacman's If-Modified-Since refresh
+# would keep it while it is newer than the channel's, and the first refresh
+# fetches the real one.
 cp /var/lib/pacman/sync/*.db "$T/var/lib/pacman/sync/" 2>/dev/null || true
 [[ $CHANNEL == local ]] || rm -f "$T"/var/lib/pacman/sync/omamobile.*
+# A build mirrorlist (ALARM_MIRRORLIST): Arch Linux ARM's indexes came from
+# that mirror and aren't signed, so the image drops them; the phone's first
+# refresh fetches them from its own mirrorlist.
+if [[ -f /etc/pacman.d/mirrorlist.build ]]; then
+  rm -f "$T"/var/lib/pacman/sync/{core,extra,alarm,aur}.db
+  echo "    build mirrorlist in use: Arch Linux ARM's sync databases left out of the image"
+fi
 
 if [[ " ${ours_present[*]} " == *" linux-omamobile "* ]]; then
   # The package's modules, not the tarball's: the same release, owned by

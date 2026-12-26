@@ -6,6 +6,16 @@
 # Omamobile's keyring files, and local.asc when a local key is in use.
 set -euo pipefail
 
+# ALARM_MIRRORLIST (alarm.sh): this image's Arch Linux ARM mirrors, in a file
+# of its own. /etc/pacman.d/mirrorlist stays the tarball's, since
+# rootfs/build-inside copies that one into root images.
+mirrorlist=/etc/pacman.d/mirrorlist
+if [[ -f /setup/mirrorlist.build ]]; then
+  mirrorlist=/etc/pacman.d/mirrorlist.build
+  install -m644 /setup/mirrorlist.build "$mirrorlist"
+  echo "build mirrorlist: $mirrorlist"
+fi
+
 pacman-key --init >/dev/null 2>&1
 pacman-key --populate archlinuxarm >/dev/null 2>&1
 install -m644 /setup/omarchy.gpg /setup/omarchy-trusted /setup/omarchy-revoked \
@@ -38,16 +48,16 @@ LocalFileSigLevel = Optional
 Server = https://pkgs.omarchy.org/${OMARCHY_CHANNEL}/\$arch
 
 [core]
-Include = /etc/pacman.d/mirrorlist
+Include = ${mirrorlist}
 
 [extra]
-Include = /etc/pacman.d/mirrorlist
+Include = ${mirrorlist}
 
 [alarm]
-Include = /etc/pacman.d/mirrorlist
+Include = ${mirrorlist}
 
 [aur]
-Include = /etc/pacman.d/mirrorlist
+Include = ${mirrorlist}
 CONF
 
 pacman -Syu --noconfirm --needed base-devel arch-install-scripts git sudo e2fsprogs >/dev/null

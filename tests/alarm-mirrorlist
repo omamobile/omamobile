@@ -1,0 +1,121 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# ALARM_MIRRORLIST without Docker (stubbed): unset, the build image's
+# context and pacman.conf are what they were; set, the file goes to the
+# build image as mirrorlist.build, the pacman.conf's four Arch Linux ARM
+# repositories include it, /etc/pacman.d/mirrorlist is left alone, and every
+# build says so (cached image or not). A missing or empty file, one with no
+# Server line, or one with any line but blanks, comments and Server lines (a
+# SigLevel line would reach every repository) stops the build.
+# rootfs/build-inside drops Arch Linux ARM's sync databases from the image
+# only when the build mirrorlist is there.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+
+# alarm_build_image with Docker, the base image and the keyring stubbed.
+# The stub "runs" setup by copying its /setup context to $t/ctx; CACHED=1
+# makes the image already exist.
+mkdir -p "$t/keyring"
+touch "$t/keyring"/omarchy{.gpg,-trusted,-revoked}
+build() {
+  rm -rf "$t/ctx"
+  bash -c '
+    set -euo pipefail
+    . tools/lib/alarm.sh
+    alarm_base_image() { echo base:1; }
+    alarm_omarchy_keyring() { echo "$T/keyring"; }
+    docker() {
+      case "$1 ${2:-}" in
+        "image inspect") [[ ${CACHED:-} == 1 ]] ;;
+        "run "*) local a; for a in "$@"; do [[ $a == *:/setup:ro ]] && cp -r "${a%%:/setup:ro}" "$T/ctx"; done; return 0 ;;
+        *) return 0 ;;
+      esac
+    }
+    alarm_build_image "$PWD"
+  ' _ 2>"$t/err"
+}
+export T=$t ALARM_CACHE=$t/cache
+
+unset ALARM_MIRRORLIST
+tag_unset=$(build) || fail "unset: the build image is made"
+[[ ! -e $t/ctx/mirrorlist.build ]] || fail "unset: no mirrorlist.build in the context"
+[[ $(grep -c ALARM_MIRRORLIST "$t/err") == 0 ]] || fail "unset: nothing said"
+
+printf 'Server = http://mirror.example/$arch/$repo\n' >"$t/ml"
+tag_set=$(ALARM_MIRRORLIST=$t/ml build) || fail "set: the build image is made"
+cmp -s "$t/ml" "$t/ctx/mirrorlist.build" || fail "set: the file is the context's mirrorlist.build"
+[[ $tag_set != "$tag_unset" ]] || fail "set: part of the build image's hash"
+[[ $tag_set == omamobile-alarm-build:* ]] || fail "set: stdout is only the tag ($tag_set)"
+[[ $(grep -c "ALARM_MIRRORLIST: the build image fetches Arch Linux ARM from $t/ml" "$t/err") == 1 ]] ||
+  fail "set: said once on stderr ($(cat "$t/err"))"
+CACHED=1 ALARM_MIRRORLIST=$t/ml build >/dev/null || fail "set, cached: succeeds"
+[[ $(grep -c 'ALARM_MIRRORLIST:' "$t/err") == 1 ]] || fail "set, cached: still said"
+
+for bad in "$t/none" "$t/empty"; do
+  : >"$t/empty"
+  ALARM_MIRRORLIST=$bad build >/dev/null && fail "set to $bad: refused"
+  [[ $(grep -c 'no mirrorlist at' "$t/err") == 1 ]] || fail "set to $bad: explained"
+done
+
+# Only Server lines (and blanks and comments) pass: pacman reads the file
+# inside each repository section, where a SigLevel line would turn checking off
+printf '# a comment\n\n  Server = http://a.example/$arch/$repo\nServer=http://b.example/$arch/$repo\n' >"$t/ok"
+ALARM_MIRRORLIST=$t/ok build >/dev/null || fail "comments, blanks and Server lines: accepted"
+printf 'Server\t=\thttp://a.example/$arch/$repo\r\n# c\r\n' >"$t/crlf"
+ALARM_MIRRORLIST=$t/crlf build >/dev/null || fail "tabs and CRLF line ends: accepted"
+bad=(
+  'SigLevel = Never' 'SigLevel=Never' $'\tSigLevel = Never' $'SigLevel = Never\r'
+  'Include = /etc/pacman.d/other' 'Server' 'Server = ' '[core]' 'Usage = All'
+  'Server = http://x.example/a b' 'Server = http://x.example/ # a comment'
+)
+for line in "${bad[@]}"; do
+  for where in after before; do
+    if [[ $where == after ]]; then
+      printf 'Server = http://mirror.example/$arch/$repo\n%s\n' "$line" >"$t/bad"
+    else
+      printf '%s\nServer = http://mirror.example/$arch/$repo\n' "$line" >"$t/bad"
+    fi
+    ALARM_MIRRORLIST=$t/bad build >/dev/null && fail "'$line' $where a Server line: refused"
+    [[ $(grep -c 'may hold only blank lines, comments' "$t/err") == 1 ]] ||
+      fail "'$line' $where a Server line: explained"
+  done
+done
+printf '# only a comment\n' >"$t/none"
+ALARM_MIRRORLIST=$t/none build >/dev/null && fail "no Server line: refused"
+[[ $(grep -c "has no 'Server" "$t/err") == 1 ]] || fail "no Server line: explained"
+
+# alarm-setup's mirrorlist and pacman.conf steps, with /setup and /etc moved
+setup() {
+  rm -rf "$t/etc"; mkdir -p "$t/etc/pacman.d"
+  echo tarball >"$t/etc/pacman.d/mirrorlist"
+  awk '/^mirrorlist=/,/^fi$/ {print} /^cat >\/etc\/pacman.conf/,/^CONF$/ {print}' tools/lib/alarm-setup |
+    sed "s|/etc/|$t/etc/|g; s|/setup/|$1/|g" >"$t/setup.sh"
+  OMARCHY_CHANNEL=stable bash -eu "$t/setup.sh" >/dev/null
+}
+mkdir -p "$t/s0" "$t/s1"; cp "$t/ml" "$t/s1/mirrorlist.build"
+setup "$t/s0"
+[[ $(grep -c "^Include = $t/etc/pacman.d/mirrorlist$" "$t/etc/pacman.conf") == 4 ]] || fail "unset: the four repositories include the tarball's mirrorlist"
+[[ ! -e $t/etc/pacman.d/mirrorlist.build ]] || fail "unset: no mirrorlist.build"
+setup "$t/s1"
+[[ $(grep -c "^Include = $t/etc/pacman.d/mirrorlist.build$" "$t/etc/pacman.conf") == 4 ]] || fail "set: the four repositories include mirrorlist.build"
+[[ $(grep -c '^Include' "$t/etc/pacman.conf") == 4 ]] || fail "set: nothing else includes a mirrorlist"
+[[ $(cat "$t/etc/pacman.d/mirrorlist") == tarball ]] || fail "set: the tarball's mirrorlist is untouched"
+cmp -s "$t/ml" "$t/etc/pacman.d/mirrorlist.build" || fail "set: mirrorlist.build installed"
+
+# rootfs/build-inside's sync databases step
+sync() {
+  rm -rf "$t/T" "$t/sync"; mkdir -p "$t/T/var/lib/pacman/sync" "$t/sync"
+  touch "$t/sync"/{omarchy,core,extra,alarm,aur,omamobile}.db
+  awk '/^cp \/var\/lib\/pacman\/sync\/\*\.db/,/^fi$/' rootfs/build-inside |
+    sed "s|/var/lib/pacman/sync/\*|$t/sync/*|; s|/etc/pacman.d/|$t/etc/pacman.d/|" >"$t/sync.sh"
+  T=$t/T CHANNEL=stable bash -eu "$t/sync.sh" >/dev/null
+  (cd "$t/T/var/lib/pacman/sync" && ls | tr '\n' ' ')
+}
+rm -f "$t/etc/pacman.d/mirrorlist.build"
+[[ $(sync) == "alarm.db aur.db core.db extra.db omarchy.db " ]] || fail "no build mirrorlist: the image keeps the databases ($(sync))"
+cp "$t/ml" "$t/etc/pacman.d/mirrorlist.build"
+[[ $(sync) == "omarchy.db " ]] || fail "build mirrorlist: Arch Linux ARM's databases left out ($(sync))"
+
+echo "ok - ALARM_MIRRORLIST stays in the build image, is said every build, and its indexes stay out of root images"

@@ -22,7 +22,7 @@
 # upstream packages (rootfs/packages.pinned),
 # tools/fetch-toolchain against local fixtures, tools/release-upload against
 # a scratch server, tools/build-host-sync against stand-ins for the build
-# host, tools/extract-camera-data's adrp decoding,
+# host, ALARM_MIRRORLIST against a stand-in for Docker, tools/extract-camera-data's adrp decoding,
 # tools/phone-smoke's dmesg error classification, the OWL conformance
 # report's differences on the host, bin/lineage-ref sync's branch handling
 # against stand-ins for docker and repo, tools/repo-publish --from-main's
@@ -107,6 +107,8 @@ echo "# tests/rootfs-smoke-link"   # the smoke test's install-link checks, on sm
 tests/rootfs-smoke-link
 echo "# tests/build-packages-deps"   # a package's dependencies into the build container, behind a library change too
 tests/build-packages-deps
+echo "# tests/alarm-mirrorlist"   # ALARM_MIRRORLIST stays in the build image
+tests/alarm-mirrorlist
 echo "# tests/build-packages-cache"   # a forced same-version rebuild drops the stale cached package
 tests/build-packages-cache
 echo "# tests/mark-slot-b"
