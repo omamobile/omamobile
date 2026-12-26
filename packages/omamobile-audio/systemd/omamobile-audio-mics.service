@@ -24,6 +24,8 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/omamobile-speaker-protection mics
 ExecStop=/usr/bin/omamobile-speaker-protection mute --reason "microphones service stopped"
+# a stop during the start (a restart of the phone) removes its hang marker
+ExecStopPost=/usr/bin/omamobile-speaker-protection --stopped
 TimeoutStartSec=60
 
 [Install]

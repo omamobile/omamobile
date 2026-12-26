@@ -190,6 +190,13 @@ ln -s "$here/test/fake-amixer" "$fake/amixer"
 cat > "$fake/modprobe" <<'SH'
 #!/bin/bash
 echo "$*" >> "$FAKE_MODPROBE_LOG"
+d=${FAKE_MODPROBE_LOG%/*}
+[[ -e $d/slow ]] || exit 0
+# a driver call that takes no signal, returns when $d/go is there, and fails
+trap '' TERM
+echo "$PPID" > "$d/pid.new"; mv "$d/pid.new" "$d/pid"
+for ((i = 0; i < 300; i++)); do [[ -e $d/go ]] && break; sleep 0.1; done
+exit 1
 SH
 cat > "$fake/debugfs" <<'SH'
 #!/bin/bash
@@ -447,6 +454,65 @@ rc=0; prep=(OMAMOBILE_ASOUND=$r/none); sp mics > "$r/out" 2>&1 || rc=$?; prep=()
 rc=0; sp mics --retry > "$r/out" 2>&1 || rc=$?
 ((rc == 0)) && muted || fail "mics --retry clears the marker and comes up muted"
 pass "mics: fails cleanly without a card, honours the hang marker, --retry clears it"
+
+# --- a stop in the middle of a start or of mics (a restart of the phone).
+# The results --stopped gets here are what systemd 262 passes to ExecStopPost=
+# for a oneshot unit in each case.
+post() { prep=(SERVICE_RESULT="$1" EXIT_CODE="$2" EXIT_STATUS="$3"); sp --stopped 2>&1; prep=(); }
+for v in start mics; do
+  mktree "stop-$v"; touch "$r/slow"; m=$r/state/speaker-protection-started
+  sp $v > "$r/out" 2>&1 & bg=$!
+  for ((i = 0; i < 100; i++)); do [[ -e $r/pid ]] && break; sleep 0.1; done
+  [[ -e $r/pid && -s $m ]] || fail "$v: the marker is there before the driver loads: $(cat "$r/out")"
+  pid=$(cat "$r/pid"); kill -TERM "$pid"; sleep 0.5
+  kill -0 "$pid" 2>/dev/null || { touch "$r/go"; fail "$v: a stop waits for the driver call"; }
+  touch "$r/go"; rc=0; wait "$bg" || rc=$?
+  ((rc == 143)) || fail "$v: a stopped run exits $rc, not 143: $(cat "$r/out")"
+  [[ -s $m ]] || fail "$v: the script itself removed the marker, a timeout would too"
+  [[ ! -s $r/cset.log ]] || fail "$v: nothing runs after the stop, not even the failed modprobe's mute"
+
+  # kept: a timeout, a SIGKILL, a run that ended by itself, no result
+  for x in "timeout exited 143" "timeout killed KILL" "signal killed KILL" "signal killed TERM" "success exited 0" "exit-code exited 1" "  "; do
+    IFS=' ' read -r a b c <<< "$x"
+    out=$(post "$a" "$b" "$c") || fail "$v: --stopped after '$x' exits 0: $out"
+    [[ -s $m && -z $out ]] || fail "$v: the marker stays after '$x': $out"
+  done
+  # kept: the amplifiers had already logged an error, or that can't be checked
+  for x in 'cs35l41 spi6.1: CSPL Error Detected' 'cs35l41 spi6.0: probe with driver cs35l41 failed with error -110' 'cs35l41 spi6.0: OTP Boot error'; do
+    : > "$r/kmsg"; kmsg "$(uptime_now)" "$x"
+    out=$(post exit-code exited 143) || fail "$v: --stopped after an amplifier error exits 0: $out"
+    [[ -s $m && $out == *"the marker stays"*"$x"* ]] || fail "$v: the marker stays after '$x': $out"
+  done
+  mv "$r/kmsg" "$r/kmsg.off"
+  out=$(post exit-code exited 143); [[ -s $m && $out == *"the marker stays"* ]] || fail "$v: the marker stays without a kernel log: $out"
+  mv "$r/run/speaker-protection-since" "$r/since.off"; : > "$r/kmsg"
+  out=$(post exit-code exited 143); [[ -s $m && $out == *"the marker stays"* ]] || fail "$v: the marker stays without the start's time: $out"
+  mv "$r/since.off" "$r/run/speaker-protection-since"
+
+  # removed: errors from before this run, the harmless ones and healthy lines don't count
+  kmsg 0.5 'cs35l41 spi6.1: CSPL Error Detected'
+  kmsg "$(uptime_now)" 'cs35l41 spi6.0: Failed to set mailbox cmd 1 (status 0)'
+  kmsg "$(uptime_now)" 'cs35l41 spi6.0: Cirrus Logic CS35L41 (35a40), Revision: B2'
+  out=$(post exit-code exited 143) || fail "$v: --stopped exits 0: $out"
+  [[ ! -e $m && $out == *"not a hang"* ]] || fail "$v: a stop during the run removes the marker: $out"
+  out=$(post exit-code exited 143); [[ -z $out ]] || fail "$v: --stopped without a marker says nothing: $out"
+done
+# a stop once the start has failed (here in its mute) keeps the marker
+mktree stop-fail
+cat > "$r/amixer" <<'SH'
+#!/bin/bash
+[[ -e ${FAKE_AMIXER_LOG%/*}/sent ]] || { touch "${FAKE_AMIXER_LOG%/*}/sent"; kill -TERM "$(cat "${FAKE_AMIXER_LOG%/*}/script")"; }
+SH
+chmod +x "$r/amixer"
+rc=0; (echo "$BASHPID" > "$r/script"; exec env PATH="$r:$fake:$PATH" FAKE_AMIXER_LOG="$r/cset.log" FAKE_MODPROBE_LOG="$r/modprobe.log" \
+  OMAMOBILE_ASOUND="$r/asound" OMAMOBILE_STATE="$r/state" OMAMOBILE_RUN="$r/run" OMAMOBILE_SPIDEVS="$r/spi" OMAMOBILE_SPIDRV="$r/spidrv" \
+  OMAMOBILE_SYSMODULE="$r/module" OMAMOBILE_AUDIO_LIB="$here/lib" OMAMOBILE_SPK_BOOST=x bin/omamobile-speaker-protection start) > "$r/out" 2>&1 || rc=$?
+[[ -e $r/sent ]] && ((rc == 1)) && [[ -s $r/state/speaker-protection-started ]] || fail "a stop after the start had failed exits 1 with the marker (exit $rc): $(cat "$r/out")"
+for f in systemd/omamobile-speaker-protection.service systemd/omamobile-audio-mics.service; do
+  grep -qx 'ExecStopPost=/usr/bin/omamobile-speaker-protection --stopped' $f || fail "$f runs --stopped"
+  ! grep -q '^SuccessExitStatus=' $f || fail "$f: 143 has to stay a failure, --stopped tells the stop by it"
+done
+pass "a stop during start or mics removes the hang marker; a timeout, a SIGKILL or an amplifier error keeps it"
 
 u=systemd/omamobile-audio-mics.service
 # With both enabled, systemd starts the unit that has the Conflicts= and drops
