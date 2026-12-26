@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: 0BSD
+#
+# Omamobile additive build of FreeSilicon's PowerVR Volcanic Vulkan ICD
+# for the Pixel 10 (DXT-48-1536, Tensor G5).
+#
+# Built strictly as an opt-in Vulkan ICD (`vulkan-freepvr`) providing
+# `vulkan-driver` alongside Arch Linux ARM's / Omamobile's `mesa`,
+# `vulkan-panfrost`, and `vulkan-mesa-implicit-layers` with zero file
+# overlaps or package conflicts. Desktop OpenGL/GLES over Vulkan reuses the
+# shipped `mesa` package's Zink Gallium driver (`zink_dri.so`).
+#
+# Tracks a pinned commit snapshot from https://github.com/freesilicon/mesa
+# with verified tarball SHA-256 and BLAKE2 checksums (see UPSTREAM.md and
+# README.md for provenance and verification status).
+
+pkgbase=mesa-freepvr
+pkgname=(vulkan-freepvr)
+_commit=3a58c1afc9a1974b3634efdef5a8ff1f571d0f02
+_snapshot_date=20261218
+pkgver=27.0.0.${_snapshot_date}.g3a58c1a
+pkgrel=1
+_omamobile=freepvr1
+pkgdesc="Opt-in open-source PowerVR Volcanic Vulkan ICD for Pixel 10 (DXT-48-1536)"
+url="https://github.com/freesilicon/mesa"
+arch=(aarch64)
+license=("MIT AND BSD-3-Clause AND SGI-B-2.0")
+makedepends=(
+  clang
+  cmake
+  elfutils
+  expat
+  glibc
+  glslang
+  libdisplay-info
+  libdrm
+  libelf
+  libgcc
+  libstdc++
+  libx11
+  libxcb
+  libxext
+  libxrandr
+  libxshmfence
+  llvm
+  llvm-libs
+  meson
+  python-mako
+  python-packaging
+  python-ply
+  python-pycparser
+  python-yaml
+  spirv-llvm-translator
+  spirv-tools
+  systemd-libs
+  vulkan-icd-loader
+  wayland
+  wayland-protocols
+  xcb-util-keysyms
+  xorgproto
+  zlib
+  zstd
+)
+options=(
+  # Upstream Mesa does not support LTO builds.
+  !lto
+)
+source=(
+  "mesa-${_commit}.tar.gz::https://github.com/freesilicon/mesa/archive/${_commit}.tar.gz"
+)
+sha256sums=('8bb476aaa5b4172cb7c57cb47577e637b0ed3143a797565b828641cee1c6f62f')
+b2sums=('7c0f658c04c6e2d5bbaa5ff62bef9683791e7cd25218713c1c0d6c1f61dd2bd8f6b7400c064f66a676e1fb85b687347c2dd7012ce87e819d92fc9e487c2eaae2')
+
+prepare() {
+  cd "mesa-${_commit}"
+  echo "27.0.0-freepvr.${_commit:0:7}" >VERSION
+}
+
+build() {
+  # shellcheck disable=SC2054
+  local meson_options=(
+    --optimization 2
+    -D b_ndebug=true
+    -D platforms=x11,wayland
+    -D gallium-drivers=
+    -D gallium-va=disabled
+    -D gallium-rusticl=false
+    -D gallium-mediafoundation=disabled
+    -D microsoft-clc=disabled
+    -D vulkan-drivers=imagination
+    -D imagination-srv=false
+    -D vulkan-layers=
+    -D vulkan-loader-rpath=
+    -D vulkan-manifest-per-architecture=false
+    -D opengl=false
+    -D gles1=disabled
+    -D gles2=disabled
+    -D egl=disabled
+    -D glx=disabled
+    -D glvnd=disabled
+    -D gbm=disabled
+    -D lmsensors=disabled
+    -D android-libbacktrace=disabled
+    -D html-docs=disabled
+    -D valgrind=disabled
+    -D libunwind=disabled
+  )
+
+  arch-meson "mesa-${_commit}" build "${meson_options[@]}"
+  meson compile -C build
+}
+
+package_vulkan-freepvr() {
+  depends=(
+    expat
+    glibc
+    libdisplay-info
+    libdrm
+    libgcc
+    libstdc++
+    libx11
+    libxcb
+    libxshmfence
+    spirv-tools
+    systemd-libs
+    vulkan-icd-loader
+    vulkan-mesa-implicit-layers
+    wayland
+    xcb-util-keysyms
+    zlib
+    zstd
+  )
+  optdepends=(
+    "mesa: OpenGL and GLES over Vulkan via Zink"
+  )
+  provides=(vulkan-driver)
+
+  local stage="$srcdir/stage"
+  rm -rf "$stage"
+  meson install -C build --destdir "$stage" --no-rebuild
+
+  install -Dm755 "$stage/usr/lib/libvulkan_powervr_mesa.so" \
+    "$pkgdir/usr/lib/libvulkan_powervr_mesa.so"
+  install -Dm644 "$stage/usr/share/vulkan/icd.d/powervr_mesa_icd.json" \
+    "$pkgdir/usr/share/vulkan/icd.d/powervr_mesa_icd.json"
+  install -Dm644 "mesa-${_commit}/docs/license.rst" \
+    "$pkgdir/usr/share/licenses/$pkgname/license.rst"
+}
+
+# vim:set sw=2 sts=-1 et:
