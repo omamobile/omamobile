@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: marksikorsky <75419115+marksikorsky@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 17:38:55 +0000
+Subject: [PATCH] software_isp: A tuning file for each camera of one sensor
+ model
+
+The Pixel 9 Pro XL's ultrawide, telephoto and front cameras are all
+IMX858s, so they shared imx858.yaml and its lens shading, which brought
+the ultrawide's 3.4x corner gain to a telephoto that hardly vignettes.
+A tuning file named after the model and the last two components of the
+sensor's id (its bus and address, imx858-i2c@10880000-camera@33.yaml)
+now comes first, then the model's own as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/libcamera/internal/ipa_proxy.h      |  1 +
+ src/libcamera/ipa_proxy.cpp                 | 14 ++++++++++++++
+ src/libcamera/software_isp/software_isp.cpp | 20 +++++++++++++++++++-
+ 3 files changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/include/libcamera/internal/ipa_proxy.h b/include/libcamera/internal/ipa_proxy.h
+index 7239784..7b3a371 100644
+--- a/include/libcamera/internal/ipa_proxy.h
++++ b/include/libcamera/internal/ipa_proxy.h
+@@ -35,6 +35,7 @@ public:
+ 
+ 	std::string configurationFile(const std::string &name,
+ 				      const std::string &fallbackName = std::string()) const;
++	bool hasConfigurationFile(const std::string &name) const;
+ 
+ protected:
+ 	std::string resolvePath(const std::string &file) const;
+diff --git a/src/libcamera/ipa_proxy.cpp b/src/libcamera/ipa_proxy.cpp
+index 83efe1d..6f31745 100644
+--- a/src/libcamera/ipa_proxy.cpp
++++ b/src/libcamera/ipa_proxy.cpp
+@@ -200,6 +200,20 @@ std::string IPAProxy::configurationFile(const std::string &name,
+ 	return confPath;
+ }
+ 
++/**
++ * \brief Check whether an IPA configuration file exists
++ * \param[in] name The configuration file name
++ *
++ * Look \a name up as configurationFile() does, without logging: for a file
++ * that most systems don't have, checked before the one they do.
++ *
++ * \return True if the configuration file is found, false otherwise
++ */
++bool IPAProxy::hasConfigurationFile(const std::string &name) const
++{
++	return !ipaConfigurationFile(ipam_->info().name, name, configPaths_).empty();
++}
++
+ /**
+  * \brief Find a valid full path for a proxy worker for a given executable name
+  * \param[in] file File name of proxy worker executable
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 2041dac..8c1b19f 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -149,9 +149,27 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+ 	/*
+ 	 * The API tuning file is made from the sensor name. If the tuning file
+ 	 * isn't found, fall back to the 'uncalibrated' file.
++	 *
++	 * A phone may carry one sensor model behind several lenses (the Pixel
++	 * 9 Pro XL's ultrawide, telephoto and front cameras are all IMX858s),
++	 * each with its own shading: a file named after the model and the last
++	 * two components of the sensor's id, its bus and address
++	 * (imx858-i2c@10880000-camera@33.yaml), comes first where there is one.
++	 * Most cameras have none, so it is looked up without a message.
+ 	 */
++	std::string ipaTuningName = sensor->model() + ".yaml";
++	const std::string &id = sensor->id();
++	size_t leaf = id.rfind('/');
++	if (leaf != std::string::npos && leaf > 0) {
++		size_t bus = id.rfind('/', leaf - 1);
++		std::string name = id.substr(bus == std::string::npos ? 0 : bus + 1);
++		name[leaf - (bus == std::string::npos ? 0 : bus + 1)] = '-';
++		name = sensor->model() + "-" + name + ".yaml";
++		if (ipa_->hasConfigurationFile(name))
++			ipaTuningName = name;
++	}
+ 	std::string ipaTuningFile =
+-		ipa_->configurationFile(sensor->model() + ".yaml", "uncalibrated.yaml");
++		ipa_->configurationFile(ipaTuningName, "uncalibrated.yaml");
+ 
+ 	IPACameraSensorInfo sensorInfo{};
+ 	int ret = sensor->sensorInfo(&sensorInfo);
+-- 
+2.43.0
+

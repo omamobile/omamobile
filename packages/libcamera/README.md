@@ -72,6 +72,11 @@ in the table. See `device/cheetah/CAMERA-PLAN.md`, section 5.2.
 | `0055-software_isp-debayer_egl-Correct-defective-pixels-be.patch` | Defective pixel correction in a pass before the debayer, on the packed bytes: a sample beyond its eight same-colour neighbours' range is clamped to it. `LIBCAMERA_SOFTISP_NO_DPC` turns it off |
 | `0056-libcamera-Add-the-Samsung-S5KGN8-sensor.patch` | The S5KGN8 (the Pixel 9a's main camera) sensor helper, with the black level measured on the phone (64 at 10 bits) and the code / 32 gain, its properties, and an uncalibrated tuning file without a colour matrix or autofocus |
 | `0057-ipa-simple-Autofocus-on-the-Pixel-9a-s-main-camera.patch` | Contrast autofocus on the S5KGN8, through the module's LC898129 lens driver, with the Pixel 7 Pro main camera's scan steps |
+| `0058-libcamera-Add-the-Pixel-9-Pro-XL-sensors.patch` | The Pixel 9 Pro XL's S5KGNK (main) and IMX858 (ultrawide, front, telephoto): sensor helpers with black levels and gain models measured on the phone, properties, and tuning files with a borrowed starting colour matrix, contrast autofocus and lens shading fitted on a white screen |
+| `0059-software_isp-Correct-a-lens-s-non-radial-colour-shad.patch` | LensShading `colourR` / `colourB`: a colour shading the radial model can't describe (two smooth 2-D terms for the red and blue gains), corrected in the GPU debayer |
+| `0060-software_isp-debayer_egl-Read-all-10-bits-of-packed-.patch` | The GPU debayer reads all ten bits of packed RAW10, not the high eight (banded purple and yellow arcs in lifted dark gradients) |
+| `0061-software_isp-A-tuning-file-for-each-camera-of-one-se.patch` | A camera's own tuning file, `<model>-<bus>-<node>.yaml`, before the sensor model's: one sensor model behind different lenses |
+| `0062-ipa-simple-Tune-the-Pixel-9-Pro-XL-cameras-shading-a.patch` | The Pixel 9 Pro XL main camera's colour shading and detail, and the ultrawide's and telephoto's own lens shading |
 | `libcamera-fix-python3.14-macro-redefinition.patch` | Arch's patch, unchanged (sha512 `8b54cbdf…`) |
 | `.SRCINFO` | `makepkg --printsrcinfo` output |
 

@@ -1,0 +1,255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: marksikorsky <75419115+marksikorsky@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 17:23:43 +0000
+Subject: [PATCH] software_isp: Correct a lens's non-radial colour shading
+
+A lens's colour shading need not be radial: the Pixel 9 Pro XL's main
+camera turns the top and bottom of a flat field about 5 % bluer and its
+sides redder, which the radial LensShading model can't follow and which
+shows as purple and green bands on plain surfaces once the colour
+matrix and the look saturate it. LensShading takes two optional sets of
+eight coefficients, colourR and colourB, for a further red and blue gain
+of 1 + c . (x, y, x^2, y^2, xy, x^2 y^2, x^4, y^4) over the active area,
+and the GPU debayer applies them after the radial gains.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../internal/software_isp/debayer_params.h    | 11 ++++++
+ src/ipa/simple/algorithms/lsc.cpp             | 35 +++++++++++++++++++
+ src/ipa/simple/algorithms/lsc.h               |  4 +++
+ src/libcamera/shaders/bayer_1x_packed.frag    | 17 +++++++++
+ src/libcamera/shaders/bayer_unpacked.frag     | 17 +++++++++
+ src/libcamera/software_isp/debayer_egl.cpp    |  7 ++++
+ src/libcamera/software_isp/debayer_egl.h      |  3 ++
+ 7 files changed, 94 insertions(+)
+
+diff --git a/include/libcamera/internal/software_isp/debayer_params.h b/include/libcamera/internal/software_isp/debayer_params.h
+index 7bd693a..5122314 100644
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -40,6 +40,17 @@ struct DebayerParams {
+ 	RGB<float> lscK1 = RGB<float>({ 0.0, 0.0, 0.0 });
+ 	RGB<float> lscK2 = RGB<float>({ 0.0, 0.0, 0.0 });
+ 	std::array<float, 2> lscScale = { 1.0f, 1.0f };
++	/*
++	 * Colour shading: red and blue are further multiplied by
++	 * 1 + dot(c, b(x, y)) for the basis b = (x, y, x^2, y^2, xy, x^2 y^2,
++	 * x^4, y^4), with x and y the position from the centre of the active
++	 * area in fractions of its size: a = lscXform.xy + f * lscXform.zw for
++	 * f, the position in fractions of the input. Zero coefficients leave
++	 * the colour alone.
++	 */
++	std::array<float, 8> lscColourR = {};
++	std::array<float, 8> lscColourB = {};
++	std::array<float, 4> lscXform = { 0.0f, 0.0f, 1.0f, 1.0f };
+ 	/*
+ 	 * Luma sharpening (unsharp mask amount), luma noise reduction and
+ 	 * chroma noise reduction (range sigmas, in fractions of full scale),
+diff --git a/src/ipa/simple/algorithms/lsc.cpp b/src/ipa/simple/algorithms/lsc.cpp
+index 80ef5f8..db7b9c6 100644
+--- a/src/ipa/simple/algorithms/lsc.cpp
++++ b/src/ipa/simple/algorithms/lsc.cpp
+@@ -5,6 +5,8 @@
+ 
+ #include "lsc.h"
+ 
++#include <algorithm>
++#include <utility>
+ #include <vector>
+ 
+ #include <libcamera/base/log.h>
+@@ -33,6 +35,16 @@ namespace ipa::soft::algorithms {
+  *   - LensShading:
+  *       k1: [ r, g, b ]
+  *       k2: [ r, g, b ]
++ *
++ * A lens's colour shading need not be radial (one that turns the top and
++ * bottom bluer and the sides redder). colourR and colourB, optional, give
++ * red and blue a further gain of 1 + c . b(x, y) over the active area, with
++ * x and y from its centre in fractions of its size (-0.5 to 0.5) and the
++ * basis b = (x, y, x^2, y^2, xy, x^2 y^2, x^4, y^4), fitted on a flat field
++ * after the radial gains:
++ *
++ *       colourR: [ c1, ..., c8 ]
++ *       colourB: [ c1, ..., c8 ]
+  */
+ 
+ int LensShading::init(IPAContext &context, const ValueNode &tuningData)
+@@ -44,6 +56,18 @@ int LensShading::init(IPAContext &context, const ValueNode &tuningData)
+ 		return -EINVAL;
+ 	}
+ 
++	for (const auto &[key, out] : { std::pair{ "colourR", &colourR_ },
++					std::pair{ "colourB", &colourB_ } }) {
++		if (!tuningData.contains(key))
++			continue;
++		const auto c = tuningData[key].get<std::vector<float>>();
++		if (!c || c->size() != 8) {
++			LOG(IPASoftLsc, Error) << "LensShading " << key << " needs 8 coefficients";
++			return -EINVAL;
++		}
++		std::copy(c->begin(), c->end(), out->begin());
++	}
++
+ 	k1_ = RGB<float>({ (*k1)[0], (*k1)[1], (*k1)[2] });
+ 	if (k2)
+ 		k2_ = RGB<float>({ (*k2)[0], (*k2)[1], (*k2)[2] });
+@@ -71,6 +95,8 @@ void LensShading::prepare(IPAContext &context,
+ 	if (!enabled_) {
+ 		params->lscK1 = RGB<float>({ 0.0f, 0.0f, 0.0f });
+ 		params->lscK2 = RGB<float>({ 0.0f, 0.0f, 0.0f });
++		params->lscColourR = {};
++		params->lscColourB = {};
+ 		return;
+ 	}
+ 
+@@ -95,6 +121,15 @@ void LensShading::prepare(IPAContext &context,
+ 
+ 	params->lscK1 = k1_;
+ 	params->lscK2 = k2_;
++
++	/* The input's place in the active area, for the colour shading. */
++	const double cx = cw < aw ? info.analogCrop.x : 0.0;
++	const double cy = ch < ah ? info.analogCrop.y : 0.0;
++	if (aw > 0.0 && ah > 0.0)
++		params->lscXform = { static_cast<float>(cx / aw), static_cast<float>(cy / ah),
++				     static_cast<float>(cw / aw), static_cast<float>(ch / ah) };
++	params->lscColourR = colourR_;
++	params->lscColourB = colourB_;
+ }
+ 
+ void LensShading::process([[maybe_unused]] IPAContext &context,
+diff --git a/src/ipa/simple/algorithms/lsc.h b/src/ipa/simple/algorithms/lsc.h
+index 2676bbb..4e706be 100644
+--- a/src/ipa/simple/algorithms/lsc.h
++++ b/src/ipa/simple/algorithms/lsc.h
+@@ -5,6 +5,8 @@
+ 
+ #pragma once
+ 
++#include <array>
++
+ #include "libcamera/internal/vector.h"
+ 
+ #include "algorithm.h"
+@@ -36,6 +38,8 @@ public:
+ private:
+ 	RGB<float> k1_ = RGB<float>({ 0.0f, 0.0f, 0.0f });
+ 	RGB<float> k2_ = RGB<float>({ 0.0f, 0.0f, 0.0f });
++	std::array<float, 8> colourR_ = {};
++	std::array<float, 8> colourB_ = {};
+ 	bool enabled_ = true;
+ };
+ 
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index 1c2a987..127b9c3 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -75,6 +75,20 @@ uniform float swap_blue;
+ uniform vec3 lsc_k1;
+ uniform vec3 lsc_k2;
+ uniform vec2 lsc_scale;
++uniform vec4 lsc_colour_r[2];
++uniform vec4 lsc_colour_b[2];
++uniform vec4 lsc_xform;
++
++/* Colour shading: red and blue gains over the active area */
++vec2 lsc_colour(vec2 f)
++{
++	vec2 a = lsc_xform.xy + f * lsc_xform.zw - 0.5;
++	vec2 a2 = a * a;
++	vec4 b0 = vec4(a, a2);
++	vec4 b1 = vec4(a.x * a.y, a2.x * a2.y, a2 * a2);
++	return vec2(1.0 + dot(b0, lsc_colour_r[0]) + dot(b1, lsc_colour_r[1]),
++		    1.0 + dot(b0, lsc_colour_b[0]) + dot(b1, lsc_colour_b[1]));
++}
+ 
+ float apply_contrast(float value)
+ {
+@@ -319,6 +333,9 @@ void main(void)
+ 	vec2 lsc_p = (center_pixel + 0.5) / tex_size - 0.5;
+ 	float lsc_r2 = dot(lsc_p * lsc_p, lsc_scale);
+ 	rgb *= 1.0 + lsc_r2 * (lsc_k1 + lsc_r2 * lsc_k2);
++	vec2 lsc_c = lsc_colour((center_pixel + 0.5) / tex_size);
++	rgb.r *= lsc_c.x;
++	rgb.b *= lsc_c.y;
+ 
+ 	/* Apply AWB gains, and saturate each channel at sensor range */
+ 	rgb *= awb;
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index f7a1d2c..aa030d1 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -35,6 +35,20 @@ uniform vec2            tex_bayer_first_red;
+ uniform vec3            lsc_k1;
+ uniform vec3            lsc_k2;
+ uniform vec2            lsc_scale;
++uniform vec4 lsc_colour_r[2];
++uniform vec4 lsc_colour_b[2];
++uniform vec4 lsc_xform;
++
++/* Colour shading: red and blue gains over the active area */
++vec2 lsc_colour(vec2 f)
++{
++	vec2 a = lsc_xform.xy + f * lsc_xform.zw - 0.5;
++	vec2 a2 = a * a;
++	vec4 b0 = vec4(a, a2);
++	vec4 b1 = vec4(a.x * a.y, a2.x * a2.y, a2 * a2);
++	return vec2(1.0 + dot(b0, lsc_colour_r[0]) + dot(b1, lsc_colour_r[1]),
++		    1.0 + dot(b0, lsc_colour_b[0]) + dot(b1, lsc_colour_b[1]));
++}
+ 
+ float apply_contrast(float value)
+ {
+@@ -223,6 +237,9 @@ void main(void) {
+     vec2 lsc_p = (center.zw - tex_bayer_first_red + 0.5) / tex_size - 0.5;
+     float lsc_r2 = dot(lsc_p * lsc_p, lsc_scale);
+     rgb *= 1.0 + lsc_r2 * (lsc_k1 + lsc_r2 * lsc_k2);
++    vec2 lsc_c = lsc_colour((center.zw - tex_bayer_first_red + 0.5) / tex_size);
++    rgb.r *= lsc_c.x;
++    rgb.b *= lsc_c.y;
+ 
+     /* Apply AWB gains, and saturate each channel at sensor range */
+     rgb *= awb;
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index f821d5b..4ce7225 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -129,6 +129,9 @@ int DebayerEGL::getShaderVariableLocations(void)
+ 	lscK1UniformDataIn_ = glGetUniformLocation(programId_, "lsc_k1");
+ 	lscK2UniformDataIn_ = glGetUniformLocation(programId_, "lsc_k2");
+ 	lscScaleUniformDataIn_ = glGetUniformLocation(programId_, "lsc_scale");
++	lscColourRUniformDataIn_ = glGetUniformLocation(programId_, "lsc_colour_r");
++	lscColourBUniformDataIn_ = glGetUniformLocation(programId_, "lsc_colour_b");
++	lscXformUniformDataIn_ = glGetUniformLocation(programId_, "lsc_xform");
+ 
+ 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
+ 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
+@@ -536,6 +539,10 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
+ 	glUniform3f(lscK1UniformDataIn_, params.lscK1[0], params.lscK1[1], params.lscK1[2]);
+ 	glUniform3f(lscK2UniformDataIn_, params.lscK2[0], params.lscK2[1], params.lscK2[2]);
+ 	glUniform2f(lscScaleUniformDataIn_, params.lscScale[0], params.lscScale[1]);
++	glUniform4fv(lscColourRUniformDataIn_, 2, params.lscColourR.data());
++	glUniform4fv(lscColourBUniformDataIn_, 2, params.lscColourB.data());
++	glUniform4f(lscXformUniformDataIn_, params.lscXform[0], params.lscXform[1],
++		    params.lscXform[2], params.lscXform[3]);
+ 
+ 	/*
+ 	 * The look and the tone curve
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index edd5a94..1a6e937 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -156,6 +156,9 @@ private:
+ 	GLint lscK1UniformDataIn_;
+ 	GLint lscK2UniformDataIn_;
+ 	GLint lscScaleUniformDataIn_;
++	GLint lscColourRUniformDataIn_;
++	GLint lscColourBUniformDataIn_;
++	GLint lscXformUniformDataIn_;
+ 
+ 	Size nativeOutputSize_;
+ 	Rectangle window_;
+-- 
+2.43.0
+

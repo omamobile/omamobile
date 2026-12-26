@@ -1,0 +1,239 @@
+From aff4b810d336d046339c7530c8edc3573b0096c2 Mon Sep 17 00:00:00 2001
+From: Omamobile <b@invalid>
+Date: Mon, 14 Dec 2026 16:52:07 +0000
+Subject: [PATCH] libcamera: Add the Pixel 9 Pro XL sensors
+
+The Samsung S5KGNK (main camera) and the Sony IMX858 (ultrawide) of the
+Google Pixel 9 Pro XL, captured through the zumapro CSIS receiver and the
+simple pipeline handler with the software ISP.
+
+Add camera sensor helpers with the black level measured on the phone (64
+at 10 bits on all four channels, minimum exposure and gain, in the dark)
+and their analogue gain models: code / 32 for the S5KGNK, as the S5KGN1,
+and 1024 / (1024 - code) for the IMX858, measured at codes 0, 240 and 448
+(1.30x and 1.77x). Add the sensor properties with two-frame control
+delays, and tuning files with a starting colour matrix borrowed from a
+sensor of the same maker, contrast autofocus, and a radial lens shading
+correction fitted on a white screen held close to the lens. The screen
+falls off too at those angles, so the corners measured at 0.10 (main) and
+0.07 (ultrawide) of the centre; the correction is fitted at strength 0.4,
+2.6x and 3.0x in the corners, which left the screen even in the output.
+---
+ src/ipa/libipa/camera_sensor_helper.cpp       | 29 +++++++++++++
+ src/ipa/simple/data/imx858.yaml               | 43 +++++++++++++++++++
+ src/ipa/simple/data/meson.build               |  2 +
+ src/ipa/simple/data/s5kgnk.yaml               | 43 +++++++++++++++++++
+ .../sensor/camera_sensor_properties.cpp       | 26 +++++++++++
+ 5 files changed, 143 insertions(+)
+ create mode 100644 src/ipa/simple/data/imx858.yaml
+ create mode 100644 src/ipa/simple/data/s5kgnk.yaml
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index aab98a1..a89a872 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -634,6 +634,22 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx386", CameraSensorHelperImx386)
+ 
++class CameraSensorHelperImx858 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx858()
++	{
++		/* 64 at 10 bits, measured on the Pixel 9 Pro XL's ultrawide. */
++		blackLevel_ = 4096;
++		/*
++		 * 1024 / (1024 - code), measured on the phone (1.30x and 1.77x
++		 * at codes 240 and 448); the driver offers 0 to 960, 16x.
++		 */
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx858", CameraSensorHelperImx858)
++
+ class CameraSensorHelperImx415 : public CameraSensorHelper
+ {
+ public:
+@@ -896,6 +912,19 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("s5kgn8", CameraSensorHelperS5kgn8)
+ 
++class CameraSensorHelperS5kgnk : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5kgnk()
++	{
++		/* 64 at 10 bits, measured on the Pixel 9 Pro XL's main camera. */
++		blackLevel_ = 4096;
++		/* Code / 32, as on the S5KGN1: the driver offers 0x20 to 0x200. */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5kgnk", CameraSensorHelperS5kgnk)
++
+ class CameraSensorHelperVd55g1 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/ipa/simple/data/imx858.yaml b/src/ipa/simple/data/imx858.yaml
+new file mode 100644
+index 0000000..eeec8fb
+--- /dev/null
++++ b/src/ipa/simple/data/imx858.yaml
+@@ -0,0 +1,43 @@
++# SPDX-License-Identifier: CC0-1.0
++#
++# Sony IMX858 (the Pixel 9 Pro XL's ultrawide), not calibrated yet. The
++# black level comes from the sensor's helper. The colour matrix is the
++# IMX386's at 4500 K, a start until one is fitted on daylight shots.
++# Contrast autofocus through the AK7375-type lens driver.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++  # Vignetting, measured on a white screen (corners at 0.07 of the centre,
++  # partly the screen's own fall-off) and corrected at strength 0.4: 3.0x in
++  # the corners, as much as the noise allows.
++  - LensShading:
++      k1: [ 3.4494, 3.5083, 3.4284 ]
++      k2: [ -1.4834, -1.4742, -1.2814 ]
++  - Awb:
++  - Ccm:
++      ccms:
++        - ct: 4500
++          ccm: [ 1.36328, -0.19569, -0.16759,
++                -0.25254,  1.52248, -0.26994,
++                -0.01575, -0.53155,  1.54729 ]
++  - Look:
++      hueShift: [ -5, -2,  0,  0,  0, -5, -15, -15, -6,  0,  0, -5 ]
++      vibrance: [ 0.6, 0.4, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 0.8, 0.4, 0.4, 0.6 ]
++      vibranceLimit: 1.0
++      toneLift: 0.45
++  # Defaults for applications that do not set the controls.
++  - Adjust:
++      contrast: 1.2
++      saturation: 1.1
++  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++  - Af:
++      coarseSteps: 4
++      fineSteps: 12
++...
+diff --git a/src/ipa/simple/data/meson.build b/src/ipa/simple/data/meson.build
+index eaef79f..9d78f3e 100644
+--- a/src/ipa/simple/data/meson.build
++++ b/src/ipa/simple/data/meson.build
+@@ -2,10 +2,12 @@
+ 
+ conf_files = files([
+     'imx386.yaml',
++    'imx858.yaml',
+     's5k3j1.yaml',
+     's5kgm5.yaml',
+     's5kgn1.yaml',
+     's5kgn8.yaml',
++    's5kgnk.yaml',
+     'uncalibrated.yaml',
+ ])
+ 
+diff --git a/src/ipa/simple/data/s5kgnk.yaml b/src/ipa/simple/data/s5kgnk.yaml
+new file mode 100644
+index 0000000..69c6d9e
+--- /dev/null
++++ b/src/ipa/simple/data/s5kgnk.yaml
+@@ -0,0 +1,43 @@
++# SPDX-License-Identifier: CC0-1.0
++#
++# Samsung S5KGNK (the Pixel 9 Pro XL's main camera), not calibrated yet. The
++# black level comes from the sensor's helper. The colour matrix is the
++# S5KGN1's hand-tuned one, a start until one is fitted on daylight shots.
++# Contrast autofocus through the AK7375-type lens driver.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++  # Vignetting, measured on a white screen (corners at 0.10 of the centre,
++  # partly the screen's own fall-off) and corrected at strength 0.4: 2.6x in
++  # the corners, as much as the noise allows.
++  - LensShading:
++      k1: [ 1.9508, 1.9626, 1.9289 ]
++      k2: [ -0.3846, -0.3776, -0.3400 ]
++  - Awb:
++  - Ccm:
++      ccms:
++        - ct: 5000
++          ccm: [ 1.3184, -0.1750, -0.1092,
++                 -0.1442,  1.2800, -0.1456,
++                 -0.1081, -0.3850,  1.5496 ]
++  - Look:
++      hueShift: [ -5, -2,  0,  0,  0, -5, -15, -15, -6,  0,  0, -5 ]
++      vibrance: [ 0.6, 0.4, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 0.8, 0.4, 0.4, 0.6 ]
++      vibranceLimit: 1.0
++      toneLift: 0.45
++  # Defaults for applications that do not set the controls.
++  - Adjust:
++      contrast: 1.2
++      saturation: 1.1
++  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++  - Af:
++      coarseSteps: 8
++      fineSteps: 32
++...
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index a2502a2..1ea9cc0 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -277,6 +277,22 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 2
+ 			},
+ 		} },
++		{ "imx858", {
++			.unitCellSize = {},
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "imx415", {
+ 			.unitCellSize = { 1450, 1450 },
+ 			.testPatternModes = {},
+@@ -559,6 +575,16 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 2
+ 			},
+ 		} },
++		{ "s5kgnk", {
++			.unitCellSize = {},
++			.testPatternModes = {},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "vd55g1", {
+ 			.unitCellSize = { 2160, 2160 },
+ 			.testPatternModes = {
+-- 
+2.56.1
+

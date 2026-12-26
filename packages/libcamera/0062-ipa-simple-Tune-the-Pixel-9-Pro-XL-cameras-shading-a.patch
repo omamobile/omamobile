@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: marksikorsky <75419115+marksikorsky@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:27:35 +0000
+Subject: [PATCH] ipa: simple: Tune the Pixel 9 Pro XL cameras' shading and
+ detail
+
+The main camera's colour shading off the radial model, fitted on a flat
+field, and stronger noise reduction and sharpening chosen on A/B shots
+at 1x, 2x and 5x. The ultrawide and the telephoto share the IMX858 with
+the front camera, so each gets its own file with its lens shading.
+---
+ .../data/imx858-i2c@10880000-camera@33.yaml   | 44 +++++++++++++++++
+ .../data/imx858-i2c@10890000-camera@1a.yaml   | 48 +++++++++++++++++++
+ src/ipa/simple/data/meson.build               |  2 +
+ src/ipa/simple/data/s5kgnk.yaml               | 10 ++--
+ 4 files changed, 101 insertions(+), 3 deletions(-)
+ create mode 100644 src/ipa/simple/data/imx858-i2c@10880000-camera@33.yaml
+ create mode 100644 src/ipa/simple/data/imx858-i2c@10890000-camera@1a.yaml
+
+diff --git a/src/ipa/simple/data/imx858-i2c@10880000-camera@33.yaml b/src/ipa/simple/data/imx858-i2c@10880000-camera@33.yaml
+new file mode 100644
+index 0000000..ccc0bcd
+--- /dev/null
++++ b/src/ipa/simple/data/imx858-i2c@10880000-camera@33.yaml
+@@ -0,0 +1,44 @@
++# SPDX-License-Identifier: CC0-1.0
++#
++# Sony IMX858, the Pixel 9 Pro XL's 5x telephoto (camera@33 on
++# i2c@10880000), not calibrated yet. The black level comes from the
++# sensor's helper. The colour matrix is the IMX386's at 4500 K, a start
++# until one is fitted on daylight shots. Its lens controller has no
++# driver yet, so the lens stays where the module parks it; the Af entry
++# is for when there is one.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++  # The telephoto hardly vignettes (corners at about 0.7 of the centre on a
++  # flat field): a gentle 1.2x in the corners, not the ultrawide's 3x.
++  - LensShading:
++      k1: [ 0.2, 0.2, 0.2 ]
++      k2: [ 0.0, 0.0, 0.0 ]
++  - Awb:
++  - Ccm:
++      ccms:
++        - ct: 4500
++          ccm: [ 1.36328, -0.19569, -0.16759,
++                -0.25254,  1.52248, -0.26994,
++                -0.01575, -0.53155,  1.54729 ]
++  - Look:
++      hueShift: [ -5, -2,  0,  0,  0, -5, -15, -15, -6,  0,  0, -5 ]
++      vibrance: [ 0.6, 0.4, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 0.8, 0.4, 0.4, 0.6 ]
++      vibranceLimit: 1.0
++      toneLift: 0.45
++  # Defaults for applications that do not set the controls.
++  - Adjust:
++      contrast: 1.2
++      saturation: 1.1
++  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  - Detail:
++      sharpen: 1.0
++      denoise: 0.035
++      chromaDenoise: 0.06
++  - Agc:
++  - Af:
++      coarseSteps: 4
++      fineSteps: 12
++...
+diff --git a/src/ipa/simple/data/imx858-i2c@10890000-camera@1a.yaml b/src/ipa/simple/data/imx858-i2c@10890000-camera@1a.yaml
+new file mode 100644
+index 0000000..c4615cf
+--- /dev/null
++++ b/src/ipa/simple/data/imx858-i2c@10890000-camera@1a.yaml
+@@ -0,0 +1,48 @@
++# SPDX-License-Identifier: CC0-1.0
++#
++# Sony IMX858, the Pixel 9 Pro XL's ultrawide (camera@1a on i2c@10890000),
++# not calibrated yet. The
++# black level comes from the sensor's helper. The colour matrix is the
++# IMX386's at 4500 K, a start until one is fitted on daylight shots.
++# Contrast autofocus through the AK7375-type lens driver.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++  # Vignetting, measured on a white screen (corners at 0.07 of the centre,
++  # partly the screen's own fall-off) and corrected at strength 0.4: 3.0x in
++  # the corners, as much as the noise allows.
++  - LensShading:
++      k1: [ 3.4494, 3.5083, 3.4284 ]
++      k2: [ -1.4834, -1.4742, -1.2814 ]
++      # Colour shading off the radial model (up to 12 percent in blue),
++      # fitted on a flat field.
++      colourR: [ -0.0068, -0.0024, -0.2301, 0.4099, 0.1347, -0.1369, 0.6098, -0.7222 ]
++      colourB: [ 0.0010, 0.0012, 0.3935, -0.5247, -0.1511, 0.8332, -0.8093, 0.5766 ]
++  - Awb:
++  - Ccm:
++      ccms:
++        - ct: 4500
++          ccm: [ 1.36328, -0.19569, -0.16759,
++                -0.25254,  1.52248, -0.26994,
++                -0.01575, -0.53155,  1.54729 ]
++  - Look:
++      hueShift: [ -5, -2,  0,  0,  0, -5, -15, -15, -6,  0,  0, -5 ]
++      vibrance: [ 0.6, 0.4, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 0.8, 0.4, 0.4, 0.6 ]
++      vibranceLimit: 1.0
++      toneLift: 0.45
++  # Defaults for applications that do not set the controls.
++  - Adjust:
++      contrast: 1.2
++      saturation: 1.1
++  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++  - Af:
++      coarseSteps: 4
++      fineSteps: 12
++...
+diff --git a/src/ipa/simple/data/meson.build b/src/ipa/simple/data/meson.build
+index 9d78f3e..ce67ea8 100644
+--- a/src/ipa/simple/data/meson.build
++++ b/src/ipa/simple/data/meson.build
+@@ -2,6 +2,8 @@
+ 
+ conf_files = files([
+     'imx386.yaml',
++    'imx858-i2c@10880000-camera@33.yaml',
++    'imx858-i2c@10890000-camera@1a.yaml',
+     'imx858.yaml',
+     's5k3j1.yaml',
+     's5kgm5.yaml',
+diff --git a/src/ipa/simple/data/s5kgnk.yaml b/src/ipa/simple/data/s5kgnk.yaml
+index 69c6d9e..90539a3 100644
+--- a/src/ipa/simple/data/s5kgnk.yaml
++++ b/src/ipa/simple/data/s5kgnk.yaml
+@@ -15,6 +15,10 @@ algorithms:
+   - LensShading:
+       k1: [ 1.9508, 1.9626, 1.9289 ]
+       k2: [ -0.3846, -0.3776, -0.3400 ]
++      # Colour shading off the radial model (top and bottom about 5 percent
++      # bluer, the sides redder), fitted on a flat field.
++      colourR: [ 0.0091, 0.0262, -0.1067, 0.0317, -0.0368, 0.2975, -0.0625, -0.2559 ]
++      colourB: [ -0.0075, 0.0129, 0.2210, -0.2223, 0.0159, -0.3491, -0.1806, 0.2700 ]
+   - Awb:
+   - Ccm:
+       ccms:
+@@ -33,9 +37,9 @@ algorithms:
+       saturation: 1.1
+   # Luma and chroma noise reduction and sharpening, scaled with the gain
+   - Detail:
+-      sharpen: 0.6
+-      denoise: 0.015
+-      chromaDenoise: 0.03
++      sharpen: 0.9
++      denoise: 0.025
++      chromaDenoise: 0.05
+   - Agc:
+   - Af:
+       coarseSteps: 8
+-- 
+2.43.0
+

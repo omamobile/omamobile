@@ -184,7 +184,27 @@
 #    uncalibrated tuning file (it ran with no helper before).
 #  - 0057-ipa-simple-Autofocus-on-the-Pixel-9a-s-main-camera.patch: contrast
 #    autofocus on the Pixel 9a's main camera, through its LC898129 lens driver.
-#  - pkgrel 4.23, so it sorts above Arch Linux ARM's 0.7.2-4.
+#  - 0058-libcamera-Add-the-Pixel-9-Pro-XL-sensors.patch: the Pixel 9 Pro
+#    XL's main camera (S5KGNK) and ultrawide (IMX858): black levels and gain
+#    models measured on the phone, sensor properties, and tuning files with
+#    a borrowed starting colour matrix, contrast autofocus and a lens
+#    shading correction fitted on a white screen.
+#  - 0059-software_isp-Correct-a-lens-s-non-radial-colour-shad.patch: a
+#    colour shading the radial model can't describe (LensShading colourR
+#    and colourB: two smooth 2-D terms over the frame, for the red and blue
+#    gains), corrected in the GPU debayer.
+#  - 0060-software_isp-debayer_egl-Read-all-10-bits-of-packed-.patch: the
+#    GPU debayer of packed RAW10 read only the high eight bits, which showed
+#    as banded purple and yellow arcs in dark gradients once the tone curve
+#    lifts them.
+#  - 0061-software_isp-A-tuning-file-for-each-camera-of-one-se.patch: a
+#    camera can have its own tuning file (<model>-<bus>-<node>.yaml, from
+#    its id) before the sensor model's, for phones with one sensor model
+#    behind different lenses (the Pixel 9 Pro XL's three IMX858s).
+#  - 0062-ipa-simple-Tune-the-Pixel-9-Pro-XL-cameras-shading-a.patch: the
+#    Pixel 9 Pro XL's main camera colour shading and detail settings, and
+#    the ultrawide's and telephoto's own lens shading.
+#  - pkgrel 4.25, so it sorts above Arch Linux ARM's 0.7.2-4.
 #
 # Maintainers of the original: David Runge, Carl Smedstad.
 
@@ -197,7 +217,7 @@ pkgname=(
   python-libcamera
 )
 pkgver=0.7.2
-pkgrel=4.23
+pkgrel=4.25
 pkgdesc="A complex camera support library for Linux, Android, and ChromeOS (Omamobile: gs201 CSIS)"
 arch=(aarch64)
 url="https://libcamera.org/"
@@ -287,6 +307,11 @@ source=(
   0055-software_isp-debayer_egl-Correct-defective-pixels-be.patch
   0056-libcamera-Add-the-Samsung-S5KGN8-sensor.patch
   0057-ipa-simple-Autofocus-on-the-Pixel-9a-s-main-camera.patch
+  0058-libcamera-Add-the-Pixel-9-Pro-XL-sensors.patch
+  0059-software_isp-Correct-a-lens-s-non-radial-colour-shad.patch
+  0060-software_isp-debayer_egl-Read-all-10-bits-of-packed-.patch
+  0061-software_isp-A-tuning-file-for-each-camera-of-one-se.patch
+  0062-ipa-simple-Tune-the-Pixel-9-Pro-XL-cameras-shading-a.patch
 )
 sha512sums=('a5656356617a01a7e8feb535380869d38b7c58139c7f99385af355629d3e1927bbd8847f7bec755c753c72f6b065df76de53c15f9af2e5901e83e7a144a2ddcd'
             '8b54cbdf6ed767ae8d52a14480a4653f4f3a1c2187c4ccf7ceb65eaa60c819cce514122591d6e0c2dfc39d7482739f8fdd4090dbaf63701445510eefc88fb19f'
@@ -346,7 +371,12 @@ sha512sums=('a5656356617a01a7e8feb535380869d38b7c58139c7f99385af355629d3e1927bbd
             '8a80d2c8aa85f15c2fde64cbcb1fb9a55f257bb4414007672583e3602dc3897cce82e829ede22de928245b2f142e4aad09deeb06b9d2b6990a45c840e948e898'
             '4f618bd8f45eb5499dce75be70f62f7091fa61f3121a8067fcb38fcdb9eb778cc1d8f2c94daed0f5f9815bb8da1712f0515e2332544273595df18b1a422a0706'
             '9bdbac40cf508f2068e4570da62d736509f0ef0617e60723ddcfdfb7f42d04c0d9f856faae52756b74b4d5971e6ada5ac61109f7b411c45a40ccb830b4249ade'
-            'ce713ca43e1a10001d1a433af097d7720448e6bcda7f6ccce6855bf6ac0fae87df0b0507cceab34d39af62cafb2b4861c790b4f156d4e6ec05b070f80f451f4a')
+            'ce713ca43e1a10001d1a433af097d7720448e6bcda7f6ccce6855bf6ac0fae87df0b0507cceab34d39af62cafb2b4861c790b4f156d4e6ec05b070f80f451f4a'
+            'ba5e0ade5d418168279ef076a83d39c47584a2058f95273e7ef780f9c11c2569e51e8d342eb1544ba7dad5a3f6ccfb4af48912a01d714ab3f7d90bee78726e48'
+            'dcb02cdbe1c4d41006a3edc6d033136c5ee8d38d1761fa78c1285e036295360da4f2975913f8bc130c94e321a449d86d07412a6e94bfff686d77298bb398949e'
+            '8d43d726397f2514129f37bf8f0812f5b56003327a9532c7eefac4eea843ef651d45f587cfff7147ebec15ac5560bf580222533f897cc521d220d3964f1b193d'
+            'fc4a8a41efafee84bbf3cb876cf5a4384e7e7f16dc8a78e1c3faaeab3202aa538002e960a7d87885fe1a8b0362f62a276a5973ff2e5db28116d7ef24113cde8f'
+            'ef92d8e40e053c70798d00638f7a9d41c947a5024934e42008f880e5b325693678d2a38df205e6e75513efe8a4492da4ae34cd04ee1e764440eeeda65c0245f2')
 b2sums=('1dbd3f78f8d9a2484331798b18b871d7585b5928988e91d586366049d85e3f126e7cfc58494400e69feeec99a77894252d582f0d8f183508e5d1b8220e70f3d5'
         '4a0e24feed22d32b83b0ec49c9a7616b77deb26cae82c17a38b54a81a0468e982852147bc2d5e3b611ba014ddbd7647acfe2e68591542420da73945ba1c0d6c2'
         'cba8b638543a16bf80c2ae7dc0737f3874476fd1ff694639b459184725848e193518778d0336eef3d55ba4329d9bc63981d0aa8d8d9b5507c9ade4f17f7f407d'
@@ -405,7 +435,12 @@ b2sums=('1dbd3f78f8d9a2484331798b18b871d7585b5928988e91d586366049d85e3f126e7cfc5
         '63c4bc9556ee28ea34f246ebe2c87a59f5dd50e56218ed5a9e2bb95af16d06672561b0981e3e0475cd885a7b7b8c4112cf203710e7e126cbf9de62e28b6a567f'
         'd58a82be4991c6b4d46be10d0c2c21e7c4a5898c0f997bf64bc2b21702c5071e8e04020faf1389e7091b2f9060a71f41f3f15d8d7b491a167fef650588ecf889'
         '82d09fef3abf67f5c3c6905d056faba7ba6b20edc3d9f6aa887d50c4372a2af770517e8974a53c3fd460fd0eec045804a3cf64191cfe966ec7fc11d23a61426a'
-        '1269473d5f4c8b327560312d1793f9f559bf82e178ecb35bb811d40ecdc5768ee803b27387951cfe62b070f6e60920f84ad669d246dcd0ad1732e3ba6b7f7e7b')
+        '1269473d5f4c8b327560312d1793f9f559bf82e178ecb35bb811d40ecdc5768ee803b27387951cfe62b070f6e60920f84ad669d246dcd0ad1732e3ba6b7f7e7b'
+        '7e56412bab6f8dbf6256fb061951e8370b2d367bf9af5b131c12e5a136a9d92fa5fbdc2b0fa1efd2a4ad9c5e80ce3ba4fde666b2fb1b81e698cef40f1840affb'
+        'a32a74f01be156d33ab4e88e6dc8dbb95c919d26027d9fc525eb1c1c207b896f87ea81ffa64f0f3b91ffa4d9bcecfcf5480d82d54ba140fdeb9d7da96da2a2fe'
+        'e6fc651afda5db7910e5d93c282c2ed5ac23a49ab2a1c8e16bc513223a458b6af502b13c8b85a02dcc66183f43676434747432098f94f1d72e90b0001006650e'
+        '3ae551d76819f31fb3ee0e45aad139417c2aea27abd4a60a93d286ec311ef9bd0bef7278aeb2e0cdf44fe0f64d9e3600ce2efd0c9b23735b3645e02f1ecb3d5a'
+        '07993722508366c6e8b4af078fc762d337a871aa8e9270e6301b89a7643b38b203a9f0dfe5f24d9b236b3ac417258802c98dae66ff9d6b079978a126070dba96')
 
 _pick() {
   local p="$1" f d; shift
@@ -477,6 +512,11 @@ prepare() {
   patch -Np1 < ../0055-software_isp-debayer_egl-Correct-defective-pixels-be.patch
   patch -Np1 < ../0056-libcamera-Add-the-Samsung-S5KGN8-sensor.patch
   patch -Np1 < ../0057-ipa-simple-Autofocus-on-the-Pixel-9a-s-main-camera.patch
+  patch -Np1 < ../0058-libcamera-Add-the-Pixel-9-Pro-XL-sensors.patch
+  patch -Np1 < ../0059-software_isp-Correct-a-lens-s-non-radial-colour-shad.patch
+  patch -Np1 < ../0060-software_isp-debayer_egl-Read-all-10-bits-of-packed-.patch
+  patch -Np1 < ../0061-software_isp-A-tuning-file-for-each-camera-of-one-se.patch
+  patch -Np1 < ../0062-ipa-simple-Tune-the-Pixel-9-Pro-XL-cameras-shading-a.patch
 
   # add version, so that utils/gen-version.sh may rely on it
   printf "%s\n" "$pkgver" > .tarball-version

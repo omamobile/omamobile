@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: marksikorsky <75419115+marksikorsky@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 17:34:42 +0000
+Subject: [PATCH] software_isp: debayer_egl: Read all 10 bits of packed RAW10
+
+The GPU debayer read only the 8 high bits of each RAW10 sample, so the
+dark parts came out in steps of 4. The shadow lift and the gamma spread
+those steps into bands along the brightness contours, coloured where
+the red, green and blue steps fall apart: purple and yellow arcs around
+lamps and highlights on plain walls. Each fetch now adds the sample's
+2 low bits from its group's fifth byte (the defective pixel pass keeps
+that byte as it is), at the same 8-bit scale.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/libcamera/shaders/bayer_1x_packed.frag | 29 ++++++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index 127b9c3..5ca3640 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -90,6 +90,31 @@ vec2 lsc_colour(vec2 f)
+ 		    1.0 + dot(b0, lsc_colour_b[0]) + dot(b1, lsc_colour_b[1]));
+ }
+ 
++/*
++ * A sample at texture coordinates (x, y) that point at the byte holding its
++ * 8 high bits, on the 8-bit scale the rest of the shader works in (the
++ * black level, 64 at 10 bits, is 16/255). RAW10P keeps the 2 low bits in the
++ * group's fifth byte: without them the dark parts come out in steps of 4,
++ * which the shadow lift and the gamma turn into coloured bands along the
++ * brightness contours.
++ */
++float fetch_sample(float x, float y)
++{
++	float msb = texture2D(tex_y, vec2(x, y)).r;
++#if defined(RAW10P)
++	float b = floor(x / tex_step.x + 0.5);
++	float group = floor(b / 5.0);
++	float k = b - group * 5.0;
++	float lsb = floor(texture2D(tex_y, vec2((group * 5.0 + 4.0) * tex_step.x, y)).r * 255.0 + 0.5);
++	/* The sample's 2 bits start at bit 2k: divide by 1, 4, 16 or 64. */
++	float div = k < 0.5 ? 1.0 : (k < 1.5 ? 4.0 : (k < 2.5 ? 16.0 : 64.0));
++	float bits = mod(floor(lsb / div), 4.0);
++	return (floor(msb * 255.0 + 0.5) * 4.0 + bits) / 1020.0;
++#else
++	return msb;
++#endif
++}
++
+ float apply_contrast(float value)
+ {
+ 	// Apply simple S-curve
+@@ -295,9 +320,9 @@ void main(void)
+ 	 *   patterns.z = (A0 + A1 + B0 + B1) / 4.0
+ 	 *   patterns.w = (D0 + D1 + D2 + D3) / 4.0
+ 	 */
+-	#define fetch(x, y) texture2D(tex_y, vec2(x, y)).r
++	#define fetch(x, y) fetch_sample(x, y)
+ 
+-	float C = texture2D(tex_y, center_bytes).r;
++	float C = fetch_sample(center_bytes.x, center_bytes.y);
+ 	vec4 patterns = vec4(
+ 		fetch(center_bytes.x, ycoords[0]),	/* A0: (0,-1) */
+ 		fetch(xcoords[0], center_bytes.y),	/* B0: (-1,0) */
+-- 
+2.43.0
+
