@@ -1,0 +1,262 @@
+From e61b13f369eca6ebd81efa04100445e6e95d507c Mon Sep 17 00:00:00 2001
+From: Chris Anderson <derekross@gmail.com>
+Date: Fri, 25 Dec 2026 03:12:13 -0800
+Subject: [PATCH] libcamera: Add the Sony IMX481, IMX563 and IMX766 sensors
+
+The Solana Saga's three cameras: the IMX481 at the front, the IMX563
+rear ultrawide and the IMX766 rear main camera, captured through the
+Qualcomm CAMSS RDI path and the simple pipeline handler with the
+software ISP.
+
+Add camera sensor helpers with the black level measured on the phone,
+64 at 10 bits on all four colour planes of each sensor (a raw frame at
+the shortest exposure, no gain), and Sony's analogue gain model,
+1024 / (1024 - code), which the CamX tuning of the IMX766 module
+confirms (16x at code 960). Add the sensor properties: the unit cells
+(1.0 um for the IMX481 and IMX766, 1.4 um for the IMX563), the CCS test
+pattern numbering the drivers use, and two-frame control delays. Add
+uncalibrated tuning files for the simple IPA under the sensors' names,
+with contrast autofocus through the IMX766 module's DW9784 lens.
+
+Co-authored-by: Perplexity <noreply@perplexity.ai>
+---
+ src/ipa/libipa/camera_sensor_helper.cpp       | 39 +++++++++++++++
+ src/ipa/simple/data/imx481.yaml               | 22 +++++++++
+ src/ipa/simple/data/imx563.yaml               | 22 +++++++++
+ src/ipa/simple/data/imx766.yaml               | 27 +++++++++++
+ src/ipa/simple/data/meson.build               |  3 ++
+ .../sensor/camera_sensor_properties.cpp       | 48 +++++++++++++++++++
+ 6 files changed, 161 insertions(+)
+ create mode 100644 src/ipa/simple/data/imx481.yaml
+ create mode 100644 src/ipa/simple/data/imx563.yaml
+ create mode 100644 src/ipa/simple/data/imx766.yaml
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index aab98a1..4efbd5d 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -659,6 +659,32 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx477", CameraSensorHelperImx477)
+ 
++class CameraSensorHelperImx481 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx481()
++	{
++		/* 64 at 10 bits, measured on the Solana Saga's front camera. */
++		blackLevel_ = 4096;
++		/* Sony's model, 1x to 16x: gain = 1024 / (1024 - code). */
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx481", CameraSensorHelperImx481)
++
++class CameraSensorHelperImx563 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx563()
++	{
++		/* 64 at 10 bits, measured on the Solana Saga's rear ultrawide. */
++		blackLevel_ = 4096;
++		/* Sony's model, 1x to 16x: gain = 1024 / (1024 - code). */
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx563", CameraSensorHelperImx563)
++
+ class CameraSensorHelperImx678 : public CameraSensorHelper
+ {
+ public:
+@@ -682,6 +708,19 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx708", CameraSensorHelperImx708)
+ 
++class CameraSensorHelperImx766 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx766()
++	{
++		/* 64 at 10 bits, measured on the Solana Saga's rear main camera. */
++		blackLevel_ = 4096;
++		/* Sony's model, 1x to 16x: gain = 1024 / (1024 - code). */
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx766", CameraSensorHelperImx766)
++
+ class CameraSensorHelperOv01a10 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/ipa/simple/data/imx481.yaml b/src/ipa/simple/data/imx481.yaml
+new file mode 100644
+index 0000000..86af0d1
+--- /dev/null
++++ b/src/ipa/simple/data/imx481.yaml
+@@ -0,0 +1,22 @@
++# SPDX-License-Identifier: CC0-1.0
++#
++# Sony IMX481 (the Solana Saga's front camera), not calibrated yet. The black level
++# comes from the sensor's helper. No colour matrix until one is fitted on
++# daylight shots.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++  - Awb:
++  # Defaults for applications that do not set the controls.
++  - Adjust:
++      contrast: 1.2
++      saturation: 1.1
++  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++...
+diff --git a/src/ipa/simple/data/imx563.yaml b/src/ipa/simple/data/imx563.yaml
+new file mode 100644
+index 0000000..fbbc28d
+--- /dev/null
++++ b/src/ipa/simple/data/imx563.yaml
+@@ -0,0 +1,22 @@
++# SPDX-License-Identifier: CC0-1.0
++#
++# Sony IMX563 (the Solana Saga's rear ultrawide), not calibrated yet. The black level
++# comes from the sensor's helper. No colour matrix until one is fitted on
++# daylight shots.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++  - Awb:
++  # Defaults for applications that do not set the controls.
++  - Adjust:
++      contrast: 1.2
++      saturation: 1.1
++  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++...
+diff --git a/src/ipa/simple/data/imx766.yaml b/src/ipa/simple/data/imx766.yaml
+new file mode 100644
+index 0000000..ce4904c
+--- /dev/null
++++ b/src/ipa/simple/data/imx766.yaml
+@@ -0,0 +1,27 @@
++# SPDX-License-Identifier: CC0-1.0
++#
++# Sony IMX766 (the Solana Saga's rear main camera), not calibrated yet. The black level
++# comes from the sensor's helper. No colour matrix until one is fitted on
++# daylight shots.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++  - Awb:
++  # Defaults for applications that do not set the controls.
++  - Adjust:
++      contrast: 1.2
++      saturation: 1.1
++  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++  # Contrast autofocus through the module's DW9784 lens (0-2047), with the
++  # scan steps of the Pixel 7 Pro's main camera
++  - Af:
++      coarseSteps: 8
++      fineSteps: 32
++...
+diff --git a/src/ipa/simple/data/meson.build b/src/ipa/simple/data/meson.build
+index eaef79f..99a72e8 100644
+--- a/src/ipa/simple/data/meson.build
++++ b/src/ipa/simple/data/meson.build
+@@ -2,6 +2,9 @@
+ 
+ conf_files = files([
+     'imx386.yaml',
++    'imx481.yaml',
++    'imx563.yaml',
++    'imx766.yaml',
+     's5k3j1.yaml',
+     's5kgm5.yaml',
+     's5kgn1.yaml',
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index a2502a2..cc72717 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -307,6 +307,38 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 3
+ 			},
+ 		} },
++		{ "imx481", {
++			.unitCellSize = { 1000, 1000 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "imx563", {
++			.unitCellSize = { 1400, 1400 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "imx519", {
+ 			.unitCellSize = { 1220, 1220 },
+ 			.testPatternModes = {
+@@ -351,6 +383,22 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 3
+ 			},
+ 		} },
++		{ "imx766", {
++			.unitCellSize = { 1000, 1000 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "ov2685", {
+ 			.unitCellSize = { 1750, 1750 },
+ 			.testPatternModes = {
+-- 
+2.56.0
+
