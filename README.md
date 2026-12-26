@@ -15,7 +15,7 @@ What works on each phone, and the notes behind it: [docs/DEVICES.md](docs/DEVICE
 
 **Installing a release?** Follow [docs/INSTALL.md](docs/INSTALL.md): it installs a downloaded, signed release bundle, with no build and no checkout of this repository. The steps below build everything yourself.
 
-The installer is new: expect rough edges. You need a Pixel 7 Pro with an unlocked bootloader, an Omarchy (Arch) laptop with Docker, `android-tools` and `e2fsprogs`, and Google's factory image for the phone. Stock Android stays on slot A as the way back; installing erases `userdata`. Emergency calls (911, 112) don't work on this phone yet. Keep another phone for emergencies.
+The installer is new: expect rough edges. You need a Pixel 7 Pro with an unlocked bootloader, an Omarchy (Arch) laptop with Docker, `android-tools` and `e2fsprogs`, and Google's factory image for the phone. Stock Android stays on slot A as the way back; installing erases `userdata`. The data on the phone isn't encrypted yet, and the bootloader stays unlocked, so someone who has the phone and a computer can read it ([docs/INSTALL.md](docs/INSTALL.md)). Emergency calls (911, 112) don't work on this phone yet. Keep another phone for emergencies.
 
 ```sh
 tools/build-packages                 # Omamobile's packages for aarch64 (out/repo)
