@@ -816,6 +816,19 @@ enrollment produced one (TIMEOUT: "Time's up"), else fprintd's result. The
 pure logic is in `SensorModel.js` (`test/sensor-model.js`), the helper's in
 `test/fp-enroll.py`.
 
+The OnePlus 7T Pro's bridge adds the light for its panel, which can't light
+the sensor itself: `"illuminate":true`, `"lit"` (the pressed disc is up),
+`"disc"` and `"disc_rgb"` (its radius in panel pixels and colour), `"dim"`
+(the alpha, 0-255, of a black layer over the whole screen under the disc
+while the panel is in HBM, as stock draws it) and `"frame"`, which counts
+the file's changes. With those fields the target's window covers the
+screen (input still only in the sensor's circle), draws the dim layer and
+the disc (`LightDisc.qml`), the enrollment page does the same, and the
+plugin writes the newest frame it has presented to
+`/run/omamobile-fp-ui/shown/<user>` (`FrameNote.qml`): the bridge tells the
+sensor the disc is lit only once it is on screen. Without them (the Pixels'
+bridge) nothing changes. device/hotdog/FINGERPRINT-PLAN.md §8.
+
 Placement. Panel pixels scale by the screen's logical size (480/1440 at
 scale 3) and follow Hyprland's transform for the panel (0-3, as
 `omamobile-autorotate` sets them); a flipped transform or a screen of another

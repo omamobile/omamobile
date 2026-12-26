@@ -5,12 +5,23 @@
 // What omamobile-fp-bridge publishes (/run/omamobile-fp-ui/state.json):
 //   {"op":"idle|enroll|auth","finger":false,"x":717,"y":2360,"r":121,
 //    "w":1440,"h":3120,"seq":7,"acquired":1,"remaining":24,"error":0,
-//    "last":"none|enrolled|match|nomatch|lockout|error","contact":false}
+//    "last":"none|enrolled|match|nomatch|lockout|error","contact":false,
+//    "illuminate":false}
 // x, y and r are panel pixels in the panel's own (portrait) orientation,
 // w and h the panel size they refer to. acquired, remaining and error are
 // the last ACQUIRED code, PROGRESS remaining (-1: none yet) and ERROR code
 // of the current or last operation, seq counts those events (older bridges
-// leave them out). Returns null for anything else.
+// leave them out). illuminate: the panel does not light the sensor itself
+// (no LHBM, as on the OnePlus 7T Pro): the shell draws a white disc over it
+// while a finger is down, as the stock system does. The OnePlus 7T Pro's
+// bridge says more about that light (left out, the old behaviour stays):
+//   "lit": the pressed disc is up (instead of "finger"), "disc" its radius
+//   in panel pixels and "disc_rgb" its colour, "dim" the alpha (0-255) of
+//   the black layer over the whole screen under the disc while the panel
+//   is in HBM, and "frame", which counts the file's changes: the shell
+//   writes the frame it has presented back (light()), so the bridge tells
+//   the sensor the disc is lit when it is on the panel.
+// Returns null for anything else.
 function parse(text) {
   var s
   try { s = JSON.parse(String(text || "")) } catch (e) { return null }
@@ -27,7 +38,30 @@ function parse(text) {
            last: ["enrolled", "match", "nomatch", "lockout", "error"].indexOf(s.last) >= 0 ? s.last : "none",
            // a touch that reached the sensor is still down; null: an older
            // bridge that does not say
-           contact: typeof s.contact === "boolean" ? s.contact : null }
+           contact: typeof s.contact === "boolean" ? s.contact : null,
+           illuminate: s.illuminate === true,
+           lit: typeof s.lit === "boolean" ? s.lit : null,
+           disc: typeof s.disc === "number" && isFinite(s.disc) && s.disc > 0 ? s.disc : null,
+           discRgb: typeof s.disc_rgb === "string" && /^#[0-9a-fA-F]{6}$/.test(s.disc_rgb) ? s.disc_rgb : null,
+           dim: typeof s.dim === "number" && isFinite(s.dim) ? Math.max(0, Math.min(255, Math.round(s.dim))) : 0,
+           frame: typeof s.frame === "number" && isFinite(s.frame) && s.frame > 0 ? Math.round(s.frame) : 0 }
+}
+
+// The light the shell draws for a panel without LHBM, for a sensor placed
+// at SPOT (place()): { disc: show the disc, radius and feather in logical
+// px, color, dim: the dim layer's opacity 0-1 }. An older bridge: a white
+// disc of 1.1 sensor radii while a finger is down, no dim layer. Stock's
+// disc fades out over about 9 panel pixels at its edge.
+function light(state, spot) {
+  var none = { disc: false, radius: 0, feather: 0, color: "#ffffff", dim: 0 }
+  if (!state || !state.illuminate || !spot || !(state.r > 0)) return none
+  var k = spot.r / state.r
+  var fresh = state.lit !== null
+  return { disc: fresh ? state.lit : state.finger,
+           radius: state.disc ? state.disc * k : spot.r * 1.1,
+           feather: state.disc ? 9 * k : 0,
+           color: state.discRgb || "#ffffff",
+           dim: state.dim / 255 }
 }
 
 function active(state) {
@@ -157,7 +191,7 @@ function fingerLabel(name) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { parse: parse, active: active, place: place,
+  module.exports = { parse: parse, active: active, place: place, light: light,
                      enrollProgress: enrollProgress, enrollStage: enrollStage,
                      acquiredHint: acquiredHint, retryHint: retryHint, enrollText: enrollText,
                      errorText: errorText, failureText: failureText, fingerLabel: fingerLabel }

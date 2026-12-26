@@ -280,6 +280,8 @@ watch() {
       # Pro's device tree, "Power" on the Pixel 9a's. On MediaTek PMICs
       # (mt6358-irq / mt6397-irq) the power key is a chained sub-IRQ
       # (mtk-pmic-keys) under the parent PMIC IRQ, so check its count delta.
+      # On Qualcomm phones the PMIC's PON driver names its interrupt
+      # pm8941_pwrkey (the OnePlus 7T Pro).
       pmic_key_woke=0
       if [[ -n $last_pmic_keys ]]; then
         read_pmic_keys
@@ -288,7 +290,7 @@ watch() {
         fi
         last_pmic_keys=${pmic_keys:-$last_pmic_keys}
       fi
-      if ((pmic_key_woke)) || [[ $woke =~ [[:space:]](KEY_POWER|Power|mtk-pmic-keys)$ ]]; then
+      if ((pmic_key_woke)) || [[ $woke =~ [[:space:]](KEY_POWER|Power|mtk-pmic-keys|pm8941_pwrkey)$ ]]; then
         if command -v omamobile-keys >/dev/null; then
           log "a power-key wake: lighting the lock screen"
           omamobile-keys wake >/dev/null 2>&1 &
