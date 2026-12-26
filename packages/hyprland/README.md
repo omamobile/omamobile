@@ -15,6 +15,7 @@ reported the screen off, but the CRTC never turned off. See
 | `0001-dpms-keep-retrying-a-refused-dpms-commit.patch` | The Omamobile change to `src/output/Monitor.cpp` |
 | `0002-render-hold-the-last-frame-across-a-rotation.patch` | The Omamobile change to `src/render/Renderer.cpp` and `src/render/OpenGL.cpp` (the rotation hold, below) |
 | `0003-session-lock-configure-the-lock-surface-on-a-turn.patch` | The Omamobile change to `src/protocols/SessionLock.cpp` and `SessionLock.hpp` (a turned monitor configures its lock surface, below) |
+| `0004-gl-readpixels-use-pack-row-length-for-strided-shm.patch` | The Omamobile change to `src/render/gl/GLFramebuffer.cpp` (single `glReadPixels()` via `GL_PACK_ROW_LENGTH` for strided SHM screencopy buffers, below) |
 
 ## What differs from Omarchy's `hyprland` 0.57.0-2
 
@@ -48,7 +49,16 @@ reported the screen off, but the CRTC never turned off. See
   no longer the one it was last told. A turn made while the display is off
   is applied by Hyprland at the next wake, and the lock surface is
   configured then. Hyprland's main branch had the same gap on 2026-11-13.
-- `pkgrel=3.4`: the higher of Omarchy's (0.57.0-2) and Arch Linux ARM's
+- Strided SHM screencopy readback (0004). `CGLFramebuffer::readPixels()` only
+  took the single-call `glReadPixels()` path when `rowOffset == 0 && rowBytes
+  == strideBytes`. Qt's `QWaylandShmBuffer` (used by Quickshell's
+  `ScreencopyView` in `omamobile.switcher`) pads the row stride to 256 bytes
+  (4352 vs 4320 bytes on a 1080px panel), forcing Hyprland into a per-scanline
+  `glReadPixels()` loop (2,412 GPU-draining readbacks per 1080x2412 window,
+  ~770 ms each). Using OpenGL ES 3.0 core `GL_PACK_ROW_LENGTH` completes the
+  strided copy in a single `glReadPixels()` call (~57 ms per window, ~14x
+  faster), keeping the scanline loop only for non-pixel-multiple strides.
+- `pkgrel=3.8`: the higher of Omarchy's (0.57.0-2) and Arch Linux ARM's
   (`extra/hyprland` 0.57.0-3, a rebuild for aquamarine 0.16.0 and
   hyprgraphics 0.6.0) release, plus `.1`, so it sorts above both; `.2` for
   the rotation hold, since 3.1 is published; `.3` for the half turn's
@@ -61,7 +71,8 @@ reported the screen off, but the CRTC never turned off. See
   (Pinning, below), not because of the version; `.5` for the lock surface
   (0003), since 3.4 is published; `.7` a rebuild, with no source change,
   against hyprgraphics 0.8.0 (`libhyprgraphics.so=7`, built 2026-12-06),
-  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302).
+  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302); and `.8`
+  for the strided SHM readback (0004), since 3.7 is published.
 - `arch=(aarch64)` only.
 - `build()` runs the two cmake steps of `make release` itself:
   - with Arch's `-DCMAKE_SKIP_RPATH=ON` (Arch's PKGBUILD seds it into the
