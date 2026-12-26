@@ -247,8 +247,21 @@ ensure_r8q_bt_uart() {
 ensure_r8q_desktop() {
     [ "$SYS" = "/sys" ] || return 0
     command -v systemctl >/dev/null 2>&1 || return 0
-    if [ -e /etc/systemd/system/display-manager.service ] &&
-       ! systemctl is-active --quiet display-manager.service 2>/dev/null; then
+    [ -e /etc/systemd/system/display-manager.service ] || return 0
+    # The DSI panel is taken over from the bootloader by the msm driver
+    # seconds into the boot (NOTES §4); starting the greeter before the
+    # card*-DSI-* connector exists races that probe and lands on a dead
+    # display. Wait for the connector (up to 15 s), and never touch a
+    # display manager that is already active
+    # or activating (sddm's own unit starts it). The single check this
+    # used to make raced the panel probe on every cold boot, because the
+    # liveness unit starts before the msm driver has probed the DSI.
+    local _wait=0
+    until compgen -G "$SYS/class/drm/card*-DSI-*" >/dev/null || [ "$_wait" -ge 30 ]; do
+        sleep 0.5; _wait=$((_wait + 1))
+    done
+    compgen -G "$SYS/class/drm/card*-DSI-*" >/dev/null || return 0
+    if ! systemctl is-active --quiet display-manager.service 2>/dev/null; then
         systemctl start --no-block display-manager.service 2>/dev/null || true
         log "started display-manager.service"
     fi
