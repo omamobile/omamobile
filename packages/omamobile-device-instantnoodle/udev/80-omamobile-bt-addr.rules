@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Give the QCA6390 Bluetooth controller an address (omamobile-bt-addr@.service).
+# Controllers only (DEVTYPE host), not the connections under them.
+ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci[0-9]*", ENV{DEVTYPE}=="host", DRIVERS=="hci_uart_qca", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-bt-addr@%k.service"

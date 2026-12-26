@@ -1,0 +1,114 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-device-instantnoodle's checks; no phone needed.
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+conf=../../device/instantnoodle/device.conf
+fail() { echo "not ok - $*" >&2; exit 1; }
+
+sh -n reboot || fail "reboot parses"
+grep -q 'reboot-to bootloader' reboot || fail "reboot passes the reason on"
+grep -q '"download"' reboot-to.c && fail "reboot-to still has another bootloader's reason"
+echo "ok - reboot wrapper"
+
+# The storage rules: every LUN, by the kernel's PARTNAME, and exactly the
+# descriptor's NV_PARTS
+r=udev/10-omamobile-storage.rules
+grep -q 'KERNEL=="sda", MODE="0000"' "$r" || fail "sda's node is inaccessible"
+grep -qF 'KERNEL=="sd[a-f][0-9]*", ENV{PARTNAME}!="userdata", ENV{UDISKS_IGNORE}="1"' "$r" || fail "desktop tools see only userdata"
+grep -v '^#' "$r" | grep -c ID_PART_ENTRY_NAME >/dev/null && fail "the rules match udev's partition name"
+nv=$(sed -n 's/^NV_PARTS="\(.*\)"$/\1/p' "$conf" | tr ' ' '|')
+[[ -n $nv ]] || fail "no NV_PARTS in $conf"
+grep -qF "ENV{PARTNAME}==\"$nv\", RUN+=\"/usr/bin/blockdev --setro \$devnode\"" "$r" || fail "the NV partitions are the descriptor's"
+echo "ok - storage rules"
+
+# The Bluetooth helper is lynx's from its set line down, but for the file
+diff <(sed -n '/^set -euo/,$p' ../omamobile-device-lynx/bin/omamobile-bt-addr | sed 's/lynx-bdaddr/instantnoodle-bdaddr/') \
+  <(sed -n '/^set -euo/,$p' bin/omamobile-bt-addr) || fail "omamobile-bt-addr differs from lynx's"
+grep -q 'ENV{DEVTYPE}=="host"' udev/80-omamobile-bt-addr.rules || fail "the address unit starts for controllers only"
+echo "ok - Bluetooth address"
+
+for f in ucm2/OnePlus/instantnoodle/{instantnoodle,HiFi}.conf; do
+  [[ $(grep -o '\[' "$f" | wc -l) == $(grep -o '\]' "$f" | wc -l) ]] || fail "$f: brackets"
+  [[ $(grep -v '^#' "$f" | grep -o '{' | wc -l) == $(grep -v '^#' "$f" | grep -o '}' | wc -l) ]] || fail "$f: braces"
+done
+# PipeWire opens each PCM with only the verb's controls set: the microphones'
+# route has to be there, not in the device, or it drops the whole profile
+verb=$(sed -n '/^SectionVerb/,/^}/p' ucm2/OnePlus/instantnoodle/HiFi.conf)
+for route in 'MultiMedia3 Mixer VA_CODEC_DMA_TX_0'; do
+  grep -qF "name='$route' 1" <<< "$verb" || fail "the verb sets $route"
+  [[ $(grep -cF "name='$route' 1" ucm2/OnePlus/instantnoodle/HiFi.conf) == 1 ]] || fail "$route is set by the verb only"
+done
+# The front ends' formats (sound/soc/qcom/qdsp6/q6asm-dai.c): S32 only for
+# playback, S16 or S24 for capture; another one leaves "Dummy Output"
+fmt() { grep -v '^#' wireplumber/51-omamobile-instantnoodle.conf | tr '\n' ' ' | grep -oE "~alsa_$1[^}]*} *] *actions[^}]*" | grep -oE 'audio\.format = "[A-Z0-9]+"'; }
+# The monitor's port starts only with a monitor: the verb keeps MultiMedia2 on
+# the headphone codec, and only the HDMI device moves it to DisplayPort
+grep -qF "name='RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2' 1" <<< "$verb" || fail "the verb gives MultiMedia2 a backend that always starts"
+grep -qF "name='DISPLAY_PORT_RX Audio Mixer MultiMedia2' 1" <<< "$verb" && fail "the verb routes the monitor, which fails without one"
+hdmi=$(sed -n '/^SectionDevice."HDMI"/,/^}/p' ucm2/OnePlus/instantnoodle/HiFi.conf)
+grep -qF "name='DISPLAY_PORT_RX Audio Mixer MultiMedia2' 1" <<< "$hdmi" && grep -qF 'JackControl "DP0 Jack"' <<< "$hdmi" ||
+  fail "the HDMI device routes the monitor and follows its jack"
+[[ $(fmt output) == 'audio.format = "S32LE"' ]] || fail "playback is S32, the only format the kernel takes"
+[[ $(fmt input) == 'audio.format = "S16LE"' ]] || fail "capture is S16"
+# WirePlumber's own rank puts every sink of PCM 1 below the speakers' 1009
+rank=$(grep -v '^#' wireplumber/51-omamobile-instantnoodle.conf | tr '\n' ' ' | grep -oE 'HiFi__HDMI__sink"[^}]*} *] *actions[^}]*' | grep -oE 'priority\.session = [0-9]+' | grep -oE '[0-9]+' || true)
+((${rank:-0} > 1009)) || fail "a plugged-in monitor ranks above the speakers"
+echo "ok - audio"
+
+# The LED's name is the port's kernel's and the shell's torch tile's
+grep -q 'KERNEL=="white:torch"' udev/20-instantnoodle-torch.rules || fail "the torch rule names white:torch"
+grep -q -- '--device=white:torch' ../omamobile-shell/plugins/omamobile.quicksettings/QuickSettings.qml || fail "the torch tile's LED has another name"
+grep -q 'ATTRS{name}=="aw8697-haptics".*FEEDBACKD_TYPE}="vibra"' udev/72-instantnoodle-feedbackd.rules || fail "feedbackd's vibration motor"
+echo "ok - torch and vibration"
+
+# The sensor service: Android's axes out of the phone's raw readings, x = +y,
+# y = -x whatever the kernel's mount matrix says (0.1.5 used it and the screen
+# was upside down), upright and on both sides
+python3 -m py_compile bin/omamobile-instantnoodle-sensor-proxy && rm -rf bin/__pycache__
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+d=$t/bus/iio/devices/iio:device0; l=$t/bus/iio/devices/iio:device1
+mkdir -p "$d" "$l" "$t/class/drm/card0-DSI-1"
+echo bmi260 > "$d/name"; echo 0.002394 > "$d/in_accel_scale"; echo '0, -1, 0; 1, 0, 0; 0, 0, 1' > "$d/in_accel_mount_matrix"
+echo stk3310 > "$l/name"; echo 6.4 > "$l/in_illuminance_scale"; echo 15 > "$l/in_illuminance_raw"
+echo On > "$t/class/drm/card0-DSI-1/dpms"
+axes() { # raw x y z -> the reading, rounded, and whether the screen counts as off
+  echo "$1" > "$d/in_accel_x_raw"; echo "$2" > "$d/in_accel_y_raw"; echo "$3" > "$d/in_accel_z_raw"
+  OMAMOBILE_TEST_SYS=$t python3 - <<'PY'
+from importlib.machinery import SourceFileLoader
+import sys; sys.dont_write_bytecode = True
+m = SourceFileLoader('p', 'bin/omamobile-instantnoodle-sensor-proxy').load_module()
+b = m.IioBackend(None)
+print(*(round(v) + 0 for v in b.read_accel()), f'{b.read_light():g}', m.screen_off(), b.has['proximity'])
+PY
+}
+[[ $(axes -4096 0 0 2>/dev/null) == '0 10 0 96 False False' ]] || fail "upright reads +y"
+[[ $(axes 0 4096 0 2>/dev/null) == '10 0 0 96 False False' ]] || fail "the left edge down reads +x"
+[[ $(axes 0 -4096 0 2>/dev/null) == '-10 0 0 96 False False' ]] || fail "the right edge down reads -x"
+echo Off > "$t/class/drm/card0-DSI-1/dpms"
+[[ $(axes 0 0 4096 2>/dev/null) == '0 0 10 96 True False' ]] || fail "face up reads +z, the screen off"
+# Its own unit, enabled: a drop-in can't take omamobile-sensor-proxy's
+# Requires=omamobile-aoc.service away, and systemd refuses a second unit with
+# that one's BusName=
+unit=omamobile-instantnoodle-sensor-proxy.service
+! grep -qE '^(BusName=|Type=dbus)' "systemd/$unit" || fail "the unit shares omamobile-sensor-proxy's BusName"
+grep -qx 'ExecStart=/usr/bin/omamobile-instantnoodle-sensor-proxy' "systemd/$unit" || fail "the unit runs the IIO backend"
+! grep -E '^(Requires|BindsTo|Requisite|Condition[A-Za-z]*)=' "systemd/$unit" | grep -cvx 'Requires=dbus.socket' >/dev/null || fail "the unit needs nothing this phone lacks"
+grep -qF "\"\$wants/$unit\"" PKGBUILD || fail "the unit is enabled"
+! grep -qF 'omamobile-sensor-proxy.service.d' PKGBUILD || fail "no drop-in for the Pixel's unit"
+echo "ok - sensors"
+
+grep -qx 'AllowSuspend=no' conf/10-instantnoodle-no-suspend.conf || fail "suspend stays off until it has been tested"
+[[ ! -e auto-sleep-default ]] || fail "auto-sleep without a tested suspend"
+echo "ok - suspend off"
+
+python3 -c 'import json,sys; v=json.load(open("shell/bar-cutout.json")); sys.exit(not v["left"] > 0)' || fail "bar cutout"
+
+# Every file the PKGBUILD installs is here
+while read -r f; do [[ -e $f ]] || fail "PKGBUILD installs $f, which is missing"; done \
+  < <(grep -oE '\$startdir/[A-Za-z0-9@._/-]+' PKGBUILD | sed 's|^\$startdir/||' | sort -u)
+grep -qE '^depends=\(.*\bomamobile-keyring\b' PKGBUILD || fail "the repository's key"
+grep -qx 'provides=(omamobile-device)' PKGBUILD && grep -qx 'conflicts=(omamobile-device)' PKGBUILD || fail "one device package per phone"
+grep -qx 'backup=(etc/pacman.d/omamobile-mirrorlist)' PKGBUILD || fail "the channel survives an upgrade"
+[[ $(cat version) =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "version"
+echo "ok - package"

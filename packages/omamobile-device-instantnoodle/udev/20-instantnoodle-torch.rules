@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# The torch tile runs brightnessctl as the desktop user (group video). The
+# device tree caps the LED's current (300 mA in torch mode).
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="white:torch", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"

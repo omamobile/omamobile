@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# "reboot bootloader": this phone's ABL wants the reason in the reboot call
+# (LINUX_REBOOT_CMD_RESTART2), which systemctl doesn't pass on for
+# "bootloader". Ahead of /usr/bin/reboot on PATH; anything else is
+# systemctl's.
+case ${1-} in
+  bootloader|fastboot) exec /usr/local/bin/reboot-to bootloader ;;
+esac
+exec /usr/bin/systemctl reboot "$@"

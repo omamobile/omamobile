@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-device-instantnoodle
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile support for the OnePlus 8 (instantnoodle): storage guard, audio UCM, sensors, Bluetooth and Wi-Fi addresses, USB networking, reboot-to-fastboot"
+arch=(aarch64)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+# The firmware is not here: linux-firmware has the GPU's SQE and GMU, the
+# Bluetooth files and a generic Wi-Fi set; the phone's own files are the
+# owner's to add (device/instantnoodle/NOTES.md, "Firmware").
+# vulkan-freedreno: the Adreno 650's Vulkan driver (Turnip).
+# bluez-utils: btmgmt, for omamobile-bt-addr.
+# omamobile-sensors: the sensor service's D-Bus side and auto-rotate.
+depends=(bash systemd omamobile-keyring alsa-ucm-conf linux-firmware-qcom
+         linux-firmware-atheros vulkan-freedreno bluez-utils util-linux
+         networkmanager 'omamobile-sensors>=0.2.3' python-gobject)
+# One device package per phone
+provides=(omamobile-device)
+conflicts=(omamobile-device)
+# The install writes the channel into this file (rootfs/build-inside)
+backup=(etc/pacman.d/omamobile-mirrorlist)
+
+build() {
+  # No libc: one system call
+  gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+    -fno-asynchronous-unwind-tables -Oz \
+    -o "$srcdir/reboot-to" "$startdir/reboot-to.c"
+}
+
+package() {
+  local lib="$pkgdir/usr/lib" ucm="$pkgdir/usr/share/alsa/ucm2"
+  install -Dm755 "$srcdir/reboot-to" "$pkgdir/usr/local/bin/reboot-to"
+  install -Dm755 "$startdir/reboot" "$pkgdir/usr/local/bin/reboot"
+
+  # Networking: the USB gadget's address, Wi-Fi's
+  install -Dm644 "$startdir/conf/20-usb-gadget.network" "$lib/systemd/network/20-usb-gadget.network"
+  install -Dm644 "$startdir/conf/10-omamobile-usb.conf" "$lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+  install -Dm644 "$startdir/conf/20-instantnoodle-wifi-address.conf" \
+    "$lib/NetworkManager/conf.d/20-instantnoodle-wifi-address.conf"
+
+  # SSH, by key only
+  install -Dm644 "$startdir/conf/sshd-omamobile.conf" "$pkgdir/etc/ssh/sshd_config.d/omamobile.conf"
+  install -Dm644 "$startdir/conf/sshd.sysusers" "$lib/sysusers.d/omamobile-sshd.conf"
+  local wants="$lib/systemd/system/multi-user.target.wants"
+  install -d "$wants"
+  ln -s ../systemd-networkd.service "$wants/systemd-networkd.service"
+  ln -s ../sshd.service "$wants/sshd.service"
+
+  # The storage guard, continued in Arch (CONTRIBUTING.md 3.2)
+  install -Dm644 "$startdir/udev/10-omamobile-storage.rules" "$lib/udev/rules.d/10-omamobile-storage.rules"
+
+  # The torch tile's LED and the vibration motor
+  install -Dm644 "$startdir/udev/20-instantnoodle-torch.rules" "$lib/udev/rules.d/20-instantnoodle-torch.rules"
+  install -Dm644 "$startdir/udev/72-instantnoodle-feedbackd.rules" "$lib/udev/rules.d/72-instantnoodle-feedbackd.rules"
+
+  # Bluetooth's address
+  install -Dm755 "$startdir/bin/omamobile-bt-addr" "$pkgdir/usr/bin/omamobile-bt-addr"
+  install -Dm644 "$startdir/udev/80-omamobile-bt-addr.rules" "$lib/udev/rules.d/80-omamobile-bt-addr.rules"
+  install -Dm644 "$startdir/systemd/omamobile-bt-addr@.service" "$lib/systemd/system/omamobile-bt-addr@.service"
+
+  # The accelerometer and light sensor, with omamobile-sensors' D-Bus code
+  install -Dm755 "$startdir/bin/omamobile-instantnoodle-sensor-proxy" \
+    "$pkgdir/usr/bin/omamobile-instantnoodle-sensor-proxy"
+  install -Dm644 "$startdir/systemd/omamobile-instantnoodle-sensor-proxy.service" \
+    "$lib/systemd/system/omamobile-instantnoodle-sensor-proxy.service"
+  ln -s ../omamobile-instantnoodle-sensor-proxy.service \
+    "$wants/omamobile-instantnoodle-sensor-proxy.service"
+
+  # The power button and suspend
+  install -Dm644 "$startdir/conf/10-instantnoodle-power-key.conf" \
+    "$lib/systemd/logind.conf.d/10-instantnoodle-power-key.conf"
+  install -Dm644 "$startdir/conf/10-instantnoodle-no-suspend.conf" \
+    "$lib/systemd/sleep.conf.d/10-instantnoodle-no-suspend.conf"
+
+  # ALSA UCM for the sound card ("OnePlus8", driver sm8250): UCM looks for
+  # conf.d/<driver>/<card name>.conf
+  install -Dm644 "$startdir/ucm2/OnePlus/instantnoodle/instantnoodle.conf" \
+    "$ucm/OnePlus/instantnoodle/instantnoodle.conf"
+  install -Dm644 "$startdir/ucm2/OnePlus/instantnoodle/HiFi.conf" "$ucm/OnePlus/instantnoodle/HiFi.conf"
+  install -d "$ucm/conf.d/sm8250"
+  ln -s ../../OnePlus/instantnoodle/instantnoodle.conf "$ucm/conf.d/sm8250/OnePlus8.conf"
+  install -Dm644 "$startdir/wireplumber/51-omamobile-instantnoodle.conf" \
+    "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/51-omamobile-instantnoodle.conf"
+
+  # The status bar clear of the top-left camera hole
+  install -Dm644 "$startdir/shell/bar-cutout.json" "$pkgdir/usr/share/omamobile/shell/bar-cutout.json"
+
+  install -Dm644 "$startdir/omamobile-mirrorlist" "$pkgdir/etc/pacman.d/omamobile-mirrorlist"
+  install -Dm644 "$startdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
