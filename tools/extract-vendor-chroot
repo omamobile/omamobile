@@ -80,6 +80,17 @@ profile_lists() {
       # Google's files from the owner's image: never committed. Copied when
       # the image has them.
       VENDOR_OPT_DIRS=(firmware/carrierconfig)
+      # The CP's file service on /dev/oem_ipc1, Google's
+      # shared_modem_platform, with vndservicemanager for its AIDL service.
+      # Once at boot the CP fetches its NR band combinations and feature
+      # sets through it from firmware/uecapconfig (WILDCARD.binarypb and the
+      # SIM's carrier file); unanswered, its EN-DC capability comes out
+      # empty, and with NR on it stalls every reconfiguration that brings an
+      # NR bearer (device/cheetah/MODEM-PLAN.md).
+      if [[ $DEVICE == cheetah ]]; then
+        VENDOR_BINS+=(bin/shared_modem_platform bin/vndservicemanager)
+        VENDOR_OPT_DIRS+=(firmware/uecapconfig)
+      fi
       SYSTEM_BINS=(system/bin/sh system/bin/toybox)
       SYSTEM_FILES=(system/build.prop)
       SYSTEM_DIRS=()
@@ -167,6 +178,10 @@ profile_check() {
         die "rfsd does not use /dev/umts_rfs0"
       grep -q 'modem_img' "$1/vendor/$MODEM_FSTAB" ||
         die "${MODEM_FSTAB##*/} has no modem image mount"
+      if [[ -f $1/vendor/bin/shared_modem_platform ]]; then
+        grep -aq '/dev/oem_ipc1' "$1/vendor/bin/shared_modem_platform" ||
+          die "shared_modem_platform does not use /dev/oem_ipc1"
+      fi
       ;;
     waves)
       local f
