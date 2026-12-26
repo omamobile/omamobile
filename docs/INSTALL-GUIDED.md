@@ -1045,10 +1045,11 @@ hardware address in them.
   so an old one that is newer than the local one can be replayed. Low
   impact: it is bound to the codename, and a bad entry can only fail a
   match or a hash.
-- **The camera's modules.** Of the four builds of `unicorn` listed in
-  `tools/camera-requirements.txt`, only the one for Linux on 64-bit
-  Intel/AMD with glibc has been installed and run; the real `pip` path has
-  not run from the installer at all (the tests use a stand-in). A camera
+- **The camera's modules.** Of the five builds of `unicorn` listed in
+  `tools/camera-requirements.txt`, the glibc build for 64-bit Intel/AMD
+  Linux has been installed and run. The macOS arm64 build has also been
+  used for standalone extraction on Apple silicon. The guided installer
+  still targets Linux. Its tests use a stand-in for `pip`. A camera
   folder that already imports both modules is used as it is, pinned or
   not, and `tools/extract-camera-data`'s own header and INSTALL.md's
   by-hand step still give the unpinned command. And there is no simple way
