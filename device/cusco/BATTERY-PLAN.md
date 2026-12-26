@@ -91,4 +91,4 @@ Unplugged, the battery reported `Discharging` at about 449 mA, from 4453 to
   Type-C port. `soft_connect` alone does not bring it back; the role change
   above does, and so does suspending `dwc3` while disconnected. The boot has to
   do it without a script. Do not unbind `dwc3-qcom` in that state: it hung.
-- Readings below 100 %, and USB host mode.
+- Readings below 94 %, and USB host mode.
