@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# Start the Saga's modem once rmtfs and tqftpserv run. No ExecStop: the
+# modem is not stopped again (as on dodge).
+[Unit]
+Description=Solana Saga modem (MPSS)
+ConditionPathExists=!/etc/omamobile/modem.disable
+Requires=omamobile-ingot-rmtfs.service
+Wants=tqftpserv.service
+After=omamobile-ingot-rmtfs.service tqftpserv.service
+Before=ModemManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-ingot-modem start
+# Waits for QMI, sets the modem online and brings up the SIM: allow for it.
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

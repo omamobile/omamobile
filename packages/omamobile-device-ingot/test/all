@@ -1,0 +1,81 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+cd "$(dirname "$0")/.."
+cmp reboot-to.c ../../device/ingot/initramfs/reboot-to.c
+cmp reboot ../../device/ingot/reboot
+sh -n reboot
+echo ok wrapper
+python3 -m py_compile omamobile-qcom-boot-success
+grep -q "^ExecStart=/usr/bin/omamobile-qcom-boot-success\$" omamobile-qcom-boot-success.service
+grep -q omamobile-qcom-boot-success.service PKGBUILD
+echo ok boot-success
+grep -qF "ucm/Qualcomm/sm8450/SOLANA-SAGA/{SOLANA-SAGA,HiFi}.conf" PKGBUILD
+grep -qF 90-ingot-wsa-soundwire-pm.rules PKGBUILD
+grep -qF SOLANA-SAGA-tplg.bin PKGBUILD
+grep -q "^Syntax 4" ucm/Qualcomm/sm8450/SOLANA-SAGA/SOLANA-SAGA.conf
+grep -qF 'KERNEL=="3250000.soundwire", ATTR{power/control}="on"' 90-ingot-wsa-soundwire-pm.rules
+echo ok audio
+bash -n omamobile-bt-addr
+! ./omamobile-bt-addr foo 2> /dev/null
+grep -q "^ExecStart=/usr/bin/omamobile-bt-addr %i\$" omamobile-bt-addr@.service
+grep -qF 'DRIVERS=="hci_uart_qca"' 80-omamobile-bt-addr.rules
+grep -qF 'ENV{DEVTYPE}=="host"' 80-omamobile-bt-addr.rules
+for f in omamobile-bt-addr omamobile-bt-addr@.service 80-omamobile-bt-addr.rules; do grep -qF "\$startdir/$f" PKGBUILD; done
+echo ok bluetooth
+bash -n omamobile-ingot-modem
+! ./omamobile-ingot-modem bogus 2> /dev/null
+grep -q "^ExecStart=/usr/bin/rmtfs -r -o /var/lib/omamobile/modem-efs -v\$" omamobile-ingot-rmtfs.service
+! grep -E "^ExecStart=.*rmtfs.*( -P| -s)" omamobile-ingot-rmtfs.service
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-modem efs-init\$" omamobile-ingot-modem-efs.service
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-modem start\$" omamobile-ingot-modem.service
+! grep -q "^ExecStop" omamobile-ingot-modem.service
+grep -qF 'dd if="$dev" of="$efs/$file.new"' omamobile-ingot-modem
+for u in omamobile-ingot-modem-efs omamobile-ingot-rmtfs omamobile-ingot-modem omamobile-ingot-sim-watch; do grep -q "ConditionPathExists=!/etc/omamobile/modem.disable" $u.service; done
+grep -q "^ExecStartPre=/usr/bin/modprobe rmtfs_mem\$" omamobile-ingot-rmtfs.service
+grep -q "^TimeoutStartSec=" omamobile-ingot-modem.service
+grep -q "^present_pins=(133 137)$" omamobile-ingot-modem
+grep -qF -- "--dms-set-operating-mode=online" omamobile-ingot-modem
+grep -qF "session-type=primary-gw-provisioning,activate=yes" omamobile-ingot-modem
+grep -qE "modemmanager libqmi networkmanager mobile-broadband-provider-info$" PKGBUILD
+grep -qF "hexagonrpc libssc iio-sensor-proxy e2fsprogs util-linux)" PKGBUILD
+for f in efs_init present_pullup first_usim sim session watch modem_rproc start; do grep -q "^$f() {\$" omamobile-ingot-modem; done
+grep -qF "ENV{ID_MM_PORT_IGNORE}=\"1\"" 79-omamobile-ingot-mm.rules
+grep -qF "\$startdir/79-omamobile-ingot-mm.rules" PKGBUILD
+grep -q "^auto-config=true$" omamobile-cellular.nmconnection
+! grep -q "^apn=" omamobile-cellular.nmconnection
+grep -q "^type=gsm$" omamobile-cellular.nmconnection
+grep -qF 'install -Dm600 "$startdir/omamobile-cellular.nmconnection"' PKGBUILD
+grep -qF /usr/lib/NetworkManager/system-connections/omamobile-cellular.nmconnection PKGBUILD
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-modem watch$" omamobile-ingot-sim-watch.service
+grep -q "^BindsTo=omamobile-ingot-modem.service$" omamobile-ingot-sim-watch.service
+grep -qF 'ln -s ../omamobile-ingot-sim-watch.service' PKGBUILD
+! sed -n '/^watch() {$/,/^}$/p' omamobile-ingot-modem | grep -qE "present_pullup|power-off|/dev/mem"
+echo ok modem
+bash -n omamobile-ingot-sensors
+! ./omamobile-ingot-sensors bogus 2> /dev/null
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-sensors init\$" omamobile-ingot-sensors.service
+grep -q "ConditionPathExists=!/etc/omamobile/sensors.disable" omamobile-ingot-sensors.service
+grep -q "^ExecStart=/usr/bin/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -s -R /var/lib/omamobile/sensors/ingot\$" hexagonrpcd-sdsp-ingot.conf
+grep -q "^ExecStart=\$" hexagonrpcd-sdsp-ingot.conf
+grep -qF "losetup -r -f --show" omamobile-ingot-sensors
+! grep -qE "debugfs -w|losetup -f --show -o" omamobile-ingot-sensors
+grep -qF "ssc-accel ssc-light ssc-proximity ssc-compass" 81-omamobile-ingot-sensors.rules
+grep -qF "hexagonrpcd-sdsp.service" 81-omamobile-ingot-sensors.rules
+for f in omamobile-ingot-sensors omamobile-ingot-sensors.service hexagonrpcd-sdsp-ingot.conf 81-omamobile-ingot-sensors.rules; do grep -qF "\$startdir/$f" PKGBUILD; done
+grep -qF "ENV{ACCEL_MOUNT_MATRIX}=\"-1, 0, 0; 0, -1, 0; 0, 0, 1\"" 81-omamobile-ingot-sensors.rules
+echo ok sensors
+echo ok sources
+bash -n omamobile-ingot-rtc
+! ./omamobile-ingot-rtc bogus 2> /dev/null
+_d=$(mktemp -d); echo 100 > "$_d/since_epoch"
+OMAMOBILE_RTC=$_d OMAMOBILE_RTC_STATE=$_d/off ./omamobile-ingot-rtc save > /dev/null
+test "$(cat "$_d/off")" -gt 1767225600; rm -r "$_d"
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-rtc restore\$" omamobile-ingot-rtc.service
+grep -q "^ExecStop=/usr/bin/omamobile-ingot-rtc save\$" omamobile-ingot-rtc.service
+grep -qF 'ENV{SYSTEMD_WANTS}+="omamobile-ingot-rtc.service"' 82-omamobile-ingot-rtc.rules
+for f in omamobile-ingot-rtc 82-omamobile-ingot-rtc.rules omamobile-ingot-rtc-save.timer; do grep -qF "$f" PKGBUILD; done
+echo ok rtc
+grep -qx "ENGINE_UNLOCK=1" qmi-loc.conf
+grep -qF '"$pkgdir/usr/share/omamobile/gnss/qmi-loc.conf"' PKGBUILD
+echo ok gnss

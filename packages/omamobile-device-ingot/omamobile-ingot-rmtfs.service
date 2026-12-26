@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# rmtfs for the Saga's modem: -r keeps every modem write in RAM, -o serves
+# the copies in /var/lib/omamobile/modem-efs. Never -P (the partitions) and
+# never -s (rmtfs would start and stop the modem itself).
+[Unit]
+Description=Solana Saga modem remote file system (read-only copies)
+ConditionPathExists=!/etc/omamobile/modem.disable
+Requires=omamobile-ingot-modem-efs.service
+After=omamobile-ingot-modem-efs.service
+
+[Service]
+ExecStartPre=/usr/bin/modprobe rmtfs_mem
+ExecStart=/usr/bin/rmtfs -r -o /var/lib/omamobile/modem-efs -v
+Restart=on-failure
+RestartSec=5

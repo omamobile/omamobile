@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# Build the tree hexagonrpcd serves to the SLPI once, from the phone's own
+# super (vendor_a), persist and dsp partitions, read only.
+[Unit]
+Description=Solana Saga sensor tree for hexagonrpcd
+ConditionPathExists=!/etc/omamobile/sensors.disable
+Before=hexagonrpcd-sdsp.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-ingot-sensors init
+
+[Install]
+WantedBy=multi-user.target

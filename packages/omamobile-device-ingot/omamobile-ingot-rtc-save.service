@@ -1,0 +1,7 @@
+[Unit]
+Description=Save the PMIC RTC offset to wall time
+After=omamobile-ingot-rtc.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-ingot-rtc save

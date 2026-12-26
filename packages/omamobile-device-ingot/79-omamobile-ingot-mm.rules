@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# ModemManager's qcom-soc plugin runs the Saga's modem over QMI on QRTR and
+# IPA; it does not need the two AT ports rpmsg_wwan_ctrl makes on glink.
+# Probing them in the modem's first seconds crashed it (fatal error
+# glink_channel_migration.c:667) on two of the boots that had them; with
+# them ignored, three boots in a row came up without a crash.
+SUBSYSTEM=="wwan", KERNEL=="wwan[0-9]*at[0-9]*", ENV{ID_MM_PORT_IGNORE}="1"

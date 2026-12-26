@@ -1,0 +1,171 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The Solana Saga's modem (MPSS), run as on dodge: rmtfs serves copies of
+# the EFS partitions read-only (modem writes stay in RAM), never the
+# partitions themselves.
+#   omamobile-ingot-modem efs-init   copy modemst1, modemst2, fsg and fsc once,
+#                                    read-only, into /var/lib/omamobile/modem-efs
+#   omamobile-ingot-modem start      start the MPSS once rmtfs and tqftpserv run,
+#                                    wait for QMI, set it online, bring up the SIM
+#   omamobile-ingot-modem sim        bring up the SIM only (pull-up, power, session)
+#   omamobile-ingot-modem watch      open the SIM session again after a hot swap
+set -euo pipefail
+efs=/var/lib/omamobile/modem-efs
+# rmtfs -o names (storage.c): modem_fs1 <- modemst1 ...
+parts=(modemst1:modem_fs1 modemst2:modem_fs2 fsg:modem_fsg fsc:modem_fsc)
+qmi=(qmicli -d qrtr://0)
+# SM8450 TLMM: uim0_present is GPIO 133 (slot 1), uim1_present GPIO 137 (slot 2)
+tlmm=0xf100000
+present_pins=(133 137)
+
+efs_init() {
+  install -d -m700 "$efs"
+  local p part file dev
+  for p in "${parts[@]}"; do
+    part=${p%%:*} file=${p#*:}
+    [[ -s $efs/$file ]] && continue
+    dev=/dev/disk/by-partlabel/$part
+    [[ -b $dev ]] || { echo "no $part partition" >&2; exit 1; }
+    # Read only: dd never opens the partition for writing
+    dd if="$dev" of="$efs/$file.new" bs=1M status=none
+    chmod 600 "$efs/$file.new"
+    mv "$efs/$file.new" "$efs/$file"
+    echo "copied $part to $efs/$file"
+  done
+}
+
+# The MPSS muxes the SIM present pins to uim*_present with no bias, so the
+# card-detect line floats low and both slots read absent. Stock Android has no
+# pin config for them either; the pull-up here is what makes the card show up.
+# Wait for the modem's mux (func 1), then set bias pull-up (bits 1:0 = 3).
+present_pullup() {
+  python3 - "$tlmm" "${present_pins[@]}" <<'EOF'
+import mmap, os, struct, sys, time
+base = int(sys.argv[1], 0)
+fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+for pin in map(int, sys.argv[2:]):
+    m = mmap.mmap(fd, 0x1000, offset=base + pin * 0x1000)
+    for _ in range(100):
+        v = struct.unpack("<I", m[0:4])[0]
+        if (v >> 2) & 0xf == 1:
+            break
+        time.sleep(0.1)
+    else:
+        print(f"gpio{pin}: not muxed by the modem, left alone", file=sys.stderr)
+        m.close()
+        continue
+    m[0:4] = struct.pack("<I", v | 3)
+    print(f"gpio{pin}: pull-up ({v:#x} -> {struct.unpack('<I', m[0:4])[0]:#x})")
+    m.close()
+EOF
+}
+
+# Print "slot aid" of the first USIM in a present card.
+first_usim() {
+  "${qmi[@]}" --uim-get-card-status 2>/dev/null | awk '
+    /^Slot \[/ { slot = $2; gsub(/[^0-9]/, "", slot); present = 0 }
+    /Card state: .present./ { present = 1 }
+    /Application type:/ { usim = present && /usim/ }
+    /Application ID:/ { want = usim; next }
+    want { gsub(/[ \t]/, ""); print slot, $0; exit }'
+}
+
+sim() {
+  # The modem can mux the pins again (no bias) while its UIM comes up after
+  # going online, undoing the pull-up: set it, cycle both slots' power and
+  # look for a USIM, up to three times.
+  local s try found=
+  for try in 1 2 3; do
+    present_pullup
+    # The modem reads card detect at power-up: cycle both slots.
+    for s in 1 2; do
+      "${qmi[@]}" --uim-sim-power-off=$s >/dev/null 2>&1 || true
+      "${qmi[@]}" --uim-sim-power-on=$s >/dev/null 2>&1 || true
+    done
+    for _ in {1..10}; do
+      found=$(first_usim) && [[ -n $found ]] && break 2
+      sleep 1
+    done
+  done
+  if [[ -z $found ]]; then
+    echo "no SIM card"
+    return 0
+  fi
+  session "$found"
+}
+
+# Stock Android's RIL activates the primary GW session; ModemManager does
+# not, and fails with "GW primary session index unknown" (sim-missing).
+# $1 is "slot aid" from first_usim.
+session() {
+  local slot=${1%% *} aid=${1#* }
+  if "${qmi[@]}" --uim-get-card-status 2>/dev/null | grep -q "Primary GW:   slot"; then
+    echo "SIM in slot $slot, session already active"
+  else
+    "${qmi[@]}" --uim-change-provisioning-session="session-type=primary-gw-provisioning,activate=yes,slot=$slot,aid=$aid" >/dev/null
+    echo "SIM in slot $slot, primary session activated"
+  fi
+}
+
+# A SIM inserted while the phone runs: the modem sees the card (the pull-up
+# holds) but opens no session, so ModemManager stays at sim-missing. Every
+# 10 s, over QMI only (no register access, no power cycle), open the primary
+# session when a USIM is present without one; ModemManager then re-probes
+# the modem on its own and NetworkManager reconnects.
+watch() {
+  local st found
+  while :; do
+    st=$("${qmi[@]}" --uim-get-card-status 2>/dev/null) || st=
+    if [[ -n $st && $st == *"Primary GW:   session doesn't exist"* ]]; then
+      found=$(first_usim) || found=
+      [[ -n $found ]] && session "$found"
+    fi
+    sleep 10
+  done
+}
+
+modem_rproc() {
+  local r
+  for r in /sys/class/remoteproc/remoteproc*; do
+    [[ $(cat "$r/name" 2>/dev/null) == modem ]] && { echo "$r"; return 0; }
+  done
+  return 1
+}
+
+start() {
+  # The remoteprocs probe in any order (the SLPI can come first); give the
+  # modem's up to 30 s to appear
+  local r=
+  for _ in {1..30}; do r=$(modem_rproc) && break; sleep 1; done
+  [[ -n $r ]] || { echo "no modem remoteproc" >&2; exit 1; }
+  # rmtfs registers its QMI service before the modem asks for it
+  for _ in {1..30}; do systemctl -q is-active omamobile-ingot-rmtfs.service && break; sleep 1; done
+  if [[ $(cat "$r/state") == offline ]]; then
+    echo start > "$r/state"
+    echo "modem started"
+  else
+    echo "modem already $(cat "$r/state")"
+  fi
+  # Return only once the modem answers QMI and is online, so that
+  # ModemManager (After= this unit) does not open its glink channels
+  # while the MPSS is still coming up: that crashed it in a loop
+  # (glink_channel_migration.c assertion).
+  local up=
+  for _ in {1..60}; do
+    "${qmi[@]}" --dms-get-operating-mode >/dev/null 2>&1 && { up=1; break; }
+    sleep 1
+  done
+  [[ -n $up ]] || { echo "modem does not answer QMI" >&2; exit 1; }
+  # It boots in "shutting-down"; nothing else sets it online before MM.
+  "${qmi[@]}" --dms-set-operating-mode=online >/dev/null
+  echo "modem online"
+  sim
+}
+
+case ${1:-} in
+  efs-init) efs_init ;;
+  start) start ;;
+  sim) sim ;;
+  watch) watch ;;
+  *) echo "Usage: omamobile-ingot-modem efs-init|start|sim|watch" >&2; exit 2 ;;
+esac

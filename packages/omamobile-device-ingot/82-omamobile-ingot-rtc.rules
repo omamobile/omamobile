@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# The read-only PMK8350 RTC: restore wall time once it registers (after the
+# kernel's hctosys has set the clock from it).
+SUBSYSTEM=="rtc", KERNEL=="rtc0", DRIVERS=="rtc-pm8xxx", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-ingot-rtc.service"

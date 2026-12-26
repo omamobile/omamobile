@@ -1,0 +1,75 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Solana Saga (ingot) bring-up notes
+
+Findings from real hardware (`osom,ingot`, Qualcomm SM8475 / Snapdragon 8+
+Gen 1), newest first. Each dated entry names the kernel build its results
+ran on. Kernel work is on linux-omamobile topic branches (see the pull
+requests linked from [docs/DEVICES.md](../../docs/DEVICES.md#wanted)).
+
+## Status
+
+From `tools/phone-smoke` on `7.3.0-rc6-ingot-g75abb79f872a`, 2026-12-25:
+boot from slot B, the storage guard (103 partitions, only `userdata` and
+slot B's boot images writable), the Arch root on `userdata`, the USB
+gadget, display (DSI, 1080x2400), GPU (Adreno 730v3 render node), the
+Hyprland session and the shell's lock, touch (FT3519 as ft5x06), buttons,
+Wi-Fi (ath11k), Bluetooth, battery, the sound card, sensors
+(accelerometer, light, proximity through the SLPI) and three cameras
+listed by libcamera all pass.
+
+## 2026-12-25: USB 3, plug orientation and moisture detection
+
+Kernel `7.3.0-rc6-ingot-g75abb79f872a`, omamobile-device-ingot 0.4.7.
+
+- [V] **SuperSpeed lanes**: QMP USB3/DP combo PHY at `0x88e8000` ->
+  ON Semi NB7VPQ904M redriver (stock `onnn,redriver` at `0x1c` on the
+  FSA4480's I2C bus, i2c5) -> connector. The stock redriver node has no
+  supply; the mainline driver needed `vcc-supply` made truly optional.
+- [V] **The PHY needs the SM8475 compatible**
+  (`qcom,sm8475-qmp-usb3-dp-phy`, mainline since 7.3). With the SM8450
+  init table the PHY times out in init (-110) and takes the whole DWC3
+  core down, USB 2 included.
+- [V] **Build the PHY and redriver in** (`device/ingot/kernel.config`).
+  As modules they came up at about 46 s; the initramfs binds the gadget
+  only while it waits for a UDC (30 s), so the phone had no USB link.
+- [V] **Orientation comes from TLMM GPIO 91**, not from pmic_glink
+  altmode: the battery firmware sent no `USBC_NOTIFY_IND` at all, even on
+  a plug event (a debug build of `pmic_glink_altmode` saw only the
+  `ALTMODE_PAN_EN` acknowledgement). GPIO 91 is stock's
+  `usb3phy_portselect`; high means reversed, as on the SM8450 HDK. Without
+  it USB 3 trained with the plug one way up only.
+- [V] Result: SuperSpeed Plus Gen 2x1 (10 Gbit/s) both ways up on an AMD
+  600-series xHCI port and an Intel Thunderbolt 4 (Maple Ridge) port.
+  Phone-to-host transfers over NCM ran at 1.2-1.5 Gbit/s through SSH,
+  10 runs of 1 GB with no stalls.
+- [V] **NCM transmit stalls of 40-90 s** at USB 2 speed (about 1 run in
+  4) were the f_ncm timer-flush bug fixed upstream by commit
+  78585f90feb3 ("usb: gadget: f_ncm: restart the TX timer if the TX
+  freelist is empty"); backported.
+- [V] **USB moisture detection**: the battery firmware's check
+  (`BC_USB_STATUS_SET` 0x33, property `USB_MOISTURE_DET_EN`) flags moisture
+  on a dry phone on Thunderbolt ports within 15-30 s, under this kernel
+  and under an Android build on a second Saga, on the same ports and
+  cables (the phones swapped). The firmware
+  only reports it: with detection on and `moisture_detected` at 1, the
+  link stayed at 10 Gbit/s and VBUS stayed on. qcom_battmgr now exposes
+  `moisture_detection` and `moisture_detected`; omamobile-device-ingot
+  0.4.7 boots with detection off (`usb_moisture_detection=0`).
+- [I] The Thunderbolt hosts drive SBU for their sideband, which is what
+  the moisture check senses; the AMD port did not trip it in the same
+  test.
+- Host note: on the test host one USB-C port routes SuperSpeed to the
+  Thunderbolt controller and USB 2 to a chipset header, so a USB 2 link
+  shows up on a different bus; the Saga's bootloader fastboot did not
+  enumerate on that port.
+
+## 2026-12-25: cameras
+
+- [V] IMX766 (rear main, with DW9784 focus), IMX563 (rear wide) and IMX481
+  (front) probe and stream through CAMSS and libcamera's software ISP.
+- [V] DW9784 focus target is register `0xd013` (16-bit, 0-2047, rest
+  1023, 0 = far), from the stock CamX actuator parameters.
+- [V] The GPU debayer path gives black frames on this GPU; the device
+  package selects the CPU software ISP (`LIBCAMERA_SOFTISP_MODE=cpu`).
+- Open: the IMX563 4032x3024 mode shows banding and column offsets;
+  1080p is clean.

@@ -1,0 +1,9 @@
+[Unit]
+Description=Mark the booted A/B slot successful (Qualcomm GPT attributes)
+Documentation=file:///usr/bin/omamobile-qcom-boot-success
+After=multi-user.target
+ConditionPathExists=/sys/block/sde
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-qcom-boot-success

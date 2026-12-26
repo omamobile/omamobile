@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Copies of the modem's EFS partitions, made once, read-only.
+[Unit]
+Description=Solana Saga modem EFS copies
+ConditionPathExists=!/etc/omamobile/modem.disable
+Before=omamobile-ingot-rmtfs.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-ingot-modem efs-init

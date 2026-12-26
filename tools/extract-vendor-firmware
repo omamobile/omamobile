@@ -3,7 +3,8 @@
 # extract-vendor-firmware: stage device-specific firmware from the owner's
 # own image. Pixel factory images support cheetah, panther, lynx, raven,
 # tegu, komodo, husky, akita and kodiak. Dipper takes vendor, modem and Bluetooth
-# partition roots, and enchilada images of those partitions (-d).
+# partition roots, enchilada images of those partitions, and ingot images
+# of its modem and Bluetooth partitions (-d).
 #
 # Proprietary firmware is not ours to redistribute, so Omamobile never
 # ships it. This stages files from the user's own image and renames them to
@@ -116,6 +117,46 @@
 # kernel's qcom_pd_mapper has SDM845's domains). The vendor's build.prop must
 # say OnePlus6 and the modem image's verinfo/ver_info.txt an SDM845 build;
 # -f skips both checks.
+#
+# The Solana Saga (-d ingot) takes images of its own modem and bluetooth
+# partitions (FAT), read as enchilada's: SOURCE is a directory holding them
+# as NON-HLOS.bin and BTFM.bin (OSOM's factory package's names, or
+# tools/nv-backup's modem_a.img and bluetooth_a.img; modem.img and
+# bluetooth.img are taken first, as for enchilada). Nothing comes from
+# the vendor partition, which this phone keeps inside super:
+#
+#   modem/image/{adsp,a730_zap,modem,ipa_fws,slpi}.mdt -> qcom/sm8475/osom/ingot/*.mbn
+#   modem/image/<the same>.bNN                  -> beside the matching .mbn
+#   modem/image/modem_pr/...                    -> qcom/sm8475/osom/ingot/modem_pr/...
+#   bluetooth/image/hpbtfw21.tlv                -> qca/{wcn,}hpbtfw21.tlv
+#   bluetooth/image/hpnv21g.bin                 -> qca/{wcn,}hpnv21g.bin
+#   modem/image/qca6490/bdwlang.elf             -> ath11k/WCN6855/hw2.1/board-2.bin
+#
+# The split images are checked as enchilada's are, and the Bluetooth files
+# as btqca reads them; the chip is the WCN6855's GF variant, so btqca asks
+# for hpnv21g.bin. btqca asks for the wcn-prefixed names first and
+# linux-firmware-atheros has files under them (a generic rampatch and NVM,
+# without this board's tuning), so each file goes under both names and
+# replaces linux-firmware's under either. The
+# Wi-Fi board data (bdwlang.elf, the GF board's) goes into a board-2.bin
+# under the name ath11k builds from the chip and the device tree's
+# calibration variant (OSOM_ingot), whole: ath11k sends an ELF board file
+# to the chip as it is. Stock's board data has no MAC address (Android
+# sends it to the chip separately), and with none ath11k's interface is
+# 00:00:00:00:00:00, so -n SERIAL (the phone's serial number, from
+# fastboot getvar serialno; the phone's Linux side can't read it) writes
+# a locally administered one derived from it, the same on every run: 02,
+# then the first five bytes of sha256("SERIAL-wlan0"). It goes at 0x0e of
+# the board data, and the word at 0x0a is set so the 16-bit words still
+# XOR to 0xffff, as the chip checks. The Wi-Fi firmware itself (amss.bin,
+# m3.bin) is linux-firmware's nfa765 build: stock's amss20.bin crashes
+# under ath11k. modem_pr is the modem's carrier configuration (MCFG), which
+# the modem reads through tqftpserv from beside its own image (tqftpserv
+# looks in the remoteproc's firmware directory, updates/ first); the tree
+# is listed with mdir and copied file by file, each one in the checksum
+# list. Not copied: the protection-domain maps (*.jsn: the kernel's
+# qcom_pd_mapper has SM8475's). The modem image's verinfo/ver_info.txt must name a
+# Palima (SM8475) build; -f skips that check.
 #
 # The Pixel 9a (-d tegu; <board> is "google,zumapro-tegu"):
 #
@@ -259,7 +300,8 @@
 #
 # Needs: unzip, debugfs (e2fsprogs); simg2img if vendor.img is sparse;
 # lpunpack if the image only has super.img; fsck.erofs (erofs-utils) if vendor is EROFS;
-# for enchilada mcopy (mtools) and python3, and no unzip.
+# for enchilada mcopy (mtools) and python3, and no unzip; for ingot mcopy
+# and python3 only.
 set -euo pipefail
 # debugfs and friends live in /sbin on Debian-like hosts
 export PATH=$PATH:/usr/sbin:/sbin
@@ -273,16 +315,28 @@ WIFI_CHIP="4389c1"
 BT_CHIP="BCM4389C1"
 # What the Bluetooth refusal calls the patch, where BT_CHIP is a pattern
 BT_NAME=""
-# dipper and enchilada: the phone's own partitions, not a Pixel factory
+# dipper, enchilada and ingot: the phone's own partitions, not a Pixel factory
 # image, so none of the Pixel checks, outputs or messages below apply
 OWN_PARTS=""
 # ro.product.vendor.device, where it isn't the codename, and a hint for
 # the refusal of another
 VENDOR_DEVICE="" VENDOR_HINT=""
-# enchilada: the partition images (IMG[modem] ...) and the split images
-# (partition root/path/name, without .mdt), mapped once they are read
-declare -A IMG=()
-SPLIT=()
+# enchilada and ingot: the partition images (IMG[modem] ...) and the split
+# images (partition root/path/name, without .mdt), mapped once they are read;
+# PARTS, the partitions SOURCE holds images of; PART_NAMES, each one's
+# image names besides P.img and P_a.img (OSOM's factory names); the modem
+# image's build must start with MODEM_META (MODEM_SOC, with its article,
+# in the refusal)
+declare -A IMG=() PART_NAMES=()
+SPLIT=() PARTS=() PART_IMAGES="" MODEM_META="" MODEM_SOC=""
+# ingot: directory trees in a FAT image (root/path), each file mapped to
+# QCOM_FW/<the tree's name>/... once it is read
+TREES=()
+# ingot: the phone's serial number (-n), for its Wi-Fi MAC address
+SERIAL=""
+# ingot: the Wi-Fi board data in the modem image, the board-2.bin it goes
+# into, and the board's name there
+WLAN_BDF="" WLAN_BOARD="" WLAN_BOARD_NAME=""
 DEST_REL="usr/lib/firmware/updates"
 
 # source path in the vendor partition -> path under $DEST_REL
@@ -313,17 +367,22 @@ Usage: extract-vendor-firmware [-d DEV] [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
            directory containing vendor/, modem/ and bluetooth/ partition copies.
            For enchilada, a directory holding the modem, bluetooth and vendor
            partition images as P.img (a stock image's) or P_a.img (the phone's,
-           from tools/nv-backup -d enchilada --firmware DIR); P.img goes first
+           from tools/nv-backup -d enchilada --firmware DIR); P.img goes first.
+           For ingot, a directory holding the modem and bluetooth partition
+           images as P.img, P_a.img or OSOM's factory NON-HLOS.bin and BTFM.bin
   -o DIR   staging root to write into (default: ./out/vendor-firmware); a
            successful run replaces this script's earlier outputs there
   -w DIR   scratch directory for the ~1 GB vendor.img (default: a temp dir in \$TMPDIR)
-  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada
+  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper,
+           enchilada or ingot
   -r RADIO komodo: add Wi-Fi and Bluetooth for G6BB_V27_KM4 (BCM4390 B1)
            only if you have identified this module on your phone. Without -r
            only cs40l26.wmfw is staged, replacing any earlier output
   -s SKU   husky: the hardware SKU (androidboot.hardware.sku), which picks the NVRAM
+  -n SERIAL ingot (required): the phone's serial number (fastboot getvar serialno), from
+           which its Wi-Fi MAC address is made
   -f       skip the device checks (android-info.txt board=$DEVICE, the vendor build.prop;
-           enchilada's modem image build); dipper always requires vendor/build.prop
+           enchilada's and ingot's modem image build); dipper always requires vendor/build.prop
            to identify the backup as dipper
   -c FILE  also copy the camera HAL APEX (/vendor/apex/com.google.pixel.camera.hal.apex)
            to FILE, for tools/extract-camera-data --apex (tools/phone-provision uses it)
@@ -343,11 +402,12 @@ need() { command -v "$1" >/dev/null || die "$1 not found ($2)"; }
 
 OUT="./out/vendor-firmware" WORK="" FORCE="" CAMERA_APEX="" DEVICE_OPT=cheetah
 SKU="" RADIO=""
-while getopts "o:w:c:d:s:r:fh" opt; do
+while getopts "o:w:c:d:s:n:r:fh" opt; do
   case $opt in
     o) OUT=$OPTARG ;;
     d) DEVICE_OPT=$OPTARG ;;
     s) SKU=$OPTARG ;;
+    n) SERIAL=$OPTARG ;;
     r) RADIO=${OPTARG:-unknown} ;;
     c) CAMERA_APEX=$(realpath -m -- "$OPTARG") ;;
     w) WORK=$OPTARG ;;
@@ -546,6 +606,7 @@ case $DEVICE_OPT in
     # laid out as dipper's backup, and the split images' .mdt and .bNN are
     # mapped from there (the header)
     DEVICE=enchilada OWN_PARTS=1 VENDOR_DEVICE=OnePlus6 BT_CHIP=""
+    PART_IMAGES=1 PARTS=(modem bluetooth vendor) MODEM_META=SDM845. MODEM_SOC="an SDM845"
     VENDOR_HINT="a custom ROM's vendor? put a stock OxygenOS vendor.img in SOURCE: it is taken before vendor_a.img"
     QCOM_FW=qcom/sdm845/OnePlus/enchilada
     SPLIT=(modem/image/adsp modem/image/cdsp modem/image/slpi modem/image/modem
@@ -556,9 +617,34 @@ case $DEVICE_OPT in
       "bluetooth/image/crnv21.bin|qca/OnePlus/enchilada/crnv21.bin"
       "bluetooth/image/crbtfw21.tlv|qca/crbtfw21.tlv"
     ) ;;
-  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada)" ;;
+  ingot)
+    # Solana Saga: as enchilada, from the modem and bluetooth images only
+    # (the header); the board-2.bin is built after the map is copied
+    DEVICE=ingot OWN_PARTS=1 BT_CHIP=""
+    PART_IMAGES=1 PARTS=(modem bluetooth) MODEM_META=Palima. MODEM_SOC="a Palima (SM8475)"
+    PART_NAMES=([modem]=NON-HLOS.bin [bluetooth]=BTFM.bin)
+    QCOM_FW=qcom/sm8475/osom/ingot
+    WLAN_BDF=modem/image/qca6490/bdwlang.elf
+    WLAN_BOARD=ath11k/WCN6855/hw2.1/board-2.bin
+    # ath11k's board name: the chip's PCI IDs, QMI chip and board ids, and
+    # the device tree's qcom,calibration-variant
+    WLAN_BOARD_NAME="bus=pci,vendor=17cb,device=1103,subsystem-vendor=17cb,subsystem-device=0108,qmi-chip-id=18,qmi-board-id=255,variant=OSOM_ingot"
+    SPLIT=(modem/image/adsp modem/image/a730_zap modem/image/modem modem/image/ipa_fws modem/image/slpi)
+    TREES=(modem/image/modem_pr)
+    MAP=(
+      "bluetooth/image/hpbtfw21.tlv|qca/wcnhpbtfw21.tlv"
+      "bluetooth/image/hpbtfw21.tlv|qca/hpbtfw21.tlv"
+      "bluetooth/image/hpnv21g.bin|qca/wcnhpnv21g.bin"
+      "bluetooth/image/hpnv21g.bin|qca/hpnv21g.bin"
+    ) ;;
+  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper, enchilada or ingot)" ;;
 esac
 [[ $DEVICE == komodo || -z $RADIO ]] || die "-r is for komodo only"
+[[ $DEVICE == ingot || -z $SERIAL ]] || die "-n is for ingot only"
+if [[ $DEVICE == ingot ]]; then
+  [[ -n $SERIAL ]] || die "ingot needs -n SERIAL, the phone's serial number (fastboot getvar serialno), for its Wi-Fi MAC address"
+  [[ $SERIAL =~ ^[A-Za-z0-9]+$ ]] || die "-n: '$SERIAL' is not a serial number (letters and digits)"
+fi
 [[ $DEVICE == husky || -z $SKU ]] || die "-s is for husky only"
 # The camera data flow (tools/extract-camera-data) exists for cheetah only
 [[ $DEVICE == cheetah || -z $CAMERA_APEX ]] || die "-c is cheetah's (no camera support for $DEVICE yet)"
@@ -589,13 +675,16 @@ if [[ $DEVICE == dipper ]]; then
     done
     ((segments > 0)) || die "$srcdir/$name has no .bNN segment in the Dipper backup"
   done
-elif [[ $DEVICE == enchilada ]]; then
-  [[ -d $SRC ]] || die "enchilada SOURCE must be a directory holding the modem, bluetooth and vendor partition images"
-  for p in modem bluetooth vendor; do
-    if [[ -f $SRC/$p.img ]]; then IMG[$p]=$SRC/$p.img
-    elif [[ -f $SRC/${p}_a.img ]]; then IMG[$p]=$SRC/${p}_a.img
-    else die "$SRC holds no $p.img or ${p}_a.img (the $p partition's image)"
-    fi
+elif [[ -n $PART_IMAGES ]]; then
+  [[ -d $SRC ]] || die "$DEVICE SOURCE must be a directory holding the ${PARTS[*]} partition images"
+  for p in "${PARTS[@]}"; do
+    for f in "$p.img" "${p}_a.img" ${PART_NAMES[$p]:+"${PART_NAMES[$p]}"}; do
+      [[ -f $SRC/$f ]] || continue
+      IMG[$p]=$SRC/$f
+      break
+    done
+    [[ -n ${IMG[$p]:-} ]] ||
+      die "$SRC holds no $p.img or ${p}_a.img${PART_NAMES[$p]:+ or ${PART_NAMES[$p]}} (the $p partition's image)"
   done
   # modem and bluetooth are FAT: the boot sector's signature, and FAT12/16's
   # or FAT32's file system type
@@ -606,8 +695,9 @@ elif [[ $DEVICE == enchilada ]]; then
       die "${IMG[$p]} is not a FAT image (the $p partition holds a FAT file system)"
   done
   need mcopy "install mtools"
+  ((${#TREES[@]} == 0)) || need mdir "install mtools"
   need python3 "install python3"
-  say "Images: modem ${IMG[modem]##*/}, bluetooth ${IMG[bluetooth]##*/}, vendor ${IMG[vendor]##*/} (in $SRC)"
+  say "Images: modem ${IMG[modem]##*/}, bluetooth ${IMG[bluetooth]##*/}${IMG[vendor]:+, vendor ${IMG[vendor]##*/}} (in $SRC)"
 else
   [[ -f "$SRC" ]] || die "no such file: $1"
 fi
@@ -699,6 +789,8 @@ fetch_vendor() {
 
 if [[ $DEVICE == dipper ]]; then
   get_file() { [[ -s "$SRC/$1" ]] && cp -- "$SRC/$1" "$2"; }
+elif [[ -n $PART_IMAGES && -z ${IMG[vendor]:-} ]]; then
+  get_file() { return 1; }   # no vendor image (ingot): nothing to read from one
 else
 if [[ $DEVICE == enchilada ]]; then
   # Read where it is (debugfs and fsck.erofs only read it); a sparse image
@@ -768,6 +860,8 @@ fi
 # partition itself says which device it was built for.
 if [[ $DEVICE == dipper ]]; then
   say "Source: local Dipper vendor, modem and Bluetooth backup copies"
+elif [[ -n $PART_IMAGES && -z ${IMG[vendor]:-} ]]; then
+  :   # no vendor partition: the modem image's build is checked below
 elif get_file build.prop "$WORK/build.prop"; then
   dev=$(sed -n 's/^ro.product.vendor.device=//p' "$WORK/build.prop" | sed -n 1p)
   [[ "$dev" == "${VENDOR_DEVICE:-$DEVICE}" || -n "$FORCE" ]] ||
@@ -777,12 +871,12 @@ else
   [[ -n "$FORCE" ]] || die "build.prop can't be read from vendor.img${reason:+: $reason}; use -f to override"
 fi
 
-# enchilada: every file the map names, and each split image's .mdt with
-# every .bNN its program headers can have, read out of the images into
-# $WORK/src (modem/, bluetooth/ and vendor/ roots); a file that can't be
-# read is left out, and the map below names it. Then the map copies from
+# enchilada and ingot: every file the map names, and each split image's
+# .mdt with every .bNN its program headers can have, read out of the images
+# into $WORK/src (modem/, bluetooth/ and vendor/ roots); a file that can't
+# be read is left out, and the map below names it. Then the map copies from
 # that tree, as dipper's from its backup.
-if [[ $DEVICE == enchilada ]]; then
+if [[ -n $PART_IMAGES ]]; then
   src="$WORK/src"
   # One file ($2, no leading /) out of partition $1's FAT image into $3.
   # mtools reads the image as a file, nothing is mounted. MTOOLS_SKIP_CHECK
@@ -803,13 +897,13 @@ if [[ $DEVICE == enchilada ]]; then
     ((ok)) || rm -f -- "$src/$1"
     ((ok))
   }
-  # The modem image's build (verinfo/ver_info.txt): SDM845's, unless -f
+  # The modem image's build (verinfo/ver_info.txt): MODEM_SOC's, unless -f
   meta=""
   if read_part modem/verinfo/ver_info.txt; then
     meta=$(sed -n 's/.*"Meta_Build_ID": *"\([^"]*\)".*/\1/p' "$src/modem/verinfo/ver_info.txt" | sed -n 1p)
   fi
-  [[ $meta == SDM845.* || -n $FORCE ]] ||
-    die "${IMG[modem]} is not an SDM845 modem image (verinfo/ver_info.txt: ${meta:-no Meta_Build_ID}); use -f to override"
+  [[ $meta == "$MODEM_META"* || -n $FORCE ]] ||
+    die "${IMG[modem]} is not $MODEM_SOC modem image (verinfo/ver_info.txt: ${meta:-no Meta_Build_ID}); use -f to override"
   say "Modem image: ${meta:-unknown build}"
   for entry in "${MAP[@]}"; do read_part "${entry%%|*}" || true; done
   for s in "${SPLIT[@]}"; do
@@ -826,6 +920,20 @@ if [[ $DEVICE == enchilada ]]; then
       read_part "$b" && MAP+=("$b|$QCOM_FW/${b##*/}") || true
     done
   done
+  # Each tree's files (mdir -/ lists them as ::/path, directories with a
+  # trailing /); an empty or unreadable tree is refused
+  for tr in "${TREES[@]}"; do
+    files=$(MTOOLS_SKIP_CHECK=1 mdir -/ -b -i "${IMG[${tr%%/*}]}" "::/${tr#*/}" 2>/dev/null | sed -n 's|^::/||p' | grep -v '/$') || files=""
+    [[ -n $files ]] || die "${IMG[${tr%%/*}]} has no /${tr#*/}, or it could not be read"
+    while IFS= read -r f; do
+      [[ $f == "${tr#*/}/"* && $f != *..* ]] || die "${IMG[${tr%%/*}]}: unexpected path /$f under /${tr#*/}"
+      read_part "${tr%%/*}/$f" || die "${IMG[${tr%%/*}]} has /$f, but it could not be read"
+      MAP+=("${tr%%/*}/$f|$QCOM_FW/${tr##*/}/${f#"${tr#*/}"/}")
+    done <<< "$files"
+  done
+  # ingot: the Wi-Fi board data, made into board-2.bin below
+  [[ -z ${WLAN_BDF:-} ]] || read_part "$WLAN_BDF" ||
+    die "${IMG[modem]} has no /${WLAN_BDF#*/}, or it could not be read"
   get_file() { [[ -s "$src/$1" ]] && cp -- "$src/$1" "$2"; }
 fi
 
@@ -841,7 +949,7 @@ for entry in "${MAP[@]}"; do
   if ! get_file "$from" "$dest/$to"; then
     if [[ $DEVICE == dipper ]]; then
       die "local Dipper backup/$from is missing or could not be copied"
-    elif [[ $DEVICE == enchilada ]]; then
+    elif [[ -n $PART_IMAGES ]]; then
       die "${IMG[${from%%/*}]} has no /${from#*/}, or it could not be read"
     fi
     die "/vendor/$from is missing from this image or could not be copied"
@@ -853,6 +961,59 @@ for entry in "${MAP[@]}"; do
     printf '  /vendor/%-28s -> /%s/%s\n' "$from" "$DEST_REL" "$to"
   fi
 done
+
+# ingot: the Wi-Fi board data as ath11k loads it, a board-2.bin (magic
+# "QCA-ATH11K-BOARD", then one board element holding the board's name and
+# its data, each padded to four bytes), the board data whole with this
+# phone's MAC address in it (the header)
+wlan_mac=""
+if [[ -n $WLAN_BDF ]]; then
+  board_py=$(cat <<'PY'
+import hashlib, struct, sys
+bdf_path, out, name, serial = sys.argv[1:5]
+elf = bytearray(open(bdf_path, "rb").read())
+def bad(why):
+    sys.exit(f"bdwlang.elf {why}")
+if len(elf) < 52 or elf[:4] != b"\x7fELF" or elf[4] != 1 or elf[5] != 1:
+    bad("is not a 32-bit little-endian ELF file")
+phoff, = struct.unpack_from("<I", elf, 28)
+phentsize, phnum = struct.unpack_from("<HH", elf, 42)
+if phentsize != 32 or not phnum or phoff + 32 * phnum > len(elf):
+    bad("does not hold its program headers")
+loads = [p for p in (struct.unpack_from("<8I", elf, phoff + 32 * i) for i in range(phnum))
+         if p[0] == 1 and p[4]]
+if len(loads) != 1:
+    bad("has no board data segment" if not loads else "has more than one loadable segment")
+off, size = loads[0][1], loads[0][4]
+if size < 0x14 or size % 2 or off + size > len(elf):
+    bad("has a board data segment that is cut short or not whole 16-bit words")
+def xor(seg):
+    x = 0
+    for (w,) in struct.iter_unpack("<H", seg):
+        x ^= w
+    return x
+if xor(elf[off:off + size]) != 0xFFFF:
+    bad("board data fails its checksum (its 16-bit words don't XOR to 0xffff)")
+mac = bytes([0x02]) + hashlib.sha256(f"{serial}-wlan0".encode()).digest()[:5]
+elf[off + 0x0E:off + 0x14] = mac
+struct.pack_into("<H", elf, off + 0x0A, 0)
+struct.pack_into("<H", elf, off + 0x0A, xor(elf[off:off + size]) ^ 0xFFFF)
+assert xor(elf[off:off + size]) == 0xFFFF
+def ie(kind, data):
+    return struct.pack("<II", kind, len(data)) + data + bytes(-len(data) % 4)
+board = ie(0, name.encode()) + ie(1, bytes(elf))   # ATH11K_BD_IE_BOARD_{NAME,DATA}
+magic = b"QCA-ATH11K-BOARD\0"
+open(out, "wb").write(magic + bytes(-len(magic) % 4) + ie(0, board))   # ATH11K_BD_IE_BOARD
+print(":".join("%02x" % b for b in mac))
+PY
+)
+  mkdir -p "$dest/$(dirname "$WLAN_BOARD")"
+  wlan_mac=$(python3 -I -c "$board_py" "$src/$WLAN_BDF" "$dest/$WLAN_BOARD" "$WLAN_BOARD_NAME" "$SERIAL" 2>&1) ||
+    die "${wlan_mac:-the Wi-Fi board data could not be made into board-2.bin}"
+  chmod 0644 "$dest/$WLAN_BOARD"
+  MAP+=("$WLAN_BDF|$WLAN_BOARD")
+  printf '  /%-52s -> /%s/%s\n' "$WLAN_BDF" "$DEST_REL" "$WLAN_BOARD"
+fi
 
 # The AoC's sensor registry (which sensors this board has, their buses and
 # settings), read by omamobile-sensor-proxy; without it only virtual sensors.
@@ -969,18 +1130,22 @@ if [[ $DEVICE == panther ]]; then
   mfc_ver=$(od -An -tx4 -j $((mfc_size - 4)) -N4 "$dest/s5p-mfc-v15.fw" | tr -d ' ')
 fi
 
-# enchilada: each split image as the kernel will load it. mdt_loader takes
+# enchilada and ingot: each split image as the kernel will load it. mdt_loader takes
 # an image as split once one segment runs past the file
 # (qcom_mdt_bins_are_split), and then reads every loadable segment from its
 # .bNN, which must be exactly the segment's size; q6v5_mss reads the modem's
-# segments one by one, from the file when one starts inside it. Loadable:
+# segments one by one, from the file when one starts inside it (enchilada's
+# modem: the check takes "mss"; ingot loads every image through
+# qcom_q6v5_pas, whose .mdt can hold only the headers and hash with a later
+# segment's file offset inside it, as stock's ipa_fws does). Loadable:
 # PT_LOAD, not the hash segment, with a size in memory (mdt_phdr_loadable,
 # q6v5_phdr_valid). The hash (qcom_mdt_read_metadata) follows the first
 # segment in the file, sits in its own segment inside it, or is its .bNN.
-if [[ $DEVICE == enchilada ]]; then
+if [[ -n $PART_IMAGES ]]; then
   mdt_check=$(cat <<'PY'
 import os, struct, sys
 path = sys.argv[1]
+mss = sys.argv[2:] == ["mss"]
 name = os.path.basename(path)
 data = open(path, "rb").read()
 size = len(data)
@@ -1014,19 +1179,23 @@ for i, (p_type, offset, _, _, filesz, memsz, _, _) in enumerate(phdrs):
         bad(f"segment {i} is bigger in the file than in memory")
     if not split:
         continue
-    if offset < size < offset + filesz:
+    if mss and offset < size < offset + filesz:
         bad(f"segment {i} starts inside the file and runs past its end")
     if not segment_ok(i, filesz):
         bad(f"segment {i}: {os.path.basename(segment(i))} is missing or not {filesz} bytes")
 PY
 )
   for s in "${SPLIT[@]}"; do
-    msg=$(python3 -I -c "$mdt_check" "$dest/$QCOM_FW/${s##*/}.mbn" 2>&1) || die "${msg:-${s##*/}.mbn failed its check}"
+    loader=pas
+    [[ $DEVICE != enchilada ]] || loader=mss
+    msg=$(python3 -I -c "$mdt_check" "$dest/$QCOM_FW/${s##*/}.mbn" "$loader" 2>&1) || die "${msg:-${s##*/}.mbn failed its check}"
   done
-  for f in mba wlanmdsp; do
-    [[ $(od -An -tx1 -N4 "$dest/$QCOM_FW/$f.mbn" | tr -d ' ') == 7f454c46 ]] ||
-      die "$f.mbn is not an ELF file"
-  done
+  if [[ $DEVICE == enchilada ]]; then
+    for f in mba wlanmdsp; do
+      [[ $(od -An -tx1 -N4 "$dest/$QCOM_FW/$f.mbn" | tr -d ' ') == 7f454c46 ]] ||
+        die "$f.mbn is not an ELF file"
+    done
+  fi
   # btqca: a TLV header (type in the low byte, then the length) for the rest
   # of the file; the rampatch's type is 1
   tlv_fits() {
@@ -1034,8 +1203,13 @@ PY
     tl=$(od -An -tu4 -N4 "$1" | tr -d ' ')
     [[ $tl =~ ^[0-9]+$ ]] && ((tl >> 8 == $(stat -c %s "$1") - 4)) && [[ -z ${2:-} || $((tl & 255)) == "$2" ]]
   }
-  tlv_fits "$dest/qca/crbtfw21.tlv" 1 || die "crbtfw21.tlv is not a Qualcomm Bluetooth rampatch (a TLV of type 1 that fills the file)"
-  tlv_fits "$dest/qca/OnePlus/enchilada/crnv21.bin" || die "crnv21.bin is not a Qualcomm Bluetooth NVM (a TLV that fills the file)"
+  if [[ $DEVICE == enchilada ]]; then
+    rampatch=qca/crbtfw21.tlv nvm=qca/OnePlus/enchilada/crnv21.bin
+  else
+    rampatch=qca/hpbtfw21.tlv nvm=qca/hpnv21g.bin
+  fi
+  tlv_fits "$dest/$rampatch" 1 || die "${rampatch##*/} is not a Qualcomm Bluetooth rampatch (a TLV of type 1 that fills the file)"
+  tlv_fits "$dest/$nvm" || die "${nvm##*/} is not a Qualcomm Bluetooth NVM (a TLV that fills the file)"
 fi
 
 ver= bt=""
@@ -1061,6 +1235,10 @@ elif [[ $DEVICE == lynx ]]; then
   say "Wi-Fi firmware: $wlan_ver (Qualcomm WCN6855); Bluetooth's comes from linux-firmware"
 elif [[ $DEVICE == enchilada ]]; then
   say "Mapped OnePlus 6 firmware: ${#SPLIT[@]} split Qualcomm images with their segments, mba, wlanmdsp and Bluetooth's rampatch and NVM"
+elif [[ $DEVICE == ingot ]]; then
+  say "Mapped Solana Saga firmware: ${#SPLIT[@]} split Qualcomm images with their segments, the modem's carrier configuration, Bluetooth's rampatch and NVM, and the Wi-Fi board data"
+  say "Wi-Fi MAC address: $wlan_mac (from serial $SERIAL)"
+  say "Wi-Fi firmware: linux-firmware-atheros's WCN6855 hw2.1 nfa765, nothing from this image"
 else
 say "Wi-Fi firmware: ${ver:-unknown version}"
 fi
