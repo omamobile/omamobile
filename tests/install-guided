@@ -940,6 +940,7 @@ fresh
 if guided "\n"; then fail "the warning must be accepted"; fi
 says "The phone is erased" && says "replaces Android" && says "Emergency calls (911, 112) don't work on" && says "Keep another phone for emergencies" && says "You can go back" && says "https://omamobile.org/devices/testdev" ||
   fail "the warning names the wipe, the new system, emergency calls and the way back"
+says "What you keep on it is not encrypted yet" && says "The lock screen doesn't protect a lost or stolen phone" || fail "the warning says the data isn't encrypted"
 [[ -z $(record warning) && -z $(writes) ]] || fail "a warning that wasn't accepted is not recorded, and nothing is written"
 if guided "no\n"; then fail "'no' is not acceptance"; fi
 guided "$ALL" || fail "the install goes on once the warning is accepted"
