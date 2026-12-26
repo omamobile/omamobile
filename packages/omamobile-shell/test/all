@@ -157,7 +157,7 @@ grep -c 'Keys.onEscapePressed: root.backRequested()' plugins/omamobile.quicksett
 grep -c 'listAtEnd: list.visible && list.atYEnd' plugins/omamobile.quicksettings/WifiPanel.qml >/dev/null || fail "WifiPanel: wifiPanel says whether the list shows its last row"
 grep -c 'if (root.actionsOpen && root.actionPage === "pick") root.actionPage = "menu"' plugins/omamobile.switcher/Switcher.qml >/dev/null || fail "recent apps: Escape on Show with… goes back to the menu"
 hs=plugins/omamobile.home/HomeSheets.qml
-grep -c 'onPatchChanged: sheets.settingsUnsaved = HomeModel.settingsChanged(patch, config)' "$hs" >/dev/null || fail "the settings sheet knows its unsaved edits"
+grep -c 'sheets.settingsUnsaved = HomeModel.settingsChanged(p, config)' "$hs" >/dev/null || fail "the settings sheet knows its unsaved edits"
 grep -c 'MouseArea { anchors.fill: parent; onClicked: sheets.requestClose() }' "$hs" >/dev/null || fail "a tap outside a sheet asks about unsaved settings"
 grep -c 'if (which === "settings" && settingsUnsaved) askDiscard()' "$hs" >/dev/null || fail "leaving unsaved settings asks first"
 grep -c 'label: "Discard changes"' "$hs" >/dev/null || fail "unsaved settings are dropped only by Discard changes"
@@ -875,18 +875,37 @@ rc=0; XDG_CACHE_HOME=$loc/d OMAMOBILE_WHERE_AM_I=$loc/none bash plugins/omamobil
   || fail "locate.sh reports no position"
 rc=0; XDG_CACHE_HOME=$loc/d OMAMOBILE_WHERE_AM_I=$loc/missing bash plugins/omamobile.home/locate.sh >/dev/null 2>&1 || rc=$?; [[ $rc == 2 ]] \
   || fail "locate.sh reports GeoClue missing"
-# The hint to turn Location on only when the switch is off.
+# Location is said to be off only when the switch is.
 mkdir "$loc/bin"
 for sw in enabled disabled; do
   printf '#!/bin/sh\n[ "$*" = "is-enabled omamobile-gnss-nmea.socket" ] && echo %s\n' "$sw" >"$loc/bin/systemctl"; chmod +x "$loc/bin/systemctl"
   said=$(PATH="$loc/bin:$PATH" XDG_CACHE_HOME=$loc/d OMAMOBILE_WHERE_AM_I=$loc/none bash plugins/omamobile.home/locate.sh 2>&1 >/dev/null) || :
   case $sw in
-    enabled) [[ $said == "No position found" ]] || fail "locate.sh with Location on doesn't say to turn it on (got: $said)" ;;
-    disabled) [[ $said == *"turn Location on"* ]] || fail "locate.sh with Location off says to turn it on (got: $said)" ;;
+    enabled) [[ $said == "No position found" ]] || fail "locate.sh with Location on doesn't say it is off (got: $said)" ;;
+    disabled) [[ $said == "Location is off" ]] || fail "locate.sh with Location off says so, in plain words (got: $said)" ;;
   esac
 done
 rm -rf "$loc"
 pass "weather location helper"
+
+rc=0; out=$(bash test/weather-widget 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "the weather widget's messages # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^(PASS|QDEBUG)' >&2; fail "the weather widget's messages (test/weather-widget)"
+else
+  pass "the weather widget's messages stay inside it at every size and text size"
+fi
+
+# What is typed is what is saved, also the word the keyboard still composes.
+rc=0; out=$(bash test/home-typing 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "typing into the home screen's sheets # SKIP no g++ or Qt headers"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^ok' >&2; fail "typing into the home screen's sheets (test/home-typing)"
+else
+  pass "typing into the home screen's sheets: the word still being composed is saved, and asked about, too"
+fi
 
 # The user's own widgets: the tool, its tests, and what ships with it.
 python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-widget || fail "omamobile-widget parses"

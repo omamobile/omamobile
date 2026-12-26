@@ -2,3 +2,5 @@ module qs.Ui
 BorderSurface 1.0 BorderSurface.qml
 TextField 1.0 TextField.qml
 PanelSlider 1.0 PanelSlider.qml
+Button 1.0 Button.qml
+ToggleSwitch 1.0 ToggleSwitch.qml

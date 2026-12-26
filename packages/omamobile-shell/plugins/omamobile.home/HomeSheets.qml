@@ -85,6 +85,23 @@ Item {
     flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
   }
 
+  // What a field shows. The word the on-screen keyboard is still composing
+  // (its word prediction) is not in the field's `text` yet, and nothing here
+  // can ask for it: over Wayland Qt.inputMethod.commit() doesn't put it there.
+  function typedText(field) {
+    var text = field.text, composing = field.preeditText
+    return composing ? text.slice(0, field.cursorPosition) + composing + text.slice(field.cursorPosition) : text
+  }
+  // The same for the fields inside `item`, into a copy of the settings patch,
+  // for Save and for knowing what is unsaved. Only read: a field left open (place not found) goes on as it was.
+  function takeComposing(item, patch) {
+    for (var i = 0; i < item.children.length; i++) {
+      var child = item.children[i]
+      if (child.settingKey && child.preeditText) patch[child.settingKey] = typedText(child)
+      else takeComposing(child, patch)
+    }
+  }
+
   // The scrim: a tap outside the sheet closes it.
   Rectangle {
     anchors.fill: parent
@@ -870,8 +887,8 @@ Item {
         onHeightChanged: sheets.keepInView(createFlick)
 
         function go() {
-          if (editMode) sheets.home.editWidget(sheets.home.createTarget, sheets.home.createText)
-          else sheets.home.createWidgetNow(sheets.home.createText)
+          if (editMode) sheets.home.editWidget(sheets.home.createTarget, sheets.typedText(describe))
+          else sheets.home.createWidgetNow(sheets.typedText(describe))
         }
 
         Column {
@@ -918,7 +935,7 @@ Item {
         SheetButton {
           label: sheets.home.helperBusy ? "Starting…" : (createFlick.editMode ? "Edit with AI" : "Create")
           primary: true
-          enabled: !sheets.home.helperBusy && (createFlick.editMode || sheets.home.createText.trim() !== "")
+          enabled: !sheets.home.helperBusy && (createFlick.editMode || sheets.typedText(describe).trim() !== "")
           onClicked: createFlick.go()
         }
         SheetButton {
@@ -1172,13 +1189,19 @@ Item {
           target: sheets.focusedItem
           ignoreUnknownSignals: true
           function onCursorRectangleChanged() { sheets.keepInView(settingsFlick) }
+          function onPreeditTextChanged() { settingsFlick.noteUnsaved() }
         }
         onHeightChanged: sheets.keepInView(settingsFlick)
 
         // Fields write here; Save hands the patch to the layout.
         property var patch: ({})
         // Unsaved edits, for leaving without Save (sheets.requestClose, Back).
-        onPatchChanged: sheets.settingsUnsaved = HomeModel.settingsChanged(patch, config)
+        onPatchChanged: noteUnsaved()
+        function noteUnsaved() {
+          var p = Object.assign({}, patch)
+          sheets.takeComposing(form, p)
+          sheets.settingsUnsaved = HomeModel.settingsChanged(p, config)
+        }
         Component.onDestruction: sheets.settingsUnsaved = false
         function put(key, value) { var p = Object.assign({}, patch); p[key] = value; patch = p }
         function value(key) { return patch[key] !== undefined ? patch[key] : config[key] }
@@ -1191,6 +1214,7 @@ Item {
         function save() {
           if (!item) return
           var p = Object.assign({}, patch)
+          sheets.takeComposing(form, p)
           if (item.type === "command" && p.interval !== undefined) p.interval = Math.max(0, parseInt(p.interval, 10) || 0)
           // A user widget's fields are typed by its manifest's schema, and a
           // ported built-in's by its registry schema (the same format).
@@ -1207,7 +1231,7 @@ Item {
           // "Use my location" on, the place is only the fallback, and may be empty.
           if (item.type === "weather" && value("enabled") === true
               && (p.place !== undefined || (typeof config.latitude !== "number" && value("useLocation") === false))) {
-            var place = String(value("place") || "").trim()
+            var place = String((p.place !== undefined ? p.place : config.place) || "").trim()
             if (!place && value("useLocation") !== false) {
               p.place = ""; p.latitude = null; p.longitude = null
               sheets.home.setConfig(item.id, p)
@@ -1244,6 +1268,7 @@ Item {
           Label { visible: settingsFlick.item && settingsFlick.item.type === "clock"; width: parent.width
                   text: "Time and date formats use Qt's patterns: HH:mm, h:mm AP, dddd d MMMM, yyyy-MM-dd." }
           TextField {
+            readonly property string settingKey: "timeFormat"
             visible: settingsFlick.item && settingsFlick.item.type === "clock"
             width: parent.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
             placeholderText: "Time format (empty: follow the system)"
@@ -1251,6 +1276,7 @@ Item {
             onTextEdited: settingsFlick.put("timeFormat", text)
           }
           TextField {
+            readonly property string settingKey: "dateFormat"
             visible: settingsFlick.item && settingsFlick.item.type === "clock"
             width: parent.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
             placeholderText: "Date format"
@@ -1292,6 +1318,7 @@ Item {
             text: "Turned on, the phone asks open-meteo.com for the forecast every 30 minutes, sending only coordinates rounded to about 1 km: the phone's position (from Location, at city accuracy) when \"Use my location\" is on and one is known, otherwise the place below, which open-meteo.com looks up once. No account, no key, nothing else is sent."
           }
           TextField {
+            readonly property string settingKey: "place"
             visible: settingsFlick.item && settingsFlick.item.type === "weather"
             width: parent.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
             placeholderText: settingsFlick.value("useLocation") !== false ? "Place when there is no location" : "City or place"
@@ -1323,6 +1350,7 @@ Item {
             border.color: noteEdit.activeFocus ? Commons.Color.accent : Util.alpha(sheets.fg, 0.3)
             TextEdit {
               id: noteEdit
+              readonly property string settingKey: "text"
               anchors.fill: parent
               anchors.margins: Style.spacing.lg
               text: settingsFlick.config.text || ""
@@ -1346,6 +1374,7 @@ Item {
               { key: "tap", hint: "Command on tap (optional)" }
             ] : []
             delegate: TextField {
+              readonly property string settingKey: modelData.key
               required property var modelData
               width: form.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
               placeholderText: modelData.hint
@@ -1405,6 +1434,7 @@ Item {
                 }
               }
               TextField {
+                readonly property string settingKey: modelData.key
                 visible: ["string", "path", "integer", "number"].indexOf(modelData.type) >= 0
                 width: parent.width; height: visible ? sheets.touch : 0
                 font.pixelSize: Style.font.title; foreground: sheets.fg

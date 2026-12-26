@@ -6,6 +6,7 @@ import QtQuick
 QtObject {
   function flat(color, width) { return { color: color, width: width } }
   function controlSpec(state, foreground, accent) { return { state: state } }
+  function surfaceSpec(surface, name, color, width) { return { color: color, width: width } }
   function none() { return {} }
   function left(spec) { return 0 }
 }

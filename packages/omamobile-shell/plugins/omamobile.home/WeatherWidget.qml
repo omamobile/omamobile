@@ -98,6 +98,11 @@ Item {
   readonly property var look: forecast ? HomeModel.weatherText(forecast.code) : ({ icon: "󰖐", text: "" })
   readonly property string unit: config.units === "fahrenheit" ? "°F" : "°C"
 
+  // How many lines of text fit in a height, with a margin above and below.
+  function linesIn(height, pixelSize) {
+    return Math.max(1, Math.floor((height - Style.spacing.md * 2) / (pixelSize * 1.4)))
+  }
+
   // Not set up: say what it would do and open the settings.
   Column {
     anchors.centerIn: parent
@@ -106,6 +111,7 @@ Item {
     spacing: Style.spacing.xs
 
     Text {
+      id: offTitle
       width: parent.width
       horizontalAlignment: Text.AlignHCenter
       textFormat: Text.PlainText
@@ -113,6 +119,7 @@ Item {
       color: widget.fg
       font.family: Style.font.family
       font.pixelSize: Style.font.title
+      elide: Text.ElideRight
     }
     Text {
       width: parent.width
@@ -124,15 +131,21 @@ Item {
       font.family: Style.font.family
       font.pixelSize: Style.font.body
       wrapMode: Text.Wrap
+      maximumLineCount: widget.linesIn(widget.height - offTitle.height - parent.spacing, font.pixelSize)
+      elide: Text.ElideRight
     }
   }
 
   Row {
+    id: row
     anchors.centerIn: parent
     visible: widget.configured
+    // What the icon leaves for the text beside it.
+    readonly property real textWidth: Math.max(0, widget.width - icon.width - spacing - Style.spacing.lg * 2)
     spacing: Style.spacing.xl
 
     Text {
+      id: icon
       anchors.verticalCenter: parent.verticalCenter
       textFormat: Text.PlainText
       text: widget.look.icon
@@ -142,21 +155,33 @@ Item {
     }
 
     Column {
+      id: words
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.spacing.xxs
 
+      // The first line's width unwrapped: a wrapped Text's own implicitWidth
+      // follows its width.
+      TextMetrics { id: headlineSize; font: headline.font; text: headline.text }
       Text {
+        id: headline
         textFormat: Text.PlainText
         text: widget.forecast ? widget.forecast.temperature + widget.unit
           : widget.failure || (!widget.coords && geo.failure ? geo.failure + ". Tap to name a place."
             : !widget.coords ? "Finding your location…" : "…")
         color: widget.fg
         font.family: Style.font.family
-        font.pixelSize: widget.forecast ? Style.font.displayLarge : Style.font.body
+        // The temperature gives way to the line under it, down to its size.
+        font.pixelSize: !widget.forecast ? Style.font.body : Math.min(Style.font.displayLarge,
+          Math.max(Style.font.body, Math.floor((widget.height - detail.implicitHeight - words.spacing) / 1.4)))
+        width: Math.min(Math.ceil(headlineSize.advanceWidth) + 1, row.textWidth)
+        wrapMode: widget.forecast ? Text.NoWrap : Text.Wrap
+        maximumLineCount: widget.forecast ? 1 : widget.linesIn(widget.height, font.pixelSize)
+        elide: Text.ElideRight
       }
       Text {
+        id: detail
         textFormat: Text.PlainText
-        visible: !!widget.forecast
+        visible: !!widget.forecast && headline.implicitHeight + words.spacing + implicitHeight <= widget.height
         text: widget.forecast ? [widget.age, widget.here ? "Your location" : widget.config.place, widget.look.text,
           widget.forecast.high !== null ? "↑" + widget.forecast.high + "° ↓" + widget.forecast.low + "°" : ""]
           .filter(function(s) { return !!s }).join(" · ") : ""
@@ -164,7 +189,7 @@ Item {
         font.family: Style.font.family
         font.pixelSize: Style.font.body
         elide: Text.ElideRight
-        width: Math.min(implicitWidth, widget.width - Style.space(90))
+        width: Math.min(implicitWidth, row.textWidth)
       }
     }
   }
