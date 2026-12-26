@@ -25,6 +25,9 @@ const QHash<QString, ToolLimits> &toolLimits() {
         {"display", {}},
         {"charge", {}},
         {"accessibility", {}},
+        // clearing notifications: up to 200 forget calls, one at a time; the backend stops its loop 55 s after it
+        // started and ends by about 78 s, so 90 s
+        {"notifications", {3, 4096, 20000, {{"clear", 90000}}}},
     };
     return table;
 }
