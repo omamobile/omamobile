@@ -1,0 +1,14 @@
+#!/bin/sh
+# cpu-turbo CMD...: run CMD at full clocks (performance governor) pinned to the
+# fast cores (A78+X1 = cpu4-7), restoring the previous governor on exit. For
+# heavy bursty jobs like 4K AV1 software decode (e.g. cpu-turbo mpv file.webm).
+# Boost (turbo clocks) is enabled system-wide by /etc/tmpfiles.d/cpu-boost.conf.
+POL=/sys/devices/system/cpu/cpufreq
+saved=""
+for p in "$POL"/policy*; do saved="$saved${p}=$(cat "$p/scaling_governor") "; done
+restore() { for kv in $saved; do printf "%s" "${kv#*=}" > "${kv%=*}/scaling_governor" 2>/dev/null || true; done; }
+trap restore EXIT INT TERM
+for p in "$POL"/policy*; do echo performance > "$p/scaling_governor" 2>/dev/null || true; done
+taskset -c 4-7 "$@"
+rc=$?
+exit $rc
