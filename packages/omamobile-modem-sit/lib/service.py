@@ -553,6 +553,8 @@ class Service:
             # No auto-answer: a client presents the call and the user answers.
             self.new_call(caller, 'incoming', 'ringing-in', mid)
             print('Incoming call ringing', flush=True)
+            # Now, not at the loop's next turn: a data setup holds the loop.
+            self.broadcast()
         elif ident == 0x0d04:
             kind, mid, state, cause = call_status(packet)
             if kind != 1:
@@ -572,6 +574,7 @@ class Service:
                     self.audio_stop()
                     self.hangup_deadline = None
             self.save_calls()
+            self.broadcast()
 
     def answer_carrier_request(self):
         if not self.manifest_setting:
