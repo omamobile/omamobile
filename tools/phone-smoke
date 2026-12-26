@@ -497,7 +497,11 @@ else
 fi
 if [[ -d /sys/class/bluetooth/hci0 ]]; then
   powered=$(busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered 2>/dev/null | awk '{print $2}')
-  check ok 0 "Bluetooth" "hci0, powered ${powered:-unknown}"
+  if [[ -n $powered ]]; then
+    check ok 0 "Bluetooth" "hci0, powered $powered"
+  else
+    check 'not ok' 0 "Bluetooth" "hci0 has no BlueZ adapter"
+  fi
 else
   check skip 0 "Bluetooth" "no controller"
 fi

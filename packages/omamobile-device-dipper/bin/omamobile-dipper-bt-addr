@@ -1,0 +1,34 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Configure WCN3990 after its UART firmware loads; an unconfigured controller
+# is absent from BlueZ until btmgmt assigns a public address.
+set -euo pipefail
+
+hci=${1:?Usage: omamobile-dipper-bt-addr hciN}
+index=${hci#hci}
+[[ $index =~ ^[0-9]+$ ]] || exit 1
+file=/var/lib/omamobile/bt-public-addr
+[[ ! -L $file && ( ! -e $file || -f $file ) ]] || exit 1
+if [[ ! -s $file ]]; then
+  install -d -m755 "${file%/*}"
+  umask 077
+  read -r b1 b2 b3 b4 b5 < <(od -An -N5 -tx1 /dev/urandom)
+  printf '02:%s:%s:%s:%s:%s\n' "$b1" "$b2" "$b3" "$b4" "$b5" | tr a-f A-F > "$file"
+fi
+addr=$(cat "$file")
+[[ $addr =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || exit 1
+(( (16#${addr:0:2} & 1) == 0 )) || exit 1
+chmod 600 "$file"
+
+# The hciN udev event precedes registration of the mgmt index.
+for _ in {1..20}; do
+  if btmgmt --index "$index" public-addr "$addr" >/dev/null 2>&1; then
+    exit 0
+  fi
+  if btmgmt --index "$index" info 2>/dev/null | grep -c '^hci[0-9]*:.*Primary controller' >/dev/null; then
+    exit 0
+  fi
+  sleep 0.5
+done
+echo "$hci did not accept its Bluetooth address" >&2
+exit 1

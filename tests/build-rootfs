@@ -65,7 +65,7 @@ cat > "$R/tests/rootfs-smoke" <<'EOF'
 set -euo pipefail
 [[ ${FAIL_SMOKE:-0} != 1 ]] || exit 1
 [[ $1 == */rootfs.img && -s $1 ]]
-[[ $(cat "$1") == first || $(cat "$1") == second ]]
+[[ $(cat "$1") == first || $(cat "$1") == second || $(cat "$1") == dipper ]]
 [[ $2 == "${1%/*}"/omamobile-rootfs-*-aarch64.MANIFEST && -s $2 ]]
 EOF
 real_sha256sum=$(command -v sha256sum)
@@ -237,3 +237,16 @@ for p in omamobile-apps omaphone omamessages omatel-agent; do
 done
 grep -qxE 'omamobile-(modem|modem-sit|mmd)' <<<"$list" && fail "no modem package in the shared rootfs/packages.omamobile"
 echo 'ok - every image lists Phone, Messages and omatel-agent; no modem package in the shared list'
+
+# A missing panel regulator module produced an installed Dipper image with a
+# dark screen and no GPU. Refuse that module archive before building the root.
+mkdir -p "$R/device/dipper"
+cp device/dipper/device.conf "$R/device/dipper/device.conf"
+if build dipper > "$t/dipper.log" 2>&1; then fail "Dipper refuses a module archive without its panel regulator"; fi
+grep -q 'lacks qcom-labibb-regulator.ko' "$t/dipper.log" || { cat "$t/dipper.log"; fail "Dipper names the missing regulator module"; }
+mkdir -p "$t/module-fixture/lib/modules/fixture/kernel/drivers/regulator"
+touch "$t/module-fixture/lib/modules/fixture/kernel/drivers/regulator/qcom-labibb-regulator.ko"
+rm "$t/kernel/modules-fixture.tar.zst"
+tar -C "$t/module-fixture" -cf - . | zstd -q -o "$t/kernel/modules-fixture.tar.zst"
+build dipper > "$t/dipper.log" 2>&1 || { cat "$t/dipper.log"; fail "Dipper accepts an archive with its panel regulator"; }
+echo 'ok - Dipper rootfs requires the panel regulator module in its archive'

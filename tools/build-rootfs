@@ -150,6 +150,10 @@ repo=$outrel/repo/aarch64
 release=$(cat "$KERNEL_OUT/include/config/kernel.release")
 modules=$KERNEL_OUT/modules-$release.tar.zst
 [[ -f $modules ]] || alarm_die "no $modules: run KERNEL_OUT=$KERNEL_OUT bin/omamobile modules"
+if [[ $DEVICE == dipper ]]; then
+  tar --zstd -tf "$modules" | grep -F '/qcom-labibb-regulator.ko' >/dev/null ||
+    alarm_die "$modules lacks qcom-labibb-regulator.ko; the Dipper panel cannot probe"
+fi
 
 name=omamobile-rootfs-$DEVICE-$VERSION-aarch64
 out=$ROOT/$outrel

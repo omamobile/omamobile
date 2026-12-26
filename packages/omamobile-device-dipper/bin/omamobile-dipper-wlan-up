@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Load the WLAN driver once the modem is up.
+#
+# The WCN3990's firmware lives in the modem image on SDM845, so ath10k_snoc
+# needs the modem's QMI services. Udev loads the driver as soon as the device
+# appears, before the modem has started, and when that lookup fails the driver
+# gives up instead of retrying: Wi-Fi is then missing until the next reboot.
+# The modem loses the race often, because it restarts under the read-only EFS
+# this phone runs. So hold the driver back here, and load it anyway if the
+# modem never settles, leaving a phone without one no worse off than before.
+set -euo pipefail
+
+mpss=
+for state in /sys/class/remoteproc/*/; do
+  case $(cat "$state/name" 2>/dev/null || true) in
+  4080000.*) mpss=$state ;;
+  esac
+done
+
+if [[ -n $mpss ]]; then
+  for _ in {1..45}; do
+    if [[ $(cat "$mpss/state" 2>/dev/null || true) == running ]]; then
+      sleep 5
+      [[ $(cat "$mpss/state" 2>/dev/null || true) == running ]] && break
+    fi
+    sleep 2
+  done
+fi
+
+exec modprobe ath10k_snoc
