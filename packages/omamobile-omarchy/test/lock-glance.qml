@@ -796,6 +796,32 @@ Item {
       tryCompare(one("lockBatteryIcon"), "text", "󰂋")
     }
 
+    // Patch 0050: the current into the battery under the date while the
+    // battery says Charging. Gauges differ in sign, so the magnitude shows;
+    // nothing with the gauge discharging (a charge limit holding with the
+    // charger online), and nothing stale across a dark display.
+    function test_charging_current_line() {
+      var line = one("lockGlanceCharge")
+      verify(!line.visible, "the default supplies: the gauge says Discharging, no line")
+      harness.supplies = "Battery\t1\t81\tCharging\t\t\t1234567\nWireless\t\t\t\t1\t\t\n"
+      one("lockBattery").refresh()
+      tryCompare(line, "text", "Charging \u00b7 1,235 mA")
+      verify(line.visible)
+      var date = one("lockGlanceDate")
+      tryVerify(function() { return line.mapToItem(harness.view, 0, 0).y > date.mapToItem(harness.view, 0, 0).y },
+                2000, "under the date")
+      harness.supplies = "Battery\t1\t81\tCharging\t\t\t-950000\n"
+      one("lockBattery").refresh()
+      tryCompare(line, "text", "Charging \u00b7 950 mA")
+      blank()
+      compare(line.text, "", "dark: no current is kept for the next wake")
+      harness.supplies = "Battery\t1\t80\tDischarging\t\t\t-803125\nUSB\t\t\tCharging\t1\t\t\n"
+      show()
+      tryCompare(one("lockBatteryPercent"), "text", "80%")
+      compare(line.text, "", "a charger online with the gauge discharging shows no current")
+      verify(!line.visible)
+    }
+
     // A reading that never comes back is not left up: the stale timer clears
     // it, and the next reading that does answer brings it back.
     function test_hung_reading_clears() {
