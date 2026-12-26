@@ -19,14 +19,26 @@ pass() { echo "ok: $*"; }
       [[ ${sha256sums[$i]} == "$(sha256sum "${source[$i]}" | cut -d' ' -f1)" ]] || exit 5
     fi
   done
-  [[ ${source[0]} == *"v$pkgver.tar.gz" ]] || exit 6
+  [[ ${source[0]} == *"/archive/$_commit.tar.gz" ]] || exit 6
+  [[ $pkgver == *".g${_commit:0:7}" ]] || exit 7
+  for p in "${_patches[@]}"; do [[ -f $p ]] || exit 8; done
 ) && pass "PKGBUILD pins tarball, version, and all checksums" \
   || fail "PKGBUILD pin check failed (exit $?)"
 
-grep -q 'sns_reg_version' 0001-rpcd-builder-map-sns_reg_version-and-ssc_hw_rev.patch \
-  && grep -q 'ssc_hw_rev' 0001-rpcd-builder-map-sns_reg_version-and-ssc_hw_rev.patch \
+grep -q 'sns_reg_version' 0009-rpcd_builder-map-sns_reg_version-and-ssc_hw_rev.patch \
+  && grep -q 'ssc_hw_rev' 0009-rpcd_builder-map-sns_reg_version-and-ssc_hw_rev.patch \
   && pass "patch exposes sns_reg_version and ssc_hw_rev in HexagonFS" \
   || fail "patch missing sns_reg_version or ssc_hw_rev"
+
+grep -q 'SENSORS_PERSIST_REG' 0005-hexagonrpcd-fix-descriptor-lifetimes-and-the-write-p.patch \
+  && grep -q 'fopen' 0002-apps_std-serve-fopen-fwrite-fsync-fremove-ftrunc-and.patch \
+  && pass "patches serve the registry's parent directory writable" \
+  || fail "registry write patches missing"
+
+grep -q '"sns_registry"' 0006-hexagonrpcd-serve-the-sns_registry-interface-with-a-.patch \
+  && grep -q '/sensors/properties' 0008-hexagonrpcd-sns_registry-read-the-answers-from-the-d.patch \
+  && pass "sns_registry answers from DIR/sensors/properties" \
+  || fail "sns_registry patches missing"
 
 grep -q '^u fastrpc ' hexagonrpc.sysusers && pass "sysusers defines fastrpc user" \
   || fail "hexagonrpc.sysusers missing u fastrpc entry"

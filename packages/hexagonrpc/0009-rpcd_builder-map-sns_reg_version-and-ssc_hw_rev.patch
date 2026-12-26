@@ -1,0 +1,120 @@
+From 23c8ddeed700063357e3a32dfef7dbc3af294f60 Mon Sep 17 00:00:00 2001
+From: Santiago Villavicencio <66896776+savzbuilds@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 22:47:51 -0800
+Subject: [PATCH] rpcd_builder: map sns_reg_version and ssc_hw_rev
+
+Rebased onto the registry-parent series: sns_reg_version goes in the
+fallback layout (DIR/sensors/sns_reg_version), which the series leaves
+as it was when DIR/sensors/persist/registry is missing; ssc_hw_rev as
+before (DIR/socinfo/ssc_hw_rev as /sys/class/sensors/ssc_core/ssc_hw_rev).
+
+Co-authored-by: Perplexity <noreply@perplexity.ai>
+---
+ hexagonrpcd/rpcd_builder.c | 35 +++++++++++++++++++++++++++++------
+ 1 file changed, 29 insertions(+), 6 deletions(-)
+
+diff --git a/hexagonrpcd/rpcd_builder.c b/hexagonrpcd/rpcd_builder.c
+index 58a4fad..bd3c53b 100644
+--- a/hexagonrpcd/rpcd_builder.c
++++ b/hexagonrpcd/rpcd_builder.c
+@@ -31,7 +31,9 @@
+ #define SENSORS_CONFIG		"/sensors/config/"
+ #define SENSORS_REGISTRY	"/sensors/registry/"
+ #define SNS_REG_CONFIG		"/sensors/sns_reg.conf"
++#define SNS_REG_VERSION		"/sensors/sns_reg_version"
+ #define SYSFS_SOCINFO		"/socinfo/"
++#define SYSFS_SSC_HW_REV	"/socinfo/ssc_hw_rev"
+ 
+ static struct hexagonfs_dirent *hfs_mkdir(const char *name, size_t n_ents, ...)
+ {
+@@ -119,7 +121,8 @@ static struct hexagonfs_dirent *hfs_map_or_empty(const char *name, const char *p
+  * /persist/sensors/registry; otherwise the layout is as before.
+  */
+ static struct hexagonfs_dirent *build_persist_dir(const char *prefix,
+-						  const char *sns_reg)
++						  const char *sns_reg,
++						  const char *sns_reg_ver)
+ {
+ 	struct stat st;
+ 	char *sns_persist, *probe;
+@@ -155,8 +158,9 @@ static struct hexagonfs_dirent *build_persist_dir(const char *prefix,
+ 
+ 	return hfs_mkdir("persist", 1,
+ 			hfs_mkdir("sensors", 1,
+-				hfs_mkdir("registry", 1,
+-					hfs_map("registry", sns_reg)
++				hfs_mkdir("registry", 2,
++					hfs_map("registry", sns_reg),
++					hfs_map_or_empty("sns_reg_version", sns_reg_ver)
+ 				)
+ 			)
+ 		);
+@@ -164,7 +168,7 @@ static struct hexagonfs_dirent *build_persist_dir(const char *prefix,
+ 
+ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ {
+-	char *acdbdata, *dsp_libs, *sns_cfg, *sns_reg, *sns_reg_config, *socinfo;
++	char *acdbdata, *dsp_libs, *sns_cfg, *sns_reg, *sns_reg_config, *sns_reg_ver, *socinfo, *ssc_hw_rev;
+ 	size_t n_prefix;
+ 	struct hexagonfs_dirent *persist_dir, *vendor_dir;
+ 
+@@ -174,7 +178,9 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 	sns_cfg = malloc(n_prefix + strlen(SENSORS_CONFIG) + 1);
+ 	sns_reg = malloc(n_prefix + strlen(SENSORS_REGISTRY) + 1);
+ 	sns_reg_config = malloc(n_prefix + strlen(SNS_REG_CONFIG) + 1);
++	sns_reg_ver = malloc(n_prefix + strlen(SNS_REG_VERSION) + 1);
+ 	socinfo = malloc(n_prefix + strlen(SYSFS_SOCINFO) + 1);
++	ssc_hw_rev = malloc(n_prefix + strlen(SYSFS_SSC_HW_REV) + 1);
+ 
+ 	dsp_libs = malloc(n_prefix + strlen(DSP_LIBS) + strlen(dsp) + 1);
+ 
+@@ -198,11 +204,21 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 		strcat(sns_reg_config, SNS_REG_CONFIG);
+ 	}
+ 
++	if (sns_reg_ver != NULL) {
++		strcpy(sns_reg_ver, prefix);
++		strcat(sns_reg_ver, SNS_REG_VERSION);
++	}
++
+ 	if (socinfo != NULL) {
+ 		strcpy(socinfo, prefix);
+ 		strcat(socinfo, SYSFS_SOCINFO);
+ 	}
+ 
++	if (ssc_hw_rev != NULL) {
++		strcpy(ssc_hw_rev, prefix);
++		strcat(ssc_hw_rev, SYSFS_SSC_HW_REV);
++	}
++
+ 	if (dsp_libs != NULL) {
+ 		strcpy(dsp_libs, prefix);
+ 		strcat(dsp_libs, DSP_LIBS);
+@@ -213,7 +229,7 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 	 * Some platforms need this in / and some need it in /mnt/vendor. Form
+ 	 * a hard link between both locations.
+ 	 */
+-	persist_dir = build_persist_dir(prefix, sns_reg);
++	persist_dir = build_persist_dir(prefix, sns_reg, sns_reg_ver);
+ 
+ 	/*
+ 	 * Some platforms need vendor in / and some need it in /system. Form
+@@ -236,7 +252,14 @@ struct hexagonfs_dirent *construct_root_dir(const char *prefix, const char *dsp)
+ 				)
+ 			),
+ 			persist_dir,
+-			hfs_mkdir("sys", 1,
++			hfs_mkdir("sys", 2,
++				hfs_mkdir("class", 1,
++					hfs_mkdir("sensors", 1,
++						hfs_mkdir("ssc_core", 1,
++							hfs_map_or_empty("ssc_hw_rev", ssc_hw_rev)
++						)
++					)
++				),
+ 				hfs_mkdir("devices", 1,
+ 					hfs_map_or_empty("soc0", socinfo)
+ 				)
+-- 
+2.56.0
+
