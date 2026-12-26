@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+// Wireless charging (WIRELESS-CHARGING-PLAN.md): enable the P9412 Qi receiver,
+// which the kernel's gs201-cheetah.dts describes disabled on hsi2c_15 with its
+// pin groups (wc_irq pull-up, wc_en), and link the MAX77759 charger to it.
+// Receive-only. The receiver's output reaches the charger's WCIN input
+// directly; the driver holds the direct-charge switch WLC_RX_SW_EN (main-PMIC
+// GPIO0) open, because closed with a pad present it back-fed the receiver from
+// the battery side and locked out the pad (2026-12-18).
+//
+// power-supplies on the charger's node (pmic@66) is what makes the charger
+// select WCIN and take its input limit from the receiver. It sits here, not
+// in the base tree, because the charger waits for every supply listed there:
+// listing a disabled receiver would keep the charger from probing.
+//
+// Needs a kernel with linux-omamobile#442 (the wireless_charger and
+// max77759_pmic labels, pmic_1_gpio) and the S2MPG12 PMIC enabled, which
+// suspend-pmic-test does; without it the receiver's probe defers, and with it
+// the charger's.
+/dts-v1/;
+/plugin/;
+
+&wireless_charger {
+	status = "okay";
+};
+
+&max77759_pmic {
+	power-supplies = <&wireless_charger>;
+};
