@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 9 Pro bring-up only. Lets genpd power off stock's unused domains
+ * (BigWave, camera, media and TPU; none has a driver here) as a probe of
+ * exynos-pm-domains on zumapro. pd_ignore_unused is what keeps unused
+ * domains on, so it comes off the command line; clk_ignore_unused stays.
+ */
+&pd_bw {
+	status = "okay";
+};
+
+&pd_g2d {
+	status = "okay";
+};
+
+&pd_gdc {
+	status = "okay";
+};
+
+&pd_gse {
+	status = "okay";
+};
+
+&pd_mcsc {
+	status = "okay";
+};
+
+&pd_mfc {
+	status = "okay";
+};
+
+&pd_rgbp {
+	status = "okay";
+};
+
+&pd_tnr {
+	status = "okay";
+};
+
+&pd_yuvp {
+	status = "okay";
+};
+
+&pd_aur {
+	status = "okay";
+};
+
+&pd_ispfe {
+	status = "okay";
+};
+
+&pd_tpu {
+	status = "okay";
+};
+
+&{/chosen} {
+	bootargs = "clk_ignore_unused panic=10 mem_sleep_default=s2idle";
+};

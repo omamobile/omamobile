@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 9 Pro bring-up only: the CM4 panel's backlight. DSIM0 and the panel
+ * are enabled so panel-google-cm4 can bind through gs-dsim-cmd; it sends
+ * nothing until its brightness is written, and only with
+ * gs_dsim_cmd.allow_tx=1. The board leaves DECON0 disabled, as it has no
+ * output without DSIM0; its output port is left unlinked, so gs-decon never
+ * waits for the panel driver. The panel's properties are
+ * repeated so the overlay also works on a DTB built before the board
+ * described the node.
+ */
+&decon0 {
+	status = "okay";
+};
+
+&dsi0 {
+	status = "okay";
+
+	panel@0 {
+		compatible = "google,cm4";
+		reg = <0>;
+		status = "okay";
+	};
+};

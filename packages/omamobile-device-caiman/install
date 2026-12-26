@@ -1,0 +1,32 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Stage omamobile-device-caiman into DESTDIR. Enables usb-rescue, the Wi-Fi,
+# Bluetooth and AoC starts and the charge guard (vendor wants links;
+# caiman-no-wifi and caiman-no-bt in /etc/omamobile turn the first two off).
+# Staged but not enabled: the boot-success writer, and the gs_decon display
+# start (off until /etc/omamobile/caiman-gs-decon exists). No modem start:
+# omamobile-modem-boot.target does that.
+#   ./install DESTDIR [BUILDDIR]   (BUILDDIR holds the compiled C tools)
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+destination=${1:?Usage: ./install DESTDIR [BUILDDIR]}
+build=${2:-build}
+[[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+for file in bin/*; do install -Dm755 "$file" "$destination/usr/bin/${file##*/}"; done
+for tool in omamobile-bootctl caiman-tcpc-switch reboot-to; do install -Dm755 "$build/$tool" "$destination/usr/bin/$tool"; done
+while IFS= read -r -d '' file; do
+  mode=644
+  [[ $file == vendor/systemd/system-sleep/* ]] && mode=755
+  install -Dm$mode "$file" "$destination/usr/lib/${file#vendor/}"
+done < <(find vendor -type f -print0)
+while IFS= read -r -d '' file; do
+  install -d "$destination/usr/lib/$(dirname "${file#vendor/}")"
+  ln -sfn "$(readlink "$file")" "$destination/usr/lib/${file#vendor/}"
+done < <(find vendor -type l -print0)
+install -Dm644 uwsm/env.d/omamobile-caiman-graphics "$destination/usr/share/uwsm/env.d/omamobile-caiman-graphics"
+install -Dm644 device.conf "$destination/usr/share/omamobile/device.conf"
+install -Dm644 charge-limit.conf "$destination/usr/share/omamobile/charge-limit.conf"
+install -Dm644 etc/omamobile-mirrorlist "$destination/etc/pacman.d/omamobile-mirrorlist"
+install -Dm644 LICENSE "$destination/usr/share/licenses/omamobile-device-caiman/LICENSE"
+install -Dm644 LICENSE.Apache-2.0 "$destination/usr/share/licenses/omamobile-device-caiman/LICENSE.Apache-2.0"
+install -Dm644 version "$destination/usr/share/omamobile/device-caiman/version"

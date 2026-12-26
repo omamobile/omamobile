@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MIT
+# No ACTION filter: systemd rebuilds Wants= from SYSTEMD_WANTS on every uevent (same rule as cheetah's).
+SUBSYSTEM=="power_supply", KERNEL=="max77779-charger", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-charge-limit-apply.service"

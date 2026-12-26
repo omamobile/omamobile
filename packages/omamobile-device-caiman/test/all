@@ -1,0 +1,174 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Tests for omamobile-device-caiman: scripts parse, the package stages what it
+# says, and shared files match the packages they come from. Do not execute reboot-to.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+for script in build install bin/* test/*; do bash -n "$script" || fail "$script parses"; done
+sh -n uwsm/env.d/omamobile-caiman-graphics || fail "the uwsm env.d file parses as POSIX shell"
+pass "scripts parse"
+
+if [[ -f ../omamobile-device-cheetah/src/reboot-to.c ]]; then
+  for f in src/reboot-to.c src/omamobile-bootctl.c bin/omamobile-boot-success LICENSE.Apache-2.0 \
+           vendor/systemd/system/omamobile-boot-success.service; do
+    cmp -s "$f" "../omamobile-device-cheetah/$f" || fail "$f drifted from the cheetah package"
+  done
+  # usb-rescue is tegu's (same MAX77779 at 0x25 on 108d0000.i2c), renamed
+  totegu() { sed -e 's/caiman/tegu/g; s/CAIMAN/TEGU/g; s/Pixel 9 Pro/Pixel 9a/g' -e 's#(seen on tegu: device/tegu/NOTES.md#(device/tegu/NOTES.md#'; }
+  for pair in bin/omamobile-caiman-usb-rescue:bin/omamobile-tegu-usb-rescue src/caiman-tcpc-switch.c:src/tegu-tcpc-switch.c \
+              test/usb-rescue:test/usb-rescue \
+              vendor/systemd/system/omamobile-caiman-usb-rescue.service:vendor/systemd/system/omamobile-tegu-usb-rescue.service; do
+    cmp -s <(totegu < "${pair%%:*}") "../omamobile-device-tegu/${pair#*:}" || fail "${pair%%:*} drifted from the tegu package"
+  done
+  for f in bin/omamobile-bt-addr vendor/systemd/system/omamobile-bt-addr@.service vendor/udev/rules.d/80-omamobile-bt-addr.rules; do
+    cmp -s <(sed 's/BCM4390/BCM4383/g' "$f") "../omamobile-device-tegu/$f" || fail "$f drifted from the tegu package"
+  done
+  cmp -s vendor/udev/rules.d/10-omamobile-storage.rules ../omamobile-device-cheetah/vendor/udev/rules.d/10-omamobile-storage.rules \
+    || fail "the storage rule drifted from the cheetah package"
+  cmp -s <(sed -n '/^# --- the \[omamobile\] channel/,$p' omamobile-device-caiman.install) \
+    <(sed -n '/^# --- the \[omamobile\] channel/,$p' ../omamobile-device-tegu/omamobile-device-tegu.install) \
+    || fail "the channel block drifted from the tegu package"
+  pass "shared files match"
+fi
+if [[ -f ../../device/caiman/device.conf ]]; then
+  cmp -s device.conf ../../device/caiman/device.conf || fail "device.conf differs from device/caiman/device.conf"
+  pass "device.conf matches the descriptor"
+fi
+
+./build "$tmp/build" >/dev/null
+
+# devinfo 3.19 with caiman's slot bytes: mark-successful b plans only 0x35
+mkdevinfo() {
+  python3 - "$1" "$2" <<'PY'
+import struct, sys
+buf = bytearray(8192)
+buf[0:4] = b"DEVI"
+struct.pack_into("<HH", buf, 4, 3, int(sys.argv[2]))
+buf[0x30:0x34] = bytes([2, 0x1a, 0, 0])
+buf[0x34:0x38] = bytes([2, 0x14, 0, 0])
+open(sys.argv[1], "wb").write(buf)
+PY
+}
+mkdevinfo "$tmp/devinfo" 19
+cp "$tmp/devinfo" "$tmp/devinfo.orig"
+plan=$("$tmp/build/omamobile-bootctl" mark-successful "$tmp/devinfo" b 2>&1 || true)
+grep -q '0x35: 14 -> 16' <<<"$plan" || fail "3.19 mark-successful plans 0x35: 14 -> 16"
+[[ $(grep -cE "^  0x[0-9a-f]+: " <<<"$plan") == 1 ]] || fail "3.19 mark-successful plans exactly one byte"
+cmp -s "$tmp/devinfo" "$tmp/devinfo.orig" || fail "a dry run writes nothing"
+mkdevinfo "$tmp/devinfo314" 14
+out=$("$tmp/build/omamobile-bootctl" mark-successful "$tmp/devinfo314" b --i-understand 2>&1 || true)
+grep -q 'refusing to write' <<<"$out" || fail "an unverified 3.14 layout was not refused"
+pass "bootctl plans one byte on devinfo 3.19 and refuses 3.14"
+
+bash test/usb-rescue
+pass "usb-rescue closes the data switch only when it should"
+
+./install "$tmp/root" "$tmp/build"
+for f in usr/bin/reboot-to usr/bin/caiman-tcpc-switch usr/bin/omamobile-caiman-usb-rescue \
+  usr/lib/systemd/system/omamobile-caiman-usb-rescue.service usr/lib/systemd/system/display-manager.service.d/10-omamobile-caiman.conf \
+  usr/bin/omamobile-caiman-graphics-start usr/lib/systemd/system/omamobile-caiman-graphics.service \
+  usr/bin/omamobile-caiman-graphics-confirm usr/lib/systemd/system/omamobile-caiman-graphics-confirm.service \
+  usr/lib/systemd/system/omamobile-caiman-graphics-confirm.timer \
+  usr/bin/omamobile-caiman-wifi-start usr/lib/systemd/system/omamobile-caiman-wifi.service \
+  usr/bin/omamobile-caiman-bt-start usr/lib/systemd/system/omamobile-caiman-bt.service \
+  usr/bin/omamobile-bt-addr usr/lib/systemd/system/omamobile-bt-addr@.service usr/lib/udev/rules.d/80-omamobile-bt-addr.rules \
+  usr/bin/omamobile-caiman-charge-guard usr/lib/systemd/system/omamobile-caiman-charge-guard.service \
+  usr/bin/omamobile-bootctl usr/bin/omamobile-boot-success \
+  usr/lib/systemd/system/omamobile-boot-success.service usr/bin/omamobile-setup-system usr/share/omamobile/device.conf \
+  usr/lib/systemd/network/20-usb-gadget.network usr/lib/udev/rules.d/10-omamobile-storage.rules \
+  usr/lib/modprobe.d/omamobile-caiman-guards.conf usr/lib/modprobe.d/omamobile-caiman-display.conf \
+  usr/bin/omamobile-caiman-aoc-start usr/lib/systemd/system/omamobile-caiman-aoc.service usr/lib/modprobe.d/omamobile-caiman-aoc.conf \
+  usr/share/uwsm/env.d/omamobile-caiman-graphics \
+  usr/lib/systemd/system/omamobile-sitd.service.d/10-device-modem.conf \
+  etc/pacman.d/omamobile-mirrorlist; do
+  [[ -e $tmp/root/$f ]] || fail "stages $f"
+done
+[[ $(find "$tmp/root" -path '*.wants/*' | sed 's#.*/##' | sort | tr '\n' ' ') == "omamobile-caiman-aoc.service omamobile-caiman-bt.service omamobile-caiman-charge-guard.service omamobile-caiman-usb-rescue.service omamobile-caiman-wifi.service " ]] \
+  || fail "enables only usb-rescue, wifi, bt, the AoC and the charge guard"
+pass "stages its files and enables only usb-rescue, wifi, bt, the AoC and the charge guard"
+sitd_dir=$tmp/root/usr/lib/systemd/system/omamobile-sitd.service.d
+[[ $(ls "$sitd_dir") == 10-device-modem.conf && $(grep -c '^ExecStartPre=' "$sitd_dir/10-device-modem.conf") == 1 ]] \
+  && grep -qx 'Restart=on-failure' "$sitd_dir/10-device-modem.conf" || fail "the sitd drop-in is one file that checks the CP once and retries"
+pass "the sitd drop-in is one file that checks the CP once and retries"
+grep -q 'omamobile-sitd-policy' PKGBUILD || fail "the package provides its sitd policy capability"
+
+bash test/graphics-start
+pass "graphics-start is opt-in and hang-safe"
+grep -q '^ConditionPathExists=/etc/omamobile/caiman-gs-decon$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-graphics.service" \
+  || fail "the graphics unit is gated on the opt-in file"
+grep -q 'After=omamobile-caiman-graphics.service' "$tmp/root/usr/lib/systemd/system/display-manager.service.d/10-omamobile-caiman.conf" \
+  || fail "the display manager waits for the graphics start"
+grep -q 'omamobile-caiman-display-card' "$tmp/root/usr/share/uwsm/env.d/omamobile-caiman-graphics" \
+  || fail "the session reads the display card file"
+grep -q '^blacklist max77779_battery$' vendor/modprobe.d/omamobile-caiman-guards.conf \
+  && fail "the gauge loads at boot: the charge guard reads its temperature"
+bash test/charge-guard
+pass "charge-guard inhibits at 45 C, releases at 40 C, leaves a missing reading alone"
+
+grep -qx 'supply=max77779-charger' "$tmp/root/usr/share/omamobile/charge-limit.conf" \
+  || fail "the charge limit is declared on max77779-charger"
+rule=$tmp/root/usr/lib/udev/rules.d/75-omamobile-charge-limit.rules
+unit=$tmp/root/usr/lib/systemd/system/omamobile-charge-limit-apply.service
+[[ $(grep -v '^#' "$rule" | grep -c .) -eq 1 ]] \
+  && grep -qx 'SUBSYSTEM=="power_supply", KERNEL=="max77779-charger", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-charge-limit-apply.service"' "$rule" \
+  || fail "one udev rule wants the apply unit on every max77779-charger event"
+[[ ! -f ../omamobile-device-cheetah/vendor/systemd/system/omamobile-charge-limit-apply.service ]] \
+  || cmp -s "$unit" ../omamobile-device-cheetah/vendor/systemd/system/omamobile-charge-limit-apply.service \
+  || fail "the charge limit apply unit drifted from the cheetah package"
+[[ -z $(find "$tmp/root/usr/lib/systemd" -name omamobile-charge-limit-apply.service -path '*.wants/*') ]] \
+  || fail "the apply unit is pulled in by udev, not enabled"
+pass "charge limit is declared and applied by udev"
+
+hook=$tmp/root/usr/lib/systemd/system-sleep/omamobile-caiman-cpuidle
+[[ -x $hook ]] || fail "the cpuidle sleep hook is staged executable"
+grep -qx 'SuspendState=freeze' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" \
+  || fail "the sleep is s2idle"
+r=$tmp/hook; c=$r/sys/devices/system/cpu
+for n in 0 7; do mkdir -p $c/cpu$n/cpuidle/state0 $c/cpu$n/cpuidle/state1; echo 0 > $c/cpu$n/cpuidle/state0/disable; echo 0 > $c/cpu$n/cpuidle/state1/disable; done
+echo 1 > $c/cpu7/cpuidle/state1/disable
+OMAMOBILE_CAIMAN_ROOT=$r bash "$hook" pre
+[[ $(cat $c/cpu0/cpuidle/state1/disable) == 1 && $(cat $c/cpu0/cpuidle/state0/disable) == 0 ]] || fail "pre disables C2 and keeps WFI"
+OMAMOBILE_CAIMAN_ROOT=$r bash "$hook" post
+[[ $(cat $c/cpu0/cpuidle/state1/disable) == 0 && $(cat $c/cpu7/cpuidle/state1/disable) == 1 ]] || fail "post restores only what pre disabled"
+pass "the sleep hook takes C2 out of the sleep and puts it back"
+
+[[ -x $tmp/root/usr/lib/systemd/system-sleep/omamobile-caiman-wifi ]] || fail "the Wi-Fi sleep hook is staged executable"
+r=$tmp/wifi; mkdir -p $r/proc; : > $r/proc/modules
+OMAMOBILE_CAIMAN_ROOT=$r bash "$tmp/root/usr/lib/systemd/system-sleep/omamobile-caiman-wifi" pre \
+  && [[ ! -e $r/run/omamobile/wifi-unloaded-for-sleep ]] || fail "the Wi-Fi hook leaves a boot without brcmfmac alone"
+OMAMOBILE_CAIMAN_ROOT=$r bash "$tmp/root/usr/lib/systemd/system-sleep/omamobile-caiman-wifi" post || fail "post without a mark is a no-op"
+pass "the Wi-Fi sleep hook does nothing without brcmfmac"
+bash test/aoc-start
+pass "aoc-start is hang-safe and loads Trusty, the GSA, then the AoC"
+grep -q '^ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-aoc.service" \
+  || fail "the AoC unit is gated on the AoC node"
+for m in trusty_core trusty_log trusty_ipc trusty_virtio gsa gs201_aoc_sysmmu mailbox_wc aoc_core aoc_channel_dev aoc_alsa_dev aoc_char_dev; do
+  grep -qx "blacklist $m" vendor/modprobe.d/omamobile-caiman-aoc.conf || fail "$m stays blacklisted: only the AoC start loads it"
+done
+grep -q '^blacklist gs_decon$' vendor/modprobe.d/omamobile-caiman-guards.conf \
+  || fail "gs_decon stays blacklisted: only the graphics start loads it"
+bash test/wifi-start
+pass "wifi-start is hang-safe and has an opt-out"
+grep -q '^ConditionPathExists=!/etc/omamobile/caiman-no-wifi$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-wifi.service" \
+  || fail "the wifi unit is gated on the opt-out file"
+bash test/bt-start
+pass "bt-start is hang-safe and has an opt-out"
+grep -q '^ConditionPathExists=!/etc/omamobile/caiman-no-bt$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-bt.service" \
+  || fail "the bt unit is gated on the opt-out file"
+grep -q '^Before=display-manager.service$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-bt.service" \
+  || fail "bluetooth is up before the session binds org.bluez"
+grep -q '^blacklist hci_uart$' vendor/modprobe.d/omamobile-caiman-guards.conf || fail "hci_uart stays blacklisted: only the bt start loads it"
+for m in phy_zuma_pcie pcie_gs201 brcmfmac; do
+  grep -q "^blacklist $m\$" vendor/modprobe.d/omamobile-caiman-guards.conf || fail "$m stays blacklisted: only the wifi start loads it"
+done
+for u in service timer; do
+  grep -q '^ConditionPathExists=/etc/omamobile/caiman-gs-decon$' "$tmp/root/usr/lib/systemd/system/omamobile-caiman-graphics-confirm.$u" \
+    || fail "the confirm $u is gated on the opt-in file"
+done
+grep -q 'Wants=omamobile-caiman-graphics-confirm.timer' "$tmp/root/usr/lib/systemd/system/display-manager.service.d/10-omamobile-caiman.conf" \
+  || fail "the display manager starts the confirm timer"
+pass "the unit is gated, ordered before the display manager, the session reads the card"

@@ -3,7 +3,8 @@
 # extract-vendor-chroot: build the read-only Android tree for one of
 # Omamobile's vendor-chroot profiles (packages/omamobile-gnss/lib/omamobile-vendor-chroot)
 # out of a Google factory image for the Pixel 7 Pro (cheetah) or, with
-# -d tegu or -d stallion, the Pixel 9a or 10a, on the user's own machine.
+# -d tegu, -d stallion or -d caiman, the Pixel 9a, 10a or 9 Pro, on the
+# user's own machine.
 #
 # Grown from tools/extract-fingerprint-vendor (same closure walk, same
 # output layout); the fingerprint profile still uses that tool.
@@ -198,8 +199,8 @@ Usage: extract-vendor-chroot -p PROFILE [-d DEVICE] [-o OUTDIR] [-w WORKDIR] [-f
   -d DEV   cheetah (default), raven (gnss and modem so far), lynx (gnss and modem
            so far), panther (modem so far), husky
            (gnss so far; device/husky/GNSS-PLAN.md), tegu
-           (gnss-slsi and modem so far) or stallion (modem, modem-svc and
-           gnss-slsi so far)
+           (gnss-slsi and modem so far), stallion (modem, modem-svc and
+           gnss-slsi so far) or caiman (modem so far)
   -f       skip the device checks
 
 Install on the phone (from the omamobile repo), e.g. for gnss:
@@ -244,7 +245,8 @@ case $DEVICE in
   husky) [[ $PROFILE == gnss ]] || die "husky: the gnss profile only so far" ;;
   tegu) [[ $PROFILE == gnss-slsi || $PROFILE == modem ]] || die "tegu: gnss-slsi and modem profiles only so far" ;;
   stallion) [[ $PROFILE == modem || $PROFILE == modem-svc || $PROFILE == gnss-slsi ]] || die "stallion: the modem, modem-svc and gnss-slsi profiles only so far" ;;
-  *) die "unknown device $DEVICE (cheetah, raven, lynx, panther, husky, tegu or stallion)" ;;
+  caiman) [[ $PROFILE == modem ]] || die "caiman: the modem profile only so far" ;;
+  *) die "unknown device $DEVICE (cheetah, raven, lynx, panther, husky, tegu, stallion or caiman)" ;;
 esac
 profile_lists "$PROFILE"
 [[ -n $OUT ]] || OUT="./out/vendor-chroot-$PROFILE"

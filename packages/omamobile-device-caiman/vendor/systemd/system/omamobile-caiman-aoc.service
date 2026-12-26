@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# The AoC (audio and sensor DSP) through the hang-safe
+# omamobile-caiman-aoc-start, enabled at boot by the wants link beside it;
+# without the AoC node (the aoc overlay) the condition skips the unit. It is
+# also omamobile-aoc.service, the name the sensor proxy requires. The AoC and
+# Trusty modules are blacklisted for
+# autoload (modprobe.d/omamobile-caiman-aoc.conf) so only the script loads them.
+[Unit]
+Description=Boot the Pixel 9 Pro AoC audio and sensor DSP (hang-safe)
+After=local-fs.target systemd-modules-load.service
+ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-caiman-aoc-start
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

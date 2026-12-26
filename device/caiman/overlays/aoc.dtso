@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 9 Pro bring-up only; in no default DTB_OVERLAYS. Enables the AoC
+ * (audio and sensor DSP) with what starts it: Trusty, the GSA and the AoC's
+ * three mailboxes. The carve-out, firmware name and board id are in
+ * zumapro-caiman.dts. Pair it with omamobile-caiman-aoc-start, which loads
+ * the modules in order; blacklist them first (omamobile-caiman-aoc.conf).
+ * No sensor rails or amplifiers: the AoC comes up without them.
+ */
+&trusty {
+	status = "okay";
+};
+
+&gsa {
+	status = "okay";
+};
+
+&aoc_mbox_a32 {
+	status = "okay";
+};
+
+&aoc_mbox_f1 {
+	status = "okay";
+};
+
+&aoc_mbox_p6 {
+	status = "okay";
+};
+
+&aoc {
+	status = "okay";
+};

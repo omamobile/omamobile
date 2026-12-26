@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 9 Pro bring-up only; in no default DTB_OVERLAYS. Turns on the G3D
+ * clock unit (absent from the board DTS, so the GPU had no clock provider),
+ * the GPU and its OPP table with tegu's 13 levels: the same zumapro Mali.
+ * panthor stays blacklisted; it is loaded by hand on the boot that tests it.
+ */
+&cmu_g3d {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&caiman_gpu_opp {
+	status = "okay";
+
+	opp-150000000 {
+		opp-hz = /bits/ 64 <150000000>;
+	};
+	opp-302000000 {
+		opp-hz = /bits/ 64 <302000000>;
+	};
+	opp-337000000 {
+		opp-hz = /bits/ 64 <337000000>;
+	};
+	opp-376000000 {
+		opp-hz = /bits/ 64 <376000000>;
+	};
+	opp-419000000 {
+		opp-hz = /bits/ 64 <419000000>;
+	};
+	opp-467000000 {
+		opp-hz = /bits/ 64 <467000000>;
+	};
+	opp-521000000 {
+		opp-hz = /bits/ 64 <521000000>;
+	};
+	opp-580000000 {
+		opp-hz = /bits/ 64 <580000000>;
+	};
+	opp-649000000 {
+		opp-hz = /bits/ 64 <649000000>;
+	};
+	opp-723000000 {
+		opp-hz = /bits/ 64 <723000000>;
+	};
+	opp-807000000 {
+		opp-hz = /bits/ 64 <807000000>;
+	};
+	opp-850000000 {
+		opp-hz = /bits/ 64 <850000000>;
+	};
+	opp-890000000 {
+		opp-hz = /bits/ 64 <890000000>;
+	};
+};

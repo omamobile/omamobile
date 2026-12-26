@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Wi-Fi at boot, hang-safe (omamobile-caiman-wifi-start). On by default; the
+# condition turns it off when /etc/omamobile/caiman-no-wifi exists.
+[Unit]
+Description=Bring up the Pixel 9 Pro Wi-Fi (hang-safe)
+After=local-fs.target systemd-modules-load.service
+ConditionPathExists=!/etc/omamobile/caiman-no-wifi
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-caiman-wifi-start
+RemainAfterExit=yes
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

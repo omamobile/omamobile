@@ -162,6 +162,19 @@ make_vendor() {
     echo "G6BB_V25_KM4" > "$v/firmware/brcm/BCM.hcd"
     return
   fi
+  if [[ $dev == caiman ]]; then
+    # komodo's B1 radio set with caiman's Bluetooth board string, beside the
+    # AoC image and the sensor registry the tool takes
+    echo "fictional 4390b1-roml Version=1.0 ($g)" > "$v/firmware/fw_bcmdhd.bin_4390_b1"
+    printf 'NVRAMRev=%s\n# G6BB 4390B1\n' "$g" > "$v/firmware/bcmdhd.cal_USI_G6BB_6327_V27"
+    echo "clm $g" > "$v/firmware/bcmdhd_clm.blob_4390_b1"
+    echo "txcap $g" > "$v/firmware/bcmdhd_txcap.blob_4390_b1"
+    echo "BCM4390B1 G6BB_V27_CM4 $g" > "$v/firmware/brcm/BCM_200.hcd"
+    echo "G6BB_V25_CM4" > "$v/firmware/brcm/BCM.hcd"
+    echo "aoc $g" > "$v/firmware/aoc.bin"
+    echo "{\"accel\": \"$g\"}" > "$v/etc/sensors/registry/fictional_accel.json"
+    return
+  fi
   if [[ $dev == kodiak ]]; then
     # BCM4390 B1 Wi-Fi (with _MMW txcap variant the tool must not take),
     # BCM4390B1 Bluetooth patch (plus BTFW_B.hcd not copied), AoC,
@@ -212,6 +225,7 @@ make_vendor "$t/husky" husky gen3
 make_vendor "$t/akita" akita gen5
 make_vendor "$t/kodiak" kodiak gen6
 make_vendor "$t/komodo" komodo gen8
+make_vendor "$t/caiman" caiman gen9
 make_vendor "$t/lynx" lynx gen7
 make_vendor "$t/panther" panther gen4
 
@@ -667,7 +681,31 @@ if run "$t/komodo" "$t/erofs.img" "${radio[@]}" -o "$o"; then
 else
   cat "$t/log"; fail "komodo: B1 selection"
 fi
+
+# Caiman: the radio set, the AoC and its registry, only with its own module selected
+o=$t/caiman-out n=$failed
+rm -rf "$o"
+c=$t/caiman/firmware
+if run "$t/caiman" "$t/erofs.img" -d caiman -r G6BB_V27_CM4 -o "$o"; then
+  base=brcm/brcmfmac4390b1-pcie.google,zumapro-caiman
+  [[ $(cat "$o/$REG/fictional_accel.json") == '{"accel": "gen9"}' && $(find "$o/$FW" -type f | wc -l) == 6 ]] ||
+    fail "caiman: six files (the radio set and the AoC) and the sensor registry"
+  [[ $(listed "$o" | tr '\n' ' ') == "aoc-caiman.bin brcm/BCM.google,zumapro-caiman.hcd $base.bin $base.clm_blob $base.txcap_blob $base.txt " ]] ||
+    fail "caiman: the checksum list names exactly the mapped files"
+  cmp "$c/brcm/BCM_200.hcd" "$o/$FW/brcm/BCM.google,zumapro-caiman.hcd" &&
+    cmp "$c/fw_bcmdhd.bin_4390_b1" "$o/$FW/$base.bin" || fail "caiman: B1 radio files"
+  grep -qF "Bluetooth patch: BCM4390B1 G6BB_V27_CM4" "$t/log" || fail "caiman: report the radio"
+  pass_since "$n" "caiman: G6BB V27 CM4 radio files, the AoC and the registry"
+else
+  cat "$t/log"; fail "caiman: B1 selection"
+fi
 n=$failed
+run "$t/caiman" "$t/erofs.img" -d caiman -o "$t/caiman-norad" && fail "caiman: ran without -r"
+grep -qF "pass -r G6BB_V27_CM4" "$t/log" || fail "caiman: no -r refusal says what to pass"
+run "$t/caiman" "$t/erofs.img" -d caiman -r G6BB_V27_KM4 -o "$t/caiman-km4" && fail "caiman: took komodo's radio"
+grep -qF "expected G6BB_V27_CM4" "$t/log" || fail "caiman: wrong radio refusal"
+pass_since "$n" "caiman: refuses without -r and with another board's radio"
+o=$t/komodo-reuse n=$failed
 if run "$t/komodo" "$t/ext4.img" -d komodo -o "$o"; then
   [[ $(listed "$o") == cs40l26.wmfw && $(find "$o/$FW" -type f | wc -l) == 1 ]] &&
     cmp "$k/cs40l26.wmfw" "$o/$FW/cs40l26.wmfw" || fail "komodo: only the haptics firmware"
@@ -677,8 +715,8 @@ else
   cat "$t/log"; fail "komodo: haptics only"
 fi
 refuses "komodo: wrong board" "not komodo" "$t/kodiak" "$t/ext4.img" "${radio[@]}"
-refuses "komodo: unverified radio" "unsupported Komodo radio" "$t/komodo" "$t/ext4.img" -d komodo -r G6BB_V25_KM4
-refuses "komodo: radio selection elsewhere" "-r is for komodo only" "$t/kodiak" "$t/ext4.img" -d kodiak -r G6BB_V27_KM4
+refuses "komodo: unverified radio" "unsupported komodo radio" "$t/komodo" "$t/ext4.img" -d komodo -r G6BB_V25_KM4
+refuses "komodo: radio selection elsewhere" "-r is for komodo and caiman only" "$t/kodiak" "$t/ext4.img" -d kodiak -r G6BB_V27_KM4
 cp -r "$t/komodo" "$t/bad-komodo"
 bad=$t/bad-komodo/firmware
 echo "BCM4390B1 G6BB_V25_KM4" > "$bad/brcm/BCM_200.hcd"

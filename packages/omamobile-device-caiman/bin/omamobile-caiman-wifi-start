@@ -1,0 +1,86 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Start caiman's Wi-Fi (PCIe host, then the BCM4390 on brcmfmac) at boot,
+# hang-safe and independent of the display start. On by default;
+# /etc/omamobile/caiman-no-wifi turns it off. The modules are blacklisted for
+# autoload (modprobe.d/omamobile-caiman-guards.conf), so this script is the
+# only thing that loads them, after a marker has been written and synced. A
+# load that returns but fails is logged and skipped; only a step that never
+# comes back keeps the marker: the next boot leaves Wi-Fi alone and says so,
+# and after reading the previous boot's log, "omamobile-caiman-wifi-start
+# --retry" starts again.
+#   omamobile-caiman-wifi-start [--retry]
+# OMAMOBILE_CAIMAN_ROOT: a scratch root for the package tests (fake /sys).
+set -uo pipefail
+
+root=${OMAMOBILE_CAIMAN_ROOT:-}
+if [[ -n $root ]]; then
+  [[ $root == /* && $root != / && -d $root ]] || exit 2
+fi
+state=$root/var/lib/omamobile
+marker=$state/caiman-wifi-started
+optout=$root/etc/omamobile/caiman-no-wifi
+dt=$root/proc/device-tree
+host_node=$dt/soc/pcie@13120000
+pool=$dt/reserved-memory/wifi-dma-pool
+fw=$root/usr/lib/firmware/updates/brcm/brcmfmac4390b1-pcie.google,zumapro-caiman.bin
+endpoint=$root/sys/bus/pci/devices/0000:01:00.0
+
+log() { echo "omamobile-caiman-wifi: $*"; }
+loaded() { [[ -d $root/sys/module/$1 ]]; }
+
+case ${1:-} in
+  '') ;;
+  --retry) rm -f "$marker" ;;
+  *) log "usage: omamobile-caiman-wifi-start [--retry]"; exit 2 ;;
+esac
+
+if [[ -e $optout ]]; then
+  log "$optout exists; Wi-Fi is left alone"
+  exit 0
+fi
+if [[ -e $marker ]]; then
+  log "the last start ($(cat "$marker" 2>/dev/null)) never finished; Wi-Fi stays off this boot."
+  log "after checking the previous boot's log, retry with: omamobile-caiman-wifi-start --retry"
+  exit 0
+fi
+# status is a NUL-terminated string; the overlay (device/caiman/overlays/wifi.dtso) sets it
+if ! tr -d '\0' < "$host_node/status" 2>/dev/null | grep -qx okay || [[ ! -e $pool || ! -e $fw ]]; then
+  log "no enabled PCIe host, DMA pool or BCM4390 firmware in this boot; nothing to do"
+  exit 0
+fi
+# Once per boot: a loaded driver is never unloaded or retried (AGENTS.md).
+if [[ ${1:-} != --retry ]] && loaded pcie_gs201; then
+  log "already started this boot"
+  exit 0
+fi
+
+mkdir -p "$state"
+phase() { printf '%s %s\n' "$(date -Is)" "$1" > "$marker"; sync -f "$marker" 2>/dev/null || sync; }
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+
+phase wifi
+fail=
+for m in phy_zuma_pcie pcie_gs201; do
+  modprobe "$m" || { fail="$m failed (see dmesg)"; break; }
+done
+if [[ -z $fail ]]; then
+  for _ in $(seq 20); do [[ -e $endpoint ]] && break; sleep 0.25; done
+  [[ -e $endpoint ]] || fail="no Wi-Fi endpoint on the PCIe link (see dmesg)"
+fi
+[[ -n $fail ]] || modprobe brcmfmac || fail="brcmfmac failed (see dmesg)"
+wl=
+if [[ -z $fail ]]; then
+  for _ in $(seq 60); do
+    for d in "$root"/sys/class/net/wl*; do [[ -e $d ]] && wl=${d##*/} && break; done
+    [[ -n $wl ]] && break; sleep 0.5
+  done
+  [[ -n $wl ]] || fail="brcmfmac brought up no interface (see dmesg)"
+fi
+
+finish
+if [[ -n $fail ]]; then
+  log "$fail; skipped (these loads returned, so the marker is clear; --retry tries again)"
+  exit 1
+fi
+log "up: Wi-Fi ($wl)"
