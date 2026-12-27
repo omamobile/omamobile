@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Bring-up overlay (CONTRIBUTING.md §3.6) enabling Qualcomm IPA v5.2 and MPSS
+ * (auto_boot = false in qcom_q6v5_pas) on Nothing Phone (3a) (asteroids /
+ * SM7635 / milos) for RAM-only modem testing with rmtfs -r.
+ *
+ * Keep milos.dtsi's default rmtfs_mem size of 0x280000 (2.5 MiB,
+ * 0xe1f00000..0xe2180000): Nothing Phone (3a) modem_ac.c:281 enforces exact
+ * access control over 0xe1f00000..0xe2180000 and crashes if rmtfs_mem is
+ * enlarged to 6 MiB.
+ */
+/dts-v1/;
+/plugin/;
+
+&ipa {
+	firmware-name = "qcom/milos/nothing/asteroids/ipa_fws.mdt";
+	memory-region = <&ipa_fw_mem>;
+	qcom,gsi-loader = "self";
+	status = "okay";
+};
+
+&remoteproc_mpss {
+	firmware-name = "qcom/milos/nothing/asteroids/modem.mdt";
+	status = "okay";
+};
