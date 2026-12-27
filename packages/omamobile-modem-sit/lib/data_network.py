@@ -82,10 +82,31 @@ def looks_silent(routed, before, after):
     return routed and after[1] > before[1] and after[0] == before[0]
 
 
+def competing_defaults(routes, dev):
+    """Ignore only a lower-priority USB gadget default.
+
+    The usb0 default is set by the Pixel device packages'
+    20-usb-gadget.network (metric 2000, 2048 on the 9a) and, with
+    ConfigureWithoutCarrier, is present at every boot, cable or not.
+    It loses to the bearer's metric-700 default, so it is not another
+    way out. Preserve the existing policy for VPNs, ties and unknown
+    metrics.
+    """
+    def competes(route):
+        metric = route.get('metric')
+        # 700: the bearer's own default route (`metric 700` below).
+        return not (route.get('dev') == 'usb0' and isinstance(metric, int)
+                    and metric > 700)
+
+    return [r for r in routes if r.get('dev') != dev and competes(r)]
+
+
 def internet_path(routed, others):
     """What leads out, as the journal names it: the bearer alone, something
-    else (Wi-Fi, a VPN, the USB gadget's route; the bearer may be behind it),
-    or nothing at all, the moment before the cellular route is put back."""
+    else (Wi-Fi, a VPN; the bearer may be behind it), or nothing at all, the
+    moment before the cellular route is put back. `others` comes from
+    competing_defaults(), so a USB gadget default that loses to the bearer's
+    is not in it."""
     if routed and not others:
         return 'cellular'
     return 'Wi-Fi/other' if others else 'none'
@@ -432,7 +453,7 @@ def main():
             nonlocal last, seen, check_at
             routes = json.loads(run('ip', '-j', 'route', 'show', 'default'))
             routed = any(r.get('dev') == dev for r in routes)
-            others = [r for r in routes if r.get('dev') != dev]
+            others = competing_defaults(routes, dev)
             if roaming_blocked():
                 if routed:
                     run('ip', 'route', 'del', 'default', 'dev', dev, 'metric', '700')

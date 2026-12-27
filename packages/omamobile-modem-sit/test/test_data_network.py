@@ -21,6 +21,26 @@ class ResolverTests(unittest.TestCase):
             with self.assertRaises(ValueError): configuration(data)
 
 class RouteTests(unittest.TestCase):
+    def test_usb_default_does_not_mask_cellular_or_end_the_wifi_grace(self):
+        usb = {'dev': 'usb0', 'metric': 2048}
+        cell = {'dev': 'rmnet0', 'metric': 700}
+        wifi = {'dev': 'wlan0', 'metric': 600}
+        others = data_network.competing_defaults([usb, cell], 'rmnet0')
+        self.assertEqual(internet_path(True, others), 'cellular')
+        others = data_network.competing_defaults([usb], 'rmnet0')
+        self.assertEqual(internet_path(False, others), 'none')
+        hold = SleepHold(grace=10)
+        self.assertTrue(hold.announced(routed=True))
+        hold.over(now=100)
+        self.assertFalse(hold.returns(bool(others), 101))
+        self.assertTrue(hold.returns(bool(others), 110))
+        self.assertEqual(data_network.competing_defaults([usb, cell, wifi], 'rmnet0'), [wifi])
+
+    def test_keep_tied_better_and_unknown_routes_and_other_interfaces(self):
+        routes = [{'dev': 'usb0', 'metric': m} for m in (600, 700, None, 'invalid')]
+        routes += [{'dev': 'usb0'}, {'dev': 'tun0', 'metric': 2048}]
+        self.assertEqual(data_network.competing_defaults(routes, 'rmnet0'), routes)
+
     def test_only_logind_sleep_announcements_count(self):
         line = '{"type":"signal","member":"PrepareForSleep","payload":{"type":"b","data":[%s]}}'
         self.assertIs(sleep_signal(line % 'true'), True)
