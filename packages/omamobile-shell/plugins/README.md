@@ -56,7 +56,8 @@ signal (when a modem exists), Wi-Fi or Ethernet, battery glyph and
 percentage. The centre is left empty for the camera cutout; the count is on
 the left because the right-hand row grows towards it with every glyph.
 
-A downward pull past ~14 px anywhere on the strip opens quick settings, and a
+A downward pull past ~14 px anywhere on the strip brings quick settings down with
+the finger, and a
 tap toggles it. With `cardsOnTap` set (off by default), a tap on an item opens
 its card instead, as a click on the same item does in Omarchy's bar, and a tap
 on an empty part does nothing:
@@ -138,8 +139,10 @@ Omarchy popup (popups background and border). It opens collapsed, as on
 Android: a clock and date header, the first four tiles and brightness. A pull
 down on the sheet (or a tap on the handle at its foot) expands it to every
 tile, eight to a page in two columns with a sideways swipe between pages,
-then brightness and volume. Tap the scrim, swipe the sheet up, or press Escape
-to close it.
+then brightness and volume. Tap the scrim, swipe up on the sheet, the
+notifications or the scrim, or press Escape to close it. The sheet follows
+the finger both ways (`SheetSlide.qml`, `SheetPull.qml`) and opens, closes
+and settles by the app drawer's rules (`LauncherModel.js`).
 
 The pencil under the expanded grid opens edit mode: tap a tile to remove it,
 hold one and drag to move it, tap one under "Add tiles" to add it; Reset (two taps) puts
@@ -465,6 +468,10 @@ The home surface, after Omalauncher: one bar along the bottom of the screen.
   screen reaches the drawer in-process through `DrawerLink.js` (a
   `.pragma library` script both plugins import from the launcher's folder);
   without it the swipe still opens the drawer through the host on release.
+* **Quick settings.** Swipe down anywhere on the home screen to open them,
+  as a pull on the status bar does: they come down with the finger and open
+  by the drawer's rules, upside down. It has the drawer swipe's
+  limits: only on the home screen, and a widget that scrolls keeps its own.
 * **Ask the agent.** Any text also offers an "Ask Claude" row above the input.
   Text that reads as a prompt (3+ words, ends in `?`, `.` or `!`, or matches no
   app) makes that row the primary action: it is highlighted, the input glyph

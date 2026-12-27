@@ -15,6 +15,7 @@ import "NotificationsModel.js" as NotificationsModel
 import "Readable.js" as Readable
 import "MediaModel.js" as MediaModel
 import "WifiModel.js" as WifiModel
+import "ShadeLink.js" as ShadeLink
 
 // Pull-down quick settings for the phone. The sheet drops from the top edge
 // over the status bar, collapsed as on Android: a clock header, the first
@@ -53,6 +54,7 @@ Item {
   property var manifest: null
 
   property bool opened: false
+  readonly property bool softwareRender: Quickshell.env("QT_QUICK_BACKEND") === "software"
   readonly property string pluginId: (manifest && manifest.id) || "omamobile.quicksettings"
 
   // ---------------------------------------------------------------- lifecycle
@@ -80,7 +82,7 @@ Item {
   // Open-time reads wait for presentation to settle. Action confirmation
   // reads remain immediate; closing cancels only work not started yet.
   property int openRefreshIndex: -1
-  readonly property bool openRefreshMoving: revealAnimation.running || drag.pressed
+  readonly property bool openRefreshMoving: revealAnimation.running || slide.held
     || sheetFlick.moving || pager.moving || editFlick.moving || shadeList.moving
 
   function scheduleOpenRefresh() {
@@ -378,7 +380,8 @@ Item {
 
   // Probe once at load so the first open doesn't show every probed tile
   // dimmed while the pass runs.
-  Component.onCompleted: refreshProbe()
+  Component.onCompleted: { refreshProbe(); ShadeLink.publish(root) }
+  Component.onDestruction: ShadeLink.withdraw(root)
 
   // ---------------------------------------------------------------- probed tiles
 
@@ -1428,8 +1431,41 @@ Item {
 
   // 0 = tucked above the screen, 1 = fully down. Driving the window's
   // visibility from this lets the sheet finish sliding up before it unmaps.
-  property real reveal: opened ? 1 : 0
-  Behavior on reveal { NumberAnimation { id: revealAnimation; duration: Style.duration(220); easing.type: Easing.OutCubic } }
+  // A finger holds it in between (slide).
+  property real reveal: slide.held ? slide.at : (opened ? 1 : 0)
+  Behavior on reveal { enabled: !slide.tracking; NumberAnimation { id: revealAnimation; duration: Style.duration(slide.settleMs); easing.type: Easing.OutCubic; onRunningChanged: if (!running) slide.settleMs = slide.usualMs } }
+
+  readonly property alias sheetSlide: slide
+  SheetSlide {
+    id: slide
+    host: root
+    distance: sheet.height + Style.gapsOut * 2
+    onOpens: {
+      if (root.shell && typeof root.shell.summon === "function") root.shell.summon(root.pluginId, "{}")
+      else root.open("{}")
+    }
+    onCloses: root.dismiss()
+  }
+
+  // The status bar's pull and the home screen's swipe down (ShadeLink.js).
+  // A finger landed there: map the window now, still empty, so its first
+  // frame isn't waited for with the sheet already under way.
+  property bool warm: false
+  Timer { id: warmTimer; interval: 600; onTriggered: root.warm = false }
+  function gesturePrepare() {
+    if (opened) return false
+    warm = true
+    warmTimer.restart()
+    return true
+  }
+  function gestureBegin() {
+    if (opened) return false
+    if (reveal === 0) expanded = false
+    return slide.begin()
+  }
+  function gestureMove(px) { slide.move(Math.max(0, Number(px) || 0)) }
+  function gestureEnd() { slide.end() }
+  function gestureCancel() { slide.cancel() }
 
   readonly property color foreground: Commons.Color.popups.text
   readonly property int pad: Style.spacing.panelPadding
@@ -1452,7 +1488,14 @@ Item {
   PanelWindow {
     id: window
 
-    visible: root.opened || root.reveal > 0
+    // Always mapped, drawing nothing and taking no touch while closed, as the
+    // drawer's: mapped under a finger, the compositor drops that touch.
+    // Under software rendering a mapped window costs power even idle, so
+    // there it still comes and goes.
+    readonly property bool needed: root.opened || root.reveal > 0 || slide.held || root.warm
+    visible: !root.softwareRender || needed
+    // Not open yet, touches go on to what is under it.
+    mask: Region { item: root.opened ? touchable : null }
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
@@ -1460,15 +1503,19 @@ Item {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
+    Item { id: touchable; anchors.fill: parent }
+    FrameAnimation { running: root.warm || slide.held }
+
     Rectangle {
       anchors.fill: parent
       color: Commons.Color.menu.scrim
       opacity: root.reveal
     }
 
-    MouseArea {
+    SheetPull {
       anchors.fill: parent
-      onClicked: root.dismiss()
+      slide: root.sheetSlide
+      onTapped: root.dismiss()
     }
 
     BorderSurface {
@@ -1481,7 +1528,7 @@ Item {
       // the handle.
       readonly property real handleRoom: handleRow.visible ? handleRow.height + root.pad : 0
       height: Math.min(content.implicitHeight + handleRoom + sheet.contentTopInset + sheet.contentBottomInset, window.height - Style.gapsOut * 2)
-      y: Style.gapsOut - (height + Style.gapsOut * 2) * (1 - root.reveal) + drag.offset
+      y: Style.gapsOut - (height + Style.gapsOut * 2) * (1 - root.reveal)
       color: Commons.Color.popups.background
       borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
       radius: Style.cornerRadius
@@ -1495,21 +1542,11 @@ Item {
       // with a passive TapHandler (Tile.qml), so a swipe that starts on a
       // tile lands here too. A DragHandler above the content would steal the
       // edit list's scrolling and the sliders, so this stays underneath.
-      MouseArea {
-        id: drag
+      SheetPull {
         anchors.fill: parent
-        property real startY: 0
-        property real offset: 0
-        onPressed: function(mouse) { startY = mouse.y; offset = 0 }
-        onPositionChanged: function(mouse) {
-          offset = Math.min(0, mouse.y - startY)
-          if (mouse.y - startY > Style.space(40) && !root.expanded) root.expanded = true
-        }
-        onReleased: {
-          if (offset < -Style.space(60)) root.dismiss()
-          offset = 0
-        }
-        onCanceled: offset = 0
+        slide: root.sheetSlide
+        downPx: Style.space(40)
+        onPulledDown: root.expanded = true
       }
 
       Flickable {
@@ -1959,14 +1996,17 @@ Item {
 
         // A thumb-high target (44 px) over the 28 px row: it reaches into
         // the padding above and below, so the layout doesn't move.
-        MouseArea {
+        SheetPull {
           objectName: "handle"
+          slide: root.sheetSlide
+          downPx: Style.space(40)
+          onPulledDown: root.expanded = true
           anchors.horizontalCenter: parent.horizontalCenter
           anchors.verticalCenter: parent.verticalCenter
           width: Math.max(96, Style.space(120))
           height: Math.max(44, parent.height)
           cursorShape: Qt.PointingHandCursor
-          onClicked: root.expanded = !root.expanded
+          onTapped: root.expanded = !root.expanded
         }
       }
     }
@@ -2002,8 +2042,9 @@ Item {
       radius: Style.cornerRadius
       padding: root.pad
 
-      // Taps on the card stay off the scrim, which would close the sheet.
-      MouseArea { anchors.fill: parent }
+      // Taps on the card stay off the scrim, which would close the sheet; a
+      // swipe up on it puts both cards away.
+      SheetPull { anchors.fill: parent; slide: root.sheetSlide }
 
       Column {
         id: shadeColumn
@@ -2076,6 +2117,8 @@ Item {
           height: Math.max(0, shade.height - shade.insets - shade.mediaRoom - shadeHeader.height - shadeColumn.spacing)
           contentWidth: width
           contentHeight: shadeRows.implicitHeight
+          // A list that fits leaves the swipe up to the card.
+          interactive: contentHeight > height + 1
           boundsBehavior: Flickable.StopAtBounds
           clip: true
 

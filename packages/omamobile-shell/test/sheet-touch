@@ -1,0 +1,33 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The quick-settings sheet under a finger, offscreen in qmltestrunner: the
+# real SheetPull.qml, SheetSlide.qml, ShadeLink.js and ShadeLinkClient.qml
+# with the launcher's real LauncherModel.js, on a sheet that takes its
+# position and animation from QuickSettings.qml's own lines. It follows the
+# finger 1:1 both ways from every part, never jumps, and opens and closes by
+# the app drawer's rules. No compositor, no Quickshell. Exits 77 without
+# qmltestrunner.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+plugins=$here/../plugins
+runner=$(command -v qmltestrunner6 || command -v /usr/lib/qt6/bin/qmltestrunner || command -v /usr/lib64/qt6/bin/qmltestrunner || command -v qmltestrunner || true)
+[[ -n $runner ]] || { echo "sheet-touch: no qmltestrunner" >&2; exit 77; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/omamobile.quicksettings" "$work/omamobile.launcher"
+cp "$plugins/omamobile.quicksettings/"{SheetPull.qml,SheetSlide.qml,ShadeLink.js,ShadeLinkClient.qml} "$work/omamobile.quicksettings/"
+cp "$plugins/omamobile.launcher/LauncherModel.js" "$work/omamobile.launcher/"
+qs=$plugins/omamobile.quicksettings/QuickSettings.qml
+one() { local l; l=$(grep -E "$1" "$qs"); [[ $(wc -l <<<"$l") == 1 && -n $l ]] || { echo "sheet-touch: QuickSettings.qml has no single line for $1" >&2; exit 1; }; printf '%s\n' "$l"; }
+reveal=$(one '^  property real reveal: ') behavior=$(one '^  Behavior on reveal ') y=$(one '^      y: Style\.gapsOut - ')
+while IFS= read -r line; do
+  case $line in
+    *@REVEAL@*) printf '%s\n%s\n' "$reveal" "$behavior" | sed 's/Style\./style./g' ;;
+    *@Y@*) printf '%s\n' "$y" | sed 's/Style\./style./g' ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done < "$here/sheet-touch.qml.in" > "$work/tst_sheet_touch.qml"
+
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
+exec "$runner" -import "$here/qml-stubs" -input "$work/tst_sheet_touch.qml"

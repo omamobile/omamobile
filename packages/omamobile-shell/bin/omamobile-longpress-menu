@@ -57,9 +57,9 @@ ABOVE = (2, 3)
 # mask says (an open drawer, a notification, a screen edge); everything else
 # above the windows is a sheet that exists only while it is shown. Hyprland
 # does not report masks, so these cover a press only while they take the
-# keyboard (the launcher's drawer and a notification reply do); any other
+# keyboard (the launcher's drawer, quick settings and a notification reply do); any other
 # layer above the windows always does.
-IDLE_OVERLAYS = re.compile(r"^(omamobile-(launcher|back|home(-strip)?)|omarchy-(bar|dock|notifications))$")
+IDLE_OVERLAYS = re.compile(r"^(omamobile-(launcher|quicksettings|back|home(-strip)?)|omarchy-(bar|dock|notifications))$")
 # hyprctl -j layers leaves out keyboard interactivity; Hyprland's Lua has it.
 LAYERS_LUA = ('local o={} for _,l in ipairs(hl.get_layers()) do if l.mapped and l.layer>=2 then '
               'o[#o+1]=table.concat({l.monitor and l.monitor.name or "",l.namespace,l.layer,'

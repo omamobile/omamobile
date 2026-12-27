@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: MIT
+// The quick-settings sheet under a finger (test/sheet-touch fills in
+// QuickSettings.qml's own reveal, animation and position lines, and runs
+// this).
+import QtQuick
+import QtTest
+import "omamobile.quicksettings"
+import "omamobile.quicksettings/ShadeLink.js" as ShadeLink
+
+Item {
+  id: root
+  width: 360
+  height: 800
+
+  // Omarchy's Style, as far as those lines need it.
+  QtObject {
+    id: style
+    property int gapsOut: 10
+    function duration(ms) { return ms }
+  }
+  property bool opened: false
+  property bool expanded: false
+  property int opens: 0
+  property int closes: 0
+  property real now: 1000
+
+@REVEAL@
+
+  SheetSlide {
+    id: slide
+    host: root
+    distance: sheet.height + style.gapsOut * 2
+    clock: function() { return root.now }
+    onOpens: { root.opens++; root.opened = true }
+    onCloses: { root.closes++; root.opened = false }
+  }
+  readonly property var sheetSlide: slide
+  function gestureBegin() { return !opened && slide.begin() }
+  function gestureMove(px) { slide.move(px) }
+  function gestureEnd() { slide.end() }
+
+  ShadeLinkClient { id: link }
+  Component.onCompleted: ShadeLink.publish(root)
+
+  property int scrimTaps: 0
+  SheetPull { anchors.fill: parent; slide: root.sheetSlide; onTapped: root.scrimTaps++ }
+
+  Rectangle {
+    id: sheet
+    width: parent.width
+    height: 300
+@Y@
+    SheetPull { anchors.fill: parent; slide: root.sheetSlide; onPulledDown: root.expanded = true }
+    SheetPull {
+      id: handle
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.bottom: parent.bottom
+      width: 120
+      height: 44
+      slide: root.sheetSlide
+      onTapped: root.expanded = !root.expanded
+    }
+  }
+  Rectangle {
+    id: card
+    width: parent.width
+    y: sheet.y + sheet.height + 12
+    height: 200
+    SheetPull { anchors.fill: parent; slide: root.sheetSlide }
+  }
+
+  TestCase {
+    id: test
+    name: "SheetTouch"
+    when: windowShown
+
+    function init() {
+      root.opened = true
+      root.expanded = false
+      tryCompare(root, "reveal", 1)
+      root.opens = root.closes = root.scrimTaps = 0
+    }
+
+    // A finger from y by dy. With `follow`, the sheet has to be under it
+    // after every step (moves are delivered with the next frame).
+    function drag(y, dy, steps, ms, hold, follow) {
+      var t = touchEvent(root)
+      t.press(0, root, 180, y).commit()
+      for (var i = 1; i <= steps; i++) {
+        wait(ms)
+        root.now += ms
+        t.move(0, root, 180, y + dy * i / steps).commit()
+        if (follow) {
+          var at = dy * i / steps
+          tryVerify(function() { return Math.abs(sheet.y - style.gapsOut - at) <= 0.5 }, 1000, "1:1 at " + at + ": " + (sheet.y - style.gapsOut))
+        }
+      }
+      if (hold) { wait(hold); root.now += hold }
+      t.release(0, root, 180, y + dy).commit()
+    }
+
+    function test_follows_the_finger_up_data() {
+      return [{ tag: "sheet", y: 200 }, { tag: "handle", y: 290 }, { tag: "card", y: 450 }, { tag: "scrim", y: 740 }]
+    }
+    function test_follows_the_finger_up(row) {
+      drag(row.y, -100, 10, 16, 200, true)
+      compare(root.closes, 1, "past a tenth of the way it closes")
+      verify(sheet.y - style.gapsOut <= -98, "from where it was let go, not from the top: " + sheet.y)
+      tryCompare(root, "reveal", 0)
+    }
+
+    function test_never_jumps_back_when_let_go() {
+      drag(200, -100, 10, 16, 200)
+      var last = sheet.y
+      for (var i = 0; i < 12; i++) {
+        wait(16)
+        verify(sheet.y <= last + 0.5, "it only goes on up: " + sheet.y + " after " + last)
+        last = sheet.y
+      }
+    }
+
+    function test_short_slow_pull_goes_back() {
+      drag(200, -20, 5, 16, 200)
+      compare(root.closes, 0)
+      tryCompare(root, "reveal", 1)
+    }
+
+    function test_flick_closes() {
+      drag(200, -30, 3, 8, 0)
+      compare(root.closes, 1)
+    }
+
+    function test_turned_round_stays_open() {
+      var t = touchEvent(root)
+      t.press(0, root, 180, 250).commit()
+      for (var y of [200, 150, 100, 130, 170, 210]) { wait(40); root.now += 40; t.move(0, root, 180, y).commit() }
+      t.release(0, root, 180, 210).commit()
+      compare(root.closes, 0, "flung back down")
+      tryCompare(root, "reveal", 1)
+    }
+
+    function test_taps() {
+      var t = touchEvent(root)
+      t.press(0, root, 180, 740).commit(); t.release(0, root, 180, 740).commit()
+      tryCompare(root, "scrimTaps", 1)
+      t.press(0, root, 180, 290).commit(); t.release(0, root, 180, 290).commit()
+      tryCompare(root, "expanded", true)
+      compare(root.closes, 0)
+      drag(740, -100, 10, 16, 200)
+      compare(root.scrimTaps, 1, "a swipe is not also a tap")
+    }
+
+    function test_pull_down_expands() {
+      drag(150, 80, 8, 16, 0)
+      verify(root.expanded)
+      compare(root.closes, 0)
+    }
+
+    function test_opens_with_a_finger_elsewhere() {
+      root.opened = false
+      tryCompare(root, "reveal", 0)
+      var s = link.shade
+      compare(s, root, "ShadeLinkClient reaches the sheet")
+      verify(s.gestureBegin())
+      for (var px = 10; px <= 150; px += 10) {
+        root.now += 16
+        s.gestureMove(px)
+        verify(Math.abs(sheet.y + sheet.height + style.gapsOut - px) <= 0.01, "1:1 at " + px + ": " + sheet.y)
+      }
+      root.now += 200
+      s.gestureEnd()
+      compare(root.opens, 1)
+      tryCompare(root, "reveal", 1)
+      verify(!s.gestureBegin(), "an open sheet isn't pulled open")
+    }
+
+    function test_short_slow_opening_falls_back() {
+      root.opened = false
+      tryCompare(root, "reveal", 0)
+      root.gestureBegin()
+      root.gestureMove(50)
+      root.now += 200
+      root.gestureEnd()
+      compare(root.opens, 0)
+      tryCompare(root, "reveal", 0)
+    }
+
+    function test_closed_meanwhile_stays_closed() {
+      slide.begin()
+      root.opened = false
+      slide.move(-10)
+      slide.end()
+      compare(root.opens, 0)
+      tryCompare(root, "reveal", 0)
+    }
+  }
+}

@@ -146,6 +146,7 @@ mon = [{"name": "DSI-1", "focused": True, "x": 0, "y": 0, "width": 1440, "height
 # What the shell keeps mapped with nothing open (as read on a phone): every
 # idle overlay covers most of the screen but takes no keyboard.
 idle = [("omarchy-dock", 2, 0, 0, 789, 480, 207), ("omamobile-launcher", 2, 0, 0, 44, 480, 952),
+        ("omamobile-quicksettings", 3, 0, 0, 0, 480, 1040),
         ("omarchy-bar", 2, 0, 0, 0, 480, 30), ("omarchy-notifications", 3, 0, 86, 0, 394, 1040),
         ("omamobile-back", 3, 0, 416, 44, 64, 952), ("omamobile-back", 3, 0, 0, 44, 64, 952)]
 bar = idle + [("some-new-panel", 2, 0, 0, 0, 480, 30)]
@@ -158,7 +159,7 @@ check("a press on an unknown panel is left to the shell", h.target(0.5, 0.01) is
 h = lp.Hyprland(fake(mon, idle, [brave], []))
 check("the idle overlays do not block a press", h.target(0.5, 0.5) == (240, 520), h.target(0.5, 0.5))
 check("nor at the screen edge", h.target(0.01, 0.5) == (5, 520), h.target(0.01, 0.5))
-qs = idle + [("omamobile-quicksettings", 3, 2, 0, 0, 480, 1040)]
+qs = [l if l[0] != "omamobile-quicksettings" else l[:2] + (2,) + l[3:] for l in idle]
 check("an open sheet is left to the shell", lp.Hyprland(fake(mon, qs, [brave], [])).target(0.5, 0.5) is None)
 drawer = [l if l[0] != "omamobile-launcher" else l[:2] + (1,) + l[3:] for l in idle]
 check("an open drawer (an idle overlay taking the keyboard) is left to the shell",

@@ -77,8 +77,8 @@ TestCase {
         }
     }
     QtObject {
-        id: drag
-        property bool pressed: false
+        id: slide
+        property bool held: false
     }
     QtObject {
         id: sheetFlick
@@ -111,7 +111,7 @@ TestCase {
         revealAnimation.stop();
         opened = false;
         editing = false;
-        drag.pressed = false;
+        slide.held = false;
         sheetFlick.moving = false;
         pager.moving = false;
         editFlick.moving = false;
@@ -137,22 +137,22 @@ TestCase {
         tryVerify(function () {
             return calls.length >= 1;
         }, 200);
-        drag.pressed = true;
+        slide.held = true;
         var n = calls.length;
         wait(130);
         compare(calls.length, n);
-        drag.pressed = false;
+        slide.held = false;
         tryCompare(root, "openRefreshIndex", -1, 1500);
         compare(calls.length, 11);
     }
     function test_cancelAndCoalesce() {
         opened = true;
-        drag.pressed = true;
+        slide.held = true;
         scheduleOpenRefresh();
         scheduleOpenRefresh();
         compare(openRefreshIndex, 0);
         opened = false;
-        drag.pressed = false;
+        slide.held = false;
         wait(150);
         compare(calls.length, 0);
         compare(openRefreshIndex, -1);
@@ -164,7 +164,7 @@ TestCase {
     }
     function test_actionIsImmediate() {
         opened = true;
-        drag.pressed = true;
+        slide.held = true;
         scheduleOpenRefresh();
         refreshDnd();
         compare(calls.join(","), "dnd");

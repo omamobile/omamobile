@@ -38,6 +38,18 @@ Item {
   property bool linkOn: true
   readonly property var drawer: linkOn && link.item ? link.item.drawer : null
   property int fallbacks: 0
+  property int pulls: 0
+  QtObject {
+    id: fakeShade
+    property int begins: 0
+    property int ends: 0
+    property real px: 0
+    function gesturePrepare() { return true }
+    function gestureBegin() { begins++; return true }
+    function gestureMove(v) { px = v }
+    function gestureEnd() { ends++ }
+  }
+  property bool shadeOn: false
   // The clock finger speeds are measured by: advanced by the tests with
   // each move, so a speed never depends on how busy the machine is.
   property real now: 1000
@@ -96,9 +108,11 @@ Item {
     home: homeStub
     pages: pager
     drawer: view.drawer
+    shade: view.shadeOn ? fakeShade : null
     clock: function() { return view.now }
     active: !homeStub.editing && homeStub.sheet === ""
     onFallbackOpen: view.fallbacks++
+    onPulledDown: view.pulls++
   }
 
   TestCase {
@@ -117,6 +131,9 @@ Item {
       homeStub.editRequests = 0
       view.linkOn = true
       view.fallbacks = 0
+      view.pulls = 0
+      view.shadeOn = false
+      fakeShade.begins = fakeShade.ends = fakeShade.px = 0
       fakeDrawer.reset()
       pager.goTo(0, false)
       waitForRendering(pager)
@@ -248,19 +265,88 @@ Item {
       verify(flick.contentY > 0, "and scrolls: " + flick.contentY)
     }
 
-    function test_swipe_down_is_not_the_drawer() {
+    function test_swipe_down_opens_quick_settings_once() {
       swipeFinger(Qt.point(300, 200), 0, 200, 10, 20, 0)
-      compare(fakeDrawer.begins, 0)
+      compare(view.pulls, 1, "a swipe down asks for quick settings, once")
+      compare(fakeDrawer.begins, 0, "and is not the drawer's")
       compare(pager.page, 0)
+      swipeFinger(Qt.point(300, 200), 0, 200, 10, 20, 0)
+      compare(view.pulls, 2, "the next swipe asks again")
+    }
+
+    function test_swipe_down_brings_quick_settings_with_the_finger() {
+      view.shadeOn = true
+      var t = touchEvent(view)
+      t.press(0, view, 300, 200).commit()
+      for (var i = 1; i <= 6; i++) {
+        wait(20)
+        view.now += 20
+        t.move(0, view, 300, 200 + i * 20).commit()
+      }
+      tryVerify(function() { return Math.abs(fakeShade.px - 120) <= 1 }, 5000, "1:1: " + fakeShade.px)
+      compare(fakeShade.ends, 0, "still held")
+      t.release(0, view, 300, 320).commit()
+      compare(fakeShade.begins, 1)
+      compare(fakeShade.ends, 1)
+      compare(view.pulls, 0, "and isn't opened through the host as well")
+      compare(fakeDrawer.begins, 0)
+      swipeFinger(empty, 0, -200, 10, 20, 0)
+      compare(fakeShade.begins, 1, "a swipe up is not quick settings'")
+      compare(fakeDrawer.begins, 1)
+    }
+
+    function test_swipe_down_from_a_tile_does_not_launch() {
+      swipeFinger(tile, 0, 250, 10, 20, 0)
+      compare(view.pulls, 1)
+      compare(homeStub.launched, [])
+      compare(homeStub.editRequests, 0)
+    }
+
+    function test_short_swipe_down_does_nothing() {
+      swipeFinger(empty, 0, 30, 6, 20, 0)
+      compare(view.pulls, 0)
+      compare(fakeDrawer.begins, 0)
+    }
+
+    function test_swipe_up_then_down_is_still_the_drawer() {
+      var t = touchEvent(view)
+      t.press(0, view, empty.x, 390).commit()
+      function moveTo(y) { wait(20); view.now += 20; t.move(0, view, empty.x, y).commit() }
+      for (var y of [360, 330, 290]) moveTo(y)
+      // Moves are delivered with the next frame: turn round only after it.
+      tryCompare(fakeDrawer, "begins", 1)
+      for (y of [330, 390, 450, 510]) moveTo(y)
+      wait(100)
+      t.release(0, view, empty.x, 510).commit()
+      compare(fakeDrawer.begins, 1)
+      compare(view.pulls, 0, "the direction is decided once")
+    }
+
+    function test_swipe_down_on_a_scrolling_widget_scrolls_it() {
+      var flick = findChild(pager, "scroller0")
+      flick.contentY = 300
+      swipeFinger(Qt.point(200, 12 + 420), 0, 150, 10, 20, 0)
+      compare(view.pulls, 0, "a widget that scrolls keeps its swipe")
+      verify(flick.contentY < 300, "and scrolls: " + flick.contentY)
+      flick.contentY = 0
+    }
+
+    function test_sideways_swipe_is_not_a_pull_down() {
+      swipeFinger(Qt.point(350, 300), -300, 60, 12, 20, 0)
+      compare(view.pulls, 0)
+      compare(pager.page, 1)
     }
 
     function test_no_swipe_while_editing_or_with_a_sheet() {
       homeStub.editing = true
       swipeFinger(empty, 0, -250, 10, 20, 0)
+      swipeFinger(empty, 0, 250, 10, 20, 0)
       homeStub.editing = false
       homeStub.sheet = "apps"
       swipeFinger(empty, 0, -250, 10, 20, 0)
+      swipeFinger(empty, 0, 250, 10, 20, 0)
       compare(fakeDrawer.begins, 0)
+      compare(view.pulls, 0)
     }
 
     function test_without_the_link_the_host_opens_it() {

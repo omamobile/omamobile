@@ -294,7 +294,7 @@ if [[ $rc == 77 ]]; then
 elif [[ $rc != 0 ]]; then
   printf '%s\n' "$out" | grep -vE '^(PASS|QDEBUG)' >&2; fail "the home screen's swipes (test/home-gestures)"
 else
-  pass "the home screen's swipes: up for the drawer with the finger, sideways and short flicks turn the page, taps and holds still work"
+  pass "the home screen's swipes: up for the drawer with the finger, down for quick settings, sideways and short flicks turn the page, taps and holds still work"
 fi
 # Home: Undo after a remove; sheets keep the focused field in view, with
 # their buttons pinned outside the Flickable.
@@ -321,7 +321,7 @@ done
 awk '/id: touch$/,/^      }$/' "$b" | grep -cF 'onClicked: if (!pulled && !root.cardsOnTap) root.toggleQuickSettings()' >/dev/null || fail "a tap on the strip toggles quick settings only with bar.cardsOnTap off"
 grep -cF 'readonly property bool cardsOnTap: setting("cardsOnTap", false) === true' "$b" >/dev/null || fail "the cards are behind bar.cardsOnTap, off by default"
 [[ $(grep -c 'enabled: root.cardsOnTap' "$b") == 5 && $(grep -c 'active: root.cardsOnTap' "$b") == 5 ]] || fail "with bar.cardsOnTap off no item takes a tap and no card is loaded"
-awk '/id: touch$/,/^      }$/' "$b" | grep -c 'root.openQuickSettings()' >/dev/null || fail "a pull on the bar opens quick settings"
+awk '/id: touch$/,/^      }$/' "$b" | grep -c 'root.pullBegin()' >/dev/null || fail "a pull on the bar opens quick settings"
 grep -cF 'sourceComponent: CellularPanel {' "$b" >/dev/null || fail "the signal opens the mobile network card"
 grep -cF 'sourceComponent: TimePanel {' "$b" >/dev/null || fail "the clock opens the time card"
 for f in CellularPanel TimePanel; do
@@ -987,6 +987,16 @@ elif [[ $rc != 0 ]]; then
   printf '%s\n' "$out" | grep -vE '^(PASS|QDEBUG)' >&2; fail "the shade under touch (test/shade-touch)"
 else
   pass "the shade under touch: a swipe forgets one, a short one springs back, a tap taps, a drag scrolls"
+fi
+# Mapped under a finger, the compositor drops that touch: quick flicks were lost.
+grep -c '^    visible: !root.softwareRender || needed$' plugins/omamobile.quicksettings/QuickSettings.qml >/dev/null || fail "quick settings' window stays mapped, but for software rendering"
+rc=0; out=$(bash test/sheet-touch 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "quick settings under a finger # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^(PASS|QDEBUG)' >&2; fail "quick settings under a finger (test/sheet-touch)"
+else
+  pass "quick settings under a finger: follows it both ways from every part, never jumps, opens and closes by the drawer's rules"
 fi
 # The notification viewport keeps its settled height during sheet motion.
 rc=0

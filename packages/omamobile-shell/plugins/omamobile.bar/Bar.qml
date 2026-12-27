@@ -301,6 +301,18 @@ Item {
       shell.summon(quickSettingsId, JSON.stringify({ source: "bar" }))
   }
 
+  // A pull on the bar brings quick settings down with the finger
+  // (omamobile.quicksettings' ShadeLink.js); out of reach, it opens them.
+  Loader {
+    id: shadeLink
+    source: Qt.resolvedUrl("../omamobile.quicksettings/ShadeLinkClient.qml")
+  }
+  readonly property var shade: shadeLink.item ? shadeLink.item.shade : null
+  function pullPrepare() { if (shade) shade.gesturePrepare() }
+  function pullBegin() { if (!shade || !shade.gestureBegin()) openQuickSettings() }
+  function pullMove(px) { if (shade) shade.gestureMove(px) }
+  function pullEnd() { if (shade) shade.gestureEnd() }
+
   function toggleQuickSettings() {
     if (shell && typeof shell.toggle === "function")
       shell.toggle(quickSettingsId, JSON.stringify({ source: "bar" }))
@@ -390,10 +402,13 @@ Item {
           enabled: root.cardsOnTap
           property real pressY: 0
           property bool pulled: false
-          onPressed: function(mouse) { pressY = mouse.y; pulled = false }
+          onPressed: function(mouse) { pressY = mouse.y; pulled = false; root.pullPrepare() }
           onPositionChanged: function(mouse) {
-            if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.openQuickSettings() }
+            if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.pullBegin() }
+            if (pulled) root.pullMove(mouse.y - pressY)
           }
+          onReleased: if (pulled) root.pullEnd()
+          onCanceled: if (pulled) root.pullEnd()
           onClicked: if (!pulled && timeCard.item) timeCard.item.toggle()
           function triggerPress(button) { if (timeCard.item) timeCard.item.toggle() }
           Component.onCompleted: root.clickTargets = root.clickTargets.concat([this])
@@ -502,10 +517,13 @@ Item {
               enabled: root.cardsOnTap
               property real pressY: 0
               property bool pulled: false
-              onPressed: function(mouse) { pressY = mouse.y; pulled = false }
+              onPressed: function(mouse) { pressY = mouse.y; pulled = false; root.pullPrepare() }
               onPositionChanged: function(mouse) {
-                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.openQuickSettings() }
+                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.pullBegin() }
+                if (pulled) root.pullMove(mouse.y - pressY)
               }
+              onReleased: if (pulled) root.pullEnd()
+              onCanceled: if (pulled) root.pullEnd()
               onClicked: if (!pulled && bluetoothPanel.item) bluetoothPanel.item.toggle()
               function triggerPress(button) { if (bluetoothPanel.item) bluetoothPanel.item.toggle() }
               Component.onCompleted: root.clickTargets = root.clickTargets.concat([this])
@@ -554,10 +572,13 @@ Item {
               enabled: root.cardsOnTap
               property real pressY: 0
               property bool pulled: false
-              onPressed: function(mouse) { pressY = mouse.y; pulled = false }
+              onPressed: function(mouse) { pressY = mouse.y; pulled = false; root.pullPrepare() }
               onPositionChanged: function(mouse) {
-                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.openQuickSettings() }
+                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.pullBegin() }
+                if (pulled) root.pullMove(mouse.y - pressY)
               }
+              onReleased: if (pulled) root.pullEnd()
+              onCanceled: if (pulled) root.pullEnd()
               onClicked: if (!pulled && cellCard.item) cellCard.item.toggle()
               function triggerPress(button) { if (cellCard.item) cellCard.item.toggle() }
               Component.onCompleted: root.clickTargets = root.clickTargets.concat([this])
@@ -594,10 +615,13 @@ Item {
               enabled: root.cardsOnTap
               property real pressY: 0
               property bool pulled: false
-              onPressed: function(mouse) { pressY = mouse.y; pulled = false }
+              onPressed: function(mouse) { pressY = mouse.y; pulled = false; root.pullPrepare() }
               onPositionChanged: function(mouse) {
-                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.openQuickSettings() }
+                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.pullBegin() }
+                if (pulled) root.pullMove(mouse.y - pressY)
               }
+              onReleased: if (pulled) root.pullEnd()
+              onCanceled: if (pulled) root.pullEnd()
               onClicked: if (!pulled && networkPanel.item) networkPanel.item.toggle()
               function triggerPress(button) { if (networkPanel.item) networkPanel.item.toggle() }
               Component.onCompleted: root.clickTargets = root.clickTargets.concat([this])
@@ -646,10 +670,13 @@ Item {
               enabled: root.cardsOnTap
               property real pressY: 0
               property bool pulled: false
-              onPressed: function(mouse) { pressY = mouse.y; pulled = false }
+              onPressed: function(mouse) { pressY = mouse.y; pulled = false; root.pullPrepare() }
               onPositionChanged: function(mouse) {
-                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.openQuickSettings() }
+                if (!pulled && mouse.y - pressY > Style.space(14)) { pulled = true; root.pullBegin() }
+                if (pulled) root.pullMove(mouse.y - pressY)
               }
+              onReleased: if (pulled) root.pullEnd()
+              onCanceled: if (pulled) root.pullEnd()
               onClicked: if (!pulled && powerPanel.item) powerPanel.item.toggle()
               function triggerPress(button) { if (powerPanel.item) powerPanel.item.toggle() }
               Component.onCompleted: root.clickTargets = root.clickTargets.concat([this])
@@ -668,13 +695,16 @@ Item {
         property bool pulled: false
         readonly property real pullThreshold: Style.space(14)
 
-        onPressed: function(mouse) { pressY = mouse.y; pulled = false }
+        onPressed: function(mouse) { pressY = mouse.y; pulled = false; root.pullPrepare() }
         onPositionChanged: function(mouse) {
           if (!pulled && mouse.y - pressY > pullThreshold) {
             pulled = true
-            root.openQuickSettings()
+            root.pullBegin()
           }
+          if (pulled) root.pullMove(mouse.y - pressY)
         }
+        onReleased: if (pulled) root.pullEnd()
+        onCanceled: if (pulled) root.pullEnd()
         // With bar.cardsOnTap a tap on an empty part does nothing (the items
         // take their own taps); without it the whole strip toggles quick settings.
         onClicked: if (!pulled && !root.cardsOnTap) root.toggleQuickSettings()

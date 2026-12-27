@@ -36,12 +36,13 @@ find "$h/Commons" "$h/Ui" "$h/services" -name '*.qml' -exec sed -i -E \
   -e '0,/^import qs\.Commons$/s//import qs.Commons\nimport qs.Commons as Commons/' {} +
 for f in "$h"/Commons/*.qml; do grep -c '^import qs.Commons as Commons' "$f" >/dev/null || sed -i '0,/^import QtQuick$/s//import QtQuick\nimport qs.Commons as Commons/' "$f"; done
 cp -r "$plugin" "$h/quicksettings"
+mkdir -p "$h/omamobile.launcher"; cp "$here/../plugins/omamobile.launcher/LauncherModel.js" "$h/omamobile.launcher/"
 # The sheet and the panels are layer-shell windows on the phone (none can
 # be made offscreen); here each is a plain Item that fills its plugin's root.
 for qml in "$h"/quicksettings/*.qml; do
   grep -c '^  PanelWindow {$' "$qml" >/dev/null || continue
   sed -i -E \
-    -e '/^    (anchors \{ top: true|exclusionMode:|WlrLayershell\.|color: "transparent")/d' \
+    -e '/^    (anchors \{ top: true|exclusionMode:|mask:|WlrLayershell\.|color: "transparent")/d' \
     -e 's/^  PanelWindow \{$/  Item { anchors.fill: parent/' \
     "$qml"
 done

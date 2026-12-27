@@ -7,6 +7,8 @@ import "HomeModel.js" as HomeModel
 // with the finger, and letting go opens it on an upward flick or past a
 // quarter of the way, or lets it fall back (the drawer decides, in
 // gestureEnd). Home.qml lays this over the pages, above LongPressEdit.
+// Swipe down anywhere for quick settings, which come down with the finger
+// the same way (omamobile.quicksettings, through its ShadeLink.js).
 //
 // The direction is Qt's own decision at its drag threshold (about 10 px):
 // a DragHandler with its x axis off activates only on a mostly vertical
@@ -29,6 +31,8 @@ Item {
   property var home: null
   property Item pages: null
   property var drawer: null
+  // Quick settings (ShadeLinkClient's), or null when out of reach.
+  property var shade: null
   // HomeModel.drawerSwipeAllowed: nothing over the home screen.
   property bool active: true
 
@@ -42,6 +46,8 @@ Item {
 
   // Without the drawer in reach: open it through the host.
   signal fallbackOpen()
+  // Without quick settings in reach: the finger went far enough down.
+  signal pulledDown()
 
   // The item under a point (scene coordinates) that claims vertical drags
   // for itself, if any, below `pages`.
@@ -87,6 +93,9 @@ Item {
         if (!swipe.blocked && swipe.drawer && typeof swipe.drawer.gesturePrepare === "function") {
           try { swipe.drawer.gesturePrepare() } catch (e) { }
         }
+        if (!swipe.blocked && swipe.shade) {
+          try { swipe.shade.gesturePrepare() } catch (e) { }
+        }
       }
     }
   }
@@ -105,6 +114,10 @@ Item {
       // the finger's recent positions (scene y), for its speed.
       property bool up: false
       property bool linked: false
+      // Going down, with quick settings out of reach and not asked for yet;
+      // or quick settings took the swipe.
+      property bool down: false
+      property bool shadeLinked: false
       property var samples: []
 
       onActiveChanged: {
@@ -113,10 +126,22 @@ Item {
           samples = HomeModel.addSample([], swipe.clock(), centroid.scenePosition.y)
           swipe.travel = 0
           linked = false
-          if (!up) return
+          shadeLinked = false
+          if (!up) {
+            if (swipe.home && typeof swipe.home.sawTouch === "function") swipe.home.sawTouch()
+            try { shadeLinked = !!swipe.shade && swipe.shade.gestureBegin() === true } catch (e) { shadeLinked = false }
+            down = !shadeLinked
+            return
+          }
+          down = false
           if (swipe.home && typeof swipe.home.sawTouch === "function") swipe.home.sawTouch()
           try { linked = !!swipe.drawer && swipe.drawer.gestureBegin() === true } catch (e) { linked = false }
           return
+        }
+        down = false
+        if (shadeLinked) {
+          shadeLinked = false
+          try { swipe.shade.gestureEnd() } catch (e) { }
         }
         if (!up) return
         up = false
@@ -132,6 +157,12 @@ Item {
       }
 
       onCentroidChanged: {
+        if (active && shadeLinked) {
+          try { swipe.shade.gestureMove(centroid.scenePosition.y - centroid.scenePressPosition.y) } catch (e) { shadeLinked = false }
+        } else if (active && down && HomeModel.pullDownOpens(centroid.scenePosition.y - centroid.scenePressPosition.y)) {
+          down = false
+          swipe.pulledDown()
+        }
         if (!active || !up) return
         swipe.travel = Math.max(0, centroid.scenePressPosition.y - centroid.scenePosition.y)
         samples = HomeModel.addSample(samples, swipe.clock(), centroid.scenePosition.y)

@@ -1056,6 +1056,14 @@ function drawerSwipeAllowed(appOnScreen, editing, sheet) {
   return !appOnScreen && !editing && !sheet
 }
 
+// A swipe down on the home screen opens quick settings this far down (px).
+// Longer than the status bar's pull (14), which starts on a narrow strip:
+// this one can start anywhere, so a stray nudge must not open the sheet.
+var PULL_DOWN_PX = 48
+function pullDownOpens(travel) {
+  return travel >= PULL_DOWN_PX
+}
+
 // Without the drawer in reach (DrawerLink.js missing), a swipe up opens it
 // through the host when the finger lets go: a fling up, or 80 px up.
 var DRAWER_FALLBACK_PX = 80
@@ -1070,15 +1078,15 @@ function drawerFallbackOpens(travel, speed) {
 
 // Layer surfaces that are part of the screen rather than something open over
 // the home screen: the wallpaper, the bar, the dock and the pill, the back
-// strips, the drawer's surface (always mapped; Home.qml asks how far open it
-// is), the fingerprint target, the call strip, the voice bar, toasts, the
+// strips, the drawer's surface and quick settings' (always mapped; Home.qml
+// asks how far open the one is and whether the other is), the fingerprint target, the call strip, the voice bar, toasts, the
 // volume display and the on-screen keyboard (Back's own first stop).
 var BACK_FURNITURE = ["omarchy-background", "omarchy-bar", "omarchy-notifications", "omarchy-osd",
-                      "omamobile-home", "omamobile-dock", "omamobile-home-strip", "omamobile-back", "omamobile-launcher",
+                      "omamobile-home", "omamobile-dock", "omamobile-home-strip", "omamobile-back", "omamobile-launcher", "omamobile-quicksettings",
                       "omamobile-fingerprint", "omamobile-fingerprint-guard", "omamobile-call-top", "omamobile-voice-bar", "osk"]
 
 // Everything else mapped over the home screen after one Hyprland event
-// ({ namespace: count }): quick settings and its panels, the update sheet,
+// ({ namespace: count }): quick settings' panels, the update sheet,
 // Omarchy's menu, a polkit prompt, any surface this list doesn't know. While
 // one is up, Back is that surface's (its own Escape, or its place in
 // BackLink), never the home screen's: a page turning under an open sheet
@@ -1137,6 +1145,7 @@ if (typeof module !== "undefined") {
     BACK_FURNITURE: BACK_FURNITURE, overAfter: overAfter, homeTakesBack: homeTakesBack,
     PAGE_FLING: PAGE_FLING, PAGE_FLING_MIN: PAGE_FLING_MIN, pageAfterSwipe: pageAfterSwipe, settleMs: settleMs,
     addSample: addSample, speedOf: speedOf, drawerSwipeAllowed: drawerSwipeAllowed, drawerFallbackOpens: drawerFallbackOpens,
+    PULL_DOWN_PX: PULL_DOWN_PX, pullDownOpens: pullDownOpens,
     LAUNCH: LAUNCH, appLaunchArgv: appLaunchArgv, commandLaunchArgv: commandLaunchArgv, urlLaunchArgv: urlLaunchArgv,
     VERSION: VERSION, GRID: GRID, LIMITS: LIMITS, REGISTRY: REGISTRY, DEFAULT_APPS: DEFAULT_APPS,
     WIDGET_ORDER: WIDGET_ORDER, PORTED: PORTED, PORTED_ORDER: PORTED_ORDER,

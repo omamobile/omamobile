@@ -28,10 +28,6 @@ TestCase {
         property real baseHeight: 400
         property int roomChanges: 0
         property int heightChanges: 0
-        QtObject {
-            id: drag
-            property real offset: 0
-        }
         Item {
             id: sheet
             height: root.baseHeight
@@ -62,7 +58,6 @@ TestCase {
         root.wide = false;
         window.height = 935;
         root.baseHeight = 400;
-        drag.offset = 0;
         root.reveal = 0;
         shade.natural = 900;
         wait(10);
@@ -129,8 +124,8 @@ TestCase {
         root.reveal = 1;
         var before = shade.height;
         var y = shade.y;
-        drag.offset = -50;
-        compare(shade.y, y - 50);
+        root.reveal = 0.9;
+        fuzzyCompare(shade.y, y - (sheet.height + style.gapsOut * 2) * 0.1, 0.01);
         DRAG;
     }
 }

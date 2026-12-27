@@ -90,6 +90,7 @@ FAKES = '''
     property bool authPending: false
     property string phase: "idle"
     property bool homeShown: false
+    property bool shadeOpen: false
     property string backLevel: ""
     property var layersOver: ({})
     property var calls: []
@@ -236,9 +237,10 @@ TestCase {
     compare(names(), "", "under an app")
     o.fake.homeShown = true
     compare(names(), "home screen")
-    o.fake.layersOver = ({ "omamobile-quicksettings": 1 })
+    o.fake.shadeOpen = true
     compare(names(), "", "quick settings is open over it")
-    o.fake.layersOver = ({})
+    o.fake.shadeOpen = false
+    compare(names(), "home screen", "and closed again")
     o.fake.backLevel = ""
     compare(names(), "", "at rest on its home page")
     var w = make(wscreen)
