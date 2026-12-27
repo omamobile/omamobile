@@ -4,6 +4,9 @@
 Please don't open a public issue for it. Report it privately through GitHub:
 <https://github.com/omamobile/omamobile/security/advisories/new>
 
+This form covers all of our repositories: the kernel, the apps, the installer and
+the website too. Say which one it is about.
+
 What helps in a report:
 
 - the device (its codename) and the kernel release (`uname -r`);
