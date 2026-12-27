@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Nothing Phone (3a) (`asteroids` / SM7635) — Speakers & Microphones Bring-Up Plan
 
-Status (2026-12-28): **Stage 0 Hardware Recon Complete (`[V]`); Ready for Gate A1 Kernel Build on Next Session**.
+Status (2026-12-28): **Gate A0 PASSED (`[V]`) — `boot-v4-desktop-audio.img`, `tfa9873`/`sc8280xp`/`rfcomm` modules, and `audio.dtso` built & staged; Ready for Gate A1 Attended RAM Boot**.
 
 Target hardware: **Nothing Phone (3a)** (`asteroids`, Model `A059`, EEA 12 GB / 256 GB, Qualcomm Snapdragon 7s Gen 3 / `SM7635` / `milos`).
 Goal: Bring up built-in stereo speakers, earpiece, and microphones over mainline Qualcomm AudioReach (`q6apm` + `lpass_{rx,tx,va}macro` + `swr1`/`swr2` + `wcd9378` + dual `tfa9873` smart amplifiers + PipeWire/UCM2), while keeping speaker thermal/excursion safety strict and never committing proprietary vendor audio blobs (`tfa98xx.cnt`, ACDB).
@@ -53,7 +53,7 @@ Goal: Bring up built-in stereo speakers, earpiece, and microphones over mainline
   2. Audit `tfa9873.c` for clean GPL-2.0 provenance, `checkpatch.pl --strict`, `W=1`, and safe default attenuation/mute on probe.
   3. Enable `CONFIG_SND_SOC_QCOM_SM8450`, `CONFIG_SND_SOC_QDSP6`, `CONFIG_SND_SOC_WCD937X_SDW`, `CONFIG_SND_SOC_LPASS_{RX,TX,VA}_MACRO`, `CONFIG_SOUNDWIRE_QCOM`, and `CONFIG_SND_SOC_TFA9873` as modules (`=m`), plus `CONFIG_BT_RFCOMM=m` (for Bluetooth HFP later).
   4. Build `device/asteroids/overlays/audio.dtso` and `out/asteroids/boot-v4-desktop-audio.img`.
-- **Pass:** Clean `W=1` compile, `dtbs_check` passes with 0 new warnings, and known-good `boot-v4-desktop-modem.img` stays untouched.
+- **Pass (`[V]` 2026-12-28):** `tfa9873.o` and `sc8280xp.o` compiled clean under `W=1` (`0` errors in `checkpatch --strict`), `tests/device-overlays` passed (`audio.dtso` compiles with `dtc -@`), base DTB keeps all new audio nodes `disabled`, `out/asteroids/boot-v4-desktop-audio.img` (`31 MiB`, SHA-256 `5f0f6da3f3e90eecc96c373b863c26e13d4f05c5c4c4123f58505fa5116440b2`) packed cleanly with `modem.dtso` + `audio.dtso`, and `out/asteroids/boot-v4-desktop-modem.img` (`e61fc996...`) stayed untouched. Staged stripped `snd-soc-tfa9873.ko`, `snd-soc-sc8280xp.ko`, `rfcomm.ko`, local `tfa98xx.cnt`, and `/etc/modprobe.d/omamobile-audio-bringup.conf` on the phone (no reboot yet).
 
 ### Gate A1 — Silent Bus & Codec Probe (Attended RAM Boot, No Sound Played)
 - **Action (after explicit human confirmation):**

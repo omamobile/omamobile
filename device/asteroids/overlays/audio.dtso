@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Bring-up overlay enabling SM7635 LPASS AudioReach macros, SoundWire
+ * controllers (swr1/swr2), WCD9378 codec, dual TFA9873 speaker amplifiers
+ * (i2c13 0x34/0x35), and sound card on Nothing Phone (3a) (asteroids).
+ *
+ * Apply only for gated AUDIO-PLAN testing on RAM-only fastboot boot images;
+ * never exceed a -20 dB digital ceiling until TFA9873 limits are verified.
+ */
+/dts-v1/;
+/plugin/;
+
+&lpass_rxmacro {
+	status = "okay";
+};
+
+&lpass_txmacro {
+	status = "okay";
+};
+
+&lpass_vamacro {
+	status = "okay";
+};
+
+&swr1 {
+	status = "okay";
+};
+
+&swr2 {
+	status = "okay";
+};
+
+&i2c13 {
+	status = "okay";
+};
+
+&wcd9378 {
+	status = "okay";
+};
+
+&sound {
+	status = "okay";
+};

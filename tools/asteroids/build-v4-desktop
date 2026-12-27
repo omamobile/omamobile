@@ -10,6 +10,8 @@
 # Usage:
 #   tools/asteroids/build-v4-desktop                  # userdata (omamobile-root)
 #   tools/asteroids/build-v4-desktop --modem-overlay  # + modem.dtso -> boot-v4-desktop-modem.img
+#   tools/asteroids/build-v4-desktop --audio-overlay  # + audio.dtso -> boot-v4-desktop-audio.img
+#   tools/asteroids/build-v4-desktop --modem-overlay --audio-overlay
 #   tools/asteroids/build-v4-desktop --nfs HOST:DIR   # zero-write USB NFS root
 set -euo pipefail
 
@@ -20,11 +22,13 @@ source "$repo/omamobile.conf"
 
 NFS_SPEC=""
 MODEM_OVERLAY=0
+AUDIO_OVERLAY=0
 while (($#)); do
   case "$1" in
     --nfs) NFS_SPEC="${2:?--nfs requires HOST:PATH}"; shift ;;
     --modem-overlay) MODEM_OVERLAY=1 ;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    --audio-overlay) AUDIO_OVERLAY=1 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
   esac
   shift
@@ -56,18 +60,27 @@ mkdir -p "$STAGE1_OUT" "$D"
 # 1. Rebuild Stage 2 DTB and enforce hard safety checks (mpss strictly disabled
 #    unless --modem-overlay was explicitly requested for gated M3+ bring-up)
 say "Building Stage 2 milos-nothing-asteroids.dtb"
-if (( MODEM_OVERLAY )); then
+if (( MODEM_OVERLAY || AUDIO_OVERLAY )); then
   make -s -C "$KERNEL_DIR" O="$STAGE2_OUT" ARCH=arm64 LLVM=1 DTC_FLAGS=-@ qcom/milos-nothing-asteroids.dtb
 else
   make -s -C "$KERNEL_DIR" O="$STAGE2_OUT" ARCH=arm64 LLVM=1 qcom/milos-nothing-asteroids.dtb
 fi
 STAGE2_DTB="$STAGE2_OUT/arch/arm64/boot/dts/qcom/milos-nothing-asteroids.dtb"
 DTC="$STAGE2_OUT/scripts/dtc/dtc"
+OV_DTBOS=()
 if (( MODEM_OVERLAY )); then
   say "Applying bring-up overlay device/asteroids/overlays/modem.dtso"
   "$DTC" -q -@ -I dts -O dtb -o "$D/modem.dtbo" "$repo/device/asteroids/overlays/modem.dtso"
-  "$STAGE2_OUT/scripts/dtc/fdtoverlay" -i "$STAGE2_DTB" -o "$D/stage2-modem.dtb" "$D/modem.dtbo"
-  STAGE2_DTB="$D/stage2-modem.dtb"
+  OV_DTBOS+=("$D/modem.dtbo")
+fi
+if (( AUDIO_OVERLAY )); then
+  say "Applying bring-up overlay device/asteroids/overlays/audio.dtso"
+  "$DTC" -q -@ -I dts -O dtb -o "$D/audio.dtbo" "$repo/device/asteroids/overlays/audio.dtso"
+  OV_DTBOS+=("$D/audio.dtbo")
+fi
+if (( ${#OV_DTBOS[@]} )); then
+  "$STAGE2_OUT/scripts/dtc/fdtoverlay" -i "$STAGE2_DTB" -o "$D/stage2-ov.dtb" "${OV_DTBOS[@]}"
+  STAGE2_DTB="$D/stage2-ov.dtb"
 fi
 "$DTC" -q -I dtb -O dts -o "$D/stage2.dts" "$STAGE2_DTB"
 python3 -I - "$D/stage2.dts" "$STAGE2_OUT/.config" "$MODEM_OVERLAY" <<'PY'
@@ -173,6 +186,8 @@ make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 -j"$JOBS" Image.gz
 
 if [[ -n "$NFS_SPEC" ]]; then
   IMG_OUT="$OUT/boot-v4-nfs.img"
+elif (( AUDIO_OVERLAY )); then
+  IMG_OUT="$OUT/boot-v4-desktop-audio.img"
 elif (( MODEM_OVERLAY )); then
   IMG_OUT="$OUT/boot-v4-desktop-modem.img"
 else
