@@ -542,7 +542,21 @@ def lock_glance(root, ex):
     ok("function darkTapWakes()" in view and "if (root.displayDark && !root.darkTapWakes()) return" in view
        and "if (lock.darkTapWakes()) {" in read(root, lock + "LockGlance.qml"),
        "real omarchy: a dark touch-only lock leaves the double tap to omamobile-doubletap (0029)")
+    polkit_keyboard(root)
     lock_glance_run(root, ex, "real omarchy")
+
+
+def polkit_keyboard(root):
+    """The prompt never drops focus and takes it back in one go: the on-screen
+    keyboard can get the two changes in the wrong order, and closes."""
+    qml = read(root, "usr/share/omarchy/shell/plugins/polkit/PolkitAgent.qml")
+    refocus = qml.split("  function refocus() {", 1)[1].split("\n  }\n", 1)[0]
+    reshow = qml.split("  function reshowKeyboard() {", 1)[1].split("\n  }\n", 1)[0]
+    ok("passwordInput.activeFocus" not in refocus, "real omarchy: opening the prompt sets the field's focus once (0010)")
+    ok("reshowTimer.restart()" in reshow and "passwordInput" not in reshow,
+       "real omarchy: the prompt's focus comes back a moment after it moves off (0010)")
+    ok(qml.count("root.reshowKeyboard()") == 2 and "onClicked: root.showKeyboard()" in qml,
+       "real omarchy: a wrong password and 123/ABC reshow the keyboard, a tap only asks for it (0010, 0011)")
 
 
 def lock_glance_run(root, ex, label):

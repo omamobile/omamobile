@@ -1,7 +1,8 @@
 # Polkit prompt usable with an on-screen keyboard: on the top layer with
 # OnDemand focus and normal exclusion, so squeekboard is drawn above it, gets
-# its touches and keeps its reserved area; the field is re-focused after a
-# wrong password so the keyboard shows again (FINGERPRINT-PLAN.md).
+# its touches and keeps its reserved area; after a wrong
+# password the field loses focus and gets it back a moment later, so the
+# keyboard shows again (FINGERPRINT-PLAN.md).
 #
 # Against Omarchy 4.0.4 (edge 4.0.4-2; tag v4.0.4).
 #
@@ -15,7 +16,7 @@
 diff --git i/shell/plugins/polkit/PolkitAgent.qml w/shell/plugins/polkit/PolkitAgent.qml
 --- i/shell/plugins/polkit/PolkitAgent.qml
 +++ w/shell/plugins/polkit/PolkitAgent.qml
-@@ -103,8 +103,16 @@
+@@ -103,8 +103,28 @@
      if (!dialogVisible) return
      // In fingerprint mode there is no field to type into — park focus on the
      // key catcher so Escape still cancels; otherwise focus the password field.
@@ -25,16 +26,28 @@ diff --git i/shell/plugins/polkit/PolkitAgent.qml w/shell/plugins/polkit/PolkitA
 +      keyCatcher.forceActiveFocus()
 +      return
 +    }
-+    // A field that already has focus gets no new focus-in, so the input
-+    // method (an on-screen keyboard) is not asked to show again: after a
-+    // wrong password the field was read-only for a moment, the keyboard hid,
-+    // and tapping the field did not bring it back. Move focus off and back.
-+    if (passwordInput.activeFocus) keyCatcher.forceActiveFocus()
 +    passwordInput.forceActiveFocus()
++  }
++
++  // A field that already has focus gets no new focus-in, so an on-screen
++  // keyboard is not told about a new layout, nor asked back after a wrong
++  // password (the field was read-only for a moment). Move focus off, and back
++  // a moment later: with both at once the keyboard can get them in the wrong
++  // order, and then it closes while the field has focus.
++  function reshowKeyboard() {
++    if (!dialogVisible || fingerprintMode) return
++    keyCatcher.forceActiveFocus()
++    reshowTimer.restart()
++  }
++
++  Timer {
++    id: reshowTimer
++    interval: 60
++    onTriggered: root.refocus()
    }
  
    function submitResponse() {
-@@ -149,7 +157,11 @@
+@@ -149,7 +169,11 @@
      id: errorTimer
      interval: 1200
      repeat: false
@@ -42,12 +55,12 @@ diff --git i/shell/plugins/polkit/PolkitAgent.qml w/shell/plugins/polkit/PolkitA
 +    onTriggered: {
 +      root.errorFlash = false
 +      // writable again: re-focus so an on-screen keyboard shows again
-+      Qt.callLater(root.refocus)
++      root.reshowKeyboard()
 +    }
    }
  
    SequentialAnimation {
-@@ -229,9 +241,17 @@
+@@ -229,9 +253,17 @@
      anchors { top: true; bottom: true; left: true; right: true }
      color: "transparent"
      WlrLayershell.namespace: "omarchy-polkit"
