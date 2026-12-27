@@ -1,0 +1,65 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Keep the PIN-first check in the lock's fingerprint PAM file in step with
+# the lock. The line goes before pam_fprintd when omamobile-omarchy's
+# strong-auth-check is installed and Omarchy is 4.5 or later (its patch
+# series has 0040, which sends the PIN to the service that writes the
+# marker); otherwise it comes out, or fingerprint would never unlock (the
+# 4.0.6 series has no 0040). Run at install and upgrade and by the pacman
+# hook after any transaction that touches Omarchy or either package; the
+# file is a backup file, so a changed copy is kept and fixed here too. A
+# file without pam_fprintd, or a link, is left alone. With the check
+# installed and Omarchy's version unknown, the line stays (fails closed).
+# The line is kept above every pam_fprintd line (moved there if it isn't).
+#   pam-strong-auth [--root DIR] [--pacman CMD] [FILE]
+#                    (default /etc/pam.d/omarchy-lock-fingerprint; the
+#                    options are for tests)
+set -euo pipefail
+root= pacman=pacman
+while [[ ${1:-} == --* ]]; do
+  case $1 in
+    --root) root=${2:?}; shift 2 ;;
+    --pacman) pacman=${2:?}; shift 2 ;;
+    *) echo "pam-strong-auth: unknown option $1" >&2; exit 2 ;;
+  esac
+done
+f=${1:-$root/etc/pam.d/omarchy-lock-fingerprint}
+line='auth       requisite                   pam_exec.so quiet /usr/lib/omamobile-lock/strong-auth-check'
+# the same patterns as the lock's own check (patch 0040), '-auth' too
+has_check='^[[:space:]]*-?auth[[:space:]].*pam_exec[.]so.*/usr/lib/omamobile-lock/strong-auth-check'
+fprintd='^[[:space:]]*-?auth[[:space:]].*pam_fprintd[.]so'
+[[ -f $f && ! -L $f ]] || exit 0
+grep -qE "$fprintd" "$f" || exit 0
+
+# Omarchy's version (pacman -Q, compared with vercmp): 4.5 or later wants
+# the line, and so does an unknown version while the check is installed
+want=0
+if [[ -x $root/usr/lib/omamobile-lock/strong-auth-check ]]; then
+  want=1
+  q=$($pacman -Q omarchy 2>/dev/null || true)
+  v=${q#omarchy }
+  if [[ $q == "omarchy "* && -n $v ]] && c=$(vercmp "$v" 4.5 2>/dev/null) && [[ $c =~ ^-?[0-9]+$ ]]; then
+    (( c >= 0 )) || want=0
+  fi
+fi
+
+tmp=$(mktemp "${f%/*}/.${f##*/}.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+if (( want )); then
+  # done when a check line comes before the first pam_fprintd line
+  first_check=$(grep -nE "$has_check" "$f" | sed -n 1p | cut -d: -f1 || true)
+  first_fp=$(grep -nE "$fprintd" "$f" | sed -n 1p | cut -d: -f1 || true)
+  [[ -n $first_check ]] && (( first_check < first_fp )) && exit 0
+  # every check line out, one back in above the first pam_fprintd line
+  awk -v line="$line" -v re="$fprintd" -v chk="$has_check" \
+    '$0 ~ chk { next } !done && $0 ~ re { print line; done = 1 } { print }' "$f" >"$tmp"
+  what="put in"
+else
+  grep -qE "$has_check" "$f" || exit 0
+  grep -vE "$has_check" "$f" >"$tmp" || true
+  what="taken out of"
+fi
+chmod --reference="$f" "$tmp"
+mv -f "$tmp" "$f"
+trap - EXIT
+echo "pam-strong-auth: the PIN-first check $what $f"

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# The PIN-first line in the lock's fingerprint PAM file follows Omarchy's
+# family and omamobile-omarchy's strong-auth-check (lib/pam-strong-auth).
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = omarchy
+Target = omamobile-omarchy
+Target = omamobile-fingerprint
+
+[Action]
+Description = Checking the lock's fingerprint PAM file...
+When = PostTransaction
+Exec = /usr/lib/omamobile-fp/pam-strong-auth

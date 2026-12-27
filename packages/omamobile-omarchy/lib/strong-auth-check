@@ -1,0 +1,84 @@
+#!/usr/bin/bash -p
+# SPDX-License-Identifier: MIT
+# Exit 0 only when the lock's strong-auth marker is valid: the PIN was
+# checked by omamobile-lock-strongauth (root) in this boot, less than 72 h
+# ago. The fingerprint PAM stack runs this through pam_exec before
+# pam_fprintd, so after a restart, a lockout or 72 h only the PIN unlocks;
+# the lock runs it too, for what it shows.
+#
+# The marker, /run/omamobile-lock/strong-auth, is one line: the boot id,
+# /proc/uptime's seconds (time since boot, suspend included) when the PIN
+# was checked, and the uid whose PIN it was, which must be PAM_USER's
+# (pam_exec sets it; the lock sets it to its own user). The fingerprint
+# bridge's state file (root's) keeps last_lockout_uptime, the uptime of its
+# last lockout, never reset: a lockout after the marker voids it.
+# The marker and its directory must be root's, not a link, and not
+# writable by anyone else; the session can't write either.
+#
+# Fixed paths, no environment: pam_exec runs this in the user's PAM
+# conversation (bash -p ignores BASH_ENV). --test MARKER BOOT_ID UPTIME UID
+# STATE is for test/strongauth.sh only.
+#   strong-auth-check           exit 0 valid, 1 not
+set -u
+PATH=/usr/bin
+marker=/run/omamobile-lock/strong-auth
+boot_file=/proc/sys/kernel/random/boot_id
+uptime_file=/proc/uptime
+state=/run/omamobile-fp-ui/state.json
+owner=0
+if [[ ${1:-} == --test ]]; then
+  marker=${2:?} boot_file=${3:?} uptime_file=${4:?} owner=${5:?} state=${6:?}
+fi
+max_age=$((72 * 3600))
+
+# Root's (or the test's), not a link, nobody else may write it
+safe() {
+  local s
+  [[ ! -L $1 ]] || return 1
+  s=$(stat -c '%u %a' -- "$1" 2>/dev/null) || return 1
+  [[ ${s%% *} == "$owner" ]] || return 1
+  (( (8#${s##* } & 8#022) == 0 ))
+}
+safe "${marker%/*}" && [[ -f $marker ]] && safe "$marker" || exit 1
+
+IFS= read -r line <"$marker" || [[ -n ${line:-} ]] || exit 1
+read -r boot then uid extra <<<"$line"
+[[ -z ${extra:-} && ${boot:-} =~ ^[0-9a-f-]{36}$ && ${then:-} =~ ^[0-9]+(\.[0-9]+)?$ && ${uid:-} =~ ^[0-9]+$ ]] || exit 1
+# the PIN was this user's
+[[ -n ${PAM_USER:-} ]] || exit 1
+want=$(id -u -- "$PAM_USER" 2>/dev/null) || exit 1
+[[ $uid == "$want" ]] || exit 1
+IFS= read -r now_boot <"$boot_file" || exit 1
+[[ $boot == "$now_boot" ]] || exit 1
+read -r now _ <"$uptime_file" || exit 1
+[[ $now =~ ^[0-9]+(\.[0-9]+)?$ ]] || exit 1
+# whole seconds; 10# so a leading zero is not octal
+age=$(( 10#${now%%.*} - 10#${then%%.*} ))
+(( age >= 0 && age < max_age )) || exit 1
+# A lockout since the PIN. The bridge's directory, its state file and its
+# last-lockout file (one number, only ever raised, outlives a restart of the
+# bridge) must be root's and not writable by others. The latest lockout of
+# the two counts; a state file without last_lockout_uptime is refused. No
+# directory (no bridge this boot) is no lockout.
+uidir=${state%/*}
+latch=$uidir/last-lockout
+lockout=0
+if [[ -e $uidir || -L $uidir ]]; then
+  safe "$uidir" && [[ -d $uidir ]] || exit 1
+  if [[ -e $latch || -L $latch ]]; then
+    safe "$latch" && [[ -f $latch ]] || exit 1
+    IFS= read -r v <"$latch" || [[ -n ${v:-} ]] || exit 1
+    [[ $v =~ ^[0-9]+$ ]] || exit 1
+    lockout=$((10#$v))
+  fi
+  if [[ -e $state || -L $state ]]; then
+    safe "$state" && [[ -f $state ]] || exit 1
+    IFS= read -r json <"$state" || [[ -n ${json:-} ]] || exit 1
+    [[ $json =~ \"last_lockout_uptime\":([0-9]+) ]] || exit 1
+    (( 10#${BASH_REMATCH[1]} > lockout )) && lockout=$((10#${BASH_REMATCH[1]}))
+  fi
+fi
+# The bridge rounds the lockout up to the next second, so a PIN in the
+# same second as a lockout (or the one after) is void too: safe side.
+(( lockout == 0 || lockout < 10#${then%%.*} )) || exit 1
+exit 0

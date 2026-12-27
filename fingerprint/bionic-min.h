@@ -41,6 +41,7 @@ typedef int64_t blkcnt_t;
 #define O_CREAT		00000100
 #define O_TRUNC		00001000
 #define O_NONBLOCK	00004000
+#define O_NOFOLLOW	00100000
 #define O_CLOEXEC	02000000
 
 #define F_OK		0
@@ -79,6 +80,7 @@ char *dlerror(void);
 /* time */
 #define CLOCK_REALTIME	0
 #define CLOCK_MONOTONIC	1
+#define CLOCK_BOOTTIME	7
 
 struct timespec {
 	time_t tv_sec;

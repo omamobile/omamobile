@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# One connection from omamobile-lock-strongauth.socket (lib/strongauth).
+[Unit]
+Description=Omamobile lock strong-auth check
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/omamobile-lock/strongauth
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=full
+ProtectHome=yes

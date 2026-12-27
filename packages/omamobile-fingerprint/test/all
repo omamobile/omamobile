@@ -5,7 +5,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { echo "FAIL: $*" >&2; exit 1; }
-for f in lib/omamobile-fp-chroot lib/omamobile-fp-chroot-r8q install; do bash -n "$f" || fail "syntax: $f"; done
+for f in lib/omamobile-fp-chroot lib/omamobile-fp-chroot-r8q lib/pam-strong-auth install; do bash -n "$f" || fail "syntax: $f"; done
 # The copy checks: a missing or failing cmp stops the start with its own
 # reason, never a false "differs"; only cmp's 1 means different.
 grep -c 'diffutils' PKGBUILD >/dev/null || fail "depends lacks diffutils (cmp)"
@@ -181,6 +181,117 @@ for _ in $(seq 1 20); do [[ -s $nsd/ns.pid ]] && break; sleep 0.1; done
 wait "$nsp"; rm -rf "$nsd"
 echo "ok - ns.pid names the runner, so ns and run can enter its namespace"
 
+# PIN first: lib/pam-strong-auth puts omamobile-omarchy's strong-auth check
+# before pam_fprintd, requisite, only on Omarchy 4.5 or later with the check
+# installed (the 4.0.6 lock has no patch 0040), and takes it out otherwise;
+# a pacman hook and the scriptlets run it.
+pf=vendor/pam.d/omarchy-lock-fingerprint
+chk='auth       requisite                   pam_exec.so quiet /usr/lib/omamobile-lock/strong-auth-check'
+grep -q '^[^#]*strong-auth-check' "$pf" && fail "the shipped file runs no check by itself (4.0.6 would never unlock)"
+grep -q "'omamobile-omarchy>=0.1.61'" PKGBUILD || fail "depends on the omamobile-omarchy that ships strong-auth-check"
+[[ $(grep -cx '  /usr/lib/omamobile-fp/pam-strong-auth || true' omamobile-fingerprint.install) == 2 ]] ||
+  fail "install and upgrade run pam-strong-auth"
+grep -qx 'install -Dm755 lib/pam-strong-auth "$l/pam-strong-auth"' install || fail "pam-strong-auth staged"
+hk=libalpm/96-omamobile-fingerprint-pam.hook
+for want in 'Target = omarchy' 'Target = omamobile-omarchy' 'Target = omamobile-fingerprint' 'Operation = Remove' \
+            'When = PostTransaction' 'Exec = /usr/lib/omamobile-fp/pam-strong-auth'; do
+  grep -qxF "$want" "$hk" || fail "pam hook: $want"
+done
+grep -q AbortOnFail "$hk" && fail "pam hook: never abort pacman"
+pd=$(mktemp -d)
+# a root: omarchy VERSION in pacman's database, the check present or not
+# a fake pacman -Q: the root's omarchy-version, or a failure without one
+mkdir -p "$pd/bin"
+printf '#!/bin/bash\n[[ $1 == -Q && $2 == omarchy && -s %q ]] || exit 1\necho "omarchy $(cat %q)"\n' \
+  "$pd/r/omarchy-version" "$pd/r/omarchy-version" >"$pd/bin/pacman"
+chmod 755 "$pd/bin/pacman"
+command -v vercmp >/dev/null || fail "vercmp (pacman) for pam-strong-auth's version check"
+mkroot() {
+  rm -rf "$pd/r"; mkdir -p "$pd/r/etc/pam.d"
+  [[ $1 == unknown ]] || echo "$1" >"$pd/r/omarchy-version"
+  if [[ $2 == check ]]; then mkdir -p "$pd/r/usr/lib/omamobile-lock"; printf '#!/bin/sh\n' >"$pd/r/usr/lib/omamobile-lock/strong-auth-check"; chmod 755 "$pd/r/usr/lib/omamobile-lock/strong-auth-check"; fi
+  cp "${3:-$pf}" "$pd/r/etc/pam.d/omarchy-lock-fingerprint"
+}
+pamsync() { lib/pam-strong-auth --root "$pd/r" --pacman "$pd/bin/pacman" >/dev/null; }
+pamf=$pd/r/etc/pam.d/omarchy-lock-fingerprint
+# an active check line (comments that name the check don't count)
+active='^[[:space:]]*-?auth[[:space:]].*pam_exec[.]so.*/usr/lib/omamobile-lock/strong-auth-check'
+before() { [[ $(grep -n -xF "$chk" "$pamf" | cut -d: -f1) -lt $(grep -nE '^-?auth.*pam_fprintd' "$pamf" | sed -n '1p' | cut -d: -f1) ]]; }
+mkroot 4.5.0-3 check; pamsync; before || fail "4.5 with the check: the line goes before pam_fprintd"
+cp "$pamf" "$pd/once"; pamsync; cmp -s "$pamf" "$pd/once" || fail "added once"
+mkroot 4.0.6-2 check; pamsync; grep -qE "$active" "$pamf" && fail "4.0.6: no line (no 0040 to send the PIN)"
+grep -q "strong-auth-check, pam-strong-auth" "$pamf" || fail "4.0.6: the shipped comment naming the check is kept"
+mkroot 4.5.0-3 check; pamsync; cp "$pamf" "$pd/was45"; mkroot 4.0.6-2 check "$pd/was45"; pamsync
+grep -qE "$active" "$pamf" && fail "a downgrade to 4.0.6 takes the line out"
+mkroot 4.5.0-3 none; pamsync; grep -qE "$active" "$pamf" && fail "no check installed (an older omamobile-omarchy): no line"
+mkroot 5.0.0-1 check; pamsync; before || fail "a later Omarchy keeps the line"
+mkroot 4.5rc1-1 check; pamsync; grep -qE "$active" "$pamf" && fail "vercmp: 4.5rc1 is before 4.5"
+mkroot unknown check; pamsync; before || fail "the check installed, Omarchy's version unknown: the line stays (fails closed)"
+mkroot unknown none; pamsync; grep -qE "$active" "$pamf" && fail "no check, unknown version: no line"
+printf 'auth sufficient pam_fprintd.so\n%s\nauth required pam_fprintd.so\n' "$chk" >"$pd/below"
+mkroot 4.5.0-3 check "$pd/below"; pamsync
+[[ $(sed -n 1p "$pamf") == "$chk" && $(grep -cE "$active" "$pamf") == 1 && $(wc -l <"$pamf") == 3 ]] ||
+  fail "a check below a pam_fprintd line is moved above every one: $(cat "$pamf")"
+printf '#%%PAM-1.0\nauth      sufficient  pam_fprintd.so max-tries=3\naccount include system-local-login\n' >"$pd/changed"
+chmod 640 "$pd/changed"; mkroot 4.5.0-3 check "$pd/changed"; chmod 640 "$pamf"; pamsync
+[[ $(sed -n 2p "$pamf") == "$chk" && $(sed -n 3p "$pamf") == 'auth      sufficient  pam_fprintd.so max-tries=3' ]] ||
+  fail "a changed PAM file gets the check before pam_fprintd: $(cat "$pamf")"
+[[ $(stat -c %a "$pamf") == 640 ]] || fail "the PAM file keeps its mode"
+printf -- '-auth required pam_fprintd.so\n' >"$pd/dash"; mkroot 4.5.0-3 check "$pd/dash"; pamsync
+[[ $(sed -n 1p "$pamf") == "$chk" ]] || fail "'-auth ... pam_fprintd.so' counts too"
+printf '# %s\nauth required pam_fprintd.so\n' "$chk" >"$pd/commented"; mkroot 4.5.0-3 check "$pd/commented"; pamsync
+[[ $(grep -cxF "$chk" "$pamf") == 1 ]] && before || fail "a commented-out check is no check: $(cat "$pamf")"
+printf 'auth required pam_unix.so\n' >"$pd/other"; mkroot 4.5.0-3 check "$pd/other"; pamsync
+[[ $(cat "$pamf") == 'auth required pam_unix.so' ]] || fail "a file without pam_fprintd is left alone"
+mkroot 4.5.0-3 check; rm "$pamf"; pamsync; [[ ! -e $pamf ]] || fail "no file, nothing made"
+mkroot 4.5.0-3 check; mv "$pamf" "$pd/target"; ln -s "$pd/target" "$pamf"; pamsync; [[ -L $pamf ]] || fail "a link is left alone"
+echo "ok - the PIN-first check in the fingerprint PAM file follows Omarchy 4.5 and strong-auth-check"
+
+# omarchy-apply-lock and the line: the real 4.5 script with patch 0022 (as
+# the phone runs it) leaves the file alone; Omarchy's own script (before the
+# patches are back on) writes its 3-line stanza without the line, and the
+# hook's pam-strong-auth puts it back. Paths moved into $pd, root-only
+# commands stubbed, so nothing outside $pd is touched.
+opkg=${OMARCHY_PKG:-$(ls ~/.cache/omamobile-rootfs/pkg/omarchy-4.5*-aarch64.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | sort -V | tail -1 || true)}
+# as root Omarchy's script resets PATH past the stubs, so only as a user
+if [[ -n $opkg ]] && (( EUID != 0 )) && command -v bsdtar >/dev/null && command -v patch >/dev/null; then
+  [[ -f $opkg ]] || fail "OMARCHY_PKG $opkg: no such file"
+  a=$pd/al; mkdir -p "$a/bin" "$a/o/default/systemd/system-sleep" "$a/o/default/systemd/system/fprintd.service.d"
+  bsdtar -xf "$opkg" -C "$a" usr/bin/omarchy-apply-lock
+  touch "$a/o/default/systemd/system-sleep/fprintd-resume" "$a/o/default/systemd/system/fprintd.service.d/10-stop-timeout.conf"
+  printf '#!/bin/sh\n"$@"\n' >"$a/bin/sudo"
+  printf '#!/bin/sh\nexit 0\n' >"$a/bin/systemctl"; cp "$a/bin/systemctl" "$a/bin/omarchy-shell"
+  printf '#!/bin/sh\n[ "$1 $2" = "-c %%u" ] && { echo 0; exit 0; }\nexec /usr/bin/stat "$@"\n' >"$a/bin/stat"
+  printf '#!/bin/sh\nexit 0\n' >"$a/bin/install"
+  printf '#!/bin/sh\necho "Fingerprints for user tester on fake:"\necho " - #0: right-index-finger"\n' >"$a/fprintd-list"
+  printf '#!/bin/sh\nexit 0\n' >"$a/omamobile-update"
+  chmod 755 "$a"/bin/* "$a/fprintd-list" "$a/omamobile-update"
+  awk '/^diff --git/ { on = ($0 ~ /bin\/omarchy-apply-lock$/) } on' ../omamobile-omarchy/patches/0022-*.patch >"$a/0022"
+  rel() { sed -e "s|/usr/bin/omamobile-update|$a/omamobile-update|g" -e "s|/usr/bin/fprintd-list|$a/fprintd-list|g" \
+      -e "s|/etc/pam.d/|$pd/r/etc/pam.d/|g" -e "s|/usr/lib/systemd/system-sleep/|$a/|g" \
+      -e "s|/etc/systemd/system/fprintd.service.d/|$a/|g" "$1" >"$2"; }
+  cp "$a/usr/bin/omarchy-apply-lock" "$a/patched"
+  patch -s "$a/patched" <"$a/0022" || fail "0022 applies to the real omarchy-apply-lock"
+  rel "$a/patched" "$a/apply-patched"; rel "$a/usr/bin/omarchy-apply-lock" "$a/apply-upstream"
+  runal() { env PATH="$a/bin:/usr/bin:/bin" OMARCHY_PATH="$a/o" OMARCHY_INSTALL_USER=tester bash "$a/$1"; }
+  mkroot 4.5.0-3 check; pamsync; cp "$pamf" "$pd/synced"
+  printf '#%%PAM-1.0\nauth required pam_unix.so\n' >"$pd/r/etc/pam.d/omarchy-lock-password"; chmod 644 "$pd/r/etc/pam.d/omarchy-lock-password"
+  out=$(runal apply-patched) || fail "patched omarchy-apply-lock exits 0 on a phone: $out"
+  grep -q "Preserving existing mobile lock PAM" <<<"$out" || fail "patched omarchy-apply-lock takes the mobile branch: $out"
+  cmp -s "$pamf" "$pd/synced" && grep -qE "$active" "$pamf" && before ||
+    fail "patched omarchy-apply-lock keeps the check line: $(cat "$pamf")"
+  out=$(runal apply-upstream) || fail "Omarchy's own omarchy-apply-lock: $out"
+  grep -q "Configuring lock screen fingerprint authentication" <<<"$out" || fail "Omarchy's script took the finger branch: $out"
+  grep -qE "$active" "$pamf" && fail "Omarchy's own script writes no check line (the case the hook repairs)"
+  grep -qE '^auth[[:space:]]+required[[:space:]]+pam_fprintd[.]so' "$pamf" || fail "Omarchy's stanza was written: $(cat "$pamf")"
+  pamsync; grep -qE "$active" "$pamf" && before || fail "the hook puts the line back after Omarchy's script: $(cat "$pamf")"
+  cp "$pamf" "$pd/again"; pamsync; cmp -s "$pamf" "$pd/again" || fail "the hook's repair is idempotent"
+  echo "ok - omarchy-apply-lock: the patched one keeps the check line, the hook restores it after Omarchy's own"
+else
+  echo "ok - omarchy-apply-lock and the check line # SKIP no Omarchy 4.5 package (OMARCHY_PKG), bsdtar or patch, or run as root"
+fi
+rm -rf "$pd"
+
 if [[ ! -f prebuilt/omamobile-fp-shim.so && ! -f prebuilt/omamobile-fp-shim-r8q.so ]]; then
   echo "ok - the rest # SKIP no bionic prebuilts in this checkout (built on the computer)"
   exit 0
@@ -196,6 +307,16 @@ for f in $shim $bridge; do
 done
 grep -c /system/bin/linker64 $bridge >/dev/null ||
   fail "the bridge is not a bionic executable"
+# omamobile-omarchy's strong-auth-check refuses a state file without
+# last_lockout_uptime (fails closed): an older bridge would hold
+# fingerprint back for good. Both bridges publish it (the S20 FE's since
+# its r8q bridge got the same lockout bookkeeping), so check every bridge
+# this checkout carries, not only the one picked above.
+for b in prebuilt/omamobile-fp-bridge prebuilt/omamobile-fp-bridge-r8q; do
+  [[ -f $b ]] || continue
+  grep -a -c 'last_lockout_uptime' "$b" >/dev/null ||
+    fail "$b doesn't publish last_lockout_uptime: rebuild it (fingerprint/Makefile or Makefile.r8q)"
+done
 # The prebuilt is built by hand, so it can be older than its source: a
 # bridge from before --panel rejects it and exits, and fingerprint stops on
 # every phone. It must know every option the runner passes it.
