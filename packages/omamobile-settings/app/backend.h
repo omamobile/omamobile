@@ -8,6 +8,7 @@
 #include <QFileSystemWatcher>
 #include <QProcess>
 #include <QSet>
+#include <QTimer>
 #include "themetokens.h"
 
 class Backend : public QObject {
@@ -54,6 +55,11 @@ public:
     // A row with "requires": TOOL is shown only once that backend's `get` has said {"available":true} (the Battery
     // row: only on a phone whose device package declares a charge limit). The probe calls this; so do the tests.
     void setToolAvailable(const QString &tool, bool available);
+    // A row with "status": "ethernet" is always shown; the Ethernet backend's `get` dims it (no adapter, or an
+    // adapter without a cable) and gives its detail line. Probed at start, on each return to the root and every
+    // 5 s while the root is on screen and the app is active, so plugging an adapter in shows. A failed probe keeps
+    // the last status. The probe calls this; so do the tests.
+    void setEthernetStatus(const QVariantMap &status);
     // Where the probe finds the backend scripts; tests point it at stubs so they don't depend on the host's
     // install. The probe starts from the event loop, so set this right after construction.
     void setBackendDir(const QString &dir) { m_backendDir = dir; }
@@ -67,7 +73,10 @@ signals:
 private:
     void rebuild();
     bool shown(const QJsonObject &row) const;
+    QVariantMap withStatus(const QJsonObject &row) const;
     void probe(const QString &tool);
+    void probeEthernet();
+    bool appActive() const;
     void reloadTheme();
     QJsonObject m_catalog;
     QVariantList m_rows;
@@ -77,6 +86,10 @@ private:
     QFileSystemWatcher m_watcher;
     QProcess m_roundingQuery;
     QProcess m_chargeProbe;
+    QProcess m_ethernetProbe;
+    QTimer *m_ethernetTimer = nullptr;
+    QTimer m_ethernetKill;
+    QVariantMap m_ethernetRow;
     QSet<QString> m_availableTools;
     QString m_backendDir = QStringLiteral("/usr/lib/omamobile-settings/backends");
     quint64 m_roundingGeneration = 0;

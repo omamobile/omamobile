@@ -24,7 +24,7 @@ ApplicationWindow {
         if (backend.searching) search.clear()
         backend.back()
     }
-    readonly property var customPages: ({ display: "DisplayPage.qml", battery: "BatteryPage.qml", accessibility: "AccessibilityPage.qml", credits: "CreditsPage.qml", disclaimer: "DisclaimerPage.qml" })
+    readonly property var customPages: ({ display: "DisplayPage.qml", battery: "BatteryPage.qml", accessibility: "AccessibilityPage.qml", ethernet: "EthernetPage.qml", credits: "CreditsPage.qml", disclaimer: "DisclaimerPage.qml" })
     readonly property string customSource: backend.searching ? "" : (customPages[backend.page] || "")
     readonly property bool showingAbout: backend.page === "about" && !backend.searching
     Connections {
@@ -70,6 +70,9 @@ ApplicationWindow {
             delegate: SettingsItemDelegate {
                 required property var modelData
                 width: list.width; implicitHeight: Math.max(80, copy.implicitHeight + 28)
+                // the Ethernet row: dimmed with no adapter or no cable, and not tappable with no adapter
+                enabled: modelData.enabled !== false
+                opacity: modelData.dimmed === true ? 0.45 : 1
                 onClicked: { search.focus = false; Qt.inputMethod.hide(); backend.activate(modelData.id) }
                 contentItem: RowLayout {
                     spacing: 14
