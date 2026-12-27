@@ -7,11 +7,15 @@
 #include <QRegularExpression>
 #include <QVariantMap>
 #include <QStringList>
+#include <algorithm>
 #include <cmath>
 
 // Pure Qt adapter for Omarchy colors.toml and shell.toml scalar theme tokens.
 // Navigation, touch targets and physical safe areas are not theme inputs.
 namespace SettingsTheme {
+// WCAG AA asks 4.5:1 for small text. A phone is also read outdoors, so aim
+// higher where the theme's own text leaves room to stay quieter than it.
+inline constexpr double mutedContrastMin = 4.5, mutedContrast = 5.5;
 inline QVariantMap scalars(const QByteArray &bytes) {
     QVariantMap values;
     if (bytes.size() > 262144 || bytes.contains('\0')) return values;
@@ -80,6 +84,29 @@ inline QColor mix(const QColor &a, const QColor &b, double amount) {
                            a.greenF() * amount + b.greenF() * (1 - amount),
                            a.blueF() * amount + b.blueF() * (1 - amount));
 }
+// WCAG contrast ratio of two opaque colors, 1 to 21.
+inline double contrast(const QColor &a, const QColor &b) {
+    const auto luminance = [](const QColor &c) {
+        const auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
+        return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+    };
+    const double x = luminance(a), y = luminance(b);
+    return (std::max(x, y) + .05) / (std::min(x, y) + .05);
+}
+// Most themes have no `muted`, and their color8 is meant for terminals: often
+// under 2:1 on the background. Move it towards the text color, no further than
+// needed, until small text in it can be read on every surface it is drawn on.
+inline QColor readable(const QColor &wanted, const QColor &text, const QList<QColor> &surfaces) {
+    double best = 21;
+    for (const auto &s : surfaces) best = std::min(best, contrast(text, s));
+    const double ratio = std::clamp(best * .75, mutedContrastMin, mutedContrast);
+    for (int i = 20; i > 0; --i) {
+        const auto candidate = mix(wanted, text, i / 20.0);
+        if (std::all_of(surfaces.begin(), surfaces.end(), [&](const QColor &s) { return contrast(candidate, s) >= ratio; }))
+            return candidate;
+    }
+    return text;
+}
 inline QColor knownColor(const QVariantMap &previous, const QString &key, const QColor &fallback) {
     const auto value=previous.value(key);
     return value.metaType().id()==QMetaType::QColor && value.value<QColor>().isValid()
@@ -95,14 +122,17 @@ inline QVariantMap tokens(const QByteArray &colors, const QByteArray &shell,
                                     number(values, "menu.background-alpha", 1, 0, 1));
     const QColor foreground = color(values, "menu.text", color(values, "foreground", knownColor(previous,"foreground",QColor("#cacccc"))));
     const QColor accent = color(values, "accent", knownColor(previous,"accent",foreground));
-    const QColor muted = mix(foreground, background, .64);
+    const QColor surface = color(values, "lighter_background", mix(foreground, background, .045));
+    const QColor raisedSurface = color(values, "popups.background", background);
+    const QColor muted = readable(color(values, "muted", color(values, "color8", mix(foreground, background, .64))),
+                                  foreground, {background, surface, raisedSurface});
     QVariantMap out{{"background", background}, {"foreground", foreground}, {"accent", accent},
-                    {"muted", color(values, "muted", color(values, "color8", muted))},
+                    {"muted", muted},
                     {"error", color(values, "red", QColor("#a55555"))},
                     {"warning", color(values, "yellow", accent)},
                     {"success", color(values, "green", accent)},
-                    {"surface", color(values, "lighter_background", mix(foreground, background, .045))},
-                    {"raisedSurface", color(values, "popups.background", background)},
+                    {"surface", surface},
+                    {"raisedSurface", raisedSurface},
                     {"separator", alpha(foreground, .10)},
                     {"scrim", alpha(color(values, "menu.scrim", background), number(values, "menu.scrim-alpha", .5, 0, 1))},
                     {"disabledForeground", mix(foreground, background, .38)}};

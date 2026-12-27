@@ -360,6 +360,35 @@ private slots:
         QTest::qWait(100);
         QCOMPARE(backend.background(), QColor("#ddeeff"));
     }
+    void smallTextIsReadableInEveryTheme() {
+        struct Theme { const char *name, *colors; bool kept; double least = SettingsTheme::mutedContrast; };
+        // Omarchy's own colors: tokyo-night's color8 is 1.9:1 on its background, rose-pine is a light theme.
+        // A color8 that is readable already stays as the theme has it.
+        const Theme themes[] = {
+            {"tokyo-night", "background = '#1a1b26'\nforeground = '#a9b1d6'\ncolor8 = '#414868'\n", false, 5.0},
+            {"tokyo-night muted", "background = '#1a1b26'\nforeground = '#a9b1d6'\nmuted = '#414868'\n", false, 5.0},
+            {"rose-pine", "background = '#faf4ed'\nforeground = '#575279'\ncolor8 = '#cecacd'\n", false, SettingsTheme::mutedContrastMin},
+            {"own surfaces", "background = '#1a1b26'\nlighter_background = '#2a2c3e'\nforeground = '#c8d0f0'\ncolor8 = '#414868'\n"
+                             "[popups]\nbackground = '#303348'\n", false},
+            {"matte-black", "background = '#121212'\nforeground = '#bebebe'\ncolor8 = '#333333'\n", false},
+            {"readable, light", "background = '#ffffff'\nforeground = '#000000'\ncolor8 = '#5c5c5c'\n", true},
+            {"readable, dark", "background = '#000000'\nforeground = '#f5f5f7'\ncolor8 = '#8e8e93'\n", true},
+            {"no color8", "background = '#101315'\nforeground = '#cacccc'\n", false},
+        };
+        for (const auto &t : themes) {
+            const auto out = SettingsTheme::tokens(t.colors, {});
+            const auto muted = out["muted"].value<QColor>(), text = out["foreground"].value<QColor>();
+            for (const char *on : {"background", "surface", "raisedSurface"}) {
+                const auto ratio = SettingsTheme::contrast(muted, out[on].value<QColor>());
+                QVERIFY2(ratio >= t.least, qPrintable(QString("%1 on %2: %3").arg(t.name, on).arg(ratio)));
+            }
+            QVERIFY2(SettingsTheme::contrast(muted, text) >= 1.2, t.name);   // still quieter than the row's title
+            if (t.kept) QCOMPARE(muted, SettingsTheme::color(SettingsTheme::scalars(t.colors), "color8", text));
+        }
+        // a theme whose own text is that faint gets the text color, never something fainter
+        const auto faint = SettingsTheme::tokens("background = '#202020'\nforeground = '#606060'\ncolor8 = '#303030'\n", {});
+        QCOMPARE(faint["muted"].value<QColor>(), QColor("#606060"));
+    }
     void officialFontAndControlTokensObserveAtomicChanges() {
         const auto directory=QDir::homePath()+"/.local/state/omarchy/current/theme";
         QVERIFY(QDir().mkpath(directory));
@@ -372,7 +401,7 @@ private slots:
         Backend backend;
         backend.setBackendDir(stubs("off"));
         QCOMPARE(backend.themeTokens()["fontScale"].toDouble(),1.0);
-        QCOMPARE(backend.muted(),QColor("#778899"));
+        QVERIFY(SettingsTheme::contrast(backend.muted(), backend.background()) >= SettingsTheme::mutedContrastMin);
         const auto page=backend.page();
         QVERIFY(save(directory+"/shell.toml","[font]\nbase-size=18\nbody=19\n[controls]\nnormal-color='accent'\nnormal-fill-alpha=0.2\nfocus-border-width=2\n"));
         QTRY_COMPARE(backend.themeTokens()["fontScale"].toDouble(),1.5);
