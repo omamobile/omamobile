@@ -8,6 +8,7 @@ sh -n asteroids-wlan-mac
 sh -n asteroids-bt-addr
 sh -n asteroids-modem
 sh -n uwsm/env.d/20-omamobile-asteroids-graphics
+python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' asteroids-sms-watch
 bash -n PKGBUILD
 
 # Verify required files and non-empty version
@@ -17,6 +18,7 @@ for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-add
          20-usb-gadget.network 10-omamobile-usb.conf \
          10-omamobile-wifi-powersave.conf sshd-omamobile.conf sshd.sysusers \
          omamobile-mirrorlist 10-omamobile-storage.rules \
+         72-omamobile-feedbackd.rules \
          79-asteroids-iio-sensor-proxy.rules 10-asteroids-hexagonrpcd.conf \
          10-asteroids-sensors.conf 70-asteroids.conf \
          uwsm/env.d/20-omamobile-asteroids-graphics \
@@ -24,6 +26,7 @@ for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-add
          90-asteroids-bt-addr.rules omamobile-bt-addr@.service \
          asteroids-modem omamobile-asteroids-rmtfs.service \
          omamobile-asteroids-tqftpserv.service omamobile-asteroids-modem.service \
+         asteroids-sms-watch omamobile-asteroids-sms-watch.service \
          10-asteroids-modemmanager.conf \
          50-asteroids-modules.conf hypr/device.lua; do
   [ -r "$f" ] || { echo "missing $f" >&2; exit 1; }

@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Watch ModemManager modem state transitions (e.g. SIM PIN unlock: locked ->
+# enabled/registered) and restart omatel-agent if Messages1.Ready is still
+# false, so incoming SMS delivery attaches immediately without waiting for
+# a manual restart. Logs states only (never phone numbers, IMSI, or SMS text).
+import subprocess
+import time
+import dbus
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+MM_NAME = "org.freedesktop.ModemManager1"
+MM_MODEM_IFACE = "org.freedesktop.ModemManager1.Modem"
+MSG_NAME = "org.omamobile.Messages1"
+MSG_PATH = "/org/omamobile/Messages1"
+COOLDOWN_SEC = 15.0
+
+last_restart = 0.0
+
+
+def messages_ready():
+    try:
+        bus = dbus.SessionBus()
+        if not bus.name_has_owner(MSG_NAME):
+            return None
+        obj = bus.get_object(MSG_NAME, MSG_PATH, introspect=False)
+        props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+        return bool(props.Get(MSG_NAME, "Ready"))
+    except Exception:
+        return None
+
+
+def maybe_reattach(state):
+    global last_restart
+    if int(state) < 6:
+        return
+    now = time.monotonic()
+    if now - last_restart < COOLDOWN_SEC:
+        return
+    if messages_ready() is False:
+        last_restart = now
+        print("asteroids-sms-watch: modem unlocked while Messages1.Ready=false; restarting omatel-agent", flush=True)
+        subprocess.run(["systemctl", "--user", "restart", "omatel-agent.service"], check=False)
+
+
+def on_state_changed(old_state, new_state, reason):
+    if int(new_state) >= 6 and int(old_state) < 6:
+        # Let ModemManager finish exporting the Messaging interface first.
+        GLib.timeout_add_seconds(2, lambda: (maybe_reattach(new_state), False)[1])
+
+
+def check_current(sys_bus):
+    try:
+        if not sys_bus.name_has_owner(MM_NAME):
+            return
+        mgr = dbus.Interface(
+            sys_bus.get_object(MM_NAME, "/org/freedesktop/ModemManager1", introspect=False),
+            "org.freedesktop.DBus.ObjectManager",
+        )
+        for ifaces in mgr.GetManagedObjects().values():
+            modem = ifaces.get(MM_MODEM_IFACE)
+            if modem is not None:
+                maybe_reattach(modem.get("State", 0))
+    except Exception:
+        pass
+
+
+def main():
+    DBusGMainLoop(set_as_default=True)
+    sys_bus = dbus.SystemBus()
+    sys_bus.add_signal_receiver(
+        on_state_changed,
+        dbus_interface=MM_MODEM_IFACE,
+        signal_name="StateChanged",
+    )
+    GLib.timeout_add_seconds(3, lambda: (check_current(sys_bus), False)[1])
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

@@ -385,11 +385,16 @@ by the initramfs storage guard, and all 107 non-`userdata` UFS partitions stay
     `70-asteroids.conf` and `uwsm/env.d/20-omamobile-asteroids-graphics`
     restores full hardware Adreno 810 acceleration (`0.0%` idle CPU) with zero
     blackouts or flicker.
-- `[V]` **Rear torch (`white:torch`), haptics probe, and NFC probe:** Renamed
-  `&pm7550_flash` to `LED_FUNCTION_TORCH` (`/sys/class/leds/white:torch`) with
-  `video` group access for the Quick Settings torch tile. `rt6010-haptics`
-  (`1-005f`, `f0=170.0 Hz`, `input4`) and `st54j` NFC (`nfc0`, unblocked) both
-  probed cleanly at boot (`feedbackd` and `neard` integration remain open).
+- `[V]` **Rear torch (`white:torch`), haptics (`feedbackd`), and NFC (`neard`):**
+  Renamed `&pm7550_flash` to `LED_FUNCTION_TORCH` (`/sys/class/leds/white:torch`)
+  with `video` group access for the Quick Settings torch tile.
+  `rt6010-haptics` (`1-005f`, `f0=170.0 Hz`, `input4` / `/dev/input/event4`) is
+  wired to `feedbackd` via `72-omamobile-feedbackd.rules` (`FEEDBACKD_TYPE=vibra`,
+  `uaccess`; verified `/usr/lib/feedbackd` holds `/dev/input/event4` open and
+  fires `fbcli -E button-pressed`). `st54j` NFC (`nfc0`) is live with
+  `neard.service` + `omamobile-nfc-open.service` active and polling (`Powered=true`,
+  `Polling=true`, Quick Settings NFC tile toggle works; physical tag tap still
+  to check).
 - `[V]` **6/6 Qualcomm SM7635 ADSP SSC sensors and auto-rotation:** Using
   `hexagonrpc` with copy-up overlay write support (`-O /var/lib/hexagonrpc/asteroids`,
   `-R /usr/share/qcom/milos/nothing/asteroids`), factory-parsed `persist`
@@ -421,7 +426,15 @@ Full gated runbook and results: [MODEM-PLAN.md](MODEM-PLAN.md). Verified on
   `qmapmux0.0@rmnet_ipa0` (route metric `700` below Wi-Fi `600`) with dual-stack
   IPv4 (`17.7 ms` min ping) + IPv6 (`18.9 ms` min ping) + HTTPS `HTTP/2 200`,
   and incoming SMS delivery was verified through `ModemManager` + `omatel-agent`
-  into `omamessages`.
+  into `omamessages`. Added `omamobile-asteroids-sms-watch.service` (user unit)
+  to restart `omatel-agent` automatically when `ModemManager` unlocks a
+  PIN-locked SIM while `Messages1.Ready` is still `false`.
+- `[V]` **GNSS / QMI LOC diagnostic:** `ModemManager` advertises
+  `3gpp-lac-ci, gps-raw, gps-nmea, agps-msa, agps-msb` (`3gpp-lac-ci` active)
+  and `qmicli --loc-set-engine-lock=none` succeeds, but `qmicli --loc-start`
+  returns `QMI protocol error (46): 'GeneralError'` (`--loc-get-nmea-types`
+  returns `NotSupported`), so GNSS fix remains open pending SM7635 LOC init
+  research.
 - `[V]` **Zero UFS NV modification verified:** All 107 non-`userdata` UFS
   partitions stayed `ro=1`, `/dev/sda` stayed removed, and `modemst1`,
   `modemst2`, `fsg`, `fsc` matched pre-radio off-repo `SHA256SUMS` `4/4`
@@ -439,10 +452,10 @@ This port is **WIP** and not yet at Pixel 7 Pro parity. Open items:
 5. GNSS / GPS (QMI LOC / GeoClue outdoor fix).
 6. Suspend (`s2idle`) and measured standby power baselines.
 7. Optical UDFPS fingerprint unlock (`fprintd` / QSEE).
-8. NFC tag read/write via `neard` (`nfc0` probes, tag ops untested).
-9. Haptics integration via `feedbackd` (`rt6010-haptics` probes, effects untested).
-10. Bluetooth pairing and A2DP audio test (`hci0` firmware setup verified only).
-11. USB-C role-switch and active charging limit control (telemetry only today).
-12. Upstreaming clean per-subsystem kernel PRs to `omamobile/linux-omamobile`
+8. NFC physical tag tap verification (`neard` + `omamobile-nfc-open` are active
+   and polling on `/org/neard/nfc0`).
+9. Bluetooth pairing and A2DP audio test (`hci0` firmware setup verified only).
+10. USB-C role-switch and active charging limit control (telemetry only today).
+11. Upstreaming clean per-subsystem kernel PRs to `omamobile/linux-omamobile`
     (`tools/kernel-pr-check` + human `Signed-off-by:`) and cold-boot soaking
     the persistent modem systemd units.

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Reattach omatel-agent to ModemManager SMS after SIM PIN unlock
+After=omatel-agent.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/omamobile/asteroids-sms-watch
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

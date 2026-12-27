@@ -29,6 +29,8 @@ package() {
     "$pkgdir/usr/lib/omamobile/asteroids-bt-addr"
   install -Dm755 "$startdir/asteroids-modem" \
     "$pkgdir/usr/lib/omamobile/asteroids-modem"
+  install -Dm755 "$startdir/asteroids-sms-watch" \
+    "$pkgdir/usr/lib/omamobile/asteroids-sms-watch"
 
   install -Dm644 "$startdir/20-usb-gadget.network" \
     "$pkgdir/usr/lib/systemd/network/20-usb-gadget.network"
@@ -45,6 +47,8 @@ package() {
 
   install -Dm644 "$startdir/10-omamobile-storage.rules" \
     "$pkgdir/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+  install -Dm644 "$startdir/72-omamobile-feedbackd.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/72-omamobile-feedbackd.rules"
   install -Dm644 "$startdir/79-asteroids-iio-sensor-proxy.rules" \
     "$pkgdir/usr/lib/udev/rules.d/79-asteroids-iio-sensor-proxy.rules"
   install -Dm644 "$startdir/80-asteroids-gpu.rules" \
@@ -61,6 +65,8 @@ package() {
     "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-tqftpserv.service"
   install -Dm644 "$startdir/omamobile-asteroids-modem.service" \
     "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-modem.service"
+  install -Dm644 "$startdir/omamobile-asteroids-sms-watch.service" \
+    "$pkgdir/usr/lib/systemd/user/omamobile-asteroids-sms-watch.service"
   install -Dm644 "$startdir/10-asteroids-modemmanager.conf" \
     "$pkgdir/usr/lib/systemd/system/ModemManager.service.d/10-asteroids-modemmanager.conf"
   install -Dm644 "$startdir/10-asteroids-hexagonrpcd.conf" \
@@ -86,4 +92,11 @@ package() {
   ln -s ../systemd-networkd.service "$wants/systemd-networkd.service"
   ln -s ../sshd.service "$wants/sshd.service"
   ln -s ../bluetooth.service "$wants/bluetooth.service"
+  ln -s ../neard.service "$wants/neard.service"
+  ln -s ../omamobile-nfc-open.service "$wants/omamobile-nfc-open.service"
+
+  local uwants="$pkgdir/usr/lib/systemd/user/default.target.wants"
+  install -d "$uwants"
+  ln -s ../omamobile-asteroids-sms-watch.service \
+    "$uwants/omamobile-asteroids-sms-watch.service"
 }
