@@ -385,6 +385,14 @@ by the initramfs storage guard, and all 107 non-`userdata` UFS partitions stay
     `70-asteroids.conf` and `uwsm/env.d/20-omamobile-asteroids-graphics`
     restores full hardware Adreno 810 acceleration (`0.0%` idle CPU) with zero
     blackouts or flicker.
+- `[V]` **WCN6750 Bluetooth 5.4 pairing & A2DP audio (`hci0`):** With
+  `omamobile-bt-addr@hci0.service` programming a deterministic BD_ADDR and
+  PipeWire/WirePlumber registering BlueZ5 A2DP endpoints (`AAC`, `SBC`,
+  `aptX`, `LDAC`, `Opus`), pairing through the Quick Settings Bluetooth sheet
+  and A2DP audio playback (`/org/bluez/hci0/dev_<MAC>/sep2/fd0: fd(26) ready`)
+  both worked cleanly on the handset. Note: `bluetoothd` logged `socket(STREAM,
+  RFCOMM): Protocol not supported (93)` for Hands-Free (HFP), so `BT_RFCOMM`
+  stays queued alongside voice-call audio.
 - `[V]` **Rear torch (`white:torch`), haptics (`feedbackd`), and NFC (`neard`):**
   Renamed `&pm7550_flash` to `LED_FUNCTION_TORCH` (`/sys/class/leds/white:torch`)
   with `video` group access for the Quick Settings torch tile.
@@ -454,8 +462,7 @@ This port is **WIP** and not yet at Pixel 7 Pro parity. Open items:
 7. Optical UDFPS fingerprint unlock (`fprintd` / QSEE).
 8. NFC physical tag tap verification (`neard` + `omamobile-nfc-open` are active
    and polling on `/org/neard/nfc0`).
-9. Bluetooth pairing and A2DP audio test (`hci0` firmware setup verified only).
-10. USB-C role-switch and active charging limit control (telemetry only today).
-11. Upstreaming clean per-subsystem kernel PRs to `omamobile/linux-omamobile`
+9. USB-C role-switch and active charging limit control (telemetry only today).
+10. Upstreaming clean per-subsystem kernel PRs to `omamobile/linux-omamobile`
     (`tools/kernel-pr-check` + human `Signed-off-by:`) and cold-boot soaking
-    the persistent modem systemd units.
+    the persistent modem systemd units (plus `BT_RFCOMM` for Bluetooth HFP).
