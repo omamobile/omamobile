@@ -80,6 +80,7 @@ fp_device() {
     *google,zumapro-tegu*) echo tegu ;;
     *google,zuma-husky*) echo husky ;;
     *google,zumapro-stallion*) echo stallion ;;
+    *google,gs201-lynx*) echo lynx ;;
     *google,gs201-panther*) echo panther ;;
     *samsung,r8q*) echo r8q ;;
     *) echo cheetah ;;
@@ -93,8 +94,8 @@ DEVICE=$(fp_device)
 if [[ $DEVICE == r8q ]]; then
   exec "$(dirname -- "${BASH_SOURCE[0]}")/omamobile-fp-chroot-r8q" "$@"
 fi
-# Our touchscreen driver's input device name (synaptics_tcm); panther's
-# case replaces it.
+# Our touchscreen driver's input device name (synaptics_tcm); lynx and
+# panther override it below.
 TOUCH_NAME="Synaptics TouchComm Touchscreen"
 case $DEVICE in
   cheetah)
@@ -125,6 +126,12 @@ case $DEVICE in
     PANEL=1080x2424 PANEL_HZ=120 PANEL_STATE="On: 1080x2424@120" LHBM_FIRST=1
     PANEL_NAME=google-staea MAP_STORES=1
     TOUCH_NAME="FocalTech FT3683U" ;;
+  lynx)
+    TA=g7.app
+    KEYMINT=/vendor/bin/hw/android.hardware.security.keymint-service.trusty
+    PANEL=1080x2400 PANEL_HZ=60 PANEL_STATE=on LHBM_FIRST=0
+    PANEL_NAME=sdc-s6e3fc5 MAP_STORES=0
+    TOUCH_NAME="Goodix Berlin Capacitive TouchScreen" ;;
   panther)
     # the Pixel 7: the 7 Pro's TA and HALs (its vendor image ships the same
     # files), its own panel (ABL's exynos_drm.panel_name) and touchscreen
@@ -148,7 +155,7 @@ case $DEVICE in
     PANEL=1344x2992 PANEL_HZ=120 PANEL_STATE="On: 1344x2992@120" LHBM_FIRST=1
     PANEL_NAME=google-hk3.20800a MAP_STORES=0
     TOUCH_NAME="SALIXP Touchscreen" ;;
-  *) echo "omamobile-fp: unknown device '$DEVICE' (cheetah, tegu, stallion, panther, husky)" >&2; exit 1 ;;
+  *) echo "omamobile-fp: unknown device '$DEVICE' (cheetah, tegu, stallion, lynx, panther, husky)" >&2; exit 1 ;;
 esac
 PANEL_NAME=${OMAMOBILE_FP_PANEL_NAME:-$PANEL_NAME}
 PROPS_DEVICE=${OMAMOBILE_FP_PROPS_DEVICE:-/usr/lib/omamobile-fp/props-$DEVICE.conf}
