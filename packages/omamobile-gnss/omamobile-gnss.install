@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: MIT
 post_install() {
+  # Compile the system dconf db: the Location default (and any future
+  # keyfile) only exists to apps once /etc/dconf/db/user is built.
+  dconf update 2>/dev/null || true
   echo "omamobile-gnss: Location is off. Needs the vendor files in /usr/lib/omamobile-vendor/gnss"
   echo "  (tools/extract-vendor-chroot -p gnss on your computer), the gnss DT overlays,"
   echo "  then: omamobile-gnss on   (device/cheetah/GNSS-PLAN.md, G5)"
 }
 post_upgrade() {
+  dconf update 2>/dev/null || true
   systemctl daemon-reload 2>/dev/null || true
   # 0.2.0 added the orbit download timer to the Location switch: follow
   # the switch's current state

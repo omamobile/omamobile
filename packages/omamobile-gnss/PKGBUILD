@@ -9,7 +9,7 @@ url="https://github.com/omamobile/omamobile"
 license=(MIT)
 depends=(bash python curl iproute2 util-linux coreutils systemd geoclue libnotify)
 optdepends=('gpsd: NMEA for gpsd clients through /run/omamobile-gnss/nmea-tty')
-backup=(etc/geoclue/conf.d/90-omamobile-gnss.conf etc/omamobile/gnss.conf)
+backup=(etc/geoclue/conf.d/90-omamobile-gnss.conf etc/omamobile/gnss.conf etc/dconf/db/local.d/00-location-defaults)
 install=omamobile-gnss.install
 
 check() {

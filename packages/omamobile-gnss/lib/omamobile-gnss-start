@@ -99,9 +99,18 @@ if tegu; then
   say "starting the modem GNSS's HAL and client"
   OMAMOBILE_GNSS_NMEA_OUT=fifo exec /usr/lib/omamobile-vendor/omamobile-vendor-chroot gnss-slsi start
 fi
-# The DT must have the GNSS node enabled (gnss overlay); otherwise nothing to do.
-if ! grep -qs okay /sys/firmware/devicetree/base/soc@0/usi@109400c0/spi@10940000/status; then
-  say "SPI5 is not enabled in this device tree; nothing to do"
+# The DT must have the GNSS node enabled (gnss overlay); otherwise nothing
+# to do. gs201 (cheetah) brings the chip up on HSI0's USI/SPI5 at 10940000;
+# zuma (shiba) has it at HSI0's USI3/SPI21 at 111e0000 (device/shiba/
+# overlays/gnss-s2-21.dtso). The compatible picks the path, OMAMOBILE_GNSS_SPI
+# overrides it, and the tests rewrite both paths.
+dt="${OMAMOBILE_DT:-/proc/device-tree}"
+case $(tr -d '\0' < "$dt/compatible" 2>/dev/null) in
+  *google,zuma-*) GNSS_SPI_STATUS=/sys/firmware/devicetree/base/soc@0/usi@111e00c0/spi@111e0000/status ;;
+  *) GNSS_SPI_STATUS=/sys/firmware/devicetree/base/soc@0/usi@109400c0/spi@10940000/status ;;
+esac
+if ! grep -qs okay "$GNSS_SPI_STATUS"; then
+  say "the GNSS SPI node is not enabled in this device tree; nothing to do"
   exit 0
 fi
 
