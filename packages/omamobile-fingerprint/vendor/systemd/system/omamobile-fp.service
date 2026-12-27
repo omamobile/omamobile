@@ -6,6 +6,10 @@
 # pushed Google's files (the conditions below). Before storageproxyd the
 # runner makes read-only copies of mfg_data and persist:/ss and refuses to
 # start without the TDP copy or once it, or persist:/ss/0, changed.
+# storageproxyd's writes are permanent and shared with the stock OS: only
+# the 7 Pro and the 9a start on their own; on every other board the runner
+# refuses until omamobile-fp-ctl consent --i-understand-rpmb-is-permanent
+# has written /var/lib/omamobile-fp/rpmb-consent (its per-board list).
 #
 # One start per boot. Trusty keeps its storage state until a reboot, and a
 # storage proxy stopped and started again in the same boot crashed Trusty's

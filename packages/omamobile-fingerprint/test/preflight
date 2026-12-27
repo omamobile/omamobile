@@ -5,6 +5,10 @@
 # contents as plain files, debugfs replaced by a stub that "dumps" from a
 # directory standing in for persist's file system. Nothing real is read.
 #
+#   no RPMB consent         -> refused before anything is copied or marked;
+#                              omamobile-fp-ctl consent writes it only with
+#                              its flag; post_upgrade carries it over only
+#                              where the stack already ran
 #   a first start           -> mfg_data and persist:/ss/{0,nsp} copied, hashed
 #   an existing mfg_data.img -> adopted only if it matches the partition
 #   a second start          -> refused until a reboot (the /run marker)
@@ -23,6 +27,10 @@
 #   the path overrides      -> ignored without OMAMOBILE_FP_TEST=1
 #   the inner start         -> refused without this boot's preflight token
 #   the 9a without tdp.img  -> refused
+#   husky                   -> tdp.img = a read-only dd of trusty_persist,
+#                              once; persist:/ss/0 must link to it; a changed
+#                              partition is refused, Linux's writes to
+#                              tdp.img are noted (as on the 9a)
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 RUNNER=$PWD/lib/omamobile-fp-chroot
@@ -47,6 +55,8 @@ phone() {
   echo "nsp from stock" > "$p/persistfs/ss/nsp"
   echo boot-1 > "$p/boot_id"
   : > "$p/mounts"
+  # root's RPMB consent (the consent cases take it away)
+  mkdir -p "$p/state"; echo "test consent" > "$p/state/rpmb-consent"
   # debugfs -R "dump -p SRC DST" DEV: copy from persistfs, and log the call
   cat > "$p/bin/debugfs" <<EOF
 #!/bin/bash
@@ -72,16 +82,26 @@ EOF
 
 pf() {
   PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=${TESTMODE-1} OMAMOBILE_FP_BOOT_ID=$t/p/boot_id \
-  OMAMOBILE_FP_DEVICE=${DEV:-cheetah} OMAMOBILE_FP_STATE=$t/p/state \
+  OMAMOBILE_FP_DEVICE=${DEV:-cheetah} OMAMOBILE_FP_COMPATIBLE=$t/compatible OMAMOBILE_FP_STATE=$t/p/state \
   OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_UIDIR=$t/p/ui \
-  OMAMOBILE_FP_SYSBLOCK=$t/p/sys OMAMOBILE_FP_DEVDIR=$t/p/dev OMAMOBILE_FP_MOUNTS=$t/p/mounts \
-    "$RUNNER" preflight > "$t/out" 2>&1
+  OMAMOBILE_FP_SYSBLOCK=$t/p/sys OMAMOBILE_FP_DEVDIR=$t/p/dev OMAMOBILE_FP_MOUNTS=$t/p/mounts OMAMOBILE_FP_FILESYSTEMS=$t/p/filesystems \
+    "$RUNNER" ${PFCMD:-preflight} > "$t/out" 2>&1
 }
 # A reboot: a new boot id, /run emptied, and the stack reached "running"
 # (which clears the pending marker)
 newboot() { rm -rf "$t/p/run"; mkdir -p "$t/p/run"; rm -f "$S/start-pending"; head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$t/p/boot_id"; }
 marker=$t/p/run/omamobile-fp/storageproxyd-started
 S=$t/p/state
+# The board's own compatible (the automatic list reads it, not DEV); none
+# by default, so an unknown board that needs consent
+board() {
+  case $1 in
+    cheetah) printf 'google,gs201-cheetah\0google,gs201\0' ;; tegu) printf 'google,zumapro-tegu\0' ;;
+    husky) printf 'google,zuma-husky\0' ;; stallion) printf 'google,zumapro-stallion\0' ;;
+    panther) printf 'google,gs201-panther\0' ;; *) printf 'acme,phone\0' ;;
+  esac > "$t/compatible"
+}
+board none
 
 phone
 # A first start: the copies are made, hashed and recorded; the markers are set
@@ -256,6 +276,128 @@ for tok in "" wrong none 0123456789abcdef0123456789abcdef; do
 done
 pass "OMAMOBILE_FP_IN_NS=1 can't skip preflight: the inner start needs its token"
 
+# The automatic list, from the board's own compatible: the 7 Pro and the 9a
+# start without consent
+phone; rm -f "$S/rpmb-consent"; board cheetah
+pf || { cat "$t/out"; fail "cheetah without consent: starts (automatic list)"; }
+phone; rm -f "$S/rpmb-consent"; head -c 512 /dev/urandom > "$S/tdp.img"; board tegu
+DEV=tegu pf || { cat "$t/out"; fail "tegu without consent: starts (automatic list)"; }
+# every other board, and an unknown one, needs it
+for d in husky stallion panther unknown; do
+  phone; rm -f "$S/rpmb-consent"; head -c 512 /dev/urandom > "$S/tdp.img"; board $d
+  DEV=$d pf && fail "$d without consent: refused"
+  grep -c 'no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "$d without consent: says why"; }
+done
+# the device override picks settings only: a husky told it is a 9a still
+# needs consent
+phone; rm -f "$S/rpmb-consent"; head -c 512 /dev/urandom > "$S/tdp.img"; board husky
+DEV=tegu pf && fail "OMAMOBILE_FP_DEVICE=tegu on a husky skips no consent"
+grep -c 'no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "the overridden husky: says why"; }
+for d in cheetah:1 tegu:1 husky:0 stallion:0 panther:0 unknown:0; do
+  board "${d%:*}"
+  out=$(OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible "$RUNNER" paths)
+  grep -cx "auto_start=${d#*:}" <<<"$out" >/dev/null || fail "${d%:*}: auto_start=${d#*:}"
+  out=$(OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible OMAMOBILE_FP_DEVICE=cheetah "$RUNNER" paths)
+  grep -cx "auto_start=${d#*:}" <<<"$out" >/dev/null || fail "${d%:*} told it is cheetah: still auto_start=${d#*:}"
+done
+board husky
+grep -cx 'device=husky' <<<"$(OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible "$RUNNER" paths)" >/dev/null ||
+  fail "the device comes from the compatible"
+board none
+grep -cx 'device=cheetah' <<<"$(OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible "$RUNNER" paths)" >/dev/null ||
+  fail "an unknown board keeps the 7 Pro's settings"
+# the compatible path is a test override too
+board tegu
+grep -cx 'auto_start=0' <<<"$(OMAMOBILE_FP_COMPATIBLE=$t/compatible "$RUNNER" paths)" >/dev/null ||
+  fail "OMAMOBILE_FP_COMPATIBLE needs OMAMOBILE_FP_TEST=1"
+board none
+pass "automatic start only on cheetah and tegu, from the compatible; husky, the 10a, the 7 and unknown boards need consent"
+
+# The unit's start without consent: exits 0 before loading anything, and
+# tells the desktop why (the unit isn't failed at every boot)
+phone; rm -f "$S/rpmb-consent"; board husky
+printf '#!/bin/bash\necho "modprobe $*" >> "%s/p/calls"\n' "$t" > "$t/p/bin/modprobe"; chmod +x "$t/p/bin/modprobe"
+PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible OMAMOBILE_FP_STATE=$S \
+  OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_UIDIR=$t/p/ui "$RUNNER" start bridge > "$t/out" 2>&1 ||
+  { cat "$t/out"; fail "start without consent exits 0"; }
+grep -c 'not starting: no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "start without consent says why"; }
+[[ $(cat "$t/p/ui/off-reason" 2>/dev/null) == no-consent ]] || fail "start without consent: off-reason no-consent"
+[[ ! -e $t/p/calls && ! -e $marker && ! -e $S/start-pending ]] || fail "start without consent: no modprobe, no marker"
+board none
+pass "start without consent: a clean exit with the off-reason, nothing loaded"
+
+# No RPMB consent (a board off the list, the 7): refused first, nothing
+# copied, no marker, no pending
+DEV=panther
+phone
+rm -f "$S/rpmb-consent"
+pf && fail "no consent: refused"
+grep -c 'no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "says why (no consent)"; }
+grep -c 'omamobile-fp-ctl consent --i-understand-rpmb-is-permanent' "$t/out" >/dev/null || fail "says how to consent"
+[[ ! -e $marker && ! -e $S/start-pending && ! -e $S/provenance && ! -e $S/persist-ss/0 && ! -e $t/p/debugfs.log ]] ||
+  fail "no consent: nothing copied, read or marked"
+[[ $(cat "$t/p/ui/off-reason" 2>/dev/null) == no-consent ]] || fail "no consent: off-reason no-consent for the desktop"
+ln -s /etc/hostname "$S/rpmb-consent"
+pf && fail "a symlinked consent file: refused"
+grep -c 'no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "a symlinked consent file: says why"; }
+ctl() { OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_STATE=$S python3 lib/omamobile-fp-ctl "$@" > "$t/ctl" 2>&1; }
+ctl consent && fail "consent without its flag: refused"
+grep -c 'permanent' "$t/ctl" >/dev/null || fail "consent without its flag explains why"
+OMAMOBILE_FP_EUID=1000 ctl consent --i-understand-rpmb-is-permanent && fail "consent as a user: refused"
+grep -c 'run as root' "$t/ctl" >/dev/null || fail "consent as a user says root"
+ctl consent --yes && fail "consent with another flag: refused"
+[[ -L $S/rpmb-consent || ! -e $S/rpmb-consent ]] || fail "no consent file without the flag"
+[[ -L $S/rpmb-consent ]] || fail "refusals leave the (symlinked) file alone"
+ctl consent --i-understand-rpmb-is-permanent || { cat "$t/ctl"; fail "consent with its flag"; }
+[[ -f $S/rpmb-consent && ! -L $S/rpmb-consent ]] || fail "consent replaces a symlink with a file"
+[[ $(cat /etc/hostname 2>/dev/null) != *consent* ]] || fail "consent never writes through a symlink"
+grep -c '^20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]T' "$S/rpmb-consent" >/dev/null || fail "the consent file carries a timestamp"
+[[ $(stat -c %a "$S/rpmb-consent") == 600 ]] || fail "the consent file is private"
+pf || { cat "$t/out"; fail "with consent, preflight passes"; }
+[[ -e $marker ]] || fail "with consent, the marker is set"
+# the upgrade: carried over only from before 0.1.28 and only with evidence
+# that storageproxyd ran
+# (the runner stubbed: its paths say auto_start=$AUTO, 0 by default)
+up() { sed -e "s|/usr/lib/omamobile-fp/omamobile-fp-chroot|$t/p/stub/fp-chroot|g" \
+    -e "s|/run/omamobile-fp|$t/p/run/omamobile-fp|g" -e "s|/var/lib/omamobile-fp|$S|g" omamobile-fingerprint.install > "$t/scriptlet"
+  mkdir -p "$t/p/stub"; printf '#!/bin/bash\nexit 1\n' > "$t/p/stub/pgrep"; printf '#!/bin/bash\nexit 0\n' > "$t/p/stub/systemctl"
+  printf '#!/bin/bash\n[[ $1 == paths ]] && printf "device=%%s\\nauto_start=%%s\\n" %s %s\n' "${DEV:-husky}" "${AUTO:-0}" > "$t/p/stub/fp-chroot"
+  chmod +x "$t/p/stub/pgrep" "$t/p/stub/systemctl" "$t/p/stub/fp-chroot"
+  ( PATH=$t/p/stub:$PATH; source "$t/scriptlet"; post_upgrade 0.1.28-1 "${1:-0.1.21-1}" ) > "$t/up"; }
+phone; rm -f "$S/rpmb-consent"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: no consent without evidence"
+grep -c 'waits for RPMB consent' "$t/up" >/dev/null || fail "post_upgrade: a board off the list is told it waits for consent"
+AUTO=1 up
+grep -c 'waits for RPMB consent' "$t/up" >/dev/null && fail "post_upgrade: the 7 Pro and the 9a aren't told to consent"
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade on the automatic list writes no consent"
+DEV=r8q up
+grep -c 'waits for RPMB consent' "$t/up" >/dev/null && fail "post_upgrade: the S20 FE (own opt-in) gets no rpmb-consent hint"
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade on the S20 FE writes no consent"
+echo "abc persist-ss/0" > "$S/provenance"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: a provenance alone is no evidence (written before the proxy)"
+mkdir -p "$S/data/vendor/ss"; : > "$S/data/vendor/ss/0"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: an empty store file is no evidence"
+echo x > "$S/data/vendor/ss/0"; up 0.1.28-1
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade from 0.1.28: never re-grants a removed consent"
+up 0.1.29-1
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade from a newer version: never re-grants"
+ln -s /nonexistent "$S/rpmb-consent"; up
+[[ -L $S/rpmb-consent ]] || fail "post_upgrade leaves a symlinked consent path alone"
+rm -f "$S/rpmb-consent"; up
+[[ -f $S/rpmb-consent && ! -e $S/rpmb-consent.tmp ]] || fail "post_upgrade from 0.1.21: a written Trusty store carries consent over"
+grep -c 'from 0.1.21-1' "$S/rpmb-consent" >/dev/null || fail "the carried consent names the old version"
+rm -f "$S/rpmb-consent"; up 0.1.22-1
+[[ -f $S/rpmb-consent ]] || fail "post_upgrade from 0.1.22 (main, no consent yet): a written Trusty store carries consent over"
+grep -c 'from 0.1.22-1' "$S/rpmb-consent" >/dev/null || fail "the carried consent names 0.1.22"
+echo "the owner's own" > "$S/rpmb-consent"; up
+[[ $(cat "$S/rpmb-consent") == "the owner's own" ]] || fail "post_upgrade leaves an existing consent untouched"
+phone; rm -f "$S/rpmb-consent"; mkdir -p "$S/data/vendor/ss"; ln -s /dev/block/ss-td "$S/data/vendor/ss/0"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: a mapped store's link (made before the proxy) is no evidence"
+phone; rm -f "$S/rpmb-consent"; mkdir -p "$S/data/vendor/ss"; ln -s /elsewhere "$S/data/vendor/ss/0"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: a link elsewhere is no evidence"
+pass "RPMB consent: refused without it, written only with the flag, carried over only where the stack ran"
+unset DEV
+
 # The 9a (mapped stores): no tdp.img, no TDP
 phone
 DEV=tegu pf && fail "tegu without tdp.img: refused"
@@ -282,5 +424,313 @@ rm -f "$marker"; printf '#!/bin/bash\nexit 1\n' > "$t/p/stub/pgrep"
 ( PATH=$t/p/stub:$PATH; source "$t/scriptlet"; post_upgrade ) > /dev/null
 [[ ! -e $marker ]] || fail "post_upgrade sets no marker when no proxy runs"
 pass "post_upgrade: an older runner's running proxy blocks a second one, and its marker passes no token"
+
+# husky: persist is f2fs. One dd copy in $RUN on a writable loop device,
+# mounted with normal recovery (the copy only); persist itself is never
+# attached, mounted or written.
+f2fs_phone() {
+  phone
+  local p=$t/p
+  rm -f "$p/bin/debugfs"
+  { head -c 1024 /dev/zero; printf '\x10\x20\xf5\xf2'; head -c $((2097152 - 1028)) /dev/zero; } > "$p/dev/sda5"
+  echo 4096 > "$p/sys/sda5/size"
+  chmod 0444 "$p/dev/sda5"
+  : > "$p/dev/loop-control"
+  printf 'nodev\tproc\n\text4\n\tf2fs\n' > "$p/filesystems"
+  img=$p/run/omamobile-fp/persist-copy.img
+  cat > "$p/bin/modprobe" <<STUB
+#!/bin/bash
+echo "modprobe \$*" >> "$p/f2fs.log"
+STUB
+  cat > "$p/bin/losetup" <<STUB
+#!/bin/bash
+echo "losetup \$*" >> "$p/f2fs.log"
+case "\$1" in
+  -f) [[ \$2 == --show && \$3 == "$img" && \$# == 3 ]] || exit 1; touch "$p/attached"; echo /dev/loop9 ;;
+  -j) [[ \$2 == "$img" ]] || exit 1; [[ ! -e "$p/attached" ]] || echo "/dev/loop9: []: (\$2)" ;;
+  -d) [[ \$2 == /dev/loop9 ]] || exit 1; [[ -e "$p/detach-fails" ]] && exit 1; rm -f "$p/attached" ;;
+  *) exit 1 ;;
+esac
+STUB
+  cat > "$p/bin/mount" <<STUB
+#!/bin/bash
+echo "mount \$*" >> "$p/f2fs.log"
+[[ -e "$p/mount-fails" ]] && exit 32
+[[ "\$*" == "-t f2fs -o nodev,nosuid,noexec /dev/loop9 "* && \$# == 6 ]] || exit 1
+cp -a "$p/persistfs/." "\$6/"
+echo "/dev/loop9 \$6 f2fs rw,nodev,nosuid,noexec 0 0" >> "$p/mounts"
+STUB
+  cat > "$p/bin/umount" <<STUB
+#!/bin/bash
+echo "umount \$*" >> "$p/f2fs.log"
+[[ -e "$p/umount-fails" ]] && exit 32
+[[ -e "$p/umount-busy" && \$1 != -l ]] && exit 32
+m=\${@: -1}
+find "\$m" -mindepth 1 -delete
+grep -v " \$m " "$p/mounts" > "$p/mounts.new" || true; mv "$p/mounts.new" "$p/mounts"
+STUB
+  # cp, but a read error on persist:/ss/nsp when the case sets it
+  cat > "$p/bin/cp" <<STUB
+#!/bin/bash
+[[ -e "$p/nsp-read-fails" && \$2 == */persist-copy.mnt/ss/nsp ]] && { echo "cp: error reading '\$2': Input/output error" >&2; exit 1; }
+exec $(command -v cp) "\$@"
+STUB
+  chmod +x "$p/bin/modprobe" "$p/bin/losetup" "$p/bin/mount" "$p/bin/umount" "$p/bin/cp"
+  # husky's layout: TDP is the partition trusty_persist (sda8, ro=1), and
+  # persist:/ss/0 is stock init's link to it
+  mkdir -p "$p/sys/sda8"
+  printf 'MAJOR=8\nMINOR=8\nDEVNAME=sda8\nDEVTYPE=partition\nPARTNAME=trusty_persist\n' > "$p/sys/sda8/uevent"
+  echo 1 > "$p/sys/sda8/ro"; echo 2048 > "$p/sys/sda8/size"
+  head -c 1048576 /dev/urandom > "$p/dev/sda8"; chmod 0444 "$p/dev/sda8"
+  rm -f "$p/persistfs/ss/0"
+  ln -s /dev/block/platform/13200000.ufs/by-name/trusty_persist "$p/persistfs/ss/0"
+}
+f2fs_clean() {
+  [[ ! -e $t/p/run/omamobile-fp/persist-copy.img && ! -e $t/p/run/omamobile-fp/persist-copy.mnt && ! -e $t/p/attached ]] ||
+    fail "the persist copy, its loop and its mount point are gone ($1)"
+  grep -c persist-copy "$t/p/mounts" >/dev/null && fail "the copy is unmounted ($1)"
+  return 0
+}
+
+f2fs_phone
+before=$(sha256sum < "$t/p/dev/sda5")
+tp=$(sha256sum < "$t/p/dev/sda8")
+DEV=husky pf || { cat "$t/out"; fail "husky (f2fs persist): a first start passes"; }
+cmp -s "$S/tdp.img" "$t/p/dev/sda8" || fail "husky: tdp.img is the whole trusty_persist"
+[[ ! -e $S/persist-ss/0 && ! -L $S/persist-ss/0 ]] || fail "husky: no persist-ss/0 file made (link_store links it at start)"
+for f in tdp.img trusty_persist; do
+  [[ $(awk -v n="$f" '$2 == n {print $1}' "$S/provenance") == "${tp%% *}" ]] || fail "husky: provenance records $f"
+done
+cmp -s "$S/persist-ss/nsp" "$t/p/persistfs/ss/nsp" || fail "f2fs: persist:/ss/nsp copied"
+grep -v -e '^modprobe -a -q f2fs loop$' -e '^losetup -f --show ' -e '^losetup -j ' -e '^losetup -d /dev/loop9$' \
+  -e '^mount -t f2fs -o nodev,nosuid,noexec /dev/loop9 ' -e '^umount ' "$t/p/f2fs.log" &&
+  fail "f2fs: only a loop of the copy, mounted with recovery, nodev,nosuid,noexec"
+grep -c -e "$t/p/dev/sda5" -e "$t/p/dev/sda8" -e trusty_persist "$t/p/f2fs.log" >/dev/null && fail "f2fs: persist and trusty_persist are never attached or mounted"
+grep -c norecovery "$t/p/f2fs.log" >/dev/null && fail "f2fs: the copy is mounted with recovery"
+[[ $(grep -c '^losetup -f' "$t/p/f2fs.log") == 1 && $(grep -c '^mount ' "$t/p/f2fs.log") == 1 ]] ||
+  fail "f2fs: a first start (provision + guard) copies and mounts persist once"
+[[ $(grep -c '^losetup -d' "$t/p/f2fs.log") == 1 ]] || fail "f2fs: the loop detached"
+[[ $(sha256sum < "$t/p/dev/sda5") == "$before" ]] || fail "f2fs: persist unchanged"
+[[ ! -e $t/p/run/omamobile-fp/persist-ss.read ]] || fail "f2fs: the read cache is removed after the guard"
+f2fs_clean "first start"
+ino=$(stat -c %i "$S/tdp.img")
+newboot; rm -f "$t/p/f2fs.log"
+DEV=husky pf || { cat "$t/out"; fail "f2fs: the next boot checks persist:/ss/0 and passes"; }
+[[ $(grep -c '^losetup -f' "$t/p/f2fs.log") == 1 ]] || fail "f2fs: the check copies once"
+[[ $(stat -c %i "$S/tdp.img") == "$ino" ]] && cmp -s "$S/tdp.img" "$t/p/dev/sda8" || fail "husky: the next boot doesn't copy trusty_persist again"
+f2fs_clean "check"
+[[ $(sha256sum < "$t/p/dev/sda8") == "$tp" ]] || fail "husky: trusty_persist unchanged"
+pass "husky f2fs persist: one copy per start, recovery on the copy only, persist never attached"
+
+# husky: tdp.img written by our own run is recorded at stop or adopted
+# after an unclean one; written while no run had it, it is refused
+scribble() { head -c 4096 /dev/urandom | dd of="$S/tdp.img" conv=notrunc status=none; }
+rec() { awk -v n="$1" '$2 == n {print $1}' "$S/provenance"; }
+tprec=$(rec trusty_persist)
+[[ ! -e $S/tdp-in-use ]] || fail "husky: preflight alone sets no in-use mark (only the start, before the proxy)"
+grep -B1 -A0 'spawn storageproxyd' "$RUNNER" | grep -c mark_tdp_inuse >/dev/null || fail "husky: the mark is set right before storageproxyd"
+DEV=husky PFCMD=tdp-mark pf; [[ $(cut -d' ' -f1 "$S/tdp-in-use") == "$(cat "$t/p/boot_id")" ]] || fail "husky: the mark carries the boot id"
+scribble; DEV=husky PFCMD=tdp-stop-record pf || { cat "$t/out"; fail "husky: stop records tdp.img"; }
+[[ $(rec tdp.img) == "$(sha256sum < "$S/tdp.img" | cut -d' ' -f1)" && $(rec trusty_persist) == "$tprec" && ! -e $S/tdp-in-use ]] ||
+  fail "husky: stop records tdp.img only and drops the mark"
+[[ $(stat -c %a "$S/provenance") == 600 ]] || fail "husky: the record stays private"
+newboot; DEV=husky pf || { cat "$t/out"; fail "husky: tdp.img changed by our own run starts"; }
+f2fs_clean "own run"
+DEV=husky PFCMD=tdp-mark pf; scribble
+# a stale mark never covers a changed trusty_persist
+cp "$t/p/dev/sda8" "$t/sda8.keep"; chmod 0644 "$t/p/dev/sda8"; printf 'z' | dd of="$t/p/dev/sda8" bs=1 seek=9 conv=notrunc status=none
+cp "$S/provenance" "$t/prov.keep"
+newboot; DEV=husky pf && fail "husky: a stale mark with a changed trusty_persist is refused"
+cmp -s "$S/provenance" "$t/prov.keep" && [[ -e $S/tdp-in-use ]] || fail "husky: that refusal leaves record and mark"
+cp "$t/sda8.keep" "$t/p/dev/sda8"; chmod 0444 "$t/p/dev/sda8"
+f2fs_clean "stale mark, changed trusty_persist"
+# a changed tdp.img older than the mark (put back by hand) is refused
+touch -d '-1 hour' "$S/tdp.img"; cp "$S/provenance" "$t/prov.keep"
+newboot; DEV=husky pf && fail "husky: a changed tdp.img older than the mark is refused"
+grep -c 'not newer than the in-use mark' "$t/out" >/dev/null || { cat "$t/out"; fail "husky: says tdp.img is older than the mark"; }
+cmp -s "$S/provenance" "$t/prov.keep" && [[ -e $S/tdp-in-use ]] || fail "husky: the older-copy refusal leaves record and mark"
+f2fs_clean "older than the mark"
+touch "$S/tdp.img"
+newboot; DEV=husky pf || { cat "$t/out"; fail "husky: a run that never stopped cleanly is adopted"; }
+grep -c 'never stopped cleanly' "$t/out" >/dev/null || fail "husky: says it adopted an unclean run"
+[[ $(rec tdp.img) == "$(sha256sum < "$S/tdp.img" | cut -d' ' -f1)" && $(rec trusty_persist) == "$tprec" ]] || fail "husky: the unclean run recorded"
+[[ ! -e $S/tdp-in-use ]] || fail "husky: adopting an unclean run drops its mark (a later outside change can't ride on it)"
+f2fs_clean "unclean run"
+DEV=husky PFCMD=tdp-stop-record pf || fail "husky: a clean stop with nothing new"
+grep -c 'mfg_data.img$' "$S/provenance" >/dev/null || fail "husky: the record keeps its other lines"
+awk '/^stop\(\) \{/{f=1} f&&/stop_children 50 storageproxyd/{a=NR} f&&/tdp_stop_record/&&!b{b=NR} f&&/^}/{exit} END{exit !(a && b && a < b)}' "$RUNNER" ||
+  fail "husky: stop records tdp.img after storageproxyd is stopped"
+pass "husky guard: tdp.img changed by our own run (clean stop or not) starts"
+cp "$S/tdp.img" "$t/tdp.orig"
+newboot; scribble
+DEV=husky pf && fail "husky: a tdp.img written by Linux is refused"
+grep -c 'tdp.img changed since the record' "$t/out" >/dev/null || { cat "$t/out"; fail "husky: says tdp.img changed"; }
+[[ ! -e $S/tdp-in-use ]] || fail "husky: no in-use mark after a refusal"
+f2fs_clean "refused tdp.img"
+# adopt-tdp, a root-only override by hand (meant for a phone from before the in-use mark; not limited to once): only with the
+# flag, only while trusty_persist matches
+DEV=husky PFCMD=adopt-tdp pf && fail "husky: adopt-tdp needs its flag"
+mkdir -p "$t/p/run/omamobile-fp"; : > "$marker"
+DEV=husky PFCMD="adopt-tdp --linux-wrote-it" pf && fail "husky: adopt-tdp refused after a run this boot"
+rm -f "$marker"
+DEV=tegu PFCMD="adopt-tdp --linux-wrote-it" pf && fail "adopt-tdp is husky only"
+rm -f "$t/sda8.keep"; cp "$t/p/dev/sda8" "$t/sda8.keep"; chmod 0644 "$t/p/dev/sda8"; printf 'y' | dd of="$t/p/dev/sda8" bs=1 seek=7 conv=notrunc status=none
+DEV=husky PFCMD="adopt-tdp --linux-wrote-it" pf && fail "husky: adopt-tdp refuses a changed trusty_persist"
+cp "$t/sda8.keep" "$t/p/dev/sda8"; chmod 0444 "$t/p/dev/sda8"
+DEV=husky PFCMD="adopt-tdp --linux-wrote-it" pf || { cat "$t/out"; fail "husky: adopt-tdp adopts"; }
+[[ $(rec tdp.img) == "$(sha256sum < "$S/tdp.img" | cut -d' ' -f1)" && $(rec trusty_persist) == "$tprec" ]] || fail "husky: adopt records tdp.img only"
+newboot; DEV=husky pf || { cat "$t/out"; fail "husky: starts after adopt-tdp"; }
+f2fs_clean "adopted"
+cp "$S/tdp.img" "$t/tdp.orig"
+newboot; scribble
+DEV=husky pf && fail "husky: a tdp.img written outside our runs is refused (again)"
+[[ ! -e $marker ]] || fail "husky: no marker after the tdp.img refusal"
+f2fs_clean "changed tdp.img"
+cp "$t/tdp.orig" "$S/tdp.img"
+newboot; chmod 0644 "$t/p/dev/sda8"; printf 'x' | dd of="$t/p/dev/sda8" bs=1 seek=100 conv=notrunc status=none
+DEV=husky pf && fail "husky: a changed trusty_persist is refused"
+grep -c 'trusty_persist changed since the copy' "$t/out" >/dev/null || { cat "$t/out"; fail "husky: says trusty_persist changed"; }
+[[ ! -e $marker ]] || fail "husky: no marker after the refusal"
+f2fs_clean "changed trusty_persist"
+newboot; cp "$t/p/dev/sda8" "$t/p/sda8.changed"; rm -f "$S/tdp.img"
+DEV=husky pf && fail "husky: a missing tdp.img is refused"
+grep -c 'no TDP copy' "$t/out" >/dev/null || { cat "$t/out"; fail "husky: says tdp.img is missing"; }
+cmp -s "$t/p/dev/sda8" "$t/p/sda8.changed" || fail "husky: trusty_persist untouched by a refusal"
+[[ ! -e $S/tdp.img ]] || fail "husky: a missing tdp.img is never recreated"
+newboot; mkdir -p "$S/persist-ss"; head -c 64 /dev/urandom > "$S/persist-ss/0"; head -c 64 /dev/urandom > "$S/tdp.img.x"
+DEV=husky pf && fail "husky: tegu's persist-ss/0 fallback is not a TDP copy"
+pass "husky guard: a tdp.img written by Linux, a changed trusty_persist or no tdp.img is refused"
+
+f2fs_phone; echo 0 > "$t/p/sys/sda8/ro"
+DEV=husky pf && fail "husky: a writable trusty_persist is refused"
+grep -c 'trusty_persist (sda8) is not read-only' "$t/out" >/dev/null || { cat "$t/out"; fail "husky: says trusty_persist is writable"; }
+[[ ! -e $S/tdp.img && ! -e $S/provenance ]] || fail "husky: nothing copied from a writable trusty_persist"
+f2fs_phone; rm -f "$t/p/persistfs/ss/0"; ln -s /dev/block/by-name/persist "$t/p/persistfs/ss/0"
+DEV=husky pf && fail "husky: /ss/0 linking elsewhere is refused"
+grep -c 'not by-name/trusty_persist' "$t/out" >/dev/null || { cat "$t/out"; fail "husky: says the link target is wrong"; }
+[[ ! -e $S/tdp.img && ! -e $S/provenance ]] || fail "husky: nothing copied with a wrong link"
+f2fs_clean "wrong link"
+f2fs_phone; rm -f "$t/p/persistfs/ss/0"; head -c 4096 /dev/urandom > "$t/p/persistfs/ss/0"
+DEV=husky pf && fail "husky: a regular /ss/0 is refused"
+grep -c 'is not a symlink' "$t/out" >/dev/null || { cat "$t/out"; fail "husky: says /ss/0 is not a symlink"; }
+f2fs_clean "regular /ss/0"
+f2fs_phone; rm -f "$t/p/persistfs/ss/0"
+DEV=husky pf && fail "f2fs: no /ss/0 refused"
+[[ ! -e $S/provenance && ! -e $S/tdp.img ]] || fail "f2fs: nothing recorded without /ss/0"
+f2fs_clean "no /ss/0"
+f2fs_phone; rm -f "$t/p/persistfs/ss/0"; mkdir "$t/p/persistfs/ss/0"
+DEV=husky pf && fail "f2fs: a directory /ss/0 is refused"
+f2fs_clean "directory /ss/0"
+# provisioned, then the link changes: refused at the next boot
+f2fs_phone; DEV=husky pf || { cat "$t/out"; fail "husky: provision"; }
+newboot; rm -f "$t/p/persistfs/ss/0"; ln -s /dev/block/elsewhere "$t/p/persistfs/ss/0"
+DEV=husky pf && fail "husky: a link changed after provision is refused at the guard"
+f2fs_clean "link changed"
+# an empty record: tdp.img adopted only if it equals trusty_persist
+f2fs_phone; DEV=husky pf || fail "husky: provision"
+newboot; : > "$S/provenance"
+DEV=husky pf || { cat "$t/out"; fail "husky: an empty record with a matching tdp.img is adopted"; }
+grep -c 'existing tdp.img matches' "$t/out" >/dev/null || fail "husky: says it adopted tdp.img"
+newboot; : > "$S/provenance"; head -c 16 /dev/urandom | dd of="$S/tdp.img" conv=notrunc status=none
+DEV=husky pf && fail "husky: an empty record with a different tdp.img is refused"
+newboot; rm -f "$S/tdp.img"
+DEV=husky pf && fail "husky: an empty record and no tdp.img is refused"
+[[ ! -e $S/tdp.img ]] || fail "husky: never recreated behind an empty record"
+f2fs_phone; rm -f "$t/p/persistfs/ss/0"; ln -s by-name/trusty_persist "$t/p/persistfs/ss/0"
+DEV=husky pf || { cat "$t/out"; fail "husky: a bare by-name/trusty_persist link passes"; }
+f2fs_clean "bare link"
+f2fs_phone; rm -f "$t/p/persistfs/ss/0"; ln -s /dev/block/by-name/trusty_persist_b "$t/p/persistfs/ss/0"
+DEV=husky pf && fail "husky: a link to trusty_persist_b is refused"
+f2fs_clean "suffix link"
+pass "husky: wrong, regular, missing or changed /ss/0 link, writable trusty_persist, empty record: refused"
+
+# storageproxyd's args: husky stock's (no -f/-m) even with both images; the 9a maps
+mkdir -p "$t/args"; : > "$t/args/td.img"; : > "$t/args/tdp.img"
+pa() { OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_DEVICE=$1 OMAMOBILE_FP_STATE=$t/args "$RUNNER" proxy-args | tr '\n' ' '; }
+[[ $(pa husky) == "-d /dev/trusty-ipc-dev0 -r /dev/sg-rpmb -p /data/vendor/ss -t ufs " ]] || fail "husky: stock's storageproxyd args ($(pa husky))"
+[[ $(pa tegu) == "-d /dev/trusty-ipc-dev0 -r /dev/sg-rpmb -p /data/vendor/ss -t ufs -f 0:/dev/block/ss-td -m /dev/block/ss-td -f persist/0:/dev/block/ss-tdp " ]] ||
+  fail "tegu: mapped stores unchanged ($(pa tegu))"
+[[ $(pa cheetah) == "-d /dev/trusty-ipc-dev0 -r /dev/sg-rpmb -p /data/vendor/ss -t ufs " ]] || fail "cheetah: no maps"
+OMAMOBILE_FP_DEVICE=husky OMAMOBILE_FP_STATE=$t/args "$RUNNER" proxy-args >/dev/null 2>&1 && fail "proxy-args needs OMAMOBILE_FP_TEST=1"
+pass "storageproxyd args: husky stock's, tegu's maps and cheetah's unchanged"
+
+f2fs_phone; rm -f "$t/p/persistfs/ss/nsp"
+DEV=husky pf || { cat "$t/out"; fail "f2fs: no /ss/nsp (mounted fine) passes"; }
+[[ ! -e $S/persist-ss/nsp ]] && grep -c 'persist has no /ss/nsp' "$t/out" >/dev/null || fail "f2fs: an absent nsp is recorded as absent"
+pass "f2fs: an absent nsp is absent"
+
+f2fs_phone; touch "$t/p/nsp-read-fails"
+DEV=husky pf && fail "f2fs: a failed nsp read is refused"
+grep -c "can't read persist:/ss/nsp" "$t/out" >/dev/null || { cat "$t/out"; fail "f2fs: says the nsp read failed"; }
+[[ ! -e $S/provenance ]] || fail "f2fs: a failed nsp read is never recorded as no nsp"
+f2fs_clean "failed nsp read"
+pass "f2fs: a failed /ss/nsp read dies, nothing recorded"
+
+f2fs_phone; mkdir "$t/p/elsewhere"; mv "$t/p/persistfs/ss/"* "$t/p/elsewhere/"; rmdir "$t/p/persistfs/ss"
+ln -s "$t/p/elsewhere" "$t/p/persistfs/ss"
+DEV=husky pf && fail "f2fs: a symlinked /ss is refused"
+grep -c 'goes through a symlink' "$t/out" >/dev/null || { cat "$t/out"; fail "f2fs: says /ss is a symlink"; }
+[[ ! -e $S/provenance ]] || fail "f2fs: nothing recorded through a symlink"
+f2fs_clean "symlinked /ss"
+f2fs_phone; mv "$t/p/persistfs/ss/nsp" "$t/p/persistfs/realnsp"; ln -s ../realnsp "$t/p/persistfs/ss/nsp"
+DEV=husky pf && fail "f2fs: a symlinked /ss/nsp inside the copy is refused"
+f2fs_clean "symlinked /ss/nsp"
+pass "f2fs: a symlinked /ss or /ss/nsp is refused"
+
+f2fs_phone; touch "$t/p/umount-fails"
+DEV=husky pf && fail "f2fs: a failed umount is refused"
+grep -c "can't unmount or detach" "$t/out" >/dev/null || { cat "$t/out"; fail "f2fs: says the umount failed"; }
+grep -c '^umount -l ' "$t/p/f2fs.log" >/dev/null || fail "f2fs: umount -l tried before giving up"
+[[ ! -e $S/provenance ]] || fail "f2fs: nothing recorded after a failed umount"
+rm -f "$t/p/umount-fails" "$t/p/f2fs.log" "$t/p/run/omamobile-fp/storageproxyd-started"
+DEV=husky pf && fail "f2fs: a copy still mounted is refused next time"
+grep -c 'still mounted' "$t/out" >/dev/null || { cat "$t/out"; fail "f2fs: says the copy is still mounted"; }
+grep -c '^mount ' "$t/p/f2fs.log" >/dev/null && fail "f2fs: nothing stacked on a stale mount"
+f2fs_phone; touch "$t/p/umount-busy"
+DEV=husky pf || { cat "$t/out"; fail "f2fs: a busy umount falls back to umount -l"; }
+f2fs_clean "lazy umount"
+f2fs_phone; touch "$t/p/detach-fails"
+DEV=husky pf && fail "f2fs: a failed detach is refused"
+rm -f "$t/p/detach-fails"; rm -f "$t/p/run/omamobile-fp/storageproxyd-started"
+[[ -e $t/p/attached ]] || fail "f2fs: (the loop is still there)"
+DEV=husky pf || { cat "$t/out"; fail "f2fs: a loop left on the copy is swept (losetup -j) on the next start"; }
+f2fs_clean "swept loop"
+pass "f2fs: a failed umount refuses (umount -l tried), a lazy one passes, a left loop is swept"
+
+f2fs_phone; printf 'nodev\tproc\n\text4\n' > "$t/p/filesystems"
+DEV=husky pf && fail "f2fs: no f2fs in the kernel is refused"
+grep -c 'the kernel has no f2fs' "$t/out" >/dev/null || { cat "$t/out"; fail "f2fs: says f2fs is missing"; }
+grep -c '^modprobe -a -q f2fs loop$' "$t/p/f2fs.log" >/dev/null || fail "f2fs: modprobe f2fs loop tried"
+grep -c -e '^losetup' -e '^mount' "$t/p/f2fs.log" >/dev/null && fail "f2fs: nothing attached without f2fs"
+[[ ! -e $t/p/run/omamobile-fp/persist-copy.img ]] || fail "f2fs: nothing copied without f2fs"
+f2fs_phone; rm -f "$t/p/dev/loop-control"
+DEV=husky pf && fail "f2fs: no loop-control is refused"
+grep -c 'no loop devices' "$t/out" >/dev/null || { cat "$t/out"; fail "f2fs: says loop is missing"; }
+pass "f2fs: no f2fs module or no loop devices: refused up front with a clear reason"
+
+f2fs_phone; touch "$t/p/mount-fails"
+DEV=husky pf && fail "f2fs: a failed mount is refused"
+grep -c '^losetup -d /dev/loop9$' "$t/p/f2fs.log" >/dev/null || fail "f2fs: the loop is detached after a failed mount"
+f2fs_clean "failed mount"; [[ ! -e $S/provenance ]] || fail "f2fs: nothing recorded after a failed mount"
+f2fs_phone; echo 99999999999 > "$t/p/sys/sda5/size"
+DEV=husky pf && fail "f2fs: no room for the copy is refused"
+grep -c 'not enough room' "$t/out" >/dev/null || { cat "$t/out"; fail "f2fs: says there is no room"; }
+grep -c -e '^losetup' "$t/p/f2fs.log" >/dev/null && fail "f2fs: nothing attached without room"
+f2fs_phone; echo 8192 > "$t/p/sys/sda5/size"
+DEV=husky pf && fail "f2fs: a short copy is refused"
+grep -c -e '^losetup -f' "$t/p/f2fs.log" >/dev/null && fail "f2fs: a short copy is never attached"
+f2fs_clean "short copy"
+pass "f2fs: a failed mount, no room or a short copy: refused, cleaned up"
+
+if command -v mkfs.f2fs >/dev/null; then
+  head -c 67108864 /dev/zero > "$t/real.img"; mkfs.f2fs -q "$t/real.img" >/dev/null
+  [[ $(sed -n '/^persist_fs() {/,/^}/p' "$RUNNER" | DEVDIR=$t bash -c "$(cat)"'; persist_fs real.img') == f2fs ]] ||
+    fail "a real mkfs.f2fs image is detected as f2fs"
+  pass "a real mkfs.f2fs image is detected as f2fs"
+fi
+# ext4 stays debugfs: no loop, no mount
+phone; pf || { cat "$t/out"; fail "ext4 still passes"; }
+[[ ! -e $t/p/f2fs.log && -s $t/p/debugfs.log ]] || fail "ext4 is read with debugfs only"
+pass "ext4 persist: debugfs only, as before"
 
 echo "omamobile-fingerprint preflight: ok"

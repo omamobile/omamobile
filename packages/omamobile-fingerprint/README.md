@@ -20,3 +20,25 @@ Because `qseecomd` binds the UFS RPMB device inside the chroot,
 `omamobile-fp-chroot-r8q` refuses to start unless `/etc/omamobile/fp-qsee-enable`
 exists. Create that file explicitly once the phone is provisioned and you want
 to opt in to QSEE fingerprint authentication.
+
+## Pixel 8 Pro (`husky`): `adopt-tdp`
+
+husky's storage proxy writes `/var/lib/omamobile-fp/tdp.img`, so the guard
+records its new hash when a run stops, and the next start adopts a change
+left by a run that never stopped cleanly, if `tdp.img` is newer than that
+run's in-use mark. A `tdp.img` written by our own runs before the in-use mark
+existed can be adopted by hand, as root, with fingerprint not running this
+boot:
+
+```sh
+systemctl mask omamobile-fp && reboot
+/usr/lib/omamobile-fp/omamobile-fp-chroot adopt-tdp --linux-wrote-it
+systemctl unmask omamobile-fp && reboot
+```
+
+Only if this phone's `tdp.img` was written by our own fingerprint runs, never
+by anything else. It is refused if `trusty_persist` no longer matches its
+record (stock Android ran). It does not check mtimes, so it is also the way out when an
+honest unclean run is refused for an older mtime (a clock stepped back, or a
+new mtime lost in a hang). It is not limited to once: it trusts whoever runs
+it.
