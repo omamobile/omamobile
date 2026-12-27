@@ -275,6 +275,16 @@ fmt=1
 target=b
 SLOT_PROBE=${D[BOOTLOADER_SLOT_PROBE]:-no}
 [[ $SLOT_PROBE == yes || $SLOT_PROBE == no ]] || die "$conf: BOOTLOADER_SLOT_PROBE is yes or no, not $SLOT_PROBE"
+# BOOT_SUCCESS_MARK=yes: this device's package marks the slot it started
+# successful (omamobile-boot-success, enabled by its vendor units), so a slot
+# B that has started Omamobile since it was last flashed or set active reads
+# slot-successful:b yes. Only there does the reinstall rule below ask for that
+# mark (#1319). Without a marker, slot B reads no after every boot, so the
+# flag tells nothing and the rule stands as decided on 2026-11-13. Off unless
+# set; tests/install-phone checks each descriptor against its package, and
+# tools/install-guided reads the key the same way.
+BOOT_MARK=${D[BOOT_SUCCESS_MARK]:-no}
+[[ $BOOT_MARK == yes || $BOOT_MARK == no ]] || die "$conf: BOOT_SUCCESS_MARK is yes or no, not $BOOT_MARK"
 [[ ${D[FASTBOOT_BUTTONS]:-} =~ ^[\ -~]{0,200}$ ]] || die "$conf: FASTBOOT_BUTTONS is one line of at most 200 printable characters"
 # Images record the device they were built for, as flash and push check:
 # out-int/images holds whichever device was built last.
@@ -1052,13 +1062,21 @@ if ((fmt == 1)); then
   elif [[ -n $slots_match ]]; then
     [[ $slots_match == "$current_bl" ]] || die "--bootloader-slots-match $slots_match, but slot $current_slot has $current_bl"
     note "bootloader $current_bl on slot $current_slot; the other slot confirmed by you (--bootloader-slots-match)"
-  elif [[ $current_slot == b && $reinstall == 1 ]]; then
-    # The reinstall rule (decided 2026-11-13): the version reported is slot
-    # B's own, the one this phone already starts from, and --set-active=b
-    # below switches no slot, so no other bootloader comes into play
+  elif [[ $current_slot == b && $reinstall == 1 ]] && [[ $BOOT_MARK == no || $(slot_flag successful b) == yes ]]; then
+    # The reinstall rule (decided 2026-11-13, narrowed for #1319 on devices
+    # whose package marks a started slot, BOOT_SUCCESS_MARK=yes): the version
+    # reported is slot B's own, the one this phone already starts from, and
+    # --set-active=b below switches no slot, so no other bootloader comes into
+    # play. With the marker, slot-successful:b yes is what shows slot B has
+    # started a system; without it, the owner's --reinstall is all there is
     note "bootloader $current_bl: slot B's bootloader, which the phone already runs; the install switches no slot (--reinstall)"
   else
     unmeasured="the phone only reports slot ${current_slot}'s bootloader ($current_bl). Setting slot B active runs slot B's bootloader, so both must match. Check the other slot (fastboot getvar version-bootloader while it is current), then rerun with --bootloader-slots-match $current_bl"
+    if ((reinstall)) && [[ $current_slot == b ]]; then
+      # Only reached with BOOT_SUCCESS_MARK=yes and slot B not marked
+      flag_s=$(slot_flag successful b)
+      die "the phone only reports slot b's bootloader ($current_bl), and slot b reads successful '${flag_s:-not reported}'. This phone's package marks a slot that has started Omamobile, so slot b has not started a system since it was last flashed or set active (after fastboot --set-active=b, or a reinstall that stopped partway). The installer cannot tell whether slot b's bootloader matches slot a's, and with --reinstall it does not switch slots to measure it. If Android is on slot a and slot b has not run Omamobile, switch back (fastboot --set-active=a && fastboot reboot bootloader) and rerun. If slot b already holds Omamobile, don't switch slots to read it: rerun with --bootloader-slots-match $current_bl only if $current_bl was already read from both slots (for example the version confirmed at the first install); otherwise ask in an issue"
+    fi
     # Today's stop, unless this device's descriptor turns the round trip on
     [[ $SLOT_PROBE == yes ]] || die "$unmeasured"
     if ((reinstall)); then

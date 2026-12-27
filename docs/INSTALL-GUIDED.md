@@ -159,11 +159,22 @@ Details that matter:
   compares it at the write: one that differs stops a locked phone before
   the unlock steps, naming both, and not after the unlock has erased it.
 - **A reinstall's bootloader** (decided 2026-11-13, the installer reinstall
-  rule). On slot B with the reinstall confirmed, the version the phone
-  reports is slot B's own: the bootloader the phone already starts from.
+  rule; narrowed for #1319 on devices whose package marks a started slot).
+  On slot B with the reinstall confirmed, the version the phone reports is
+  slot B's own: the bootloader the phone already starts from.
   `--set-active=b` switches no slot, so no other bootloader comes into
   play, and it passes without `--bootloader-slots-match`, said as "slot B's
   bootloader, which the phone already runs; the install switches no slot".
+  Where the descriptor says `BOOT_SUCCESS_MARK=yes` (the package enables
+  `omamobile-boot-success`: the Pixel 7 Pro, 7a and 6 Pro today), this also
+  needs `slot-successful:b` to be `yes`. Without it (after a manual
+  `fastboot --set-active=b`, or a reinstall that stopped partway) the
+  bootloaders are unmeasured: the installer stops before any write and
+  points to switching back to slot A, or to `--bootloader-slots-match` with
+  a version already read from both slots, such as the one confirmed at the
+  first install. It does not suggest switching slots to read it. Other
+  devices mark no slot, so `slot-successful:b` reads `no` after every boot
+  and the rule is unchanged there.
   `tools/install-phone` applies the same rule at the write. Two per-slot
   versions that differ still stop, and a `--bootloader-slots-match` given
   anyway is still compared.
