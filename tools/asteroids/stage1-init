@@ -1,0 +1,48 @@
+#!/c/busybox sh
+# SPDX-License-Identifier: MIT
+# Stage 1 (PID 1) for Nothing Phone (3a) (asteroids / SM7635) header-v4
+# RAM-only kexec chainloader.
+#
+# Runs on the stock Volcano DTB from vendor_boot_a with ZERO storage drivers
+# compiled into Stage 1. Reads the live 12 GB memory map injected by ABL,
+# patches it into our Stage 2 milos-nothing-asteroids.dtb, decompresses Stage 2
+# Image.gz into tmpfs, and kexecs into Stage 2 with the fail-closed ro=1
+# Omamobile initramfs.
+B=/c/busybox
+log() { echo "asteroids-stage1: $1" > /dev/kmsg 2>/dev/null || true; }
+hold() {
+  log "HOLD: $1"
+  $B sleep 60
+  echo b > /proc/sysrq-trigger 2>/dev/null || true
+  while :; do $B sleep 60; done
+}
+
+$B mount -t proc proc /proc
+$B mount -t sysfs sysfs /sys || hold "no sysfs"
+$B mount -t tmpfs tmpfs /t || hold "no tmpfs"
+
+if $B grep -E '^/dev/sd' /proc/mounts >/dev/null 2>&1; then
+  hold "refuse: block device mounted in stage 1"
+fi
+
+M=/proc/device-tree/memory/reg
+[ -f "$M" ] || for M in /proc/device-tree/memory@*/reg; do [ -f "$M" ] && break; done
+[ -f "$M" ] || hold "no live memory map"
+N=$($B wc -c < "$M")
+[ "$N" -ge 16 ] && [ "$N" -le 256 ] && [ $((N % 16)) = 0 ] || hold "unexpected memory map size $N"
+
+$B cp /c/stage2.dtb /t/s.dtb || hold "copy dtb failed"
+$B dd if="$M" of=/t/s.dtb bs=1 seek=$($B cat /c/memoff) conv=notrunc 2>/dev/null || hold "patch memory reg failed"
+log "patched live memory map ($N bytes) into stage2.dtb"
+
+$B gzip -dc /c/Image.gz > /t/Image || hold "gunzip stage2 Image.gz failed"
+log "decompressed stage2 Image, loading kexec"
+
+K="/c/lib/ld-musl-aarch64.so.1 --library-path /c/lib /c/kexec"
+$K -c -l /t/Image --dtb=/t/s.dtb --initrd=/c/initrd.lz4 \
+  --mem-min=0xa8000000 \
+  --command-line="$($B cat /c/cmdline)" >/dev/kmsg 2>&1 || hold "kexec -c -l failed"
+
+log "jumping into stage 2"
+$K -e
+hold "kexec -e returned"

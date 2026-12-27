@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Build Nothing Phone (3a) (asteroids / SM7635) header-v4 kexec chainloader
+# configured to hand over to the Arch Linux ARM + Omarchy + Hyprland rootfs
+# (either on userdata labeled "omamobile-root", or read-only over USB NFS).
+#
+# NEVER flash this image while Slot B firmware parity is unresolved; boot it
+# non-destructively via `fastboot -s "$FASTBOOT_SERIAL" boot`.
+#
+# Usage:
+#   tools/asteroids/build-v4-desktop                  # userdata (omamobile-root)
+#   tools/asteroids/build-v4-desktop --modem-overlay  # + modem.dtso -> boot-v4-desktop-modem.img
+#   tools/asteroids/build-v4-desktop --nfs HOST:DIR   # zero-write USB NFS root
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+source "$repo/omamobile.conf"
+[[ -f "$repo/omamobile.local.conf" ]] && source "$repo/omamobile.local.conf"
+
+NFS_SPEC=""
+MODEM_OVERLAY=0
+while (($#)); do
+  case "$1" in
+    --nfs) NFS_SPEC="${2:?--nfs requires HOST:PATH}"; shift ;;
+    --modem-overlay) MODEM_OVERLAY=1 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+WORK="${WORK:-$HOME/android}"
+KERNEL_BASE="${KERNEL_BASE:-$HOME/omamobile-kernel}"
+KERNEL_DIR="${KERNEL_DIR:-$KERNEL_BASE/wt-asteroids}"
+STAGE2_OUT="${STAGE2_OUT:-$KERNEL_BASE/out-asteroids}"
+STAGE1_OUT="${STAGE1_OUT:-$KERNEL_BASE/out-asteroids-stage1}"
+OUT="${OUT:-$repo/out/asteroids}"
+JOBS="${JOBS:-10}"
+TOOLCHAIN_DIR="${OMAMOBILE_TOOLCHAIN:-${XDG_CACHE_HOME:-$HOME/.cache}/omamobile/toolchain}"
+CLANG_DIR="${CLANG_DIR:-$(ls -d "$TOOLCHAIN_DIR"/clang-r* 2>/dev/null | sort | tail -1 || true)}"
+MKBOOTIMG_PY="${MKBOOTIMG_PY:-$TOOLCHAIN_DIR/mkbootimg/mkbootimg.py}"
+
+say() { printf '\e[1m==> %s\e[0m\n' "$*"; }
+die() { printf '\e[31merror:\e[0m %s\n' "$*" >&2; exit 1; }
+
+export PATH="$CLANG_DIR/bin:$PATH"
+[[ -x "$CLANG_DIR/bin/clang" ]] || die "no pinned clang at $CLANG_DIR"
+[[ -f "$STAGE2_OUT/arch/arm64/boot/Image.gz" ]] || die "missing Stage 2 Image.gz in $STAGE2_OUT"
+[[ -f "$OUT/initramfs.cpio.lz4" ]] || die "missing base Stage 2 initramfs at $OUT/initramfs.cpio.lz4"
+
+umask 022
+D="$OUT/chain-desktop"
+mkdir -p "$STAGE1_OUT" "$D"
+
+# 1. Rebuild Stage 2 DTB and enforce hard safety checks (mpss strictly disabled
+#    unless --modem-overlay was explicitly requested for gated M3+ bring-up)
+say "Building Stage 2 milos-nothing-asteroids.dtb"
+if (( MODEM_OVERLAY )); then
+  make -s -C "$KERNEL_DIR" O="$STAGE2_OUT" ARCH=arm64 LLVM=1 DTC_FLAGS=-@ qcom/milos-nothing-asteroids.dtb
+else
+  make -s -C "$KERNEL_DIR" O="$STAGE2_OUT" ARCH=arm64 LLVM=1 qcom/milos-nothing-asteroids.dtb
+fi
+STAGE2_DTB="$STAGE2_OUT/arch/arm64/boot/dts/qcom/milos-nothing-asteroids.dtb"
+DTC="$STAGE2_OUT/scripts/dtc/dtc"
+if (( MODEM_OVERLAY )); then
+  say "Applying bring-up overlay device/asteroids/overlays/modem.dtso"
+  "$DTC" -q -@ -I dts -O dtb -o "$D/modem.dtbo" "$repo/device/asteroids/overlays/modem.dtso"
+  "$STAGE2_OUT/scripts/dtc/fdtoverlay" -i "$STAGE2_DTB" -o "$D/stage2-modem.dtb" "$D/modem.dtbo"
+  STAGE2_DTB="$D/stage2-modem.dtb"
+fi
+"$DTC" -q -I dtb -O dts -o "$D/stage2.dts" "$STAGE2_DTB"
+python3 -I - "$D/stage2.dts" "$STAGE2_OUT/.config" "$MODEM_OVERLAY" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+cfg = open(sys.argv[2]).read()
+modem_ov = int(sys.argv[3])
+if "\nCONFIG_QCOM_Q6V5_PAS=y\n" in "\n" + cfg + "\n":
+    sys.exit("SAFETY FAIL: CONFIG_QCOM_Q6V5_PAS must be modular (=m), never built-in")
+for m in re.finditer(r'remoteproc@[0-9a-f]+ \{', t):
+    s = m.start(); d = 0; lines = []
+    for l in t[s:].splitlines():
+        lines.append(l); d += l.count("{") - l.count("}")
+        if d <= 0 and "{" in "".join(lines): break
+    blk = "\n".join(lines)
+    if 'qcom,milos-mpss-pas' in blk:
+        if not modem_ov and 'status = "disabled";' not in blk:
+            sys.exit("SAFETY FAIL: qcom,milos-mpss-pas (cellular modem) is NOT disabled in Stage 2 DTB")
+        if modem_ov and 'status = "okay";' not in blk:
+            sys.exit("OVERLAY FAIL: qcom,milos-mpss-pas was not enabled by modem.dtso")
+if modem_ov:
+    if 'firmware-name = "qcom/milos/nothing/asteroids/ipa_fws.mdt";' not in t:
+        sys.exit("OVERLAY FAIL: ipa firmware-name missing")
+    if 'reg = <0x00 0xe1f00000 0x00 0x280000>;' not in t and 'reg = <0x0 0xe1f00000 0x0 0x280000>;' not in t:
+        sys.exit("OVERLAY FAIL: rmtfs_mem must be 0x280000 (2.5 MiB) for asteroids modem_ac")
+    print("OK: Stage 2 modem overlay checks passed (ipa+mpss okay, rmtfs_mem 2.5 MiB, qcom_q6v5_pas modular)")
+else:
+    print("OK: Stage 2 DTB/config safety checks passed (mpss disabled, qcom_q6v5_pas modular)")
+PY
+
+# 2. Build desktop Stage 2 initramfs overlay (only userdata allowlisted + omamobile-root label check,
+#    or zero-write NFS root where every single UFS partition stays ro=1)
+say "Creating desktop Stage 2 initramfs (${NFS_SPEC:+NFS $NFS_SPEC}${NFS_SPEC:-userdata labeled omamobile-root})"
+OV="$D/overlay"
+rm -rf "$OV" && mkdir -p "$OV/etc"
+if [[ -n "$NFS_SPEC" ]]; then
+  printf '%s\n' "$NFS_SPEC" > "$OV/etc/omamobile-nfsroot"
+else
+  # Strictly userdata ONLY: zero boot/firmware partitions writable!
+  printf 'userdata\n' > "$OV/etc/omamobile-ufs-rw"
+  printf 'running\n' > "$OV/etc/omamobile-ufs-rw-slot"
+  # Refuse to ever repair/mount stock Android f2fs userdata: require ext4 label omamobile-root
+  printf 'omamobile-root\n' > "$OV/etc/omamobile-root-label"
+fi
+(cd "$OV" && find . -mindepth 1 | sort | cpio -o -H newc --quiet | lz4 -l -9) > "$D/overlay.cpio.lz4"
+cat "$OUT/initramfs.cpio.lz4" "$D/overlay.cpio.lz4" > "$D/initrd-desktop.lz4"
+
+# Verify safety on combined initramfs
+if [[ -n "$NFS_SPEC" ]]; then
+  if lz4 -dc "$D/initrd-desktop.lz4" | cpio -t --quiet | grep -cx 'etc/omamobile-ufs-rw' >/dev/null; then
+    die "SAFETY FAIL: NFS initramfs must not carry etc/omamobile-ufs-rw"
+  fi
+fi
+
+# 3. Reuse cached Alpine busybox-static + kexec-tools
+x="$OUT/chain/alpine"
+[[ -x "$x/bin/busybox.static" && -x "$x/usr/sbin/kexec" ]] || die "run tools/asteroids/build-v4-chain once first"
+lib() { readlink -f "$(find "$x/usr/lib" "$x/lib" -name "$1" | sed -n 1p)"; }
+
+cp "$STAGE2_DTB" "$D/stage2.dtb"
+python3 -I "$here/dtb-memory-offset.py" "$D/stage2.dtb" > "$D/memoff"
+STAGE2_CMDLINE="rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused arm-smmu.disable_bypass=0 panic=10 console=tty0"
+printf '%s\n' "$STAGE2_CMDLINE" > "$D/cmdline"
+
+cat > "$D/list1" <<L
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/kmsg 0600 0 0 c 1 11
+nod /dev/null 0666 0 0 c 1 3
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /t 0755 0 0
+dir /c 0755 0 0
+dir /c/lib 0755 0 0
+file /c/busybox $x/bin/busybox.static 0755 0 0
+file /c/init $here/stage1-init 0755 0 0
+file /c/kexec $x/usr/sbin/kexec 0755 0 0
+file /c/lib/ld-musl-aarch64.so.1 $x/lib/ld-musl-aarch64.so.1 0755 0 0
+file /c/lib/libz.so.1 $(lib 'libz.so.1*') 0644 0 0
+file /c/lib/liblzma.so.5 $(lib 'liblzma.so.5*') 0644 0 0
+file /c/lib/libzstd.so.1 $(lib 'libzstd.so.1*') 0644 0 0
+slink /c/lib/libc.musl-aarch64.so.1 ld-musl-aarch64.so.1 0777 0 0
+file /c/Image.gz $STAGE2_OUT/arch/arm64/boot/Image.gz 0644 0 0
+file /c/stage2.dtb $D/stage2.dtb 0644 0 0
+file /c/initrd.lz4 $D/initrd-desktop.lz4 0644 0 0
+file /c/cmdline $D/cmdline 0644 0 0
+file /c/memoff $D/memoff 0644 0 0
+L
+
+# 4. Build Stage 1 with desktop initramfs payload (zero storage drivers!)
+cd "$KERNEL_DIR"
+[[ -f "$STAGE1_OUT/.configured" ]] || die "run tools/asteroids/build-v4-chain once first"
+scripts/config --file "$STAGE1_OUT/.config" --set-str INITRAMFS_SOURCE "$D/list1"
+make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 olddefconfig
+for c in SCSI MMC SCSI_UFSHCD BLK_DEV_NVME ATA MTD; do
+  if grep -q "^CONFIG_${c}=" "$STAGE1_OUT/.config"; then
+    die "SAFETY FAIL: Stage 1 has storage option CONFIG_$c enabled"
+  fi
+done
+
+say "Compiling Stage 1 kernel with desktop Stage 2 payload (-j$JOBS)"
+make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 -j"$JOBS" Image.gz
+
+if [[ -n "$NFS_SPEC" ]]; then
+  IMG_OUT="$OUT/boot-v4-nfs.img"
+elif (( MODEM_OVERLAY )); then
+  IMG_OUT="$OUT/boot-v4-desktop-modem.img"
+else
+  IMG_OUT="$OUT/boot-v4-desktop.img"
+fi
+say "Packing Android header v4 desktop boot image -> $IMG_OUT"
+python3 "$MKBOOTIMG_PY" --header_version 4 --kernel "$STAGE1_OUT/arch/arm64/boot/Image.gz" -o "$IMG_OUT"
+ls -lh "$IMG_OUT"
+sha256sum "$IMG_OUT"

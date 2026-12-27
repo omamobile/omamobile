@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Build a RAM-only Milestone 1 boot image for Nothing Phone (3a) (asteroids,
+# SM7635) for non-destructive `fastboot boot`. Never flashes or pushes anything.
+#
+# Usage:
+#   KERNEL_OUT=~/omamobile-kernel/out-asteroids tools/asteroids/build-ram-boot [--initramfs-only]
+#
+# Safety invariants enforced before packing:
+#   1. /etc/omamobile-ufs-rw is absent/empty so shared initramfs/init fails
+#      closed and marks every UFS disk and partition read-only (ro=1).
+#   2. The target DTB keeps remoteproc_mpss (modem) disabled so baseband NVRAM
+#      cannot be touched before Phase 5 checksummed backups pass.
+#   3. Output stays under out/asteroids/ (gitignored); SSH keys never enter git.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+source "$repo/omamobile.conf"
+[[ -f "$repo/omamobile.local.conf" ]] && source "$repo/omamobile.local.conf"
+
+WORK="${WORK:-$HOME/android}"
+KERNEL_BASE="${KERNEL_BASE:-$HOME/omamobile-kernel}"
+KERNEL_OUT="${KERNEL_OUT:-$KERNEL_BASE/out-asteroids}"
+OUT="${OUT:-$repo/out/asteroids}"
+SSH_PUBKEY="${SSH_PUBKEY:-$HOME/.ssh/id_ed25519.pub}"
+TOOLCHAIN_DIR="${OMAMOBILE_TOOLCHAIN:-${XDG_CACHE_HOME:-$HOME/.cache}/omamobile/toolchain}"
+CLANG_DIR="${CLANG_DIR:-$(ls -d "$TOOLCHAIN_DIR"/clang-r* 2>/dev/null | sort | tail -1 || true)}"
+MKBOOTIMG_PY="${MKBOOTIMG_PY:-$TOOLCHAIN_DIR/mkbootimg/mkbootimg.py}"
+DTC="${DTC:-$KERNEL_OUT/scripts/dtc/dtc}"
+INITRAMFS_ONLY=0
+
+case "${1:-}" in
+  '') ;;
+  --initramfs-only) INITRAMFS_ONLY=1 ;;
+  *) echo "usage: $0 [--initramfs-only]" >&2; exit 2 ;;
+esac
+
+say() { printf '\e[1m==> %s\e[0m\n' "$*"; }
+die() { printf '\e[31merror:\e[0m %s\n' "$*" >&2; exit 1; }
+
+[[ -r "$SSH_PUBKEY" ]] || die "no readable SSH public key at $SSH_PUBKEY"
+grep -qE '^ssh-(ed25519|rsa|ecdsa)' "$SSH_PUBKEY" || die "$SSH_PUBKEY is not an OpenSSH public key"
+[[ -n "$CLANG_DIR" && -x "$CLANG_DIR/bin/clang" ]] || die "no pinned clang found; run tools/fetch-toolchain"
+[[ -f "$repo/initramfs/init" ]] || die "missing shared initramfs/init"
+
+umask 022
+mkdir -p "$OUT"
+
+# --- 1. Stage RAM-only guarded initramfs (shared initramfs/init, fail-closed ro=1) ---
+dl="$WORK/downloads/alpine"
+stage="$OUT/initramfs-stage"
+ver=3.24.2
+tarball="alpine-minirootfs-$ver-aarch64.tar.gz"
+sum=9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
+mkdir -p "$dl"
+
+if [[ -f "$dl/$tarball" ]]; then
+  echo "$sum  $dl/$tarball" | sha256sum -c --quiet || die "checksum mismatch for cached $dl/$tarball"
+else
+  say "Downloading $tarball"
+  curl -fsSL -o "$dl/$tarball.part" "https://dl-cdn.alpinelinux.org/alpine/v${ver%.*}/releases/aarch64/$tarball"
+  echo "$sum  $dl/$tarball.part" | sha256sum -c --quiet || { rm -f "$dl/$tarball.part"; die "checksum mismatch"; }
+  mv "$dl/$tarball.part" "$dl/$tarball"
+fi
+
+unpack_apk() {
+  local apk=$1 dir=$2 err
+  shift 2
+  err=$(tar -xzf "$apk" -C "$dir" "$@" 2>&1) || { printf '%s\n' "$err" >&2; return 1; }
+}
+
+say "Staging RAM-only guarded initramfs in $stage"
+rm -rf "$stage" && mkdir -p "$stage"
+tar -xzf "$dl/$tarball" -C "$stage"
+apks=$(python3 -I "$repo/tools/alpine-fetch.py" "$ver" "$dl/apks" dropbear kexec-tools e2fsprogs e2fsprogs-extra)
+for apk in $apks; do
+  unpack_apk "$apk" "$stage" --exclude='.PKGINFO' --exclude='.SIGN.*' --exclude='.*.sh'
+done
+
+install -m 755 "$repo/initramfs/init" "$stage/init"
+
+# Safety invariant #1: keep /etc/omamobile-ufs-rw ABSENT so initramfs/init fails
+# closed and marks every UFS disk and partition read-only (ro=1).
+rm -f "$stage/etc/omamobile-ufs-rw" "$stage/etc/omamobile-ufs-rw-slot" "$stage/etc/omamobile-ufs-rw-luns"
+printf '%s\n' "nothing,asteroids" > "$stage/etc/omamobile-compatible"
+printf '%s\n' "Nothing Phone (3a)" > "$stage/etc/omamobile-usb-product"
+# Disable no-USB sysrq-c crash fallback during initial RAM-only probing so the
+# screen console stays readable; hardware Power hold returns to stock Android.
+printf '%s\n' "no" > "$stage/etc/omamobile-usb-recovery"
+
+# Cross-compile static aarch64 devmem and reboot-to against Alpine musl sysroot
+sysroot="$dl/sysroot"
+if [[ ! -f "$sysroot/usr/lib/crt1.o" ]]; then
+  mkdir -p "$sysroot"
+  tar -xzf "$dl/$tarball" -C "$sysroot"
+  musl_apks=$(python3 -I "$repo/tools/alpine-fetch.py" "$ver" "$dl/apks" musl-dev)
+  for apk in $musl_apks; do
+    unpack_apk "$apk" "$sysroot"
+  done
+fi
+builtins=$(find "$CLANG_DIR/lib/clang" -name 'libclang_rt.builtins-aarch64-android.a' | sed -n 1p)
+[[ -n "$builtins" ]] || die "no aarch64 compiler-rt builtins under $CLANG_DIR/lib/clang"
+
+mkdir -p "$stage/usr/local/bin"
+"$CLANG_DIR/bin/clang" --target=aarch64-linux-musl --sysroot="$sysroot" -fuse-ld=lld -static -nostdlib -O2 \
+  -o "$stage/usr/local/bin/devmem" "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" \
+  "$repo/tools/devmem.c" -L"$sysroot/usr/lib" -lc "$builtins" "$sysroot/usr/lib/crtn.o"
+"$CLANG_DIR/bin/clang" --target=aarch64-linux-musl --sysroot="$sysroot" -fuse-ld=lld -static -nostdlib -O2 \
+  -o "$stage/usr/local/bin/reboot-to" "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" \
+  "$repo/packages/omamobile-device-cheetah/src/reboot-to.c" -L"$sysroot/usr/lib" -lc "$builtins" "$sysroot/usr/lib/crtn.o"
+
+# Authorize only the caller's SSH public key (never committed to git)
+mkdir -p "$stage/root/.ssh"
+cat "$SSH_PUBKEY" > "$stage/root/.ssh/authorized_keys"
+chmod 700 "$stage/root/.ssh" && chmod 600 "$stage/root/.ssh/authorized_keys"
+
+# Assert fail-closed storage guard before packing
+[[ ! -e "$stage/etc/omamobile-ufs-rw" ]] || die "SAFETY FAIL: /etc/omamobile-ufs-rw must be absent for RAM-only boot"
+
+source "$repo/tools/lib/initramfs-pack.sh"
+initramfs_pack "$stage" "$OUT/initramfs.cpio.lz4"
+ls -lh "$OUT/initramfs.cpio.lz4"
+
+if ((INITRAMFS_ONLY)); then
+  say "RAM-only guarded initramfs ready: $OUT/initramfs.cpio.lz4"
+  exit 0
+fi
+
+# --- 2. Verify DTB safety invariants and pack Android header v2 RAM boot image ---
+image="$KERNEL_OUT/arch/arm64/boot/Image.gz"
+dtb="$KERNEL_OUT/arch/arm64/boot/dts/qcom/milos-nothing-asteroids.dtb"
+[[ -f "$image" ]] || die "missing $image (build the kernel first)"
+[[ -f "$dtb" ]] || die "missing $dtb (build the DTB first)"
+[[ -f "$MKBOOTIMG_PY" ]] || die "missing $MKBOOTIMG_PY (run tools/fetch-toolchain)"
+[[ -x "$DTC" ]] || die "missing executable dtc at $DTC"
+
+say "Verifying compiled DTB safety invariants (remoteproc_mpss must be disabled)"
+dtb_text="$OUT/milos-nothing-asteroids.dts"
+"$DTC" -q -I dtb -O dts -o "$dtb_text" "$dtb"
+python3 -I - "$dtb_text" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+for m in re.finditer(r'remoteproc@[0-9a-f]+ \{', t):
+    s = m.start(); d = 0; lines = []
+    for l in t[s:].splitlines():
+        lines.append(l); d += l.count("{") - l.count("}")
+        if d <= 0 and "{" in "".join(lines): break
+    blk = "\n".join(lines)
+    if 'qcom,milos-mpss-pas' in blk and 'status = "disabled";' not in blk:
+        sys.exit("SAFETY FAIL: remoteproc_mpss is NOT disabled in M1 DTB")
+if 'cont-splash@e3940000' not in t or 'framebuffer@e3940000' not in t:
+    sys.exit("DTB missing verified splash_region / framebuffer@e3940000")
+print("OK: remoteproc_mpss disabled and splash/framebuffer present")
+PY
+
+CMDLINE="clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=10 console=tty0 omamobile.initramfs omamobile.ufs-probe"
+say "Packing Android header v2 standalone RAM boot.img (matches C5.0-261209-1815 offsets)"
+python3 "$MKBOOTIMG_PY" \
+  --header_version 2 \
+  --kernel "$image" \
+  --ramdisk "$OUT/initramfs.cpio.lz4" \
+  --dtb "$dtb" \
+  --cmdline "$CMDLINE" \
+  --pagesize 4096 \
+  --base 0x00000000 \
+  --kernel_offset 0x00008000 \
+  --ramdisk_offset 0x01000000 \
+  --tags_offset 0x00000100 \
+  --dtb_offset 0x01f00000 \
+  --output "$OUT/boot.img"
+
+ls -lh "$OUT/boot.img"
+sha256sum "$OUT/boot.img"
+cat <<'NOTE'
+
+RAM-only image ready. NEVER flash this image. Test non-destructively only after
+Gates 1B and 1C pass and human confirms:
+
+    fastboot -s "$FASTBOOT_SERIAL" boot out/asteroids/boot.img
+NOTE

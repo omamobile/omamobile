@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Build Nothing Phone (3a) (asteroids / SM7635) two-stage header-v4 RAM-only
+# kexec chainloader boot image (out/asteroids/boot-v4-chain.img).
+#
+# Why two stages: SM7635 Qualcomm ABL (01955-LANAI-1) boots header-v4
+# kernel-only images natively under `fastboot boot` using stock vendor_boot_a's
+# DTB, whereas header-v2 fastboot boot hangs in ABL. Stage 1 has ZERO storage
+# drivers, reads ABL's live 12 GB memory map, patches our mainline Stage 2 DTB,
+# and kexecs into Stage 2 + our fail-closed ro=1 Omamobile initramfs.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+source "$repo/omamobile.conf"
+[[ -f "$repo/omamobile.local.conf" ]] && source "$repo/omamobile.local.conf"
+
+WORK="${WORK:-$HOME/android}"
+KERNEL_BASE="${KERNEL_BASE:-$HOME/omamobile-kernel}"
+KERNEL_DIR="${KERNEL_DIR:-$KERNEL_BASE/wt-asteroids}"
+STAGE2_OUT="${STAGE2_OUT:-$KERNEL_BASE/out-asteroids}"
+STAGE1_OUT="${STAGE1_OUT:-$KERNEL_BASE/out-asteroids-stage1}"
+OUT="${OUT:-$repo/out/asteroids}"
+JOBS="${JOBS:-10}"
+TOOLCHAIN_DIR="${OMAMOBILE_TOOLCHAIN:-${XDG_CACHE_HOME:-$HOME/.cache}/omamobile/toolchain}"
+CLANG_DIR="${CLANG_DIR:-$(ls -d "$TOOLCHAIN_DIR"/clang-r* 2>/dev/null | sort | tail -1 || true)}"
+MKBOOTIMG_PY="${MKBOOTIMG_PY:-$TOOLCHAIN_DIR/mkbootimg/mkbootimg.py}"
+
+say() { printf '\e[1m==> %s\e[0m\n' "$*"; }
+die() { printf '\e[31merror:\e[0m %s\n' "$*" >&2; exit 1; }
+
+export PATH="$CLANG_DIR/bin:$PATH"
+[[ -x "$CLANG_DIR/bin/clang" ]] || die "no pinned clang at $CLANG_DIR"
+[[ -f "$STAGE2_OUT/arch/arm64/boot/Image.gz" ]] || die "missing Stage 2 Image.gz in $STAGE2_OUT"
+[[ -f "$OUT/initramfs.cpio.lz4" ]] || die "missing Stage 2 initramfs at $OUT/initramfs.cpio.lz4"
+
+umask 022
+mkdir -p "$STAGE1_OUT" "$OUT/chain"
+
+# 1. Rebuild Stage 2 DTB and enforce M1 safety invariants
+say "Building Stage 2 milos-nothing-asteroids.dtb"
+make -s -C "$KERNEL_DIR" O="$STAGE2_OUT" ARCH=arm64 LLVM=1 qcom/milos-nothing-asteroids.dtb
+STAGE2_DTB="$STAGE2_OUT/arch/arm64/boot/dts/qcom/milos-nothing-asteroids.dtb"
+DTC="$STAGE2_OUT/scripts/dtc/dtc"
+"$DTC" -q -I dtb -O dts -o "$OUT/chain/stage2.dts" "$STAGE2_DTB"
+python3 -I - "$OUT/chain/stage2.dts" "$STAGE2_OUT/.config" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+cfg = open(sys.argv[2]).read()
+if "\nCONFIG_QCOM_Q6V5_PAS=y\n" in "\n" + cfg + "\n":
+    sys.exit("SAFETY FAIL: CONFIG_QCOM_Q6V5_PAS must be modular (=m) or disabled, never built-in (=y)")
+for m in re.finditer(r'remoteproc@[0-9a-f]+ \{', t):
+    s = m.start(); d = 0; lines = []
+    for l in t[s:].splitlines():
+        lines.append(l); d += l.count("{") - l.count("}")
+        if d <= 0 and "{" in "".join(lines): break
+    blk = "\n".join(lines)
+    if 'qcom,milos-mpss-pas' in blk and 'status = "disabled";' not in blk:
+        sys.exit("SAFETY FAIL: qcom,milos-mpss-pas (cellular modem) is NOT disabled in Stage 2 DTB")
+print("OK: Stage 2 DTB/config safety checks passed (mpss disabled, qcom_q6v5_pas not built-in)")
+PY
+# Verify Stage 2 initramfs has no /etc/omamobile-ufs-rw (fail-closed ro=1)
+if lz4 -dc "$OUT/initramfs.cpio.lz4" | cpio -t --quiet | grep -cx 'etc/omamobile-ufs-rw' >/dev/null; then
+  die "SAFETY FAIL: Stage 2 initramfs must not contain etc/omamobile-ufs-rw"
+fi
+
+# 2. Fetch Alpine static busybox + kexec-tools into local staging
+dl="$WORK/downloads/alpine"
+x="$OUT/chain/alpine"
+ver=3.24.2
+tarball="alpine-minirootfs-$ver-aarch64.tar.gz"
+sum=9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
+[[ -f "$dl/$tarball" ]] || die "missing cached $dl/$tarball (run build-ram-boot --initramfs-only first)"
+echo "$sum  $dl/$tarball" | sha256sum -c --quiet
+if [[ ! -x "$x/bin/busybox.static" || ! -x "$x/usr/sbin/kexec" ]]; then
+  rm -rf "$x" && mkdir -p "$x"
+  tar -xzf "$dl/$tarball" -C "$x"
+  apks=$(python3 -I "$repo/tools/alpine-fetch.py" "$ver" "$dl/apks" busybox-static kexec-tools)
+  for a in $apks; do
+    tar -xzf "$a" -C "$x" --exclude='.PKGINFO' --exclude='.SIGN.*' --exclude='.*.sh' 2>/dev/null || true
+  done
+fi
+lib() { readlink -f "$(find "$x/usr/lib" "$x/lib" -name "$1" | sed -n 1p)"; }
+
+# 3. Prepare Stage 1 built-in initramfs manifest
+D="$OUT/chain"
+cp "$STAGE2_DTB" "$D/stage2.dtb"
+python3 -I "$here/dtb-memory-offset.py" "$D/stage2.dtb" > "$D/memoff"
+STAGE2_CMDLINE="rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused arm-smmu.disable_bypass=0 panic=10 ignore_loglevel fbcon=font:TER16x32 console=tty0 omamobile.debug omamobile.initramfs omamobile.ufs-probe"
+printf '%s\n' "$STAGE2_CMDLINE" > "$D/cmdline"
+
+cat > "$D/list1" <<L
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/kmsg 0600 0 0 c 1 11
+nod /dev/null 0666 0 0 c 1 3
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /t 0755 0 0
+dir /c 0755 0 0
+dir /c/lib 0755 0 0
+file /c/busybox $x/bin/busybox.static 0755 0 0
+file /c/init $here/stage1-init 0755 0 0
+file /c/kexec $x/usr/sbin/kexec 0755 0 0
+file /c/lib/ld-musl-aarch64.so.1 $x/lib/ld-musl-aarch64.so.1 0755 0 0
+file /c/lib/libz.so.1 $(lib 'libz.so.1*') 0644 0 0
+file /c/lib/liblzma.so.5 $(lib 'liblzma.so.5*') 0644 0 0
+file /c/lib/libzstd.so.1 $(lib 'libzstd.so.1*') 0644 0 0
+slink /c/lib/libc.musl-aarch64.so.1 ld-musl-aarch64.so.1 0777 0 0
+file /c/Image.gz $STAGE2_OUT/arch/arm64/boot/Image.gz 0644 0 0
+file /c/stage2.dtb $D/stage2.dtb 0644 0 0
+file /c/initrd.lz4 $OUT/initramfs.cpio.lz4 0644 0 0
+file /c/cmdline $D/cmdline 0644 0 0
+file /c/memoff $D/memoff 0644 0 0
+L
+
+# 4. Configure and build minimal zero-storage Stage 1 kernel
+cd "$KERNEL_DIR"
+if [[ ! -f "$STAGE1_OUT/.configured" ]]; then
+  say "Configuring minimal zero-storage Stage 1 kernel in $STAGE1_OUT"
+  make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 defconfig
+  for a in $(grep -oE '^CONFIG_ARCH_[A-Z0-9_]+=y' "$STAGE1_OUT/.config" | sed 's/CONFIG_//;s/=y//'); do
+    if [[ "$a" != ARCH_QCOM ]] && grep -qE "^(menu)?config $a\$" arch/arm64/Kconfig.platforms; then
+      scripts/config --file "$STAGE1_OUT/.config" -d "$a"
+    fi
+  done
+  make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 olddefconfig
+  make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 mod2noconfig
+  scripts/config --file "$STAGE1_OUT/.config" -k \
+    -d SCSI -d ATA -d MMC -d BLK_DEV_NVME -d MTD -d USB_STORAGE -d USB -d NET -d SOUND -d WIRELESS -d BT -d DRM \
+    -d ARM_SMMU -d ARM_SMMU_V3 \
+    -d DEBUG_INFO_BTF -e DEBUG_INFO_NONE \
+    -e KEXEC -e BLK_DEV_INITRD -e RD_GZIP -e DEVTMPFS -e TMPFS -e MAGIC_SYSRQ \
+    -e PSTORE -e PSTORE_RAM -e PSTORE_CONSOLE \
+    -e WATCHDOG -e GUNYAH_WATCHDOG \
+    --set-str LOCALVERSION -asteroids-s1 -d LOCALVERSION_AUTO \
+    --set-str INITRAMFS_SOURCE "$D/list1" \
+    --set-str CMDLINE "rdinit=/c/init panic=10 irqchip.gicv3_nolpi=1 clk_ignore_unused pd_ignore_unused" \
+    -e CMDLINE_FORCE \
+    -d INITRAMFS_COMPRESSION_GZIP -e INITRAMFS_COMPRESSION_NONE
+  make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 olddefconfig
+  touch "$STAGE1_OUT/.configured"
+else
+  scripts/config --file "$STAGE1_OUT/.config" --set-str INITRAMFS_SOURCE "$D/list1"
+  make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 olddefconfig
+fi
+
+for c in SCSI MMC SCSI_UFSHCD BLK_DEV_NVME ATA MTD; do
+  if grep -q "^CONFIG_${c}=" "$STAGE1_OUT/.config"; then
+    die "SAFETY FAIL: Stage 1 has storage option CONFIG_$c enabled"
+  fi
+done
+for c in KEXEC BLK_DEV_INITRD CMDLINE_FORCE PSTORE_RAM; do
+  grep -q "^CONFIG_${c}=y" "$STAGE1_OUT/.config" || die "Stage 1 missing CONFIG_$c"
+done
+
+say "Compiling minimal zero-storage Stage 1 kernel (-j$JOBS)"
+make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 -j"$JOBS" Image.gz
+
+# 5. Pack header v4 kernel-only boot image (matches stock C5.0-261209-1815 boot.img format)
+say "Packing Android header v4 RAM-only chainloader image"
+python3 "$MKBOOTIMG_PY" --header_version 4 --kernel "$STAGE1_OUT/arch/arm64/boot/Image.gz" -o "$OUT/boot-v4-chain.img"
+ls -lh "$OUT/boot-v4-chain.img"
+sha256sum "$OUT/boot-v4-chain.img"
+cat <<'NOTE'
+
+Header-v4 RAM-only chainloader image ready. NEVER flash this image.
+Test non-destructively in Fastboot:
+
+    fastboot -s "$FASTBOOT_SERIAL" boot out/asteroids/boot-v4-chain.img
+NOTE
