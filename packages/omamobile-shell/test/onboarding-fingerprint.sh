@@ -55,6 +55,10 @@ grep -c 'ready once your phone' "$t/out" >/dev/null && fail "a failed unit isn't
 reset; mkdir "$t/image" "$t/ui"; touch "$t/failed"; echo data-check > "$t/ui/off-reason"
 ob --inner; grep -c "check of stock Android's data failed" "$t/out" >/dev/null || fail "a data-check refusal says so (it recurs every boot)"
 grep -c 'unavailable on this boot' "$t/out" >/dev/null && fail "a data-check refusal isn't shown as a one-boot failure"
+# no RPMB consent: the runner's off-reason
+reset; mkdir "$t/image" "$t/ui"; touch "$t/failed"; echo no-consent > "$t/ui/off-reason"
+ob --inner; grep -c 'needs a one-time consent' "$t/out" >/dev/null || fail "no consent (off-reason): setup says a one-time consent is needed"
+grep -c 'unavailable on this boot' "$t/out" >/dev/null && fail "no consent isn't shown as a one-boot failure"
 reset; mkdir "$t/image"
 ob --inner; grep -c 'still starting' "$t/out" >/dev/null || fail "provisioned but not up yet: offered at the next login"
 reset

@@ -5,6 +5,10 @@
 # contents as plain files, debugfs replaced by a stub that "dumps" from a
 # directory standing in for persist's file system. Nothing real is read.
 #
+#   no RPMB consent         -> refused before anything is copied or marked;
+#                              omamobile-fp-ctl consent writes it only with
+#                              its flag; post_upgrade carries it over only
+#                              where the stack already ran
 #   a first start           -> mfg_data and persist:/ss/{0,nsp} copied, hashed
 #   an existing mfg_data.img -> adopted only if it matches the partition
 #   a second start          -> refused until a reboot (the /run marker)
@@ -47,6 +51,8 @@ phone() {
   echo "nsp from stock" > "$p/persistfs/ss/nsp"
   echo boot-1 > "$p/boot_id"
   : > "$p/mounts"
+  # root's RPMB consent (the consent cases take it away)
+  mkdir -p "$p/state"; echo "test consent" > "$p/state/rpmb-consent"
   # debugfs -R "dump -p SRC DST" DEV: copy from persistfs, and log the call
   cat > "$p/bin/debugfs" <<EOF
 #!/bin/bash
@@ -72,7 +78,7 @@ EOF
 
 pf() {
   PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=${TESTMODE-1} OMAMOBILE_FP_BOOT_ID=$t/p/boot_id \
-  OMAMOBILE_FP_DEVICE=${DEV:-cheetah} OMAMOBILE_FP_STATE=$t/p/state \
+  OMAMOBILE_FP_DEVICE=${DEV:-cheetah} OMAMOBILE_FP_COMPATIBLE=$t/compatible OMAMOBILE_FP_STATE=$t/p/state \
   OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_UIDIR=$t/p/ui \
   OMAMOBILE_FP_SYSBLOCK=$t/p/sys OMAMOBILE_FP_DEVDIR=$t/p/dev OMAMOBILE_FP_MOUNTS=$t/p/mounts \
     "$RUNNER" preflight > "$t/out" 2>&1
@@ -82,6 +88,16 @@ pf() {
 newboot() { rm -rf "$t/p/run"; mkdir -p "$t/p/run"; rm -f "$S/start-pending"; head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$t/p/boot_id"; }
 marker=$t/p/run/omamobile-fp/storageproxyd-started
 S=$t/p/state
+# The board's own compatible (the automatic list reads it, not DEV); none
+# by default, so an unknown board that needs consent
+board() {
+  case $1 in
+    cheetah) printf 'google,gs201-cheetah\0google,gs201\0' ;; tegu) printf 'google,zumapro-tegu\0' ;;
+    husky) printf 'google,zuma-husky\0' ;; stallion) printf 'google,zumapro-stallion\0' ;;
+    panther) printf 'google,gs201-panther\0' ;; *) printf 'acme,phone\0' ;;
+  esac > "$t/compatible"
+}
+board none
 
 phone
 # A first start: the copies are made, hashed and recorded; the markers are set
@@ -255,6 +271,128 @@ for tok in "" wrong none 0123456789abcdef0123456789abcdef; do
   grep -c "only after this boot's preflight" "$t/out" >/dev/null || { cat "$t/out"; fail "says why (token '$tok')"; }
 done
 pass "OMAMOBILE_FP_IN_NS=1 can't skip preflight: the inner start needs its token"
+
+# The automatic list, from the board's own compatible: the 7 Pro and the 9a
+# start without consent
+phone; rm -f "$S/rpmb-consent"; board cheetah
+pf || { cat "$t/out"; fail "cheetah without consent: starts (automatic list)"; }
+phone; rm -f "$S/rpmb-consent"; head -c 512 /dev/urandom > "$S/tdp.img"; board tegu
+DEV=tegu pf || { cat "$t/out"; fail "tegu without consent: starts (automatic list)"; }
+# every other board, and an unknown one, needs it
+for d in husky stallion panther unknown; do
+  phone; rm -f "$S/rpmb-consent"; head -c 512 /dev/urandom > "$S/tdp.img"; board $d
+  DEV=$d pf && fail "$d without consent: refused"
+  grep -c 'no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "$d without consent: says why"; }
+done
+# the device override picks settings only: a husky told it is a 9a still
+# needs consent
+phone; rm -f "$S/rpmb-consent"; head -c 512 /dev/urandom > "$S/tdp.img"; board husky
+DEV=tegu pf && fail "OMAMOBILE_FP_DEVICE=tegu on a husky skips no consent"
+grep -c 'no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "the overridden husky: says why"; }
+for d in cheetah:1 tegu:1 husky:0 stallion:0 panther:0 unknown:0; do
+  board "${d%:*}"
+  out=$(OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible "$RUNNER" paths)
+  grep -cx "auto_start=${d#*:}" <<<"$out" >/dev/null || fail "${d%:*}: auto_start=${d#*:}"
+  out=$(OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible OMAMOBILE_FP_DEVICE=cheetah "$RUNNER" paths)
+  grep -cx "auto_start=${d#*:}" <<<"$out" >/dev/null || fail "${d%:*} told it is cheetah: still auto_start=${d#*:}"
+done
+board husky
+grep -cx 'device=husky' <<<"$(OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible "$RUNNER" paths)" >/dev/null ||
+  fail "the device comes from the compatible"
+board none
+grep -cx 'device=cheetah' <<<"$(OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible "$RUNNER" paths)" >/dev/null ||
+  fail "an unknown board keeps the 7 Pro's settings"
+# the compatible path is a test override too
+board tegu
+grep -cx 'auto_start=0' <<<"$(OMAMOBILE_FP_COMPATIBLE=$t/compatible "$RUNNER" paths)" >/dev/null ||
+  fail "OMAMOBILE_FP_COMPATIBLE needs OMAMOBILE_FP_TEST=1"
+board none
+pass "automatic start only on cheetah and tegu, from the compatible; husky, the 10a, the 7 and unknown boards need consent"
+
+# The unit's start without consent: exits 0 before loading anything, and
+# tells the desktop why (the unit isn't failed at every boot)
+phone; rm -f "$S/rpmb-consent"; board husky
+printf '#!/bin/bash\necho "modprobe $*" >> "%s/p/calls"\n' "$t" > "$t/p/bin/modprobe"; chmod +x "$t/p/bin/modprobe"
+PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_COMPATIBLE=$t/compatible OMAMOBILE_FP_STATE=$S \
+  OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_UIDIR=$t/p/ui "$RUNNER" start bridge > "$t/out" 2>&1 ||
+  { cat "$t/out"; fail "start without consent exits 0"; }
+grep -c 'not starting: no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "start without consent says why"; }
+[[ $(cat "$t/p/ui/off-reason" 2>/dev/null) == no-consent ]] || fail "start without consent: off-reason no-consent"
+[[ ! -e $t/p/calls && ! -e $marker && ! -e $S/start-pending ]] || fail "start without consent: no modprobe, no marker"
+board none
+pass "start without consent: a clean exit with the off-reason, nothing loaded"
+
+# No RPMB consent (a board off the list, the 7): refused first, nothing
+# copied, no marker, no pending
+DEV=panther
+phone
+rm -f "$S/rpmb-consent"
+pf && fail "no consent: refused"
+grep -c 'no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "says why (no consent)"; }
+grep -c 'omamobile-fp-ctl consent --i-understand-rpmb-is-permanent' "$t/out" >/dev/null || fail "says how to consent"
+[[ ! -e $marker && ! -e $S/start-pending && ! -e $S/provenance && ! -e $S/persist-ss/0 && ! -e $t/p/debugfs.log ]] ||
+  fail "no consent: nothing copied, read or marked"
+[[ $(cat "$t/p/ui/off-reason" 2>/dev/null) == no-consent ]] || fail "no consent: off-reason no-consent for the desktop"
+ln -s /etc/hostname "$S/rpmb-consent"
+pf && fail "a symlinked consent file: refused"
+grep -c 'no RPMB consent' "$t/out" >/dev/null || { cat "$t/out"; fail "a symlinked consent file: says why"; }
+ctl() { OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_STATE=$S python3 lib/omamobile-fp-ctl "$@" > "$t/ctl" 2>&1; }
+ctl consent && fail "consent without its flag: refused"
+grep -c 'permanent' "$t/ctl" >/dev/null || fail "consent without its flag explains why"
+OMAMOBILE_FP_EUID=1000 ctl consent --i-understand-rpmb-is-permanent && fail "consent as a user: refused"
+grep -c 'run as root' "$t/ctl" >/dev/null || fail "consent as a user says root"
+ctl consent --yes && fail "consent with another flag: refused"
+[[ -L $S/rpmb-consent || ! -e $S/rpmb-consent ]] || fail "no consent file without the flag"
+[[ -L $S/rpmb-consent ]] || fail "refusals leave the (symlinked) file alone"
+ctl consent --i-understand-rpmb-is-permanent || { cat "$t/ctl"; fail "consent with its flag"; }
+[[ -f $S/rpmb-consent && ! -L $S/rpmb-consent ]] || fail "consent replaces a symlink with a file"
+[[ $(cat /etc/hostname 2>/dev/null) != *consent* ]] || fail "consent never writes through a symlink"
+grep -c '^20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]T' "$S/rpmb-consent" >/dev/null || fail "the consent file carries a timestamp"
+[[ $(stat -c %a "$S/rpmb-consent") == 600 ]] || fail "the consent file is private"
+pf || { cat "$t/out"; fail "with consent, preflight passes"; }
+[[ -e $marker ]] || fail "with consent, the marker is set"
+# the upgrade: carried over only from before 0.1.28 and only with evidence
+# that storageproxyd ran
+# (the runner stubbed: its paths say auto_start=$AUTO, 0 by default)
+up() { sed -e "s|/usr/lib/omamobile-fp/omamobile-fp-chroot|$t/p/stub/fp-chroot|g" \
+    -e "s|/run/omamobile-fp|$t/p/run/omamobile-fp|g" -e "s|/var/lib/omamobile-fp|$S|g" omamobile-fingerprint.install > "$t/scriptlet"
+  mkdir -p "$t/p/stub"; printf '#!/bin/bash\nexit 1\n' > "$t/p/stub/pgrep"; printf '#!/bin/bash\nexit 0\n' > "$t/p/stub/systemctl"
+  printf '#!/bin/bash\n[[ $1 == paths ]] && printf "device=%%s\\nauto_start=%%s\\n" %s %s\n' "${DEV:-husky}" "${AUTO:-0}" > "$t/p/stub/fp-chroot"
+  chmod +x "$t/p/stub/pgrep" "$t/p/stub/systemctl" "$t/p/stub/fp-chroot"
+  ( PATH=$t/p/stub:$PATH; source "$t/scriptlet"; post_upgrade 0.1.28-1 "${1:-0.1.21-1}" ) > "$t/up"; }
+phone; rm -f "$S/rpmb-consent"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: no consent without evidence"
+grep -c 'waits for RPMB consent' "$t/up" >/dev/null || fail "post_upgrade: a board off the list is told it waits for consent"
+AUTO=1 up
+grep -c 'waits for RPMB consent' "$t/up" >/dev/null && fail "post_upgrade: the 7 Pro and the 9a aren't told to consent"
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade on the automatic list writes no consent"
+DEV=r8q up
+grep -c 'waits for RPMB consent' "$t/up" >/dev/null && fail "post_upgrade: the S20 FE (own opt-in) gets no rpmb-consent hint"
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade on the S20 FE writes no consent"
+echo "abc persist-ss/0" > "$S/provenance"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: a provenance alone is no evidence (written before the proxy)"
+mkdir -p "$S/data/vendor/ss"; : > "$S/data/vendor/ss/0"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: an empty store file is no evidence"
+echo x > "$S/data/vendor/ss/0"; up 0.1.28-1
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade from 0.1.28: never re-grants a removed consent"
+up 0.1.29-1
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade from a newer version: never re-grants"
+ln -s /nonexistent "$S/rpmb-consent"; up
+[[ -L $S/rpmb-consent ]] || fail "post_upgrade leaves a symlinked consent path alone"
+rm -f "$S/rpmb-consent"; up
+[[ -f $S/rpmb-consent && ! -e $S/rpmb-consent.tmp ]] || fail "post_upgrade from 0.1.21: a written Trusty store carries consent over"
+grep -c 'from 0.1.21-1' "$S/rpmb-consent" >/dev/null || fail "the carried consent names the old version"
+rm -f "$S/rpmb-consent"; up 0.1.22-1
+[[ -f $S/rpmb-consent ]] || fail "post_upgrade from 0.1.22 (main, no consent yet): a written Trusty store carries consent over"
+grep -c 'from 0.1.22-1' "$S/rpmb-consent" >/dev/null || fail "the carried consent names 0.1.22"
+echo "the owner's own" > "$S/rpmb-consent"; up
+[[ $(cat "$S/rpmb-consent") == "the owner's own" ]] || fail "post_upgrade leaves an existing consent untouched"
+phone; rm -f "$S/rpmb-consent"; mkdir -p "$S/data/vendor/ss"; ln -s /dev/block/ss-td "$S/data/vendor/ss/0"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: a mapped store's link (made before the proxy) is no evidence"
+phone; rm -f "$S/rpmb-consent"; mkdir -p "$S/data/vendor/ss"; ln -s /elsewhere "$S/data/vendor/ss/0"; up
+[[ ! -e $S/rpmb-consent ]] || fail "post_upgrade: a link elsewhere is no evidence"
+pass "RPMB consent: refused without it, written only with the flag, carried over only where the stack ran"
+unset DEV
 
 # The 9a (mapped stores): no tdp.img, no TDP
 phone

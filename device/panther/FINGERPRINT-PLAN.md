@@ -89,6 +89,10 @@ state (`regulator_summary` before and after), or LDO15S is not the one
 switched.
 
 **P5. TA, HAL, enroll (the irreversible part: Ángel's "yes" first).**
+The packaged runner keeps panther off its automatic list: after Ángel's
+"yes", root writes the consent with `omamobile-fp-ctl consent
+--i-understand-rpmb-is-permanent`; until then the unit exits cleanly with
+off-reason `no-consent`.
 Google's files from the Pixel 7's own image (`extract-fingerprint-vendor -d
 panther`), then the 7 Pro's F3-F9 with the runner's stages. Expect "g7.app
 loaded", "HAL/TA version is match", "Initialization successful". **Stop if**

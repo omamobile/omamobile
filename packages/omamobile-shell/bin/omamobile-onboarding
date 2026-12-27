@@ -101,7 +101,13 @@ offer_fingerprint() {
   n=$(fp_count)
   if [[ -z $n ]]; then
     echo
-    if [[ $(cat "$fp_uidir/off-reason" 2>/dev/null) == data-check ]]; then
+    local why
+    why=$(cat "$fp_uidir/off-reason" 2>/dev/null)
+    # No RPMB consent (every board but the 7 Pro and the 9a): the runner
+    # says so; the consent file itself is in a root-only directory.
+    if [[ $why == no-consent ]]; then
+      echo "Fingerprint unlock needs a one-time consent first: it writes the phone's secure storage (RPMB) for good, shared with the stock OS. To allow it, run as root: /usr/lib/omamobile-fp/omamobile-fp-ctl consent --i-understand-rpmb-is-permanent, then restart. Your PIN or password unlocks the phone."
+    elif [[ $why == data-check ]]; then
       echo "Fingerprint unlock is off: its check of stock Android's data failed, and it stays off until that is looked at (journalctl -u omamobile-fp; FINGERPRINT-PLAN F19). Your PIN or password unlocks the phone."
     elif systemctl is-failed --quiet omamobile-fp.service 2>/dev/null; then
       echo "Fingerprint unlock is unavailable on this boot (see journalctl -u omamobile-fp). Your PIN or password unlocks the phone."
