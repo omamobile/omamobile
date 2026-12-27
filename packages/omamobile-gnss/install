@@ -16,15 +16,27 @@ chmod 644 "$v/omamobile-gnss-conf"	# sourced, not run
 install -Dm644 profiles/gnss.conf "$v/profiles/gnss.conf"
 install -Dm644 profiles/gnss-slsi.conf "$v/profiles/gnss-slsi.conf"
 install -Dm644 gnss/props.conf "$v/gnss/props.conf"
-install -Dm644 bionic/prebuilt/omamobile-fp-shim.so "$v/omamobile-fp-shim.so"
+if [[ ${OMAMOBILE_GNSS_NO_BIONIC:-0} == 1 ]]; then
+  echo "omamobile-gnss: OMAMOBILE_GNSS_NO_BIONIC=1, skipping the Pixel bionic prebuilts (native non-Pixel build)" >&2
+elif [[ -f bionic/prebuilt/omamobile-fp-shim.so ]]; then
+  install -Dm644 bionic/prebuilt/omamobile-fp-shim.so "$v/omamobile-fp-shim.so"
+  if compgen -G "bionic/prebuilt/stubs/*.so" >/dev/null; then
+    for f in bionic/prebuilt/stubs/*.so; do install -Dm644 "$f" "$v/stubs/${f##*/}"; done
+  else
+    echo "omamobile-gnss: bionic/prebuilt/stubs/*.so missing (required)" >&2
+    exit 1
+  fi
+else
+  echo "omamobile-gnss: missing bionic/prebuilt/omamobile-fp-shim.so (required)" >&2
+  exit 1
+fi
 # The 9a's HAL client is optional: a build without it (bionic/ not rebuilt
 # since 0.2.3) still packages, and the gnss-slsi profile's check names it.
-if [[ -f bionic/prebuilt/omamobile-gnss-client ]]; then
+if [[ ${OMAMOBILE_GNSS_NO_BIONIC:-0} != 1 && -f bionic/prebuilt/omamobile-gnss-client ]]; then
   install -Dm755 bionic/prebuilt/omamobile-gnss-client "$v/omamobile-gnss-client"
 else
   echo "omamobile-gnss: no bionic/prebuilt/omamobile-gnss-client, packaged without it (Pixel 9a only)" >&2
 fi
-for f in bionic/prebuilt/stubs/*.so; do install -Dm644 "$f" "$v/stubs/${f##*/}"; done
 for f in vendor/systemd/system/*; do install -Dm644 "$f" "$d/usr/lib/systemd/system/${f##*/}"; done
 install -Dm644 vendor/systemd/user/omamobile-geoclue-agent.service "$d/usr/lib/systemd/user/omamobile-geoclue-agent.service"
 # geoclue's own XDG autostart of its demo agent would run it at every login,
