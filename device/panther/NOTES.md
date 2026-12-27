@@ -5,6 +5,27 @@ Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the
 
 The board file (`gs201-panther.dts`) was merged as [linux-omamobile#108](https://github.com/omamobile/linux-omamobile/pull/108), and the FT3658 driver as [#109](https://github.com/omamobile/linux-omamobile/pull/109); the test kernels below add one local commit each on top.
 
+## 2026-12-27: NFC, bring-up overlay (overlays/nfc-test.dtso)
+
+A third Pixel 7 (MP1.0), stock `CP4A.261205.008.B2` on both slots. Kernel:
+`omamobile` at `7ac3b99b3` plus the NFC node, built with the host's clang
+23.1.5 (`7.3.0-rc6-omamobile-push1-g7ac3b99b38a0-dirty`), with device.conf's
+default overlays and `nfc-test`. The runbook is stage N2 and N3 of the
+Pixel 7 Pro's [RADIOS-CAMERA-PLAN](../cheetah/RADIOS-CAMERA-PLAN.md) section
+3, with `st_nci_i2c` blacklisted by hand and loaded after the boot.
+
+- **Same wiring as the Pixel 7 Pro.** Google's panther and cheetah device
+  trees both include `gs201-cloudripper-nfc.dtsi`, and stock's
+  `libnfc-hal-st.conf` on the Pixel 7 names `st54j_fw.bin`.
+- **Bind and power:** `nfc0` on I2C 8. `nfctool -d nfc0 -1` returned 0 and
+  listed Felica, MIFARE, Jewel, ISO-DEP, NFC-DEP and ISO-15693.
+  `nfctool -d nfc0 -0` returned 0, and CLKOUT1's enable count went back to 0.
+- **rfkill:** with NFC blocked, power-up is refused.
+- **Polling:** five activations out of five of an ISO-DEP target over NFC-A.
+  What was held to the phone wasn't recorded.
+- **Not tested:** reading or writing NDEF, neard, NFC across suspend, and
+  loading the driver at boot.
+
 ## 2026-12-20: AoC, speakers, microphones, sensors and auto-sleep on a second Pixel 7
 
 A second Pixel 7, after its first `omarchy update` from the published
