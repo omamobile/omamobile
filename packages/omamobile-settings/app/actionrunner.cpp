@@ -18,6 +18,7 @@ struct ToolLimits {
     qsizetype maxOutput = 4096;    // bytes of stdout read; the rest is dropped
     int timeoutMs = 20000;         // killed after this
     QHash<QString, int> slowVerbs; // first argument -> its own timeout in ms
+    bool dashes = false;           // its words may have dashes inside (icon-percent), up to 24 characters
 };
 
 const QHash<QString, ToolLimits> &toolLimits() {
@@ -25,6 +26,7 @@ const QHash<QString, ToolLimits> &toolLimits() {
         {"display", {}},
         {"charge", {}},
         {"accessibility", {}},
+        {"statusbar", {3, 4096, 20000, {}, true}},
     };
     return table;
 }
@@ -37,13 +39,15 @@ void ActionRunner::post(const QString &tool, const QVariantMap &result, int id) 
 
 int ActionRunner::run(const QString &tool, const QStringList &args) {
     static const QRegularExpression word("\\A[a-z0-9]{1,16}\\z");
+    // never a leading dash, so no argument reads as an option
+    static const QRegularExpression dashWord("\\A[a-z0-9][a-z0-9-]{0,23}\\z");
     const int id = ++m_next;
     auto fail = [this, &tool, id](const QString &why) { post(tool, {{"error", why}}, id); return id; };
     const auto row = toolLimits().constFind(tool);
     if (row == toolLimits().constEnd() || args.size() > row->maxArgs) return fail("unknown action");
     const ToolLimits &lim = *row;
     const int timeoutMs = args.isEmpty() ? lim.timeoutMs : lim.slowVerbs.value(args.first(), lim.timeoutMs);
-    for (const auto &a : args) if (!word.match(a).hasMatch()) return fail("bad argument");
+    for (const auto &a : args) if (!(lim.dashes ? dashWord : word).match(a).hasMatch()) return fail("bad argument");
     auto *p = new QProcess(this);
     // bash would run a startup file named by these
     auto env = QProcessEnvironment::systemEnvironment();

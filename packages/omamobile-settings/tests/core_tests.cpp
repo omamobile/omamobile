@@ -36,6 +36,13 @@ private slots:
                 ? "printf '%s\\n' '{\"text\":{\"available\":true,\"size\":14,\"sizes\":[12,14,16,18]},\"animations\":{\"available\":true,\"on\":false}}'\n"
                 : "printf '%s\\n' '{\"text\":{\"available\":false},\"animations\":{\"available\":false}}'\n");
         }
+        // "bar": echoes a battery style it is sent, keeps Wi-Fi hidden, and logs each call's arguments
+        QVERIFY(QDir(m_stubs.path()).mkpath("bar"));
+        QFile bar(stubs("bar") + "/statusbar.sh");
+        QVERIFY(bar.open(QIODevice::WriteOnly));
+        bar.write("printf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/calls\"\n"
+                  "s=icon; [ \"$1\" = battery ] && s=$2\n"
+                  "printf '{\"batteryStyle\":\"%s\",\"icons\":{\"bluetooth\":true,\"wifi\":false}}\\n' \"$s\"\n");
         // "rec": a charger that starts with no limit, takes every set, and logs each call's arguments
         QVERIFY(QDir(m_stubs.path()).mkpath("rec"));
         QFile rec(stubs("rec") + "/charge.sh");
@@ -47,22 +54,22 @@ private slots:
     void probeShowsTheBatteryRowOnlyWhenTheBackendSaysAvailable() {
         Backend on;
         on.setBackendDir(stubs("on"));
-        QCOMPARE(on.rows().size(), 3);
-        QTRY_COMPARE(on.rows().size(), 4);
+        QCOMPARE(on.rows().size(), 4);
+        QTRY_COMPARE(on.rows().size(), 5);
         Backend off;
         off.setBackendDir(stubs("off"));
         off.setToolAvailable("charge", true);
-        QTRY_COMPARE(off.rows().size(), 3); // the probe's answer clears it
+        QTRY_COMPARE(off.rows().size(), 4); // the probe's answer clears it
     }
     void navigationRejectsUnknownAndHiddenActions() {
         Backend backend;
         backend.setBackendDir(stubs("off"));
         QVERIFY(backend.catalogProblems().isEmpty());
-        QCOMPARE(backend.rows().size(), 3); // the Battery row waits for the charge backend, absent here
+        QCOMPARE(backend.rows().size(), 4); // the Battery row waits for the charge backend, absent here
         backend.setToolAvailable("charge", true);
-        QCOMPARE(backend.rows().size(), 4);
+        QCOMPARE(backend.rows().size(), 5);
         backend.setToolAvailable("charge", false);
-        QCOMPARE(backend.rows().size(), 3);
+        QCOMPARE(backend.rows().size(), 4);
         QVERIFY(!backend.navigate("recording"));
         backend.activate("arbitrary-command");
         QCOMPARE(backend.page(), QString("root"));
@@ -131,6 +138,87 @@ private slots:
             QCOMPARE(page->property("textSize").toInt(), 14);
             QCOMPARE(page->property("anim").toString(), QString("off"));
         }
+    }
+    void statusBarPageGoesBackToRoot() {
+        Backend backend;
+        backend.setBackendDir(stubs("off"));
+        QVERIFY(backend.navigate("statusbar"));
+        QCOMPARE(backend.page(), QString("statusbar"));
+        backend.back();
+        QCOMPARE(backend.page(), QString("root"));
+        backend.search("status bar");
+        QCOMPARE(backend.rows().size(), 1);
+        QCOMPARE(backend.rows().first().toMap()["id"].toString(), QString("statusbar"));
+    }
+    void statusBarPageSendsTheStyleAndTheSwitches() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("bar"));
+        QFile::remove(stubs("bar") + "/calls");
+        Backend backend; // outlives the engine: the style singleton reads it until the engine goes
+        backend.setBackendDir(stubs("off"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        QQmlComponent component(&engine, QUrl("qrc:/StatusBarPage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        QTRY_VERIFY(!page->property("busy").toBool());
+        QCOMPARE(page->property("style").toString(), QString("icon"));
+        // the Repeaters' delegates are visual children, not QObject ones
+        std::function<QQuickItem *(QQuickItem *, const QString &)> find = [&find](QQuickItem *at, const QString &name) -> QQuickItem * {
+            if (at->objectName() == name) return at;
+            for (auto *child : at->childItems()) if (auto *hit = find(child, name)) return hit;
+            return nullptr;
+        };
+        auto *root = qobject_cast<QQuickItem *>(page.get());
+        QVERIFY(root);
+        auto *bluetooth = find(root, "icon-bluetooth");
+        auto *wifi = find(root, "icon-wifi");
+        QVERIFY(bluetooth && wifi);
+        QVERIFY(bluetooth->property("checked").toBool());
+        QVERIFY(!wifi->property("checked").toBool());
+        // every style goes through the runner, the two with a dash too
+        for (const QString &style : QStringList{"percent", "icon-percent", "horizontal", "horizontal-percent"}) {
+            auto *button = find(root, "style-" + style);
+            QVERIFY2(button, qPrintable(style));
+            QVERIFY(QMetaObject::invokeMethod(button, "click"));
+            QTRY_VERIFY(!page->property("busy").toBool());
+            QCOMPARE(page->property("error").toString(), QString());
+            QCOMPARE(page->property("style").toString(), style);
+            QVERIFY(button->property("highlighted").toBool());
+        }
+        // a switch goes back to what the answer holds: this stub keeps Bluetooth shown
+        QVERIFY(QMetaObject::invokeMethod(bluetooth, "toggle"));
+        QVERIFY(QMetaObject::invokeMethod(bluetooth, "toggled"));
+        QVERIFY(!bluetooth->property("checked").toBool());
+        QTRY_VERIFY(!page->property("busy").toBool());
+        QVERIFY(bluetooth->property("checked").toBool());
+        // an answer without state keeps the last one on screen; after a failed reload, Try again asks for a reload
+        QVERIFY(QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"error", "saved, but the shell did not reload its settings"}})));
+        QCOMPARE(page->property("style").toString(), QString("icon"));
+        QVERIFY(QMetaObject::invokeMethod(find(root, "tryAgain"), "click"));
+        QTRY_VERIFY(!page->property("busy").toBool());
+        QFile calls(stubs("bar") + "/calls");
+        QVERIFY(calls.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(calls.readAll()).split('\n', Qt::SkipEmptyParts),
+                 QStringList({"get", "battery percent", "battery icon-percent", "battery horizontal", "battery horizontal-percent",
+                              "icon bluetooth off", "reload"}));
+    }
+    void runnerTakesDashesOnlyWhereTheTableSaysSo() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("bar"));
+        QSignalSpy done(&runner, &ActionRunner::finished);
+        const QString a24(24, QLatin1Char('a')), a25(25, QLatin1Char('a'));
+        QMap<int, bool> good;
+        good[runner.run("statusbar", {"battery", "horizontal-percent"})] = true;
+        good[runner.run("statusbar", {"battery", a24})] = true;
+        good[runner.run("statusbar", {"battery", a25})] = false;
+        good[runner.run("statusbar", {"battery", "-x"})] = false;
+        good[runner.run("statusbar", {"--x"})] = false;
+        good[runner.run("display", {"set", "icon-percent"})] = false;
+        QTRY_COMPARE(done.count(), good.size());
+        for (const auto &call : done)
+            QCOMPARE(call.at(1).toMap()["error"].toString(), good[call.at(2).toInt()] ? QString() : QString("bad argument"));
     }
     void runnerKnowsChargeAndRejectsOthers() {
         ActionRunner runner;
