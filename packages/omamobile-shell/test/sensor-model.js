@@ -14,11 +14,50 @@ const line = '{"op":"auth","finger":false,"x":717,"y":2360,"r":121,"w":1440,"h":
 test("parses the bridge's state line", () => {
   const s = M.parse(line)
   assert.deepStrictEqual(s, { op: "auth", finger: false, x: 717, y: 2360, r: 121, w: 1440, h: 3120,
-                             seq: 0, acquired: 0, remaining: -1, error: 0, last: "none", contact: null })
+                             seq: 0, acquired: 0, remaining: -1, error: 0, last: "none", contact: null,
+                             illuminate: false, lit: null, disc: null, discRgb: null, dim: 0, frame: 0 })
   assert.ok(M.active(s))
   assert.ok(M.active(M.parse(line.replace("auth", "enroll"))))
   assert.ok(!M.active(M.parse(line.replace("auth", "idle"))))
   assert.strictEqual(M.parse(line.replace("false", "true")).finger, true)
+})
+
+test("a panel without LHBM asks the shell for the light", () => {
+  const lit = M.parse(line.replace("}", ',"illuminate":true}'))
+  assert.strictEqual(lit.illuminate, true)
+  assert.strictEqual(M.parse(line.replace("}", ',"illuminate":"yes"}')).illuminate, false)
+})
+
+test("an older bridge's light: a white disc while the finger is down", () => {
+  const spot = { x: 240, y: 909, r: 110 / 3 }
+  const s = M.parse('{"op":"auth","finger":true,"x":720,"y":2728,"r":110,"w":1440,"h":3120,"illuminate":true}')
+  const l = M.light(s, spot)
+  assert.strictEqual(l.disc, true)
+  near(l.radius, 110 / 3 * 1.1)
+  assert.strictEqual(l.feather, 0)
+  assert.strictEqual(l.color, "#ffffff")
+  assert.strictEqual(l.dim, 0)
+  assert.strictEqual(M.light(M.parse(line), spot).disc, false)
+  assert.strictEqual(M.light(null, spot).disc, false)
+})
+
+test("the OnePlus 7T Pro's light: stock's disc, the dim layer, the frame", () => {
+  const spot = { x: 240, y: 909, r: 110 / 3 }
+  const base = '{"op":"auth","finger":true,"x":720,"y":2728,"r":110,"w":1440,"h":3120,"illuminate":true,' +
+    '"disc":136,"disc_rgb":"#ffffe6","dim":136,"frame":42,'
+  const s = M.parse(base + '"lit":false}')
+  assert.strictEqual(s.frame, 42)
+  const l = M.light(s, spot)
+  assert.strictEqual(l.disc, false, "lit decides, not finger")
+  near(l.radius, 136 / 3)
+  near(l.feather, 3)
+  assert.strictEqual(l.color, "#ffffe6")
+  near(l.dim, 136 / 255)
+  assert.strictEqual(M.light(M.parse(base + '"lit":true}'), spot).disc, true)
+  const odd = M.parse(base.replace('"#ffffe6"', '"white"').replace('"dim":136', '"dim":900') + '"lit":true}')
+  assert.strictEqual(odd.discRgb, null)
+  assert.strictEqual(odd.dim, 255)
+  assert.strictEqual(M.light(odd, spot).color, "#ffffff")
 })
 
 test("rejects anything else", () => {

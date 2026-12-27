@@ -92,6 +92,18 @@ Item {
   property var sensor: null
   readonly property bool active: SensorModel.active(sensor)
   readonly property bool fingerDown: !!sensor && sensor.finger
+  // An optical sensor sees the finger by the light of the pixels under it.
+  // Where the panel can't light them itself (no LHBM: the OnePlus 7T Pro),
+  // the shell draws a disc there while the bridge says the press is lit
+  // (an older bridge: while a finger is down); the panel is in HBM then.
+  // The OnePlus 7T Pro's bridge also asks for a black layer over the whole
+  // screen, under the disc, that keeps the screen as bright as it was while
+  // the panel is in HBM (stock's dim layer). SensorModel.light().
+  readonly property var light: SensorModel.light(sensor, spot)
+  readonly property bool illuminate: light.disc
+  // That bridge's file: the whole screen is drawn on (the dim layer), and
+  // the frame shown goes back to it.
+  readonly property bool stockLight: !!sensor && sensor.lit !== null
 
   // Shown while active, and for a moment after: between a failed match and
   // fprintd's next attempt the bridge is idle for a few hundred ms, and the
@@ -199,6 +211,24 @@ Item {
   }
   Component.onCompleted: Quickshell.execDetached(["rm", "-f", inhibitPath])
 
+  // The frames presented, for the OnePlus 7T Pro's bridge: one file per
+  // user in its "shown" directory (sticky, world-writable, made by its
+  // runner), holding the newest ui-state frame on screen.
+  readonly property string shownPath: statePath.replace(/[^\/]*$/, "") + "shown/"
+    + (Quickshell.env("USER") || "user")
+  property int lastPresented: 0
+  function notePresented(f) {
+    if (f === lastPresented) return
+    lastPresented = f
+    shownFile.setText(String(f) + "\n")
+  }
+  FileView {
+    id: shownFile
+    path: root.stockLight ? root.shownPath : ""
+    preload: false
+    printErrors: false
+  }
+
   Timer {
     id: lingerTimer
     interval: 900
@@ -286,10 +316,11 @@ Item {
 
     screen: root.panelScreen
     visible: root.shown && root.spot !== null && !root.screenOpen && !root.oskOpen
-    anchors { top: true; left: true }
+    // the sensor's square; the whole screen where the dim layer is drawn
+    anchors { top: true; left: true; right: root.stockLight; bottom: root.stockLight }
     margins {
-      left: root.spot ? Math.round(root.spot.x - root.hitRadius) : 0
-      top: root.spot ? Math.round(root.spot.y - root.hitRadius) : 0
+      left: root.spot && !root.stockLight ? Math.round(root.spot.x - root.hitRadius) : 0
+      top: root.spot && !root.stockLight ? Math.round(root.spot.y - root.hitRadius) : 0
     }
     implicitWidth: Math.max(1, root.hitRadius * 2)
     implicitHeight: Math.max(1, root.hitRadius * 2)
@@ -304,9 +335,20 @@ Item {
     // Touches inside the circle land here and go no further.
     mask: Region { item: hitArea; shape: RegionShape.Ellipse }
 
+    // stock's dim layer: under the target and the disc, over all else
+    Rectangle {
+      anchors.fill: parent
+      color: "black"
+      opacity: root.light.dim
+      visible: root.stockLight && root.light.dim > 0
+    }
+
     Item {
       id: hitArea
-      anchors.fill: parent
+      x: root.stockLight && root.spot ? Math.round(root.spot.x - root.hitRadius) : 0
+      y: root.stockLight && root.spot ? Math.round(root.spot.y - root.hitRadius) : 0
+      width: Math.max(1, root.hitRadius * 2)
+      height: width
 
       // Accept the press so nothing in the shell sees it; the bridge reads
       // the touchscreen itself.
@@ -341,6 +383,22 @@ Item {
           font.pixelSize: Math.round(parent.width * 0.62)
         }
       }
+
+      // the light for an optical sensor without LHBM (see illuminate)
+      LightDisc {
+        cx: hitArea.width / 2
+        cy: hitArea.height / 2
+        radius: root.light.radius
+        feather: root.light.feather
+        color: root.light.color
+        visible: root.illuminate
+      }
+    }
+
+    FrameNote {
+      frame: root.sensor ? root.sensor.frame : 0
+      active: root.stockLight && target.visible
+      onPresented: function(f) { root.notePresented(f) }
     }
   }
 
@@ -746,6 +804,18 @@ Item {
           }
         }
 
+        // the light for an optical sensor without LHBM (see illuminate);
+        // stock's disc is drawn above the dim layer, at the end
+        Rectangle {
+          anchors.centerIn: parent
+          width: screenBody.sr * 2.2
+          height: width
+          radius: width / 2
+          color: "white"
+          visible: root.illuminate && !root.stockLight
+          z: 2
+        }
+
         // the circle itself, as the target draws it
         Rectangle {
           anchors.centerIn: parent
@@ -823,6 +893,29 @@ Item {
           }
         }
       }
+
+      // stock's dim layer over the page while the panel is in HBM, and the
+      // pressed disc above it (see illuminate)
+      Rectangle {
+        anchors.fill: parent
+        color: "black"
+        opacity: root.light.dim
+        visible: root.stockLight && root.light.dim > 0
+      }
+      LightDisc {
+        cx: screenBody.cx
+        cy: screenBody.cy
+        radius: root.light.radius
+        feather: root.light.feather
+        color: root.light.color
+        visible: root.illuminate && root.stockLight
+      }
+    }
+
+    FrameNote {
+      frame: root.sensor ? root.sensor.frame : 0
+      active: root.stockLight && enrollWindow.visible
+      onPresented: function(f) { root.notePresented(f) }
     }
   }
 }
