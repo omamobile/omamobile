@@ -193,7 +193,7 @@ tegu=../omamobile-device-tegu
 if [[ -d $tegu ]]; then
   diff <(sed "s/(43:89:00:00:..)/(43:83:A3:..)/" "$tegu/bin/omamobile-bt-addr") bin/omamobile-bt-addr >/dev/null ||
     fail "bin/omamobile-bt-addr is the 9a's with the 8a's placeholder named"
-  for f in vendor/systemd/system/omamobile-bt-addr@.service vendor/udev/rules.d/80-omamobile-bt-addr.rules; do
+  for f in vendor/systemd/system/omamobile-bt-addr@.service vendor/udev/rules.d/80-omamobile-bt-addr.rules test/bt-addr; do
     cmp -s "$tegu/$f" "$f" || fail "$f is the 9a's"
   done
   pass "the Bluetooth address script, rule and unit are the 9a's"
@@ -204,3 +204,5 @@ grep -q 'DRIVERS=="hci_uart_bcm"' vendor/udev/rules.d/80-omamobile-bt-addr.rules
 grep -c '^ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci\[0-9\]\*", ENV{DEVTYPE}=="host", .*omamobile-bt-addr@%k\.service"$' vendor/udev/rules.d/80-omamobile-bt-addr.rules >/dev/null ||
   fail "the Bluetooth address rule matches controllers only (DEVTYPE host), not their connections"
 pass "the Bluetooth address is read at run time, with the 9a's script"
+test/bt-addr || fail "test/bt-addr"
+pass "the Bluetooth address is set with Bluetooth on or switched off, and the switch stays as it was"

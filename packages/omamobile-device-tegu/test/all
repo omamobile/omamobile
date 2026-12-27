@@ -245,6 +245,8 @@ pass "modprobe.d keeps the guarded drivers from autoloading and sets the display
 grep -q 'chosen/config/bt_addr' bin/omamobile-bt-addr || fail "the Bluetooth address comes from the bootloader's DT"
 grep -q 'HandlePowerKey' -r vendor && fail "no power-key policy from this package (omamobile-shell owns it on tegu)"
 pass "the Bluetooth address is read at run time"
+test/bt-addr || fail "test/bt-addr"
+pass "the Bluetooth address is set with Bluetooth on or switched off, and the switch stays as it was"
 
 grep -c '^for unit in omamobile-sensor-proxy.service omamobile-nfc-open.service; do$' bin/omamobile-setup-system >/dev/null || fail "setup-system enables the sensor proxy and the NFC opener"
 grep -qE 'omamobile-(fp|gnss-nmea|speaker-protection)' <(grep '^for unit' bin/omamobile-setup-system) && fail "setup-system must not enable fingerprint, GNSS or speaker protection on the 9a"

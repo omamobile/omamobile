@@ -517,7 +517,7 @@ pass "USB is the last gateway"
 tegu=../omamobile-device-tegu
 if [[ -d $tegu ]]; then
   for f in bin/omamobile-bt-addr vendor/systemd/system/omamobile-bt-addr@.service \
-           vendor/udev/rules.d/80-omamobile-bt-addr.rules; do
+           vendor/udev/rules.d/80-omamobile-bt-addr.rules test/bt-addr; do
     diff <(sed -e s/BCM4383/BCM4398/g -e "s/(43:89:00:00:..)/(43:98:D0:..)/" "$tegu/$f") "$f" >/dev/null ||
       fail "$f is the 9a's with the BCM4398 named"
   done
@@ -526,8 +526,9 @@ fi
 bash -n bin/omamobile-bt-addr || fail "the Bluetooth address script parses"
 grep -q 'chosen/config/bt_addr' bin/omamobile-bt-addr || fail "the Bluetooth address comes from the bootloader's DT"
 grep -q 'DRIVERS=="hci_uart_bcm"' vendor/udev/rules.d/80-omamobile-bt-addr.rules || fail "the rule matches the BCM UART controller only"
-grep -A4 'rfkill\*/state' bin/omamobile-bt-addr | grep -c 'exit 0' > /dev/null || fail "Bluetooth blocked by rfkill is not a failed unit (it would stop the slot-B mark)"
 pass "the Bluetooth address is read at run time, with the 9a's script"
+test/bt-addr || fail "test/bt-addr"
+pass "the Bluetooth address is set with Bluetooth on or switched off, and the switch stays as it was"
 # The sensor proxy rule: the USF node pulls in the proxy, nothing else.
 sr=vendor/udev/rules.d/80-omamobile-husky-sensors.rules
 grep -qx 'ACTION!="remove", KERNEL=="acd-com.google.usf", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-sensor-proxy.service"' "$sr" \

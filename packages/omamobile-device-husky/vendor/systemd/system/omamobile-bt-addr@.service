@@ -8,4 +8,7 @@ Before=bluetooth.service
 
 [Service]
 Type=oneshot
+# A oneshot has no limit by default, and bluetoothd waits for this one.
+# 5 starts of 50 s, 5 s apart, still fit in husky's StartLimitIntervalSec=300.
+TimeoutStartSec=50
 ExecStart=/usr/bin/omamobile-bt-addr %i

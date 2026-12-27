@@ -1,0 +1,188 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-bt-addr against a fake btmgmt that keeps the controller's state,
+# with the kernel's rules: a blocked controller can't power on; an address set
+# on one that is still up from its setup loses the index for good, and one set
+# on a closed controller takes the index away for a moment. The same file in
+# the tegu, husky and akita packages, as the script is.
+#   test/bt-addr [SCRIPT]
+set -euo pipefail
+script=$(readlink -f "${1:-$(dirname -- "${BASH_SOURCE[0]}")/../bin/omamobile-bt-addr}")
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail() { printf 'not ok - bt-addr: %s\n' "$1" >&2; exit 1; }
+
+# Documentation addresses, in two parts: the packages hold no whole address.
+doc=00:00:5E:00:53 real=$doc:01
+mkdir -p "$tmp/bin" "$tmp/sys/class/bluetooth/hci0/rfkill1" "$tmp/s"
+printf '%s\0' "${real,,}" > "$tmp/dt"
+printf '#!/bin/bash\n' > "$tmp/bin/sleep"
+printf '#!/bin/bash\nexec /usr/bin/timeout 2 "${@:2}"\n' > "$tmp/bin/timeout"
+cat > "$tmp/bin/btmgmt" <<'EOF'
+#!/bin/bash
+# State files: powered, fresh (up since setup, never powered), addr, gone (info
+# calls until the index is back, -1 never). before-CMD and after-CMD are run
+# once, for what the user does in the middle.
+cd "$S"
+[[ $1 == --index && $2 == 0 ]] || exit 1
+shift 2
+get() { cat "$1"; }
+set_() { echo "$2" > "$1"; }
+# unblock: with bluetoothd running, which powers a controller it can see.
+# switch_on: before bluetoothd is up.
+block() { set_ "$RFKILL" "${1:-0}"; set_ powered 0; set_ fresh 0; }
+switch_on() { set_ "$RFKILL" 1; }
+unblock() { switch_on; (($(get gone))) || { set_ powered 1; set_ fresh 0; }; }
+hook() { if [[ -f $1 ]]; then mv "$1" "$1.done"; . "./$1.done"; fi; }
+cmd=$1; [[ $cmd != power ]] || cmd=power-$2
+[[ $cmd == info ]] || echo "$cmd" >> log
+hook "before-$cmd"
+[[ ! -f stuck-$cmd ]] || exec /usr/bin/sleep 30
+if (($(get gone) != 0)); then
+  (($(get gone) < 0)) || [[ $cmd != info ]] || set_ gone $(($(get gone) - 1))
+  echo "$cmd failed with status 0x11 (Invalid Index)"
+  exit 0
+fi
+case $cmd in
+  info)
+    echo "	addr $(get addr) version 14 manufacturer 15 class 0x000000"
+    p=; (($(get powered) == 0)) || p='powered '
+    echo "	current settings: ${p}bondable ssp br/edr le" ;;
+  power-on)
+    if [[ $(get "$RFKILL") != 1 || -f broken ]]; then
+      echo "Set Powered for hci0 failed with status 0x03 (Failed)"
+    else set_ powered 1; set_ fresh 0; fi ;;
+  power-off) set_ powered 0 ;;
+  public-addr)
+    n=$(($(cat tries 2> /dev/null || echo 0) + 1)); set_ tries $n
+    if [[ -f refuse ]]; then
+      if ((n == 3)) && [[ -f block-late ]]; then mv block-late before-power-on; fi
+      exit 0
+    fi
+    if (($(get powered))); then hook "after-$cmd"; echo "failed with status 0x0b (Rejected)"; exit 0; fi
+    [[ $(get addr) != "$2" ]] || exit 0
+    set_ addr "$2"
+    if (($(get fresh))); then set_ gone -1; else set_ gone "$(get away)"; fi ;;
+esac
+hook "after-$cmd"
+EOF
+chmod +x "$tmp/bin/"*
+export S=$tmp/s RFKILL=$tmp/sys/class/bluetooth/hci0/rfkill1/state
+
+# boot STATE: a new controller, on its placeholder. The kernel closes a
+# blocked one after its setup.
+boot() {
+  rm -f "$S"/*
+  echo "$1" > "$RFKILL"
+  echo 0 > "$S/powered"; echo 0 > "$S/gone"; echo 3 > "$S/away"
+  echo "$doc:FF" > "$S/addr"; : > "$S/log"
+  if [[ $1 == 1 ]]; then echo 1 > "$S/fresh"; else echo 0 > "$S/fresh"; fi
+}
+run() {
+  rc=0
+  PATH="$tmp/bin:$PATH" OMAMOBILE_BT_ADDR_SOURCE="$tmp/dt" OMAMOBILE_BT_ADDR_SYSFS="$tmp/sys" \
+    bash "$script" hci0 > "$tmp/out" 2>&1 || rc=$?
+}
+# is NAME POWERED RFKILL: the unit succeeded, the address is set, the index is
+# there, and the controller and the switch are as the user left them.
+is() {
+  ((rc == 0)) || fail "$1: exit $rc ($(cat "$tmp/out"))"
+  [[ $(cat "$S/addr") == "$real" ]] || fail "$1: the address is not set"
+  [[ $(cat "$S/gone") == 0 ]] || fail "$1: the index is gone"
+  [[ $(cat "$S/powered") == "$2" ]] || fail "$1: powered is not $2"
+  [[ $(cat "$RFKILL") == "$3" ]] || fail "$1: the switch moved"
+}
+log() { [[ $(paste -sd' ' "$S/log") == "$2" ]] || fail "$1: ran '$(paste -sd' ' "$S/log")'"; }
+
+boot 1; run
+is "Bluetooth on" 1 1
+log "Bluetooth on" "power-on power-off public-addr power-on"
+
+for state in 0 2; do
+  boot $state; run
+  is "blocked ($state)" 0 $state
+  grep -c '^power-on$' "$S/log" > /dev/null && fail "blocked ($state): never powered on"
+  : > "$S/log"; run
+  is "blocked ($state), a second run" 0 $state
+  log "blocked ($state), a second run leaves the controller alone" ""
+done
+boot 1; run
+: > "$S/log"; run
+is "a second run" 1 1
+log "a second run leaves the controller alone" ""
+# Switched on later: bluetoothd powers it, nothing else runs.
+boot 0; run
+echo 1 > "$RFKILL"; PATH="$tmp/bin:$PATH" btmgmt --index 0 power on
+is "switched on later" 1 1
+
+for at in before-power-on after-power-on before-public-addr after-public-addr; do
+  boot 1; echo block > "$S/$at"; run
+  is "switched off in the middle ($at)" 0 0
+done
+for on in unblock switch_on; do
+  for at in before-power-off after-power-off before-public-addr after-public-addr; do
+    boot 0; echo "$on" > "$S/$at"; run
+    is "switched on in the middle ($on $at)" 1 1
+  done
+  boot 1; echo block > "$S/before-power-on"; echo "$on" > "$S/after-power-on"; run
+  is "a quick off and on ($on)" 1 1
+done
+# On (the address is refused) and off again.
+boot 0; echo unblock > "$S/before-public-addr"; echo block > "$S/after-public-addr"
+run
+is "on and off again in the middle" 0 0
+# Refused every time, then switched off just before the last power on.
+boot 1; : > "$S/refuse"; echo block > "$S/block-late"; run
+((rc == 0)) || fail "switched off at the very end: exit $rc"
+[[ $(cat "$S/powered") == 0 ]] || fail "switched off at the very end: it stays off"
+grep -c 'could not be set' "$tmp/out" > /dev/null || fail "switched off at the very end: logged"
+
+boot 1; echo 20 > "$S/gone"; echo 40 > "$S/away"; run
+is "a slow index" 1 1
+boot 0; echo 20 > "$S/gone"; echo 40 > "$S/away"; run
+is "a slow index, blocked" 0 0
+
+# Real failures stay failures, except with Bluetooth off.
+boot 1; : > "$S/broken"; run
+((rc)) || fail "a controller that can't power on fails the unit"
+boot 1; echo -1 > "$S/away"; run
+((rc)) || fail "an index that never comes back fails the unit"
+boot 0; echo -1 > "$S/away"; run
+((rc == 0)) || fail "switched off is never a failed unit"
+grep -c 'Bluetooth is gone until the next restart' "$tmp/out" > /dev/null || fail "a lost controller is logged"
+# Gone at the last look: the info read before that, powered and right, is not
+# used in its place.
+boot 1; echo 'set_ powered 1; set_ fresh 0' > "$S/after-public-addr"; run
+echo 0 > "$S/gone"; is "powered by someone else after the change" 1 1
+boot 1; echo 0 > "$S/fresh"; echo 1 > "$S/powered"
+echo 'set_ powered 1' > "$S/after-public-addr"; echo 'set_ gone -1' > "$S/before-power-on"; run
+((rc)) || fail "an index gone at the last power on fails the unit"
+
+# No usable address: the placeholder stays, the controller is left alone and
+# the log says so without printing what was there.
+unusable() {   # unusable NAME VALUE TEXT
+  printf '%s' "$2" > "$tmp/dt"
+  boot 1; run
+  ((rc == 0)) || fail "$1: exit $rc"
+  log "$1: the controller is left alone" ""
+  grep -c "keeps its placeholder address: .*$3" "$tmp/out" > /dev/null || fail "$1: logged (got: $(cat "$tmp/out"))"
+  [[ -z $2 ]] || ! grep -ciF -- "$2" "$tmp/out" > /dev/null || fail "$1: no value in the log"
+}
+unusable "an empty address" "" "is missing"
+unusable "a short address" "$doc" "is not an address"
+unusable "a local address" "02${real:2}" "is not a global unicast one"
+unusable "a multicast address" "01${real:2}" "is not a global unicast one"
+printf '%s\0' "${real,,}" > "$tmp/dt"
+
+# A call that hangs is cut off.
+boot 0; : > "$S/stuck-power-off"; run
+is "a stuck call" 0 0
+# Late in the unit's 50 s the waits stop, so that the script still ends by
+# itself: the index would be back after five looks, it takes one.
+boot 0; echo 5 > "$S/away"
+rc=0
+env SECONDS=40 PATH="$tmp/bin:$PATH" OMAMOBILE_BT_ADDR_SOURCE="$tmp/dt" OMAMOBILE_BT_ADDR_SYSFS="$tmp/sys" \
+  bash "$script" hci0 > "$tmp/out" 2>&1 || rc=$?
+((rc == 0)) || fail "out of time while switched off is not a failed unit"
+[[ $(cat "$S/gone") == 4 ]] || fail "the wait for the index stops in time"
+unit=$(dirname -- "$0")/../vendor/systemd/system/omamobile-bt-addr@.service
+grep -qx 'TimeoutStartSec=50' "$unit" || fail "the unit has a start limit (a oneshot has none by default)"
