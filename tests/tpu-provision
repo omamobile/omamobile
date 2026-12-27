@@ -1,0 +1,187 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Tests for tools/tpu-provision without a phone, a factory image or the
+# network: a stand-in extract-vendor-chroot writes a made-up edgetpu tree, a
+# stand-in curl fails or serves the wrong bytes, and a stand-in phone
+# (PHONE_SSH) runs the tool's commands against a scratch root with the
+# phone's paths moved into it. Checked: the refusals (no --factory, an
+# unknown option, another phone, no omamobile-tpu, a kernel without the TPU,
+# an existing chroot without --replace), each before the extraction, and a
+# build that is not validated; that the tree is readable by all whatever the
+# umask; that the firmware leaves the tree and the
+# MANIFEST covers the rest; that self-test files whose fetch fails or whose
+# checksum differs are skipped with a note; that a dry run writes nothing on
+# the phone; and real runs: the tree in chroot.new matching the MANIFEST with
+# the takeover marker, the firmware in place, the stack started when it was
+# stopped and left alone when it runs, and a different firmware already
+# there kept as .prev-DATE, the same one not.
+# TP=path runs another copy of the tool (a negative control).
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+TP=$(realpath -- "${TP:-tools/tpu-provision}")
+failed=0
+fail() { printf 'not ok - %s\n' "$1" >&2; failed=$((failed + 1)); }
+pass() { printf 'ok - %s\n' "$1"; }
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+
+# A repository copy holding the tool and the stand-in extractor
+mkdir -p "$t/repo/tools" "$t/bin"
+cp "$TP" "$t/repo/tools/tpu-provision"
+cat > "$t/repo/tools/extract-vendor-chroot" <<'EOF'
+#!/bin/bash
+# -p edgetpu -o OUT -w WORK FACTORY: a made-up tree, its build from $XVC_SOURCE
+echo "$*" >> "$TT/extract.calls"
+while (($#)); do case $1 in -o) out=$2; shift ;; esac; shift; done
+mkdir -p "$out/root/vendor/lib64" "$out/root/vendor/firmware/google" "$out/root/system/bin"
+echo 'made-up runtime' > "$out/root/vendor/lib64/libedgetpu_util.so"
+echo 'made-up servicemanager' > "$out/root/system/bin/servicemanager"
+echo "${XVC_FW:-made-up firmware}" > "$out/root/vendor/firmware/google/edgetpu-janeiro.fw"
+echo "$XVC_SOURCE" > "$out/SOURCE"
+EOF
+chmod +x "$t/repo/tools/extract-vendor-chroot"
+cat > "$t/bin/curl" <<'EOF'
+#!/bin/bash
+# CURL_MODE=fail: no network; else the wrong bytes
+while (($#)); do case $1 in -o) out=$2; shift ;; esac; shift; done
+[[ ${CURL_MODE:-fail} == fail ]] && exit 6
+echo 'not the pinned file' > "$out"
+EOF
+chmod +x "$t/bin/curl"
+# The phone: its paths moved under $PH, systemctl a stand-in; every command
+# that is not a read is logged to writes.log. PHONE_COMPAT, PHONE_PKG,
+# PHONE_TPU and PHONE_ACTIVE shape the answers.
+PH=$t/phone
+cat > "$t/phone-ssh" <<'EOF'
+#!/bin/bash
+cmd="$*"
+echo "$cmd" >> "$TT/phone.calls"
+case $cmd in
+  "tr '\0' ' ' </proc/device-tree/compatible") printf '%s ' ${PHONE_COMPAT:-google,gs201-cheetah google,gs201}; exit 0 ;;
+  "test -x /usr/lib/omamobile-tpu/bionic/vendor/bin/tpu-server") exit "${PHONE_PKG:-0}" ;;
+  "ls /sys/bus/platform/devices/"*) exit "${PHONE_TPU:-0}" ;;
+  "systemctl is-active -q omamobile-tpu-stack") exit "${PHONE_ACTIVE:-3}" ;;
+  "systemctl start omamobile-tpu-stack") echo started >> "$TT/stack.log"; exit 0 ;;
+  "systemctl enable omamobile-tpu-stack") echo enabled >> "$TT/enabled.log"; exit 0 ;;
+esac
+[[ $cmd == "test -e "* ]] || echo "$cmd" >> "$TT/writes.log"
+cmd=${cmd//\/var\/lib\/omamobile-tpu/$PH/var/lib/omamobile-tpu}
+cmd=${cmd//\/usr\/lib\/firmware/$PH/usr/lib/firmware}
+exec bash -c "$cmd"
+EOF
+chmod +x "$t/phone-ssh"
+export TT=$t PH
+CP4A="google/cheetah/cheetah:17/CP4A.261105.040.A1/16581829:user/release-keys"
+CP2A="google/cheetah/cheetah:17/CP2A.260705.006/15641320:user/release-keys"
+echo 'made-up factory zip' > "$t/factory.zip"
+
+# run LOG ARGS...: the repository copy's tpu-provision, its output in LOG
+run() {
+  local log=$1; shift
+  PATH=$t/bin:$PATH PHONE_SSH=$t/phone-ssh XVC_SOURCE=${XVC_SOURCE:-$CP4A} \
+    bash "$t/repo/tools/tpu-provision" "$@" > "$log" 2>&1
+}
+# refused LABEL LINE ARGS...: refused with LINE, before any extraction
+refused() {
+  local label=$1 line=$2; shift 2
+  rm -f "$t/extract.calls"
+  if run "$t/log" "$@"; then fail "$label: refused"
+  elif ! grep -cF -- "$line" "$t/log" >/dev/null; then cat "$t/log"; fail "$label: says $line"
+  elif [[ -e $t/extract.calls ]]; then fail "$label: refused before extracting"
+  else pass "$label: refused before extracting"; fi
+}
+reset_phone() { rm -rf "$PH" "$t/writes.log" "$t/phone.calls" "$t/stack.log" "$t/enabled.log"; mkdir -p "$PH"; }
+
+reset_phone
+refused "no --factory" "--factory: the owner's cheetah factory zip" -o "$t/out"
+refused "an unknown option" "unknown option --frob" --frob
+PHONE_COMPAT="google,gs101-raven google,gs101" refused "another phone" "the phone is not a Pixel 7 Pro" \
+  --factory "$t/factory.zip" -o "$t/out"
+PHONE_PKG=1 refused "no omamobile-tpu on the phone" "omamobile-tpu is not installed on the phone" \
+  --factory "$t/factory.zip" -o "$t/out"
+PHONE_TPU=2 refused "a kernel without the TPU" "the phone's kernel has no Edge TPU" --factory "$t/factory.zip" -o "$t/out"
+mkdir -p "$PH/var/lib/omamobile-tpu/chroot"
+refused "an existing chroot without --replace" "--replace keeps it" --factory "$t/factory.zip" -o "$t/out"
+if [[ -e $t/writes.log ]]; then cat "$t/writes.log"; fail "the refusals write nothing on the phone"
+else pass "the refusals write nothing on the phone"; fi
+
+# --build-only: no phone; a build that is not validated is refused after the
+# extraction, which is what reads it
+reset_phone
+if XVC_SOURCE="google/cheetah/cheetah:16/BP1A.250305.019/1:user/release-keys" \
+   run "$t/log" --build-only --factory "$t/factory.zip" -o "$t/out"; then
+  fail "a build that is not validated: refused"
+elif ! grep -cF "only these are validated" "$t/log" >/dev/null; then
+  cat "$t/log"; fail "a build that is not validated: names the validated ones"
+else pass "a build that is not validated: refused, names the validated ones"; fi
+for b in "$CP4A" "$CP2A"; do
+  rm -rf "$t/out"
+  name=$(cut -d/ -f4 <<<"$b")
+  if ! XVC_SOURCE=$b run "$t/log" --build-only --factory "$t/factory.zip" -o "$t/out"; then
+    cat "$t/log"; fail "--build-only $name: succeeds"; continue
+  fi
+  if [[ -e $t/phone.calls ]]; then fail "--build-only $name: never asks the phone"
+  elif [[ -e $t/out/root/vendor/firmware/google/edgetpu-janeiro.fw || ! -s $t/out/firmware/edgetpu-janeiro.fw ]]; then
+    fail "--build-only $name: the firmware moves out of the tree"
+  elif ! (cd "$t/out/root" && sha256sum --quiet -c "$t/out/MANIFEST") ||
+       [[ $(cut -d' ' -f3 "$t/out/MANIFEST" | tr '\n' ' ') != "system/bin/servicemanager vendor/lib64/libedgetpu_util.so " ]]; then
+    cat "$t/out/MANIFEST"; fail "--build-only $name: the MANIFEST covers the tree"
+  elif ! grep -cF "the self-test's files could not be fetched" "$t/log" >/dev/null; then
+    cat "$t/log"; fail "--build-only $name: offline, the self-test's files are skipped with a note"
+  else pass "--build-only $name: validated, the firmware apart, MANIFEST, offline note, no phone"; fi
+done
+# The stack reads the tree as omamobile-tpu, so the owner's umask must not
+# reach it
+rm -rf "$t/out"
+if ! (umask 077; run "$t/log" --build-only --factory "$t/factory.zip" -o "$t/out"); then
+  cat "$t/log"; fail "--build-only under umask 077: succeeds"
+elif unreadable=$(find "$t/out/root" \( -type d ! -perm -005 -o -type f ! -perm -004 \) -printf '%m %P\n') &&
+     [[ -n $unreadable ]]; then
+  echo "$unreadable"; fail "--build-only under umask 077: the tree is readable by all"
+else pass "--build-only under umask 077: the tree is readable by all"; fi
+rm -rf "$t/out"
+if CURL_MODE=wrong run "$t/log" --build-only --factory "$t/factory.zip" -o "$t/out" &&
+   grep -cF "could not be fetched" "$t/log" >/dev/null && [[ -z $(ls -A "$t/out/selftest") ]]; then
+  pass "a self-test file with the wrong checksum is dropped"
+else
+  ls -la "$t/out/selftest" 2>&1; cat "$t/log"; fail "a self-test file with the wrong checksum is dropped"
+fi
+
+# --dry-run: reads the phone, writes nothing
+reset_phone
+if ! run "$t/log" --dry-run --factory "$t/factory.zip" -o "$t/out"; then cat "$t/log"; fail "--dry-run: succeeds"
+elif [[ -e $t/writes.log || -e $t/stack.log ]]; then
+  cat "$t/writes.log" "$t/stack.log" 2>/dev/null; fail "--dry-run: writes nothing on the phone"
+elif ! grep -cF "would copy" "$t/log" >/dev/null || ! grep -cF "would run on the phone: touch" "$t/log" >/dev/null; then
+  cat "$t/log"; fail "--dry-run: says what it would write"
+else pass "--dry-run: reads the phone, writes nothing, says what it would"; fi
+
+# A real run against the stand-in phone, the stack stopped
+reset_phone
+P=$PH/var/lib/omamobile-tpu FW=$PH/usr/lib/firmware/updates/google/edgetpu-janeiro.fw
+if ! run "$t/log" --factory "$t/factory.zip" -o "$t/out"; then cat "$t/log"; fail "a run: succeeds"
+elif ! (cd "$P/chroot.new" && sha256sum --quiet -c "$t/out/MANIFEST") || [[ ! -e $P/chroot.new/.omamobile-tpu-pending ]]; then
+  fail "a run: the tree in chroot.new matches the MANIFEST, marked pending"
+elif [[ $(cat "$FW") != "made-up firmware" ]] || compgen -G "$FW.prev-*" >/dev/null; then
+  fail "a run: the firmware in place, no copy kept when there was none"
+elif [[ $(cat "$t/stack.log" 2>/dev/null) != started ]]; then
+  fail "a run: a stopped stack is started"
+elif [[ $(cat "$t/enabled.log" 2>/dev/null) != enabled ]]; then
+  fail "a run: the stack is enabled (the package enables nothing)"
+else pass "a run: tree, marker, firmware, stack started"; fi
+# Again with --replace, the stack running and a new firmware
+rm -f "$t/stack.log"
+if ! PHONE_ACTIVE=0 XVC_FW="newer firmware" run "$t/log" --replace --factory "$t/factory.zip" -o "$t/out"; then
+  cat "$t/log"; fail "--replace with the stack running: succeeds"
+elif [[ $(cat "$FW") != "newer firmware" || $(cat "$FW".prev-* 2>/dev/null) != "made-up firmware" ]]; then
+  ls -la "${FW%/*}"; fail "--replace: a different firmware is kept as .prev-DATE"
+elif [[ -e $t/stack.log ]] || ! grep -cF "takes over at the next boot" "$t/log" >/dev/null; then
+  cat "$t/log"; fail "--replace: a running stack is left alone, the takeover waits"
+else pass "--replace: the old firmware kept as .prev-DATE, a running stack left alone"; fi
+# The same firmware again keeps no second copy
+before=$(compgen -G "$FW.prev-*" | wc -l)
+PHONE_ACTIVE=0 XVC_FW="newer firmware" run "$t/log" --replace --factory "$t/factory.zip" -o "$t/out" || cat "$t/log"
+if [[ $(compgen -G "$FW.prev-*" | wc -l) == "$before" ]]; then pass "the same firmware again keeps no copy"
+else fail "the same firmware again keeps no copy"; fi
+
+((failed == 0)) || { echo "$failed check(s) failed" >&2; exit 1; }

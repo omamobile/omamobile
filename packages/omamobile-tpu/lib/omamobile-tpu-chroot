@@ -1,0 +1,207 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-tpu-chroot: the vendor service manager the Edge TPU runtime needs,
+# in the TPU's chroot, in a mount namespace of its own.
+#
+#   omamobile-tpu-chroot start   start it (a running one is stopped first)
+#   omamobile-tpu-chroot stop    stop it (its pidfile)
+#
+# libedgetpu_util looks up its stats service in the vendor service manager
+# (/dev/vndbinder) at every client start, and waits for ever without one. The
+# TPU's other Android services start only when a client asks for them, and
+# none here does, so this is the only one.
+#
+# The chroot has a mount and a PID namespace of its own, as omamobile-fp's
+# has (unshare --pid --fork --kill-child): its processes see only each other,
+# never the host's, so none can reach another process's root through /proc.
+# It has an empty network namespace too (--net: only a loopback, down), so
+# Google's compiler and servers can't reach the network; binder doesn't
+# need one.
+# This script stays in the namespace as its PID 1 while servicemanager runs,
+# reaping the servers clients start; when it ends, so does every process in
+# the namespace. Its mounts:
+#   /dev   a tmpfs: null, zero, full, random and urandom bound from the host;
+#          janeiro and the system dma-buf heap as nodes of their own, so their
+#          owner and mode here leave the host's alone; a binderfs instance of
+#          its own (binder, hwbinder, vndbinder)
+#   /proc  a proc of its own (the namespace's processes only)
+#   /sys   the host's, read-only
+# Every server a client starts joins it (omamobile-tpu-exec). Nothing is
+# mounted in the host's namespace, so the tree can be moved or deleted once
+# the stack is stopped. servicemanager and the servers run as the package's
+# system user, omamobile-tpu (sysusers.d), never as a person's uid: janeiro is
+# 0660 root:omamobile-tpu inside. Nothing in Google's runtime asks for a
+# particular uid (servicemanager refuses only app uids, 10000 and up).
+#
+# /data in the chroot: data/omamobile-tpu, its cache (models and graphs) and
+# selftest are root's alone (root writes there; the vendor programs only
+# read); data/omamobile-tpu/work (the compiler's output), data/vendor/edgetpu
+# and data/local/tmp are the vendor user's. Set here at every start, before
+# any vendor process runs; a link where one of these folders goes is removed.
+#
+# servicemanager is Google's binary, unmodified, with two preloaded shims from
+# this package (bionic/): libselinuxshim answers its SELinux calls (no
+# SELinux here; it aborts without), liblogstderr writes its log to
+# $RUN/servicemanager.log (capped at 1 MiB) instead of logd.
+set -euo pipefail
+R=${OMAMOBILE_TPU_ROOT:-/var/lib/omamobile-tpu/chroot}
+LIB=${OMAMOBILE_TPU_LIB:-/usr/lib/omamobile-tpu}
+RUN=${OMAMOBILE_TPU_RUN:-/run/omamobile-tpu}
+EXEC=$LIB/omamobile-tpu-exec
+WAIT_MS=20000
+TPU_USER=omamobile-tpu
+SM_PRELOAD="/system/lib64/liblogstderr.so /system/lib64/libselinuxshim.so"
+
+log() { echo "omamobile-tpu-chroot: $*" >&2; }
+die() { log "$*"; exit 1; }
+
+# The vendor user's uid and gid (TPU_UID and TPU_GID override, for tests)
+ids() {
+  if [[ -z ${TPU_UID:-} ]]; then
+    IFS=: read -r _ _ TPU_UID TPU_GID _ < <(getent passwd "$TPU_USER") ||
+      die "no user $TPU_USER (systemd-sysusers makes it from the package's sysusers.d)"
+  fi
+  TPU_GID=${TPU_GID:-$TPU_UID}
+  ((TPU_UID != 0 && TPU_GID != 0)) || die "the TPU user must not be root"
+}
+
+# The namespace's PID 1 as the host sees it, if it still runs
+ours() {
+  local p c
+  p=$(cat "$RUN/ns.pid" 2>/dev/null) || return 1
+  [[ -n $p && -r /proc/$p/cmdline ]] || return 1
+  c=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)
+  [[ $c == *omamobile-tpu-chroot\ inner* ]] && echo "$p"
+}
+
+# Ending the namespace's PID 1 ends every process in it
+stop() {
+  local p i=0
+  if p=$(ours); then
+    kill -TERM "$p" 2>/dev/null || true
+    while [[ -d /proc/$p ]] && ((i < 50)); do sleep 0.1; i=$((i + 1)); done
+    [[ ! -d /proc/$p ]] || kill -KILL "$p" 2>/dev/null || true
+  fi
+  rm -f "$RUN/ns.pid" "$RUN/ready" "$RUN/sm.pid"
+}
+
+# root_dir DIR [R]: DIR (in the chroot) is root's alone; R: everything in it too
+root_dir() {
+  local d=$R/$1
+  [[ ! -L $d ]] || rm -f -- "$d"
+  mkdir -p -- "$d"
+  chown -h${2:-} 0:0 -- "$d"
+  chmod 0755 -- "$d"
+}
+
+# user_dir DIR: DIR and everything in it are the vendor user's
+user_dir() {
+  local d=$R/$1
+  [[ ! -L $d ]] || rm -f -- "$d"
+  mkdir -p -- "$d"
+  chown -hR "$TPU_UID:$TPU_GID" -- "$d"
+  chmod 0700 -- "$d"
+}
+
+# node SRC DST MODE GROUP: a character device like SRC, with its own owner and mode
+node() {
+  local maj min
+  [[ -c $1 ]] || die "no $1"
+  read -r maj min < <(stat -c '%t %T' "$1")
+  mknod -m "$3" "$2" c $((16#$maj)) $((16#$min))
+  chown "0:$4" "$2"
+}
+
+# The namespace's PID 1: the mounts, servicemanager, then it waits
+inner() {
+  local d n k v sm
+  # This shell's PID as the host sees it (the first NSpid field), with a
+  # builtin read: the host's procfs is still at /proc here
+  while read -r k v; do
+    [[ $k == NSpid: ]] && { printf '%s\n' "${v%%[[:space:]]*}" > "$RUN/ns.pid"; break; }
+  done < /proc/self/status
+  [[ -s $RUN/ns.pid ]] || die "no NSpid in /proc/self/status"
+  mount --make-rprivate /
+  mkdir -p "$R/dev" "$R/proc" "$R/sys"
+  mount -t tmpfs -o mode=0755,nosuid,size=1m tpu-dev "$R/dev"
+  d=$R/dev
+  for n in null zero full random urandom; do
+    touch "$d/$n"
+    mount --bind "/dev/$n" "$d/$n"
+  done
+  node /dev/janeiro "$d/janeiro" 0660 "$TPU_GID"
+  ln -s janeiro "$d/edgetpu"
+  ln -s janeiro "$d/edgetpu-soc"
+  mkdir -p "$d/dma_heap"
+  node /dev/dma_heap/system "$d/dma_heap/system" 0660 "$TPU_GID"
+  mkdir -p "$d/binderfs"
+  mount -t binder binder "$d/binderfs"
+  for n in binder hwbinder vndbinder; do
+    [[ -e $d/binderfs/$n ]] || die "binderfs has no $n (CONFIG_ANDROID_BINDER_DEVICES)"
+    chown "0:$TPU_GID" "$d/binderfs/$n"
+    chmod 0660 "$d/binderfs/$n"
+    ln -s "binderfs/$n" "$d/$n"
+  done
+  mount -t proc -o nosuid,nodev,noexec proc "$R/proc"
+  mount --bind /sys "$R/sys"
+  mount -o remount,bind,ro,nosuid,nodev,noexec "$R/sys"
+  # root's folders first, so no vendor user's link lies on the way to them
+  root_dir data
+  root_dir data/vendor
+  root_dir data/local
+  root_dir data/omamobile-tpu
+  root_dir data/omamobile-tpu/cache R
+  root_dir data/omamobile-tpu/selftest R
+  user_dir data/omamobile-tpu/work
+  user_dir data/vendor/edgetpu
+  mkdir -p "$R/data/vendor/edgetpu/cache"
+  chown -h "$TPU_UID:$TPU_GID" "$R/data/vendor/edgetpu/cache"
+  user_dir data/local/tmp
+
+  OMAMOBILE_TPU_ROOT=$R OMAMOBILE_TPU_RUN=$RUN TPU_UID=$TPU_UID TPU_GID=$TPU_GID PRELOAD=$SM_PRELOAD \
+    LOG=$RUN/servicemanager.log LOG_MAX=$((1 << 20)) \
+    python3 -I "$EXEC" daemon /system/bin/servicemanager /dev/vndbinder < /dev/null > /dev/null 2>&1 &
+  sm=$!
+  # Ready once it answers for itself ("manager")
+  if ! OMAMOBILE_TPU_ROOT=$R OMAMOBILE_TPU_RUN=$RUN TPU_UID=$TPU_UID TPU_GID=$TPU_GID \
+      TPU_TIMEOUT=$((WAIT_MS / 1000 + 5)) \
+      python3 -I "$EXEC" run /vendor/bin/tpu-svcwait "$WAIT_MS" manager >/dev/null; then
+    kill -KILL "$sm" 2>/dev/null
+    die "servicemanager does not answer on /dev/vndbinder (its log: $RUN/servicemanager.log)"
+  fi
+  trap 'kill -TERM "$sm" 2>/dev/null; exit 0' TERM INT HUP
+  echo ok > "$RUN/ready"
+  # As PID 1 this shell also reaps every server that ends; once
+  # servicemanager is gone, the namespace and every process in it end too.
+  while kill -0 "$sm" 2>/dev/null; do
+    wait "$sm" 2>/dev/null || true
+  done
+  log "servicemanager ended; the TPU's namespace ends with it"
+}
+
+case ${1:-} in
+  start)
+    [[ -d $R/vendor ]] || die "no TPU chroot at $R (tools/tpu-provision puts it there)"
+    ids
+    mkdir -p "$RUN"
+    stop
+    rm -f "$RUN/servicemanager.log"
+    # In the background: the namespace's PID 1 stays while the stack runs
+    TPU_UID=$TPU_UID TPU_GID=$TPU_GID \
+      unshare --mount --net --propagation private --pid --fork --kill-child -- "$0" inner < /dev/null &
+    bg=$!
+    for ((i = 0; i < WAIT_MS / 100 + 100; i++)); do
+      if [[ -e $RUN/ready ]] && p=$(ours); then
+        echo "servicemanager on /dev/vndbinder (the namespace's PID 1 is $p)"
+        exit 0
+      fi
+      kill -0 "$bg" 2>/dev/null || die "the TPU's namespace ended while starting"
+      sleep 0.1
+    done
+    stop
+    die "servicemanager did not come up in time (its log: $RUN/servicemanager.log)"
+    ;;
+  inner) ids; inner ;;
+  stop) stop ;;
+  *) echo "usage: omamobile-tpu-chroot start|stop" >&2; exit 2 ;;
+esac

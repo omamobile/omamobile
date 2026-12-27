@@ -1,0 +1,5 @@
+# Built by bionic/Makefile (the PKGBUILD's build()); never committed.
+bionic/prebuilt/
+pkg/
+src/
+*.pkg.tar.*

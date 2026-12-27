@@ -1,0 +1,35 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Stage omamobile-tpu into DESTDIR. Google's TPU runtime, compiler and firmware
+# are not part of the package: tools/tpu-provision takes them out of the
+# owner's own factory image and puts them on the phone
+# (/var/lib/omamobile-tpu/chroot). Our bionic programs are built first by the
+# PKGBUILD's build() (make -C bionic, clang and lld alone).
+#   ./install DESTDIR
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+d=${1:?Usage: ./install DESTDIR}
+[[ $d == /* && $d != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+l=$d/usr/lib/omamobile-tpu
+for f in bin/*; do install -Dm755 "$f" "$d/usr/bin/${f#bin/}"; done
+install -Dm755 lib/omamobile-tpu-chroot "$l/omamobile-tpu-chroot"
+install -Dm755 lib/omamobile-tpu-exec "$l/omamobile-tpu-exec"
+for f in lib/omamobile_tpu/*.py; do install -Dm644 "$f" "$l/omamobile_tpu/${f##*/}"; done
+# The stack copies these into the chroot at every start; without them it
+# refuses to start.
+p=${BIONIC_OUT:-bionic/prebuilt}
+[[ -x $p/vendor/bin/tpu-server ]] || { echo "omamobile-tpu: no $p (make -C bionic)" >&2; exit 1; }
+for f in system/lib64/liblogstderr.so system/lib64/libselinuxshim.so; do
+  install -Dm644 "$p/$f" "$l/bionic/$f"
+done
+for f in vendor/bin/tpu-server vendor/bin/tpu-compile vendor/bin/tpu-svcwait; do
+  install -Dm755 "$p/$f" "$l/bionic/$f"
+done
+install -Dm644 vendor/systemd/system/omamobile-tpu-stack.service "$d/usr/lib/systemd/system/omamobile-tpu-stack.service"
+# Not enabled here: the TPU is the owner's choice, and tools/tpu-provision
+# enables the stack once it has put Google's files in place.
+install -Dm644 vendor/sysusers.d/omamobile-tpu.conf "$d/usr/lib/sysusers.d/omamobile-tpu.conf"
+install -Dm644 vendor/udev/rules.d/70-omamobile-tpu.rules "$d/usr/lib/udev/rules.d/70-omamobile-tpu.rules"
+install -Dm644 README.md "$d/usr/share/doc/omamobile-tpu/README.md"
+install -Dm644 LICENSE "$d/usr/share/licenses/omamobile-tpu/LICENSE"
+install -Dm644 version "$d/usr/share/omamobile/tpu/version"

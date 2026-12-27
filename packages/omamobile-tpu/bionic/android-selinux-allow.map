@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * Version script for android-selinux-allow.c.
+ *
+ * The vendor libselinux exports every entry point with the symbol version
+ * LIBSELINUX_R (`nm -D` shows getpidcon@@LIBSELINUX_R and friends). A plain
+ * LD_PRELOAD definition is unversioned, so the dynamic linker will not let it
+ * satisfy a versioned reference: the call keeps binding to the real libselinux,
+ * which then fails on a kernel without selinuxfs. Building the shim with this
+ * script gives its definitions the same version, so the preload actually
+ * interposes. servicemanager's `Check failed: selinux_status_open(true) >= 0`
+ * and `Did not get context from PID N` are both this problem.
+ *
+ * ioctl takes libc's version (LIBC) and the two libbinder methods
+ * libbinder's (LIBBINDER) for the same reason: servicemanager's and
+ * libbinder's references to them carry those versions (`readelf --dyn-syms`),
+ * and only a definition with the same version stands in for the real one.
+ *
+ * Built by bionic/Makefile (libselinuxshim.so).
+ */
+LIBC {
+	global: ioctl;
+};
+LIBBINDER {
+	global: _ZNK7android14IPCThreadState13getCallingSidEv; _ZN7android7BBinder16setRequestingSidEb;
+};
+LIBSELINUX_R {
+	global: *;
+};

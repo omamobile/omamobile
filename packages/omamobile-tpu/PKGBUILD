@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Derek Ross <derekross@gmail.com>
+pkgname=omamobile-tpu
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile Edge TPU for the Pixel 7 Pro: Google's TPU runtime in a chroot, compile and run any model"
+arch=(aarch64)
+url="https://github.com/derekross/omamobile"
+license=(MIT)
+depends=(bash systemd coreutils diffutils findutils kmod util-linux python python-numpy python-pillow)
+makedepends=(clang lld make)
+
+build() {
+  # Our bionic programs for the chroot: clang and lld alone (bionic/Makefile)
+  make -B -C "$startdir/bionic"
+}
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  "$startdir/install" "$pkgdir"
+}

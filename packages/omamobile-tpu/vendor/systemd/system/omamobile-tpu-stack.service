@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+# The Edge TPU stack at boot: Trusty, GSA and janeiro, then the vendor service
+# manager in the TPU's chroot (omamobile-tpu-stack). The TPU itself stays
+# powered down until a client opens it. The package doesn't enable it: setting
+# the TPU up is the owner's choice, and tools/tpu-provision enables it once it
+# has put Google's files in place (the conditions below);
+# `systemctl disable omamobile-tpu-stack` turns it off again. If a start
+# hangs, the next boot leaves the TPU off (see the script).
+[Unit]
+Description=Omamobile Edge TPU stack (modules and vendor service manager)
+Documentation=file:///usr/share/doc/omamobile-tpu/README.md
+# A provisioned tree, in place or waiting to be taken over
+ConditionPathExists=|/var/lib/omamobile-tpu/chroot/vendor/lib64/libedgetpu_util.so
+ConditionPathExists=|/var/lib/omamobile-tpu/chroot.new/.omamobile-tpu-pending
+# Trusty is shared: the AoC start loads it first, and the fingerprint unit's
+# start depends on whether it is up, so it decides before Trusty comes up here.
+After=local-fs.target systemd-modules-load.service omamobile-aoc.service omamobile-fp.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-tpu-stack start
+ExecStop=/usr/bin/omamobile-tpu-stack stop
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

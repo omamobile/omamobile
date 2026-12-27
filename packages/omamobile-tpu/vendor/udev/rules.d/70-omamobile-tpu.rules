@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# The Edge TPU's device node on the host: 0660 and the render group, as for
+# the kernel's other compute accelerators. (Inside the TPU's chroot,
+# omamobile-tpu-chroot makes a node of its own: 0660, root:omamobile-tpu.)
+SUBSYSTEM=="edgetpu", KERNEL=="janeiro", GROUP="render", MODE="0660"

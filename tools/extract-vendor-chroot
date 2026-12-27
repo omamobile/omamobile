@@ -23,6 +23,13 @@
 #          and config files, for omamobile-waves-host. Libraries only: no
 #          vendor or system binaries, no binder, no device nodes.
 #          device/cheetah/AOC-TUNING-RESEARCH.md.
+#  edgetpu The Edge TPU stack (omamobile-tpu): the TPU runtime
+#          (libedgetpu_util), its compiler (libedgetpu_tflite_compiler), the
+#          vendor service manager, the TPU firmware
+#          (/vendor/firmware/google/edgetpu-janeiro.fw) and the libraries the
+#          runtime loads at run time. Builds CP4A.261105.040.A1 and
+#          CP2A.260705.006 are validated (tools/tpu-provision).
+#          device/cheetah/TPU-PLAN.md.
 #
 # These binaries are Google's and not ours to redistribute, so Omamobile
 # never ships them: this tool takes exactly what the profile needs from an
@@ -55,6 +62,9 @@ RUNTIME_FILES=(bin/linker64 lib64/bionic/libc.so lib64/bionic/libm.so
 profile_lists() {
   VENDOR_LIBS=()
   VENDOR_OPT_DIRS=()
+  # SYSTEM_LIBS: system libraries loaded at run time (dlopen()), copied with
+  # their closure
+  SYSTEM_LIBS=()
   case $1 in
     gnss)
       VENDOR_BINS=(bin/hw/lhd bin/hw/gpsd)
@@ -141,7 +151,25 @@ profile_lists() {
       SYSTEM_FILES=(system/build.prop)
       SYSTEM_DIRS=()
       ;;
-    *) die "unknown profile '$1' (known: gnss, gnss-slsi, modem, modem-svc, waves)" ;;
+    edgetpu)
+      # What the TPU's clients load (read from their memory maps on a working
+      # phone, 2026-12-03): the runtime, which dlopen()s the stats, app
+      # service and metrics libraries, the compiler, and the vendor service
+      # manager they register with. Google's TPU services start only when a
+      # client asks for them, and none here does, so none is taken.
+      VENDOR_BINS=()
+      VENDOR_LIBS=(lib64/libedgetpu_util.so lib64/libedgetpu_tflite_compiler.so
+                   lib64/libmetrics_logger.so lib64/android.frameworks.stats-V2-ndk.so
+                   lib64/com.google.edgetpu_app_service-V3-ndk.so)
+      VENDOR_FILES=(firmware/google/edgetpu-janeiro.fw)
+      # servicemanager reads the VINTF manifests to answer isDeclared().
+      VENDOR_DIRS=(etc/vintf)
+      SYSTEM_BINS=(system/bin/servicemanager)
+      SYSTEM_LIBS=(system/lib64/libbinder_ndk.so system/lib64/liblog.so)
+      SYSTEM_FILES=()
+      SYSTEM_DIRS=(system/etc/vintf)
+      ;;
+    *) die "unknown profile '$1' (known: edgetpu, gnss, gnss-slsi, modem, modem-svc, waves)" ;;
   esac
 }
 
@@ -182,6 +210,17 @@ profile_check() {
       grep -q '^\[CUSTOM_ACTION_258\]' "$1/vendor/etc/waves_config.ini" ||
         die "waves_config.ini has no custom action 258 (preset selection)"
       ;;
+    edgetpu)
+      local f
+      for f in DarwinnDelegate_CreateVirtualDevice DarwinnApi2_VirtualDevice_RegisterGraphByBuffer; do
+        grep -aq "$f" "$1/vendor/lib64/libedgetpu_util.so" ||
+          die "libedgetpu_util.so has no $f (not the runtime omamobile-tpu's client knows)"
+      done
+      grep -aq CompileTfliteFlatbuffer2 "$1/vendor/lib64/libedgetpu_tflite_compiler.so" ||
+        die "libedgetpu_tflite_compiler.so has no CompileTfliteFlatbuffer2"
+      [[ -s "$1/vendor/firmware/google/edgetpu-janeiro.fw" ]] ||
+        die "no TPU firmware in the image"
+      ;;
   esac
 }
 
@@ -191,7 +230,7 @@ Usage: extract-vendor-chroot -p PROFILE [-d DEVICE] [-o OUTDIR] [-w WORKDIR] [-f
 
   SOURCE   Google factory zip (DEVICE-*-factory-*.zip) or the
            image-DEVICE-*.zip inside it
-  -p NAME  profile: gnss, gnss-slsi (tegu), modem, modem-svc (stallion), waves
+  -p NAME  profile: edgetpu (cheetah), gnss, gnss-slsi (tegu), modem, modem-svc (stallion), waves
   -o DIR   output directory (default: ./out/vendor-chroot-PROFILE)
   -w DIR   scratch directory for vendor.img and system.img, about 2.5 GB
            (default: a temp dir in \$TMPDIR)
@@ -431,7 +470,7 @@ for b in "${VENDOR_BINS[@]}" "${VENDOR_LIBS[@]}"; do
   [[ -f "$WORK/v/$b" ]] || die "/vendor/$b is missing from this image"
   walk "$WORK/v/$b" vendor
 done
-for b in "${SYSTEM_BINS[@]}"; do
+for b in "${SYSTEM_BINS[@]}" "${SYSTEM_LIBS[@]}"; do
   [[ -f "$WORK/s/$b" ]] || die "/$b is missing from this image"
   walk "$WORK/s/$b" system
 done
@@ -451,7 +490,7 @@ for d in "${VENDOR_OPT_DIRS[@]}"; do
   if [[ -d "$WORK/v/$d" ]]; then mkdir -p "$root/vendor/$d"; cp -a "$WORK/v/$d/." "$root/vendor/$d/"
   else echo "note: /vendor/$d is not in this image; skipped" >&2; fi
 done
-for b in "${SYSTEM_BINS[@]}" "${SYSTEM_FILES[@]}"; do put "$WORK/s/$b" "$b"; done
+for b in "${SYSTEM_BINS[@]}" "${SYSTEM_LIBS[@]}" "${SYSTEM_FILES[@]}"; do put "$WORK/s/$b" "$b"; done
 for d in "${SYSTEM_DIRS[@]}"; do mkdir -p "$root/$d"; cp -a "$WORK/s/$d/." "$root/$d/"; done
 for f in "${RUNTIME_FILES[@]}"; do put "$WORK/r/$f" "apex/com.android.runtime/$f"; done
 mkdir -p "$root/system/bin"

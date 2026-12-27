@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""omamobile-tpu-exec: run a bionic program of the TPU's chroot.
+
+  omamobile-tpu-exec daemon PATH [ARGS...]        become a service (in the namespace)
+  omamobile-tpu-exec run PATH [ARGS...]           run it, its output captured
+  omamobile-tpu-exec serve [--log FILE] [--env K=V]... PATH [ARGS...]
+                                                  exec it with standard input
+                                                  as fd 3 and standard output
+                                                  as fd 4 (the TPU server)
+
+The program runs in the chroot's mount, network and PID namespaces (omamobile-tpu-chroot's,
+joined through the pidfile of the namespace's PID 1; "daemon" runs where it is
+started, inside them), chrooted, as the package's system user omamobile-tpu
+(TPU_UID/TPU_GID override it). A process outside joins the PID namespace by a
+fork: the parent stays outside, hands TERM, INT and HUP on, and ends as its
+child does. Only the exec'd program sees the chroot's environment: an
+LD_PRELOAD of bionic shims would break any glibc process.
+
+Environment: OMAMOBILE_TPU_ROOT (the chroot), OMAMOBILE_TPU_RUN (the
+pidfile), TPU_UID, TPU_GID, PRELOAD, TPU_TIMEOUT ("run", seconds, default
+60), LOG and LOG_MAX ("daemon": its log and the log's size cap in bytes).
+"""
+import os
+import pwd
+import resource
+import signal
+import sys
+import time
+
+ROOT = os.environ.get("OMAMOBILE_TPU_ROOT", "/var/lib/omamobile-tpu/chroot")
+RUN = os.environ.get("OMAMOBILE_TPU_RUN", "/run/omamobile-tpu")
+LIBRARY_PATH = ("/apex/com.android.tethering/lib64:/system_ext/lib64:/vendor/lib64:"
+                "/system/lib64:/apex/com.android.runtime/lib64/bionic")
+TPU_USER = "omamobile-tpu"
+
+
+def fail(message):
+    sys.stderr.write("omamobile-tpu-exec: %s\n" % message)
+    return 1
+
+
+def bionic_env(extra=()):
+    env = {"LD_LIBRARY_PATH": LIBRARY_PATH,
+           "PATH": "/system/bin:/vendor/bin",
+           "ANDROID_ROOT": "/system",
+           "ANDROID_DATA": "/data"}
+    if os.environ.get("PRELOAD"):
+        env["LD_PRELOAD"] = os.environ["PRELOAD"]
+    for item in extra:
+        key, _, value = item.partition("=")
+        env[key] = value
+    return env
+
+
+def namespace():
+    """The stack's mount, network and PID namespaces (paths in /proc), or None."""
+    try:
+        with open(os.path.join(RUN, "ns.pid")) as handle:
+            pid = int(handle.read().strip())
+        with open("/proc/%d/cmdline" % pid, "rb") as handle:
+            if b"omamobile-tpu-chroot\0inner" not in handle.read():
+                return None
+        return ("/proc/%d/ns/mnt" % pid, "/proc/%d/ns/net" % pid, "/proc/%d/ns/pid" % pid)
+    except (OSError, ValueError):
+        return None
+
+
+def ids():
+    if os.environ.get("TPU_UID"):
+        uid = int(os.environ["TPU_UID"])
+        gid = int(os.environ.get("TPU_GID") or uid)
+    else:
+        entry = pwd.getpwnam(TPU_USER)
+        uid, gid = entry.pw_uid, entry.pw_gid
+    if uid == 0 or gid == 0:
+        raise OSError("the TPU user must not be root")
+    return uid, gid
+
+
+def join_pid(path):
+    """Join the PID namespace at PATH: fork, and wait here, outside, for the child."""
+    fd = os.open(path, os.O_RDONLY)
+    os.setns(fd, os.CLONE_NEWPID)
+    os.close(fd)
+    child = os.fork()
+    if not child:
+        return
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, lambda n, frame: os.kill(child, n))
+    _, status = os.waitpid(child, 0)
+    code = os.waitstatus_to_exitcode(status)
+    os._exit(code if code >= 0 else 128 - code)
+
+
+def enter(ns):
+    """In a fresh child: join NS, chroot, drop to the TPU user."""
+    uid, gid = ids()
+    if ns:
+        mnt, net, pidns = ns
+        # Network and mount namespaces, then the PID namespace (by a fork)
+        if os.readlink(net) != os.readlink("/proc/self/ns/net"):
+            fd = os.open(net, os.O_RDONLY)
+            os.setns(fd, os.CLONE_NEWNET)
+            os.close(fd)
+        if os.readlink(mnt) != os.readlink("/proc/self/ns/mnt"):
+            fd = os.open(mnt, os.O_RDONLY)
+            os.setns(fd, os.CLONE_NEWNS)
+            os.close(fd)
+        if os.readlink(pidns) != os.readlink("/proc/self/ns/pid"):
+            join_pid(pidns)
+    os.chroot(ROOT)
+    os.chdir("/")
+    os.setgroups([])
+    os.setgid(gid)
+    os.setuid(uid)
+
+
+def spawn(path, args, ns, stdout_fd):
+    pid = os.fork()
+    if pid:
+        return pid
+    try:
+        os.setsid()
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.dup2(stdout_fd, 1)
+        os.dup2(stdout_fd, 2)
+        enter(ns)
+        os.execve(path, [path] + args, bionic_env())
+    except Exception as error:  # noqa: BLE001 - the child reports and exits
+        os.write(2, ("omamobile-tpu-exec: %s: %s\n" % (path, error)).encode())
+    os._exit(127)
+
+
+def daemon(path, args):
+    """Become PATH in place, its output to LOG (run by the namespace's PID 1)."""
+    log = os.environ.get("LOG") or os.path.join(RUN, os.path.basename(path) + ".log")
+    out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644)
+    logmax = int(os.environ.get("LOG_MAX") or 0)
+    if logmax > 0:
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (logmax, logmax))
+    os.dup2(out, 1)
+    os.dup2(out, 2)
+    enter(None)
+    os.execve(path, [path] + args, bionic_env())
+    return 127
+
+
+def run(path, args):
+    ns = namespace()
+    if ns is None:
+        return fail("the TPU stack is not running (systemctl start omamobile-tpu-stack)")
+    r, w = os.pipe()
+    pid = spawn(path, args, ns, w)
+    os.close(w)
+    os.set_blocking(r, False)
+    limit = float(os.environ.get("TPU_TIMEOUT", "60"))
+    deadline = time.monotonic() + limit
+    out, rc = b"", None
+    while rc is None and time.monotonic() < deadline:
+        try:
+            out += os.read(r, 65536)
+        except BlockingIOError:
+            pass
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done == pid:
+            rc = os.waitstatus_to_exitcode(status)
+        else:
+            time.sleep(0.05)
+    if rc is None:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        os.waitpid(pid, 0)
+    os.set_blocking(r, True)
+    while True:
+        chunk = os.read(r, 65536)
+        if not chunk:
+            break
+        out += chunk
+    os.close(r)
+    sys.stdout.write(out.decode("utf-8", "replace"))
+    if rc is None:
+        fail("%s: no answer in %.0f s, stopped" % (path, limit))
+        return 124
+    return 0 if rc == 0 else 1
+
+
+def serve(argv):
+    log, extra = os.devnull, []
+    while argv and argv[0].startswith("--"):
+        option = argv.pop(0)
+        if option == "--":
+            break
+        if option == "--log":
+            log = argv.pop(0)
+        elif option == "--env":
+            extra.append(argv.pop(0))
+        else:
+            return fail("unknown option " + option)
+    if not argv:
+        return fail("serve: no program")
+    ns = namespace()
+    if ns is None:
+        return fail("the TPU stack is not running (systemctl start omamobile-tpu-stack)")
+    os.dup2(0, 3)
+    os.dup2(1, 4)
+    os.set_inheritable(3, True)
+    os.set_inheritable(4, True)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    out = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    os.dup2(out, 1)
+    os.dup2(out, 2)
+    enter(ns)
+    os.close(out)
+    os.close(null)
+    os.execve(argv[0], argv, bionic_env(extra))
+    return 127
+
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else ""
+    if mode == "daemon" and len(argv) >= 3:
+        return daemon(argv[2], argv[3:])
+    if mode == "run" and len(argv) >= 3:
+        return run(argv[2], argv[3:])
+    if mode == "serve":
+        return serve(argv[2:])
+    sys.stderr.write(__doc__.split("\n\n")[0] + "\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

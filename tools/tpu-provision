@@ -1,0 +1,163 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# tpu-provision: build the Edge TPU chroot omamobile-tpu runs from, out of the
+# owner's own factory image, and put it on the phone.
+#
+#   tools/tpu-provision [--dry-run] [--build-only] [--replace] [-o OUT]
+#                       --factory FACTORY.zip
+#
+# Laptop side (no phone):
+#   1. bash tools/extract-vendor-chroot -p edgetpu: Google's TPU runtime, compiler,
+#      firmware and service manager from FACTORY.zip, unmodified. Only the
+#      factory images of builds CP4A.261105.040.A1 (the default, the
+#      descriptor's TPU_BUILD) and CP2A.260705.006 are validated (the TPU
+#      compiler patch in tpu-compile knows these two), on any bootloader the
+#      phone runs;
+#   2. the self-test's public files (Coral's bird classifier, its labels and
+#      test picture, github.com/google-coral/test_data, Apache-2.0, pinned as
+#      omamobile-tpu's selftest.py pins them), so a phone without internet can
+#      run omamobile-tpu-selftest (skipped with a note when this computer is
+#      offline).
+# Nothing is compiled here: our bionic programs (the server, tpu-compile,
+# tpu-svcwait and two shims) ship in the omamobile-tpu package, and
+# omamobile-tpu-stack copies them into the chroot at every start.
+# Phone side (skipped with --build-only; --dry-run reads the phone and prints
+# what it would write, after the laptop side):
+#   the tree to /var/lib/omamobile-tpu/chroot.new, the firmware to
+#   /usr/lib/firmware/updates/google/edgetpu-janeiro.fw (an existing different
+#   file kept as .prev-DATE), the self-test files to
+#   /var/lib/omamobile-tpu/selftest. Before anything is extracted it refuses
+#   another phone, a phone without omamobile-tpu, a kernel without the TPU,
+#   and a phone that already has a chroot without --replace. The new tree
+#   waits in chroot.new; omamobile-tpu-stack takes it over at its next start
+#   (now, when the stack is stopped; else at the next boot): the old tree
+#   becomes chroot.prev-DATE and its /data (compiled graphs) moves into the
+#   new one.
+#
+# Everything Google's stays on the owner's machines: OUT and the phone. Never
+# commit or share OUT.
+set -euo pipefail
+
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+dry=0 build_only=0 replace=0 factory="" OUT=out/tpu-provision
+while (($#)); do
+  case $1 in
+    --dry-run) dry=1 ;;
+    --build-only) build_only=1 ;;
+    --replace) replace=1 ;;
+    --factory) factory=${2:?}; shift ;;
+    -o) OUT=${2:?}; shift ;;
+    -h|--help) awk 'NR > 2 && !/^#/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "$(dirname -- "$0")/tpu-provision"; exit 0 ;;
+    *) die "unknown option $1 (--help)" ;;
+  esac
+  shift
+done
+[[ -f $factory ]] || die "--factory: the owner's cheetah factory zip"
+# Paths given are the caller's; the tools are found from the repository (or
+# a release bundle's tools/ folder)
+factory=$(realpath -- "$factory") OUT=$(realpath -m -- "$OUT")
+cd -- "$(dirname -- "$0")/.."
+# Through bash, so a release bundle that lost its files' execute bits still works
+phone() { if [[ -n ${PHONE_SSH:-} ]]; then "$PHONE_SSH" "$@"; else bash tools/phone-ssh "$@"; fi; }
+
+# The builds validated on hardware (device/cheetah/TPU-PLAN.md), as the
+# descriptor's TPU_BUILDS names them; tpu-compile carries a patch for each.
+VALIDATED=(
+  "google/cheetah/cheetah:17/CP4A.261105.040.A1/16581829:user/release-keys"
+  "google/cheetah/cheetah:17/CP2A.260705.006/15641320:user/release-keys"
+)
+
+# --- 0. the phone, before the long extraction -----------------------------------
+P=/var/lib/omamobile-tpu
+if ((!build_only)); then
+  compat=$(phone "tr '\0' ' ' </proc/device-tree/compatible") || die "the phone doesn't answer over USB (tools/phone-ssh)"
+  [[ $compat == google,gs201-cheetah* ]] || die "the phone is not a Pixel 7 Pro: $compat"
+  phone "test -x /usr/lib/omamobile-tpu/bionic/vendor/bin/tpu-server" ||
+    die "omamobile-tpu is not installed on the phone (sudo pacman -S omamobile-tpu)"
+  phone "ls /sys/bus/platform/devices/*.janeiro/of_node/power-domains >/dev/null 2>&1" ||
+    die "the phone's kernel has no Edge TPU (a kernel with the TPU series is needed)"
+  if phone "test -e $P/chroot" && ((!replace)); then
+    die "$P/chroot exists: --replace keeps it as chroot.prev-DATE and puts the new tree in place"
+  fi
+fi
+
+# --- 1. the vendor tree -------------------------------------------------------
+X=$OUT/extract
+say "Extracting the edgetpu profile"
+mkdir -p "$OUT/work"
+tools/extract-vendor-chroot -p edgetpu -o "$X" -w "$OUT/work" "$factory" >"$OUT/extract.log" 2>&1 ||
+  { tail -5 "$OUT/extract.log" >&2; die "extract failed (log: $OUT/extract.log)"; }
+src=$(cat "$X/SOURCE")
+ok=0
+for v in "${VALIDATED[@]}"; do [[ $src == "$v" ]] && ok=1; done
+((ok)) || die "the image is $src; only these are validated: ${VALIDATED[*]}"
+say "Google's build $(cut -d/ -f4 <<<"$src") (validated)"
+T=$OUT/root
+rm -rf "$T"; cp -a "$X/root" "$T"
+
+# --- 2. the self-test's files ------------------------------------------------
+COMMIT=104342d2d3480b3e66203073dac24f4e2dbb4c41
+SELFTEST_FILES=(
+  "mobilenet_v2_1.0_224_inat_bird_quant.tflite 350fcd8cf1df1560060d464595dfed8b174b05792788052896004848d9ad04f9"
+  "inat_bird_labels.txt a16108dfe3f8daff015b87a97ab6a17e717b9b1bccd719f6d8f747746d7b9277"
+  "parrot.jpg a8fba9e7e29439fa414c13129aad661f2289ff891231920a7c33641b076f1833"
+)
+fetch_selftest() {
+  local entry name sum
+  mkdir -p "$OUT/selftest"
+  for entry in "${SELFTEST_FILES[@]}"; do
+    name=${entry% *} sum=${entry#* }
+    [[ -f $OUT/selftest/$name && $(sha256sum < "$OUT/selftest/$name" | cut -d' ' -f1) == "$sum" ]] && continue
+    curl -q -fsSL --proto =https --max-time 120 -o "$OUT/selftest/$name.part" \
+      "https://raw.githubusercontent.com/google-coral/test_data/$COMMIT/$name" &&
+      [[ $(sha256sum < "$OUT/selftest/$name.part" | cut -d' ' -f1) == "$sum" ]] || { rm -f "$OUT/selftest/$name.part"; return 1; }
+    mv -f "$OUT/selftest/$name.part" "$OUT/selftest/$name"
+  done
+}
+selftest=1
+fetch_selftest ||
+  { echo "note: the self-test's files could not be fetched; omamobile-tpu-selftest can't run until they are on the phone (run this again with a network)" >&2; selftest=0; }
+
+mkdir -p "$OUT/firmware"
+mv "$T/vendor/firmware/google/edgetpu-janeiro.fw" "$OUT/firmware/edgetpu-janeiro.fw"
+# Readable by all whatever the caller's umask: the stack runs as omamobile-tpu,
+# and under umask 077 the extraction's directories come out 0700
+chmod -R u+w,go-w,a+rX "$T"
+(cd "$T" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum) >"$OUT/MANIFEST"
+cp "$X/SOURCE" "$OUT/SOURCE"
+say "$(wc -l <"$OUT/MANIFEST") files, $(du -sh "$T" | cut -f1), firmware $(sha256sum "$OUT/firmware/edgetpu-janeiro.fw" | cut -c1-16), in $OUT"
+((build_only)) && exit 0
+
+# --- 3. the phone -------------------------------------------------------------
+stamp=$(date +%Y%m%d-%H%M%S)
+run() { if ((dry)); then echo "would run on the phone: $*"; else phone "$@"; fi; }
+if ((dry)); then echo "would copy $T to $P/chroot.new and check it against MANIFEST"; else
+  say "Copying the tree to $P/chroot.new"
+  phone "rm -rf $P/chroot.new && mkdir -p $P/chroot.new"
+  tar -C "$T" -cf - . | phone "tar -C $P/chroot.new -xmf - --no-same-owner"
+  phone "cd $P/chroot.new && sha256sum --quiet -c -" <"$OUT/MANIFEST" || die "the copy on the phone does not match"
+fi
+if ((selftest)); then
+  for f in "$OUT"/selftest/*; do
+    run "mkdir -p $P/selftest && cat > $P/selftest/${f##*/}.new && mv -f $P/selftest/${f##*/}.new $P/selftest/${f##*/}" <"$f"
+  done
+fi
+FW=/usr/lib/firmware/updates/google/edgetpu-janeiro.fw
+run "mkdir -p ${FW%/*} && cat > $FW.new && if cmp -s $FW.new $FW; then rm $FW.new; else { [ ! -e $FW ] || cp -a $FW $FW.prev-$stamp; } && mv $FW.new $FW; fi" <"$OUT/firmware/edgetpu-janeiro.fw"
+# The stack takes the new tree over at its next start, keeping the old tree's
+# /data (the owner's compiled graphs): now if it is not running, else at the
+# next boot or restart. Nothing is mounted on the host, so the takeover is a
+# rename.
+run "touch $P/chroot.new/.omamobile-tpu-pending"
+# The package enables nothing: setting the TPU up is the owner's choice, and
+# this is where the stack is enabled, so it starts at every boot from now on
+# (systemctl disable omamobile-tpu-stack turns that off again).
+run "systemctl enable omamobile-tpu-stack"
+if phone "systemctl is-active -q omamobile-tpu-stack"; then
+  say "Provisioned. The TPU stack is running: the new tree takes over at the next boot (or: systemctl restart omamobile-tpu-stack)"
+else
+  run "systemctl start omamobile-tpu-stack"
+  say "Provisioned; the TPU stack is up and starts at every boot (omamobile-tpu-selftest checks it)"
+fi
