@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nothing Phone (3a) Qualcomm rmtfs (read-only RAM-shadow copies)
+ConditionPathExists=/var/lib/omamobile/modem-efs/modem_fs1
+After=local-fs.target systemd-udevd.service
+
+[Service]
+ExecStartPre=/usr/lib/omamobile/asteroids-modem rmtfs-prepare
+ExecStart=/usr/bin/rmtfs -r -v -o /var/lib/omamobile/modem-efs
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,86 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# asteroids-modem rmtfs-prepare|start: guarded Qualcomm SM7635 (milos) modem
+# startup helper for Nothing Phone (3a).
+#
+# Safety invariants:
+# - Never points rmtfs at UFS block devices (only -r RAM-shadow copies under
+#   /var/lib/omamobile/modem-efs).
+# - Refuses to start if IPA is disabled/unbound or any live UFS NV partition
+#   (modemst1, modemst2, fsg, fsc) is not ro=1.
+# - Sets remoteproc recovery=disabled before starting MPSS and never stops
+#   MPSS (stopping MPSS risks a hard reset on 7.3; reboot instead).
+# - Never prints or logs IMEI, IMSI, ICCID, AID, or phone numbers.
+set -eu
+
+EFS_DIR=/var/lib/omamobile/modem-efs
+
+log() { echo "asteroids-modem: $*"; }
+
+modem_rproc() {
+  for r in /sys/class/remoteproc/remoteproc*; do
+    [ "$(cat "$r/name" 2>/dev/null || true)" = "modem" ] && { echo "$r"; return 0; }
+  done
+  return 1
+}
+
+check_nv_ro() {
+  for p in modemst1 modemst2 fsg fsc; do
+    dev=$(readlink -f "/dev/disk/by-partlabel/$p" 2>/dev/null || true)
+    [ -b "$dev" ] || continue
+    ro=$(blockdev --getro "$dev" 2>/dev/null || echo 0)
+    [ "$ro" = "1" ] || { log "REFUSING: $p ($dev) is not read-only (ro=$ro)"; return 1; }
+  done
+}
+
+case "${1:-}" in
+  rmtfs-prepare)
+    dt=/sys/firmware/devicetree/base/soc@0/ipa@3f40000
+    [ -d "$dt" ] && [ "$(tr -d '\0' < "$dt/status" 2>/dev/null || true)" = "okay" ] || {
+      log "IPA node not enabled in DTB; skipping modem"
+      exit 1
+    }
+    check_nv_ro
+    for f in modem_fs1 modem_fs2 modem_fsg modem_fsc; do
+      [ -r "$EFS_DIR/$f" ] || { log "missing EFS copy $EFS_DIR/$f"; exit 1; }
+    done
+    modprobe rmtfs_mem 2>/dev/null || true
+    for _ in $(seq 20); do [ -c /dev/qcom_rmtfs_mem1 ] && break; sleep 0.5; done
+    [ -c /dev/qcom_rmtfs_mem1 ] || { log "missing /dev/qcom_rmtfs_mem1"; exit 1; }
+    modprobe ipa 2>/dev/null || true
+    for _ in $(seq 30); do [ -e /sys/bus/platform/devices/3f40000.ipa/driver ] && break; sleep 0.5; done
+    [ -e /sys/bus/platform/devices/3f40000.ipa/driver ] || { log "IPA driver did not bind"; exit 1; }
+    modprobe rmnet 2>/dev/null || true
+    log "IPA, rmnet, rmtfs_mem, and read-only NV checks passed"
+    ;;
+  start)
+    check_nv_ro
+    [ -e /sys/bus/platform/devices/3f40000.ipa/driver ] || { log "IPA not bound; refusing MPSS start"; exit 1; }
+    r=""
+    for _ in $(seq 40); do r=$(modem_rproc) && break; sleep 0.5; done
+    [ -n "$r" ] || { log "no modem remoteproc present"; exit 1; }
+    echo disabled > "$r/recovery" 2>/dev/null || true
+    if [ "$(cat "$r/state")" != "running" ]; then
+      echo start > "$r/state"
+    fi
+    for _ in $(seq 60); do
+      st=$(cat "$r/state")
+      [ "$st" = "running" ] && break
+      [ "$st" = "crashed" ] && { log "MPSS crashed during startup"; exit 1; }
+      sleep 0.5
+    done
+    [ "$(cat "$r/state")" = "running" ] || { log "MPSS state=$(cat "$r/state")"; exit 1; }
+    if command -v qmicli >/dev/null 2>&1; then
+      for _ in $(seq 20); do
+        qmicli -p -d qrtr://0 --dms-get-operating-mode >/dev/null 2>&1 && break
+        sleep 1
+      done
+      qmicli -p -d qrtr://0 --dms-set-operating-mode=online >/dev/null 2>&1 || true
+    fi
+    log "MPSS running and online"
+    ;;
+  *)
+    echo "usage: $0 rmtfs-prepare|start" >&2
+    exit 2
+    ;;
+esac

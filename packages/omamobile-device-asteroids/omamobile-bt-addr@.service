@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Program deterministic Bluetooth BD_ADDR for %I (WCN6750 / SM7635)
+After=systemd-modules-load.service
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=20
+ExecStart=/usr/lib/omamobile/asteroids-bt-addr %I

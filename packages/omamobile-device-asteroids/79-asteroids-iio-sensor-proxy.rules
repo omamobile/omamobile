@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Upstream 80-iio-sensor-proxy.rules only tags ssc-light and ssc-compass for
+# /dev/fastrpc-adsp*; asteroids's ADSP SSC also serves accelerometer and
+# proximity. Qualcomm SSC reports proper acceleration (+Y upright, +Z face-up),
+# so invert X and Y to match iio-sensor-proxy's orientation frame.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel ssc-light ssc-proximity ssc-compass"
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"
+ACTION!="remove", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="hexagonrpcd-adsp-sensorspd.service"

@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+cd "$(dirname "$0")/.."
+
+sh -n reboot
+sh -n asteroids-wlan-mac
+sh -n asteroids-bt-addr
+sh -n asteroids-modem
+sh -n uwsm/env.d/20-omamobile-asteroids-graphics
+bash -n PKGBUILD
+
+# Verify required files and non-empty version
+ver=$(cat version)
+[ -n "$ver" ]
+for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-addr \
+         20-usb-gadget.network 10-omamobile-usb.conf \
+         10-omamobile-wifi-powersave.conf sshd-omamobile.conf sshd.sysusers \
+         omamobile-mirrorlist 10-omamobile-storage.rules \
+         79-asteroids-iio-sensor-proxy.rules 10-asteroids-hexagonrpcd.conf \
+         10-asteroids-sensors.conf 70-asteroids.conf \
+         uwsm/env.d/20-omamobile-asteroids-graphics \
+         80-asteroids-gpu.rules 90-asteroids-wlan-mac.rules \
+         90-asteroids-bt-addr.rules omamobile-bt-addr@.service \
+         asteroids-modem omamobile-asteroids-rmtfs.service \
+         omamobile-asteroids-tqftpserv.service omamobile-asteroids-modem.service \
+         10-asteroids-modemmanager.conf \
+         50-asteroids-modules.conf hypr/device.lua; do
+  [ -r "$f" ] || { echo "missing $f" >&2; exit 1; }
+done
+
+grep -qx 'FD_MESA_DEBUG=gmem' 70-asteroids.conf
+grep -qx 'export FD_MESA_DEBUG=gmem' uwsm/env.d/20-omamobile-asteroids-graphics
+grep -qx 'ExecStart=/usr/bin/rmtfs -r -v -o /var/lib/omamobile/modem-efs' omamobile-asteroids-rmtfs.service
+! grep -q -- ' -P' omamobile-asteroids-rmtfs.service
+! grep -q '^ExecStop=' omamobile-asteroids-modem.service
+
+# Check reboot-to.c compiles cleanly on aarch64 hosts (or inside ALARM container)
+if [ "$(uname -m)" = "aarch64" ] && command -v gcc >/dev/null 2>&1; then
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+    -fno-asynchronous-unwind-tables -Oz -o "$tmp/reboot-to" reboot-to.c
+  echo "ok - reboot-to compiled natively on aarch64"
+fi
+
+# Verify Lua syntax when luac is installed
+if command -v luac >/dev/null 2>&1; then
+  luac -p hypr/device.lua
+fi
+
+echo "ok - omamobile-device-asteroids scripts, rules, and packaging"

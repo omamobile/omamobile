@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# USB CDC NCM gadget networking after switch_root (host is 172.16.42.2).
+# Metric 900 keeps Wi-Fi (NetworkManager metric 600) as the preferred route.
+[Match]
+Name=usb0
+
+[Network]
+Address=172.16.42.1/24
+DNS=1.1.1.1
+ConfigureWithoutCarrier=yes
+
+[Route]
+Gateway=172.16.42.2
+Metric=900

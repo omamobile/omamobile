@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Program a deterministic locally-administered BD_ADDR for WCN6750 Bluetooth
+# asynchronously via systemd (never block udev while btqca downloads firmware).
+ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci[0-9]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-bt-addr@%k.service"

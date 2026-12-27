@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Assign a deterministic locally-administered unicast MAC to WCN6750 wlan0
+# when ath11k registers it with an all-zero address (verified on A059 / SM7635).
+set -eu
+
+IFACE="${1:-wlan0}"
+ADDR_PATH="/sys/class/net/$IFACE/address"
+
+[ -r "$ADDR_PATH" ] || exit 0
+CUR_MAC=$(cat "$ADDR_PATH" 2>/dev/null || true)
+[ "$CUR_MAC" = "00:00:00:00:00:00" ] || exit 0
+
+SEED=""
+if [ -r /sys/devices/soc0/serial_number ]; then
+  SEED=$(tr -dc '0-9a-fA-F' </sys/devices/soc0/serial_number 2>/dev/null || true)
+fi
+if [ -z "$SEED" ] && [ -r /etc/machine-id ]; then
+  SEED=$(tr -dc '0-9a-fA-F' </etc/machine-id 2>/dev/null || true)
+fi
+[ -n "$SEED" ] || SEED="76350590"
+
+HEX=$(printf '%s' "$SEED" | sha256sum | cut -c1-10)
+B1=$(printf '%s' "$HEX" | cut -c1-2)
+B2=$(printf '%s' "$HEX" | cut -c3-4)
+B3=$(printf '%s' "$HEX" | cut -c5-6)
+B4=$(printf '%s' "$HEX" | cut -c7-8)
+B5=$(printf '%s' "$HEX" | cut -c9-10)
+
+# 02:xx:xx:xx:xx:xx -> locally administered (bit 1 = 1), unicast (bit 0 = 0).
+exec ip link set dev "$IFACE" address "02:$B1:$B2:$B3:$B4:$B5"

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nothing Phone (3a) Qualcomm QRTR TFTP service (MCFG from /lib/firmware)
+ConditionPathExists=/var/lib/omamobile/modem-efs/modem_fs1
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/bin/tqftpserv
+Restart=on-failure
+RestartSec=5
+StateDirectory=tqftpserv
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tqftpserv
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

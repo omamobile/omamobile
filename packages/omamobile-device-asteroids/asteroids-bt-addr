@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Assign a deterministic locally-administered public BD_ADDR to WCN6750 hci0
+# when btqca leaves the controller unconfigured (verified on A059 / SM7635).
+set -eu
+
+IDX="${1:-0}"
+IDX="${IDX#hci}"
+
+command -v btmgmt >/dev/null 2>&1 || exit 0
+# Wait briefly for btqca UART firmware download to finish before querying mgmt.
+i=0
+while [ "$i" -lt 15 ]; do
+  if timeout 2 btmgmt --index "$IDX" config 2>/dev/null | grep -q 'missing options:.*public-address'; then
+    break
+  fi
+  if timeout 2 btmgmt --index "$IDX" info 2>/dev/null | grep -q 'addr '; then
+    exit 0
+  fi
+  sleep 1
+  i=$((i + 1))
+done
+timeout 2 btmgmt --index "$IDX" config 2>/dev/null | grep -q 'missing options:.*public-address' || exit 0
+
+SEED=""
+if [ -r /sys/devices/soc0/serial_number ]; then
+  SEED=$(tr -dc '0-9a-fA-F' </sys/devices/soc0/serial_number 2>/dev/null || true)
+fi
+if [ -z "$SEED" ] && [ -r /etc/machine-id ]; then
+  SEED=$(tr -dc '0-9a-fA-F' </etc/machine-id 2>/dev/null || true)
+fi
+[ -n "$SEED" ] || SEED="76350590"
+
+HEX=$(printf 'bt-%s' "$SEED" | sha256sum | cut -c1-10 | tr 'a-f' 'A-F')
+B1=$(printf '%s' "$HEX" | cut -c1-2)
+B2=$(printf '%s' "$HEX" | cut -c3-4)
+B3=$(printf '%s' "$HEX" | cut -c5-6)
+B4=$(printf '%s' "$HEX" | cut -c7-8)
+B5=$(printf '%s' "$HEX" | cut -c9-10)
+
+# 02:xx:xx:xx:xx:xx -> locally administered (bit 1 = 1), unicast (bit 0 = 0).
+exec btmgmt --index "$IDX" public-addr "02:$B1:$B2:$B3:$B4:$B5"

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Adreno 810 (freedreno a8xx on Mesa 26.3): sysmem rendering fails depth-test
+# (depth buffer clear leaves depth at 0.0, so GL_LESS drops all fragments),
+# causing single-draw or low-cost frames in Qt Quick, Chromium, and GL/GLES
+# apps to render black or flicker whenever freedreno picks sysmem over GMEM.
+# Forcing GMEM keeps full hardware Adreno 810 acceleration (UBWC/tiling intact)
+# across the session.
+export FD_MESA_DEBUG=gmem

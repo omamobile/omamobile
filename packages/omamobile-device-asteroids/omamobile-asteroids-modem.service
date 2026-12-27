@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Nothing Phone (3a) Qualcomm MPSS modem startup (IPA + read-only rmtfs)
+ConditionPathExists=/var/lib/omamobile/modem-efs/modem_fs1
+Requires=omamobile-asteroids-rmtfs.service omamobile-asteroids-tqftpserv.service
+After=omamobile-asteroids-rmtfs.service omamobile-asteroids-tqftpserv.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Never stop MPSS on shutdown (stopping remoteproc risks a hard reset on 7.3).
+ExecStart=/usr/lib/omamobile/asteroids-modem start
+
+[Install]
+WantedBy=multi-user.target

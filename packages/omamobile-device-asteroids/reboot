@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# reboot bootloader passes "bootloader" via LINUX_REBOOT_CMD_RESTART2 so
+# PMK8550 nvmem-reboot-mode enters Qualcomm ABL fastboot.
+if [ "${1-}" = bootloader ]; then
+  exec /usr/local/bin/reboot-to bootloader
+fi
+exec /usr/bin/systemctl reboot "$@"

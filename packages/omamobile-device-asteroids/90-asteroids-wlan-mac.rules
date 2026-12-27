@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Assign a deterministic locally-administered MAC if ath11k registers wlan0
+# with an all-zero address on WCN6750 (A059 / SM7635).
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan*", DRIVERS=="ath11k", RUN+="/usr/lib/omamobile/asteroids-wlan-mac %k"

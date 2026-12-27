@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-device-asteroids
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile support for the Nothing Phone (3a) (asteroids / SM7635): reboot-to, USB networking, storage guard, Adreno 810, WCN6750 Wi-Fi/BT, and Hyprland config"
+arch=(aarch64)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+depends=(bash systemd util-linux)
+makedepends=(gcc)
+backup=(etc/pacman.d/omamobile-mirrorlist)
+
+build() {
+  gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+    -fno-asynchronous-unwind-tables -Oz \
+    -o "$srcdir/reboot-to" "$startdir/reboot-to.c"
+}
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  install -Dm755 "$srcdir/reboot-to" "$pkgdir/usr/local/bin/reboot-to"
+  install -Dm755 "$startdir/reboot" "$pkgdir/usr/local/bin/reboot"
+  install -Dm755 "$startdir/asteroids-wlan-mac" \
+    "$pkgdir/usr/lib/omamobile/asteroids-wlan-mac"
+  install -Dm755 "$startdir/asteroids-bt-addr" \
+    "$pkgdir/usr/lib/omamobile/asteroids-bt-addr"
+  install -Dm755 "$startdir/asteroids-modem" \
+    "$pkgdir/usr/lib/omamobile/asteroids-modem"
+
+  install -Dm644 "$startdir/20-usb-gadget.network" \
+    "$pkgdir/usr/lib/systemd/network/20-usb-gadget.network"
+  install -Dm644 "$startdir/10-omamobile-usb.conf" \
+    "$pkgdir/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+  install -Dm644 "$startdir/10-omamobile-wifi-powersave.conf" \
+    "$pkgdir/usr/lib/NetworkManager/conf.d/10-omamobile-wifi-powersave.conf"
+  install -Dm644 "$startdir/sshd-omamobile.conf" \
+    "$pkgdir/etc/ssh/sshd_config.d/omamobile.conf"
+  install -Dm644 "$startdir/sshd.sysusers" \
+    "$pkgdir/usr/lib/sysusers.d/sshd.conf"
+  install -Dm644 "$startdir/omamobile-mirrorlist" \
+    "$pkgdir/etc/pacman.d/omamobile-mirrorlist"
+
+  install -Dm644 "$startdir/10-omamobile-storage.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+  install -Dm644 "$startdir/79-asteroids-iio-sensor-proxy.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/79-asteroids-iio-sensor-proxy.rules"
+  install -Dm644 "$startdir/80-asteroids-gpu.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/80-asteroids-gpu.rules"
+  install -Dm644 "$startdir/90-asteroids-wlan-mac.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/90-asteroids-wlan-mac.rules"
+  install -Dm644 "$startdir/90-asteroids-bt-addr.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/90-asteroids-bt-addr.rules"
+  install -Dm644 "$startdir/omamobile-bt-addr@.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-bt-addr@.service"
+  install -Dm644 "$startdir/omamobile-asteroids-rmtfs.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-rmtfs.service"
+  install -Dm644 "$startdir/omamobile-asteroids-tqftpserv.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-tqftpserv.service"
+  install -Dm644 "$startdir/omamobile-asteroids-modem.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-modem.service"
+  install -Dm644 "$startdir/10-asteroids-modemmanager.conf" \
+    "$pkgdir/usr/lib/systemd/system/ModemManager.service.d/10-asteroids-modemmanager.conf"
+  install -Dm644 "$startdir/10-asteroids-hexagonrpcd.conf" \
+    "$pkgdir/usr/lib/systemd/system/hexagonrpcd-adsp-sensorspd.service.d/10-asteroids-hexagonrpcd.conf"
+  install -Dm644 "$startdir/10-asteroids-sensors.conf" \
+    "$pkgdir/usr/lib/systemd/system/iio-sensor-proxy.service.d/10-asteroids-sensors.conf"
+  install -Dm644 "$startdir/50-asteroids-modules.conf" \
+    "$pkgdir/usr/lib/modules-load.d/50-asteroids-modules.conf"
+  install -Dm644 "$startdir/hypr/device.lua" \
+    "$pkgdir/usr/share/omamobile/hypr/device.lua"
+  install -Dm644 "$startdir/70-asteroids.conf" \
+    "$pkgdir/usr/lib/omamobile/shell-env.d/70-asteroids.conf"
+  install -Dm644 "$startdir/uwsm/env.d/20-omamobile-asteroids-graphics" \
+    "$pkgdir/usr/share/uwsm/env.d/20-omamobile-asteroids-graphics"
+  install -Dm644 "$startdir/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  install -d "$pkgdir/etc/systemd/system"
+  ln -s /dev/null "$pkgdir/etc/systemd/system/systemd-firstboot.service"
+
+  local wants="$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  install -d "$wants"
+  ln -s ../systemd-networkd.service "$wants/systemd-networkd.service"
+  ln -s ../sshd.service "$wants/sshd.service"
+  ln -s ../bluetooth.service "$wants/bluetooth.service"
+}
