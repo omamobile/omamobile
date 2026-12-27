@@ -69,7 +69,44 @@ cleanly on 1.3.
 So the drop-in is correct, but main's `rmtfs` 1.3 needs more than `-r -P -s` to
 serve the MPSS modem on this phone. This blocks the "one boot on 1.3" the review
 asked for until the right 1.3 flags are known; the package keeps `rmtfs` 1.2's
-behaviour for now via the drop-in.
+behaviour for now via the drop-in. **Update 2026-12-27: resolved — see below.
+The same `rmtfs` 1.3 now boots clean; the 12-12 hang was the kernel's modem
+bring-up, not the 1.3 flags.**
+
+## 2026-12-27 — rmtfs 1.3 boots clean on the new kernel
+
+A normal boot (boot 0, no masks) reached the installed root with `rmtfs`
+1.3-1 — the same package (built 2026-12-09) that left the modem offline on
+12-12 — and this time the modem came up and Wi-Fi with it. Read off the phone
+at ~1000 s uptime:
+
+- `pacman -Q rmtfs qrtr` → `rmtfs 1.3-1`, `qrtr 1.2-1`.
+- `systemctl show -p ExecStart rmtfs` → `/usr/bin/rmtfs -r -P -s` (the drop-in).
+- `rmtfs.service` active (pid 906); the journal shows it start and the WLAN
+  unit finish 7 s later: `Started Qualcomm remotefs service …` then `Finished
+  Load the WLAN driver after the modem is up (dipper)` at monotonic 11 s → 18 s,
+  well inside the 150 s `TimeoutStartSec`.
+- `4080000.remoteproc` (MPSS) `running`; `adsp` and `cdsp` `running`.
+- `wlan0` `UP`.
+- Partition `ro`: `sda` 0 (the `userdata` disk the guard leaves writable),
+  `sdb`–`sdf` 1.
+
+What changed since 12-12 is the kernel, not `rmtfs`: this boot runs the freshly
+built `7.3.0-rc6-omamobile-push1-g2a318a96ae9d-dirty` (the combined battery-FG +
+panel + Wi-Fi-enable build), flashed to `boot`. So the 12-12 "stuck at 2 of 2
+jobs" was the modem/remoteproc bring-up on the old kernel, not `rmtfs` 1.3's
+`-r -P -s` flags; the drop-in is right as it stands.
+
+Two honest limits on this as the review's "boot on the shared 1.3":
+
+- the `rmtfs` 1.3-1 here was installed with `pacman -U` of the package file
+  (`Validated By: None`), not from the signed `[omamobile]` repo;
+- the kernel is a local build (691 commits behind `omamobile`) carrying the
+  not-yet-merged FG and panel DT, though its `&wifi status = "okay"` matches
+  what `omamobile` already ships.
+
+A boot on the signed-repo 1.3 over a published kernel would close both; the
+modem now coming up on 1.3 is the result that was missing.
 
 ## 2026-12-09 — Wi-Fi ordering, speaker, and 1 MHz touch
 
