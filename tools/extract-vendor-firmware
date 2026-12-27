@@ -3,7 +3,7 @@
 # extract-vendor-firmware: stage device-specific firmware from the owner's
 # own image. Pixel factory images support cheetah, panther, lynx, raven,
 # tegu, komodo, husky, akita and kodiak. Dipper takes vendor, modem and Bluetooth
-# partition roots, and enchilada images of those partitions (-d).
+# partition roots, and enchilada and asteroids images of those partitions (-d).
 #
 # Proprietary firmware is not ours to redistribute, so Omamobile never
 # ships it. This stages files from the user's own image and renames them to
@@ -259,8 +259,9 @@
 # resolves to it) is refused before anything is written.
 #
 # Needs: unzip, debugfs (e2fsprogs); simg2img if vendor.img is sparse;
-# lpunpack if the image only has super.img; fsck.erofs (erofs-utils) if vendor is EROFS;
-# for enchilada mcopy (mtools) and python3, and no unzip.
+# lpunpack if the image only has super.img; fsck.erofs or dump.erofs
+# (erofs-utils) if vendor is EROFS; for enchilada mcopy (mtools) and python3;
+# for asteroids python3 (and mcopy when installed) and no unzip.
 set -euo pipefail
 # debugfs and friends live in /sbin on Debian-like hosts
 export PATH=$PATH:/usr/sbin:/sbin
@@ -312,13 +313,15 @@ Usage: extract-vendor-firmware [-d DEV] [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
   SOURCE   Google factory zip (<device>-*-factory-*.zip), the image-<device>-*.zip
            inside it, or a raw/sparse vendor.img. For dipper, a local backup
            directory containing vendor/, modem/ and bluetooth/ partition copies.
-           For enchilada, a directory holding the modem, bluetooth and vendor
-           partition images as P.img (a stock image's) or P_a.img (the phone's,
-           from tools/nv-backup -d enchilada --firmware DIR); P.img goes first
+           For enchilada and asteroids, a directory holding the modem, bluetooth
+           and vendor partition images as P.img (a stock image's) or P_a.img
+           (the phone's, from tools/nv-backup -d <dev> --firmware DIR); P.img
+           goes first
   -o DIR   staging root to write into (default: ./out/vendor-firmware); a
            successful run replaces this script's earlier outputs there
   -w DIR   scratch directory for the ~1 GB vendor.img (default: a temp dir in \$TMPDIR)
-  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada
+  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita,
+           kodiak, dipper, enchilada or asteroids
   -r RADIO komodo: add Wi-Fi and Bluetooth for G6BB_V27_KM4 (BCM4390 B1)
            only if you have identified this module on your phone. Without -r
            only cs40l26.wmfw is staged, replacing any earlier output
@@ -557,7 +560,28 @@ case $DEVICE_OPT in
       "bluetooth/image/crnv21.bin|qca/OnePlus/enchilada/crnv21.bin"
       "bluetooth/image/crbtfw21.tlv|qca/crbtfw21.tlv"
     ) ;;
-  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada)" ;;
+  asteroids)
+    # Nothing Phone (3a) (A059 / SM7635 / milos): read verified GPU, ADSP,
+    # WPSS/WCN6750 Wi-Fi 6, and WCN6750 Bluetooth 5.4 firmware directly from
+    # the owner's modem, bluetooth and vendor partition images without mounting.
+    DEVICE=asteroids OWN_PARTS=1 VENDOR_DEVICE=Asteroids BT_CHIP=""
+    VENDOR_HINT="a custom ROM's vendor? put a stock Nothing OS vendor.img in SOURCE: it is taken before vendor_a.img"
+    QCOM_FW=qcom/milos/nothing/asteroids
+    SPLIT=(
+      "modem/image/adsp|$QCOM_FW/adsp.mdt"
+      "modem/image/adsp_dtb|$QCOM_FW/adsp_dtb.mdt"
+      "modem/image/qca6750/wpss|qca6750/wpss.mdt"
+    )
+    MAP=(
+      "vendor/firmware/gen80300_sqe.fw|qcom/gen80300_sqe.fw"
+      "vendor/firmware/gen80300_gmu.bin|qcom/gen80300_gmu.bin"
+      "vendor/firmware/gen80300_zap.mbn|qcom/gen80300_zap.mbn"
+      "modem/image/qca6750/bdwlan.elf|ath11k/WCN6750/hw1.0/board.bin"
+      "modem/image/qca6750/regdb.bin|ath11k/WCN6750/hw1.0/regdb.bin"
+      "bluetooth/image/msbtfw12.mbn|qca/msbtfw12.mbn"
+      "bluetooth/image/msnv12.bin|qca/msnv12.bin"
+    ) ;;
+  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper, enchilada or asteroids)" ;;
 esac
 [[ $DEVICE == komodo || -z $RADIO ]] || die "-r is for komodo only"
 [[ $DEVICE == husky || -z $SKU ]] || die "-s is for husky only"
@@ -590,8 +614,8 @@ if [[ $DEVICE == dipper ]]; then
     done
     ((segments > 0)) || die "$srcdir/$name has no .bNN segment in the Dipper backup"
   done
-elif [[ $DEVICE == enchilada ]]; then
-  [[ -d $SRC ]] || die "enchilada SOURCE must be a directory holding the modem, bluetooth and vendor partition images"
+elif [[ $DEVICE == enchilada || $DEVICE == asteroids ]]; then
+  [[ -d $SRC ]] || die "$DEVICE SOURCE must be a directory holding the modem, bluetooth and vendor partition images"
   for p in modem bluetooth vendor; do
     if [[ -f $SRC/$p.img ]]; then IMG[$p]=$SRC/$p.img
     elif [[ -f $SRC/${p}_a.img ]]; then IMG[$p]=$SRC/${p}_a.img
@@ -606,7 +630,7 @@ elif [[ $DEVICE == enchilada ]]; then
          $(dd if="${IMG[$p]}" bs=1 skip=82 count=3 status=none) == FAT ) ]] ||
       die "${IMG[$p]} is not a FAT image (the $p partition holds a FAT file system)"
   done
-  need mcopy "install mtools"
+  [[ $DEVICE == asteroids ]] || need mcopy "install mtools"
   need python3 "install python3"
   say "Images: modem ${IMG[modem]##*/}, bluetooth ${IMG[bluetooth]##*/}, vendor ${IMG[vendor]##*/} (in $SRC)"
 else
@@ -701,9 +725,9 @@ fetch_vendor() {
 if [[ $DEVICE == dipper ]]; then
   get_file() { [[ -s "$SRC/$1" ]] && cp -- "$SRC/$1" "$2"; }
 else
-if [[ $DEVICE == enchilada ]]; then
-  # Read where it is (debugfs and fsck.erofs only read it); a sparse image
-  # is converted into WORK, so nothing is written beside the owner's copy
+if [[ $DEVICE == enchilada || $DEVICE == asteroids ]]; then
+  # Read where it is (debugfs, dump.erofs and fsck.erofs only read it); a sparse
+  # image is converted into WORK, so nothing is written beside the owner's copy
   img=${IMG[vendor]}
   if [[ "$(magic_at "$img" 0)" == ed26ff3a ]]; then
     need simg2img "install android-tools"
@@ -755,11 +779,17 @@ if [[ "$(od -An -tx2 -j 1080 -N2 "$img" | tr -d ' ')" == ef53 ]]; then
   get_file() { dfs "dump /$1 $(dq "$2")" && [[ -s "$2" ]]; }
   get_dir() { mkdir -p "$2" && dfs "rdump /$1 $(dq "$2")" && [[ -d "$2/$(basename "$1")" ]]; }
 elif [[ "$(magic_at "$img" 1024)" == e0f5e1e2 ]]; then
-  need fsck.erofs "install erofs-utils"
-  say "vendor.img is EROFS; extracting it with fsck.erofs"
-  fsck.erofs --extract="$WORK/vendor" --no-preserve "$img" >/dev/null
-  get_file() { [[ -s "$WORK/vendor/$1" ]] && cp "$WORK/vendor/$1" "$2"; }
-  get_dir() { [[ -d "$WORK/vendor/$1" ]] && mkdir -p "$2" && cp -r "$WORK/vendor/$1" "$2/"; }
+  if [[ $DEVICE == asteroids ]] && command -v dump.erofs >/dev/null; then
+    say "vendor.img is EROFS; reading selected files with dump.erofs (no mount)"
+    get_file() { dump.erofs --cat --path="/$1" "$img" > "$2" 2>/dev/null && [[ -s "$2" ]]; }
+    get_dir() { return 1; }
+  else
+    need fsck.erofs "install erofs-utils"
+    say "vendor.img is EROFS; extracting it with fsck.erofs"
+    fsck.erofs --extract="$WORK/vendor" --no-preserve "$img" >/dev/null
+    get_file() { [[ -s "$WORK/vendor/$1" ]] && cp "$WORK/vendor/$1" "$2"; }
+    get_dir() { [[ -d "$WORK/vendor/$1" ]] && mkdir -p "$2" && cp -r "$WORK/vendor/$1" "$2/"; }
+  fi
 else
   die "vendor.img is neither ext4 nor EROFS"
 fi
@@ -783,7 +813,7 @@ fi
 # $WORK/src (modem/, bluetooth/ and vendor/ roots); a file that can't be
 # read is left out, and the map below names it. Then the map copies from
 # that tree, as dipper's from its backup.
-if [[ $DEVICE == enchilada ]]; then
+if [[ $DEVICE == enchilada || $DEVICE == asteroids ]]; then
   src="$WORK/src"
   # One file ($2, no leading /) out of partition $1's FAT image into $3.
   # mtools reads the image as a file, nothing is mounted. MTOOLS_SKIP_CHECK
@@ -792,7 +822,90 @@ if [[ $DEVICE == enchilada ]]; then
   # (stock's bluetooth one says it is 64 MiB, in a 1 MiB partition, and
   # neither is a whole number of tracks), and what the copies hold is
   # checked below. mtools 4.0.50 reads stock's images with or without it.
-  fat_get() { MTOOLS_SKIP_CHECK=1 mcopy -n -i "${IMG[$1]}" "::/$2" "$3" 2>/dev/null && [[ -s $3 ]]; }
+  # For asteroids, fall back to a read-only Python FAT16/FAT32 reader when
+  # mtools is not installed.
+  if command -v mcopy >/dev/null; then
+    fat_get() { MTOOLS_SKIP_CHECK=1 mcopy -n -i "${IMG[$1]}" "::/$2" "$3" 2>/dev/null && [[ -s $3 ]]; }
+  else
+    fat_get() {
+      python3 -I - "${IMG[$1]}" "$2" "$3" <<'PY'
+import os, struct, sys
+img, rel, out = sys.argv[1:]
+with open(img, "rb") as f:
+    bpb = f.read(512)
+    bps, spc, rsv, nfats, root_ent, tot16, _, fat16 = struct.unpack_from("<HBHBHHBH", bpb, 11)
+    tot32, fat32 = struct.unpack_from("<II", bpb, 32)
+    fatsz = fat16 or fat32
+    is_fat32 = (fat16 == 0)
+    root_sec = ((root_ent * 32) + (bps - 1)) // bps
+    first_data = rsv + nfats * fatsz + root_sec
+    f.seek(rsv * bps)
+    fat_bytes = f.read(fatsz * bps)
+    def next_clus(c):
+        if is_fat32:
+            v = struct.unpack_from("<I", fat_bytes, c * 4)[0] & 0x0fffffff
+            return None if v >= 0x0ffffff8 or v < 2 else v
+        v = struct.unpack_from("<H", fat_bytes, c * 2)[0]
+        return None if v >= 0xfff8 or v < 2 else v
+    def read_chain(c, limit=None):
+        chunks = []
+        seen = set()
+        rem = limit
+        while c is not None and c not in seen:
+            seen.add(c)
+            f.seek((first_data + (c - 2) * spc) * bps)
+            data = f.read(spc * bps)
+            if rem is not None:
+                if rem <= len(data):
+                    chunks.append(data[:rem]); break
+                rem -= len(data)
+            chunks.append(data)
+            c = next_clus(c)
+        return b"".join(chunks)
+    def parse_dir(buf):
+        out_ents = {}
+        lfn = []
+        for off in range(0, len(buf), 32):
+            e = buf[off:off+32]
+            if len(e) < 32 or e[0] == 0x00: break
+            if e[0] == 0xe5: lfn = []; continue
+            attr = e[11]
+            if attr == 0x0f:
+                part = e[1:11] + e[14:26] + e[28:32]
+                lfn.insert(0, part.decode("utf-16-le", "ignore").split("\x00")[0])
+                continue
+            if attr & 0x08: lfn = []; continue
+            if lfn:
+                name = "".join(lfn); lfn = []
+            else:
+                base = e[0:8].decode("ascii", "ignore").rstrip()
+                ext = e[8:11].decode("ascii", "ignore").rstrip()
+                name = f"{base}.{ext}" if ext else base
+            hi, lo, sz = struct.unpack_from("<HHI", e, 20)[0], struct.unpack_from("<H", e, 26)[0], struct.unpack_from("<I", e, 28)[0]
+            clus = ((hi << 16) | lo) if is_fat32 else lo
+            out_ents[name.lower()] = (bool(attr & 0x10), clus, sz)
+        return out_ents
+    if is_fat32:
+        root_clus = struct.unpack_from("<I", bpb, 44)[0]
+        cur = parse_dir(read_chain(root_clus))
+    else:
+        f.seek((rsv + nfats * fatsz) * bps)
+        cur = parse_dir(f.read(root_sec * bps))
+    parts = [p for p in rel.strip("/").split("/") if p]
+    for i, part in enumerate(parts):
+        ent = cur.get(part.lower())
+        if not ent: sys.exit(1)
+        is_dir, clus, sz = ent
+        if i < len(parts) - 1:
+            if not is_dir: sys.exit(1)
+            cur = parse_dir(read_chain(clus))
+        else:
+            if is_dir or sz == 0: sys.exit(1)
+            open(out, "wb").write(read_chain(clus, sz))
+PY
+      [[ -s $3 ]]
+    }
+  fi
   # A path under one of the roots, from its image into $src
   read_part() {
     local ok=0
@@ -804,17 +917,27 @@ if [[ $DEVICE == enchilada ]]; then
     ((ok)) || rm -f -- "$src/$1"
     ((ok))
   }
-  # The modem image's build (verinfo/ver_info.txt): SDM845's, unless -f
+  # The modem image's build (verinfo/ver_info.txt)
   meta=""
   if read_part modem/verinfo/ver_info.txt; then
     meta=$(sed -n 's/.*"Meta_Build_ID": *"\([^"]*\)".*/\1/p' "$src/modem/verinfo/ver_info.txt" | sed -n 1p)
   fi
-  [[ $meta == SDM845.* || -n $FORCE ]] ||
-    die "${IMG[modem]} is not an SDM845 modem image (verinfo/ver_info.txt: ${meta:-no Meta_Build_ID}); use -f to override"
+  if [[ $DEVICE == enchilada ]]; then
+    [[ $meta == SDM845.* || -n $FORCE ]] ||
+      die "${IMG[modem]} is not an SDM845 modem image (verinfo/ver_info.txt: ${meta:-no Meta_Build_ID}); use -f to override"
+  else
+    [[ $meta == Milos.LA.* || -n $FORCE ]] ||
+      die "${IMG[modem]} is not a Milos (SM7635) modem image (verinfo/ver_info.txt: ${meta:-no Meta_Build_ID}); use -f to override"
+  fi
   say "Modem image: ${meta:-unknown build}"
   for entry in "${MAP[@]}"; do read_part "${entry%%|*}" || true; done
-  for s in "${SPLIT[@]}"; do
-    MAP+=("$s.mdt|$QCOM_FW/${s##*/}.mbn")
+  for spec in "${SPLIT[@]}"; do
+    if [[ $spec == *'|'* ]]; then
+      s=${spec%%|*} dst_mdt=${spec#*|} dst_dir=$(dirname "$dst_mdt")
+    else
+      s=$spec dst_mdt="$QCOM_FW/${s##*/}.mbn" dst_dir="$QCOM_FW"
+    fi
+    MAP+=("$s.mdt|$dst_mdt")
     read_part "$s.mdt" || continue
     # e_phnum (ELF32): one .bNN per program header at most (zero-sized
     # segments have none), and two digits' worth (the kernel's "b%02d");
@@ -824,7 +947,7 @@ if [[ $DEVICE == enchilada ]]; then
     ((n <= 100)) || n=100
     for ((i = 0; i < n; i++)); do
       b=$(printf '%s.b%02d' "$s" "$i")
-      read_part "$b" && MAP+=("$b|$QCOM_FW/${b##*/}") || true
+      read_part "$b" && MAP+=("$b|$dst_dir/${b##*/}") || true
     done
   done
   get_file() { [[ -s "$src/$1" ]] && cp -- "$src/$1" "$2"; }
@@ -842,7 +965,7 @@ for entry in "${MAP[@]}"; do
   if ! get_file "$from" "$dest/$to"; then
     if [[ $DEVICE == dipper ]]; then
       die "local Dipper backup/$from is missing or could not be copied"
-    elif [[ $DEVICE == enchilada ]]; then
+    elif [[ $DEVICE == enchilada || $DEVICE == asteroids ]]; then
       die "${IMG[${from%%/*}]} has no /${from#*/}, or it could not be read"
     fi
     die "/vendor/$from is missing from this image or could not be copied"
@@ -978,7 +1101,7 @@ fi
 # PT_LOAD, not the hash segment, with a size in memory (mdt_phdr_loadable,
 # q6v5_phdr_valid). The hash (qcom_mdt_read_metadata) follows the first
 # segment in the file, sits in its own segment inside it, or is its .bNN.
-if [[ $DEVICE == enchilada ]]; then
+if [[ $DEVICE == enchilada || $DEVICE == asteroids ]]; then
   mdt_check=$(cat <<'PY'
 import os, struct, sys
 path = sys.argv[1]
@@ -1015,18 +1138,19 @@ for i, (p_type, offset, _, _, filesz, memsz, _, _) in enumerate(phdrs):
         bad(f"segment {i} is bigger in the file than in memory")
     if not split:
         continue
-    if offset < size < offset + filesz:
-        bad(f"segment {i} starts inside the file and runs past its end")
     if not segment_ok(i, filesz):
+        if offset < size < offset + filesz:
+            bad(f"segment {i} starts inside the file and runs past its end")
         bad(f"segment {i}: {os.path.basename(segment(i))} is missing or not {filesz} bytes")
 PY
 )
-  for s in "${SPLIT[@]}"; do
-    msg=$(python3 -I -c "$mdt_check" "$dest/$QCOM_FW/${s##*/}.mbn" 2>&1) || die "${msg:-${s##*/}.mbn failed its check}"
-  done
-  for f in mba wlanmdsp; do
-    [[ $(od -An -tx1 -N4 "$dest/$QCOM_FW/$f.mbn" | tr -d ' ') == 7f454c46 ]] ||
-      die "$f.mbn is not an ELF file"
+  for spec in "${SPLIT[@]}"; do
+    if [[ $spec == *'|'* ]]; then
+      dst_mdt=${spec#*|}
+    else
+      dst_mdt="$QCOM_FW/${spec##*/}.mbn"
+    fi
+    msg=$(python3 -I -c "$mdt_check" "$dest/$dst_mdt" 2>&1) || die "${msg:-${dst_mdt##*/} failed its check}"
   done
   # btqca: a TLV header (type in the low byte, then the length) for the rest
   # of the file; the rampatch's type is 1
@@ -1035,8 +1159,24 @@ PY
     tl=$(od -An -tu4 -N4 "$1" | tr -d ' ')
     [[ $tl =~ ^[0-9]+$ ]] && ((tl >> 8 == $(stat -c %s "$1") - 4)) && [[ -z ${2:-} || $((tl & 255)) == "$2" ]]
   }
-  tlv_fits "$dest/qca/crbtfw21.tlv" 1 || die "crbtfw21.tlv is not a Qualcomm Bluetooth rampatch (a TLV of type 1 that fills the file)"
-  tlv_fits "$dest/qca/OnePlus/enchilada/crnv21.bin" || die "crnv21.bin is not a Qualcomm Bluetooth NVM (a TLV that fills the file)"
+  if [[ $DEVICE == enchilada ]]; then
+    for f in mba wlanmdsp; do
+      [[ $(od -An -tx1 -N4 "$dest/$QCOM_FW/$f.mbn" | tr -d ' ') == 7f454c46 ]] ||
+        die "$f.mbn is not an ELF file"
+    done
+    tlv_fits "$dest/qca/crbtfw21.tlv" 1 || die "crbtfw21.tlv is not a Qualcomm Bluetooth rampatch (a TLV of type 1 that fills the file)"
+    tlv_fits "$dest/qca/OnePlus/enchilada/crnv21.bin" || die "crnv21.bin is not a Qualcomm Bluetooth NVM (a TLV that fills the file)"
+  else
+    for f in qcom/gen80300_zap.mbn ath11k/WCN6750/hw1.0/board.bin qca/msbtfw12.mbn; do
+      [[ $(od -An -tx1 -N4 "$dest/$f" | tr -d ' ') == 7f454c46 ]] ||
+        die "${f##*/} is not an ELF file"
+    done
+    for f in qcom/gen80300_sqe.fw qcom/gen80300_gmu.bin; do
+      sz=$(stat -c %s "$dest/$f")
+      (( sz >= 4096 && sz % 4 == 0 )) || die "${f##*/} has unexpected size ($sz bytes)"
+    done
+    tlv_fits "$dest/qca/msnv12.bin" || die "msnv12.bin is not a Qualcomm Bluetooth NVM (a TLV that fills the file)"
+  fi
 fi
 
 ver= bt=""
@@ -1062,6 +1202,8 @@ elif [[ $DEVICE == lynx ]]; then
   say "Wi-Fi firmware: $wlan_ver (Qualcomm WCN6855); Bluetooth's comes from linux-firmware"
 elif [[ $DEVICE == enchilada ]]; then
   say "Mapped OnePlus 6 firmware: ${#SPLIT[@]} split Qualcomm images with their segments, mba, wlanmdsp and Bluetooth's rampatch and NVM"
+elif [[ $DEVICE == asteroids ]]; then
+  say "Mapped Nothing Phone (3a) firmware: Adreno 810 GPU/GMU/ZAP, ${#SPLIT[@]} split Qualcomm images (ADSP/WPSS), WCN6750 Wi-Fi board/regdb and Bluetooth rampatch/NVM"
 else
 say "Wi-Fi firmware: ${ver:-unknown version}"
 fi

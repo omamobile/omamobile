@@ -568,6 +568,69 @@ else
   echo "ok - # skip: no mtools, mkfs.fat or mkfs.ext4 -d for the real enchilada images"
 fi
 
+# --- asteroids: Nothing Phone (3a) (SM7635 / milos) partition images ----------
+make_asteroids() {
+  local s=$1 v=$2 g=$3
+  rm -rf "${s:?}" "${v:?}"
+  mkdir -p "$s/modem_a.img.d/image/qca6750" "$s/modem_a.img.d/verinfo" "$s/bluetooth_a.img.d/image" "$v/firmware"
+  fat_img "$s/modem_a.img"; fat_img "$s/bluetooth_a.img"; cp "$t/ext4.img" "$s/vendor_a.img"
+  make_mdt "$s/modem_a.img.d/image" adsp "$g"
+  make_mdt "$s/modem_a.img.d/image" adsp_dtb "$g"
+  make_mdt "$s/modem_a.img.d/image/qca6750" wpss "$g"
+  printf '\177ELF bdwlan %s' "$g" > "$s/modem_a.img.d/image/qca6750/bdwlan.elf"
+  printf 'REGDB %s' "$g" > "$s/modem_a.img.d/image/qca6750/regdb.bin"
+  printf '{"Metabuild_Info": {"Meta_Build_ID": "Milos.LA.2.0.1-fictional-%s"}}\n' "$g" \
+    > "$s/modem_a.img.d/verinfo/ver_info.txt"
+  printf '\177ELF msbtfw %s' "$g" > "$s/bluetooth_a.img.d/image/msbtfw12.mbn"
+  tlv "$s/bluetooth_a.img.d/image/msnv12.bin" 2 "nvm $g"
+  dd if=/dev/zero bs=4096 count=2 status=none > "$v/firmware/gen80300_sqe.fw"
+  dd if=/dev/zero bs=4096 count=2 status=none > "$v/firmware/gen80300_gmu.bin"
+  printf '\177ELF zap %s' "$g" > "$v/firmware/gen80300_zap.mbn"
+  printf 'ro.product.vendor.device=Asteroids\nro.vendor.build.fingerprint=Nothing/Asteroids/Asteroids:14/fictional-%s\n' "$g" \
+    > "$v/build.prop"
+}
+AST_QCOM=qcom/milos/nothing/asteroids
+ASTEROIDS_FILES=$( {
+  printf '%s\n' qcom/gen80300_sqe.fw qcom/gen80300_gmu.bin qcom/gen80300_zap.mbn \
+    ath11k/WCN6750/hw1.0/board.bin ath11k/WCN6750/hw1.0/regdb.bin \
+    qca/msbtfw12.mbn qca/msnv12.bin
+  for x in adsp adsp_dtb; do
+    printf '%s\n' "$AST_QCOM/$x.mdt" "$AST_QCOM/$x.b00" "$AST_QCOM/$x.b01" "$AST_QCOM/$x.b02" "$AST_QCOM/$x.b03"
+  done
+  printf '%s\n' qca6750/wpss.mdt qca6750/wpss.b00 qca6750/wpss.b01 qca6750/wpss.b02 qca6750/wpss.b03
+} | LC_ALL=C sort)
+as=$t/ast-src av=$t/ast-vendor
+make_asteroids "$as" "$av" gen1
+
+o=$t/asteroids n=$failed
+if run "$av" "$as" -d asteroids -o "$o"; then
+  [[ $(listed "$o") == "$ASTEROIDS_FILES" ]] ||
+    { diff <(echo "$ASTEROIDS_FILES") <(listed "$o") || true; fail "asteroids: the checksum list names all expected files and split segments"; }
+  (cd "$o/$FW" && sha256sum --quiet -c "$o/vendor-firmware.sha256") || fail "asteroids: the checksums match"
+  grep -qxF '==> Modem image: Milos.LA.2.0.1-fictional-gen1' "$t/log" || fail "asteroids: the modem image's build is reported"
+  grep -qF '==> Vendor partition: Nothing/Asteroids/Asteroids:14/fictional-gen1' "$t/log" || fail "asteroids: the vendor's build is reported"
+  pass_since "$n" "asteroids: GPU, ADSP, WPSS/WCN6750 Wi-Fi and Bluetooth firmware extracted and verified"
+else
+  cat "$t/log"; fail "asteroids: a run on the partition images succeeds"
+fi
+
+ast_refuses() {
+  local name=$1 err=$2 change=$3; shift 3
+  make_asteroids "$as" "$av" gen2
+  eval "$change"
+  refuses "asteroids: $name" "$err" "$av" "$as" -d asteroids "$@"
+}
+ast_refuses "wrong vendor device" "vendor partition is for 'Galaxian', not Asteroids" \
+  'sed -i "s/=Asteroids\$/=Galaxian/" "$av/build.prop"'
+ast_refuses "wrong modem build" "modem_a.img is not a Milos (SM7635) modem image" \
+  'printf "{\"Meta_Build_ID\": \"SDM845.LA.1.0\"}\n" > "$as/modem_a.img.d/verinfo/ver_info.txt"'
+ast_refuses "non-ELF zap" "gen80300_zap.mbn is not an ELF file" \
+  'echo nope > "$av/firmware/gen80300_zap.mbn"'
+ast_refuses "truncated BT NVM" "msnv12.bin is not a Qualcomm Bluetooth NVM" \
+  'truncate -s -2 "$as/bluetooth_a.img.d/image/msnv12.bin"'
+ast_refuses "missing wpss segment" "wpss.mdt segment 2: wpss.b02 is missing or not" \
+  'rm "$as/modem_a.img.d/image/qca6750/wpss.b02"'
+
 # --- A reused output directory -------------------------------------------------
 o=$t/reuse n=$failed
 seed "$o"
