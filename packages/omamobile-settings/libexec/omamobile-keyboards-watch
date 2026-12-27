@@ -1,0 +1,28 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Keeps $XDG_RUNTIME_DIR/omamobile/keyboards.json current for the shell's bar: writes it at start and after
+# every input add or remove (udev reports both), once the burst of events a device brings has settled (1 s).
+# A failed write is logged once and the watcher keeps going. If udevadm monitor ends this exits non-zero;
+# the unit's ExecStopPost removes the file so a stale list can't outlive the watcher.
+set -u -o pipefail
+state=${OMAMOBILE_KEYBOARDS_STATE:-/usr/lib/omamobile-settings/omamobile-keyboards-state}
+failing=0
+write() {
+  local out
+  if out=$("$state" write 2>&1); then failing=0; return; fi
+  [[ $failing == 1 ]] || echo "omamobile-keyboards-watch: write failed: $out" >&2
+  failing=1
+}
+# Subscribe first and write only once udevadm says it listens ("UDEV - the event which udev sends ...",
+# printed after its monitor is set up; stdbuf keeps its lines from sitting in a pipe buffer), so a keyboard coming or going right at start is never missed.
+exec {mon}< <(exec stdbuf -oL udevadm monitor --udev --subsystem-match=input)
+while read -r -u "$mon" line; do
+  if [[ $line == 'UDEV - '* ]]; then write; break; fi
+done
+while read -r -u "$mon" line; do
+  [[ $line == 'UDEV  ['* ]] || continue
+  while read -r -t 1 -u "$mon" _; do :; done
+  write
+done
+echo "omamobile-keyboards-watch: udevadm monitor ended" >&2
+exit 1
