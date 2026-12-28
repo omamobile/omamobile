@@ -101,6 +101,16 @@ PY3
 ) || fail "the menu extension file with the Logout row stays valid JSONC"
 [[ $row == "True|Logout|omarchy-system logout|$when" ]] || fail "the Logout row is Omarchy's, shown on a condition ($row)"
 [[ $(grep -c '"system.logout"' "$ext") == 1 ]] || fail "the Logout row is named once"
+# Reboot and Shutdown: Omarchy's rows with omamobile-reboot behind them
+rows=$(python3 -I - "$ext" <<'PY3'
+import json, re, sys
+text = re.sub(r'^\s*//.*$', '', open(sys.argv[1]).read(), flags=re.M)
+menu = json.loads(re.sub(r',(\s*[}\]])', r'\1', text))
+for key, icon in (("system.reboot", "\U000f0709"), ("system.shutdown", "\U000f0425")):
+    print(menu[key]["icon"] == icon, menu[key]["label"], menu[key]["action"], sep="|")
+PY3
+) || fail "the menu extension file with the Reboot row stays valid JSONC"
+[[ $rows == $'True|Reboot|omamobile-reboot\nTrue|Shutdown|omamobile-reboot --poweroff' ]] || fail "Reboot and Shutdown run omamobile-reboot ($rows)"
 mkdir -p "$t/sddm"
 bash -c "$when" && fail "Logout is hidden without an SDDM drop-in"
 printf '[Autologin]\nUser=u\nSession=omarchy.desktop\n' >"$t/sddm/autologin.conf"

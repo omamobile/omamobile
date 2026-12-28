@@ -223,6 +223,9 @@ for m in max77759_charger tcpci_maxim gpio_max77759 nvmem_max77759; do
 done
 ! grep -qE '^blacklist (max17042_battery|max77759)$' "$conf" || fail "the fuel gauge and the MFD core keep autoloading"
 pass "the MAX77759 cell drivers and the Type-C driver are blacklisted, the gauge and the MFD core are not"
+test/slot-tries || fail "test/slot-tries"
+[[ -x $tmp/root/usr/bin/omamobile-husky-slot-tries && $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-slot-tries.service") == ../omamobile-slot-tries.service && -f $tmp/root/usr/lib/systemd/system/omamobile-slot-tries.service ]] \
+  || fail "install stages the slot-tries reader and starts it at boot"
 bash -n bin/omamobile-usb-rescue || fail "the USB rescue parses"
 grep -q '10cb0000.i2c' bin/omamobile-usb-rescue || fail "the USB rescue watches husky's bus (hsi2c_11)"
 grep -q 'i2cset -f -y "$bus" $tcpc 0x93 0x09' bin/omamobile-usb-rescue || fail "the USB rescue closes the data switch"

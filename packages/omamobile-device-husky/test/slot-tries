@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# bin/omamobile-husky-slot-tries on made-up devinfo files. The slot bytes are
+# the ones posted on #252; everything else in the files is zero.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+fail() { echo "not ok - slot-tries: $1" >&2; exit 1; }
+mkdir -p "$t/dev" "$t/sys/sdd/sdd1" "$t/sys/sda/sda1"
+echo PARTNAME=devinfo >"$t/sys/sdd/sdd1/uevent"; echo PARTNAME=efs >"$t/sys/sda/sda1/uevent"
+devinfo() {  # devinfo HEADER SLOTS, both as \x.. strings
+  rm -f "$t/dev/sdd1"
+  head -c 8192 /dev/zero >"$t/dev/sdd1"
+  printf "$1" | dd of="$t/dev/sdd1" conv=notrunc status=none
+  printf "$2" | dd of="$t/dev/sdd1" bs=1 seek=48 conv=notrunc status=none
+  chmod 400 "$t/dev/sdd1"; before=$(sha256sum "$t/dev/sdd1")
+}
+slot() { printf 'androidboot.mode = "normal"\nandroidboot.slot_suffix = "_%s"\n' "$1" >"$t/bootconfig"; }
+keys=$'\nfastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down.'
+is() {  # is EXPECTED WHAT
+  local out
+  out=$(OMAMOBILE_SYS_BLOCK=$t/sys OMAMOBILE_DEV=$t/dev OMAMOBILE_BOOTCONFIG=$t/bootconfig bash bin/omamobile-husky-slot-tries) || fail "$2: exit $?"
+  [[ $out == "$1" ]] || fail "$2: '$out', expected '$1'"
+  [[ ! -e $t/dev/sdd1 || $(sha256sum "$t/dev/sdd1") == "$before" ]] || fail "$2: devinfo changed"
+}
+v315='DEVI\x03\x00\x0f\x00' v319='DEVI\x03\x00\x13\x00'
+slot b
+devinfo "$v315" '\x01\x0a\x00\x00\x02\x04\x00\x00'; is "slot=b tries=2 successful=no last-try=no""$keys" "two tries left"
+devinfo "$v315" '\x01\x0a\x00\x00\x02\x06\x00\x00'; is "slot=b tries=2 successful=yes last-try=no""$keys" "marked"
+devinfo "$v315" '\x01\x0a\x00\x00\x01\x04\x00\x00'; is "slot=b tries=1 successful=no last-try=yes""$keys" "one try left"
+devinfo "$v315" '\x01\x0a\x00\x00\x00\x04\x00\x00'; is "slot=b tries=0 successful=no last-try=yes""$keys" "no try left"
+devinfo "$v315" '\x01\x0a\x00\x00\x01\x06\x00\x00'; is "slot=b tries=1 successful=yes last-try=no""$keys" "marked, with one try"
+slot a; is "slot=a tries=1 successful=yes last-try=no""$keys" "slot A reads its own bytes"
+slot b
+devinfo "$v319" '\x03\x08\x00\x00\x01\x04\x00\x00'; is "unknown: devinfo layout 3.19" "an unchecked layout"
+devinfo 'XXXX\x03\x00\x0f\x00' '\x01\x0a\x00\x00\x01\x04\x00\x00'; is "unknown: devinfo has no DEVI magic" "no magic"
+rm -f "$t/dev/sdd1"; printf 'DEVI\x03\x00\x0f\x00' >"$t/dev/sdd1"; before=$(sha256sum "$t/dev/sdd1"); is "unknown: devinfo can't be read" "a short read"
+rm -f "$t/dev/sdd1"; is "unknown: devinfo can't be read" "no device node"
+mkdir -p "$t/sys/sdc/sdc1"; echo PARTNAME=devinfo >"$t/sys/sdc/sdc1/uevent"; is "unknown: 2 devinfo partitions" "two partitions with the name"
+rm -r "$t/sys/sdc" "$t/sys/sdd"; is "unknown: 0 devinfo partitions" "no such partition"
+: >"$t/bootconfig"; is "unknown: no boot slot in bootconfig" "no slot"
+code=$(grep -v '^ *#' bin/omamobile-husky-slot-tries)
+! grep -qE 'blockdev|\bdd\b|\btee\b|bootctl|[^<&2]>[^&]' <<<"$(sed 's/2>\/dev\/null//g' <<<"$code")" || fail "the script writes something"
+u=vendor/systemd/system/omamobile-slot-tries.service
+[[ $(grep '^Device' $u) == $'DevicePolicy=closed\nDeviceAllow=block-sd r' ]] || fail "the unit can open the disks for more than reading"
+echo "ok - slot-tries: the bytes from #252, unknown layouts and unreadable devinfo say so, the keys come after a known state, and nothing is written"

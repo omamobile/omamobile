@@ -5,6 +5,7 @@ import QtQuick
 // Omarchy's Style at scale 1.
 QtObject {
   property int cornerRadius: 8
+  property int gapsOut: 10
   property QtObject font: QtObject {
     property string family: "sans-serif"
     property int caption: 10

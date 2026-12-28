@@ -1,0 +1,22 @@
+keys slot=b tries=1 successful=no last-try=yes\nfastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down.\n
+keys slot=b tries=1 successful=no last-try=yes\nfastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down.
+neutral slot=b tries=1 successful=no last-try=yes\n
+neutral slot=b tries=1 successful=no last-try=yes
+neutral slot=b tries=1 successful=no last-try=yes\n\nfastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down.\n
+neutral slot=b tries=1 successful=no last-try=yes\nfastboot-keys=\n
+neutral slot=b tries=1 successful=no last-try=yes\nHold Power + Volume Up for 15-30 s, then Power + Volume Down.\n
+neutral slot=b tries=1 successful=no last-try=yes\n fastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down.\n
+neutral slot=b tries=1 successful=no last-try=yes\nfastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down. \n
+neutral slot=b tries=1 successful=no last-try=yes\nfastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down.\r\n
+neutral slot=b tries=1 successful=no last-try=yes\nfastboot-keys=Hold <b>Power</b>.\n
+neutral slot=b tries=1 successful=no last-try=yes\nfastboot-keys=Hold Power &amp; Volume Up.\n
+neutral slot=b tries=1 successful=no last-try=yes\nfastboot-keys=Hold Power. Then Volume Down.\n
+neutral slot=b tries=1 successful=no last-try=yes\nfastboot-keys=Hold P\xc3\xb3wer.\n
+neutral slot=b tries=1 successful=no last-try=yes\nfastboot-keys=Hooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo.\n
+restart slot=b tries=2 successful=no last-try=no\nfastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down.\n
+restart unknown: devinfo layout 3.19\n
+restart slot=c tries=1 successful=no last-try=yes\n
+restart slot=b tries=1 successful=no last-try=yes.\n
+restart fastboot-keys=Hold Power + Volume Up for 15-30 s, then Power + Volume Down.\nslot=b tries=1 successful=no last-try=yes\n
+restart \nslot=b tries=1 successful=no last-try=yes\n
+restart 

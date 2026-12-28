@@ -745,6 +745,11 @@ if omarchy-done ensure omamobile-menu-logout; then
   fi
 fi
 menu_rows "Logout only where SDDM logs in again" system.logout "$logout_row"
+# Reboot and Shutdown through omamobile-reboot, which asks before a boot that
+# would use the running slot's last try (#252). A row the user set stays theirs.
+menu_rows "Reboot and Shutdown ask before the running slot's last try" \
+  system.reboot $'{"icon": "\xf3\xb0\x9c\x89", "label": "Reboot", "action": "omamobile-reboot"}' \
+  system.shutdown $'{"icon": "\xf3\xb0\x90\xa5", "label": "Shutdown", "action": "omamobile-reboot --poweroff"}'
 menu_hide "no EFI, no encrypted drive, no trackpad on the phone" \
   setup.direct-boot update.password.drive update.hardware.trackpad
 menu_hide "no keyboard to learn bindings for" learn.keybindings learn.tmux-keybindings learn.herdr-keybindings

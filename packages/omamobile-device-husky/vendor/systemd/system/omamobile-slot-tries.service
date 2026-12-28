@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+# The boots the running slot has left, for the shell's question before
+# the last one (#252). Read once per boot: the bootloader changes the count
+# before Linux starts. devinfo is root's, and the restart buttons run as the
+# user, so the answer goes to /run. DeviceAllow lets this unit open the disks
+# for reading only.
+[Unit]
+Description=Read how many boots the running slot has left
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-husky-slot-tries
+StandardOutput=truncate:/run/omamobile-slot-tries
+UMask=0022
+DevicePolicy=closed
+DeviceAllow=block-sd r
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

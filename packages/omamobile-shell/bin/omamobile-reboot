@@ -2,33 +2,91 @@
 # SPDX-License-Identifier: MIT
 # omamobile-reboot: restart the phone the way Omarchy does (an on-screen
 # note, the open apps closed, then systemd's reboot, which stops every unit:
-# the modem gets its clean stop).
+# the modem gets its clean stop). With --poweroff it powers off instead.
 #
-# The shell's Restart buttons (the update sheet, the mobile network page) run
-# this, so they don't carry the name of Omarchy's command, which changed:
-# Omarchy 4.0 has omarchy-system-reboot, Omarchy 4.5 has "omarchy-system
-# reboot". With neither, systemd is asked directly.
+# The shell's Restart buttons (the update sheet, the mobile network page) and
+# the System menu's Reboot and Shutdown run this, so they don't carry the
+# names of Omarchy's commands, which changed: Omarchy 4.0 has
+# omarchy-system-reboot and omarchy-system-shutdown, Omarchy 4.5 has
+# "omarchy-system reboot" and "omarchy-system shutdown". With neither, systemd
+# is asked directly.
 #
-#   omamobile-reboot
+# When the device package says the next boot would use the running slot's last
+# try (last-try=yes in /run/omamobile-slot-tries, #252), it asks first, in a
+# notification. Running it again 3 to 60 s later goes on, so the phone can
+# always be restarted, also where Omarchy shows no buttons on a notification
+# (4.0). Anything else in that file, no file, no XDG_RUNTIME_DIR to note the
+# question in, or a notification that can't be sent: it goes on. A second line
+# there, "fastboot-keys=" and one plain sentence, says how the phone's keys get
+# to fastboot. The two pages read the same file, by the same rules (LastTry.js),
+# ask on the page itself and then run this with --anyway.
+#
+#   omamobile-reboot [--poweroff] [--anyway]
 #   omamobile-reboot --help
 #
-# OMAMOBILE_SYSTEMCTL names another systemctl, for the tests.
+# --anyway doesn't ask. OMAMOBILE_SYSTEMCTL names another systemctl and
+# OMAMOBILE_SLOT_TRIES another file, for the tests.
 
-case ${1:-} in
-  -h|--help)
-    sed -n '3,13s/^# \{0,1\}//p' "$0"
-    exit 0
-    ;;
-  "") ;;
-  *)
-    echo "omamobile-reboot: unknown option $1" >&2
-    exit 2
-    ;;
-esac
+action=reboot old=omarchy-system-reboot verb=reboot anyway=0
+for arg; do
+  case $arg in
+    -h|--help)
+      sed -n '3,30s/^# \{0,1\}//p' "$0"
+      exit 0
+      ;;
+    --poweroff) action=shutdown old=omarchy-system-shutdown verb=poweroff ;;
+    --anyway) anyway=1 ;;
+    *)
+      echo "omamobile-reboot: unknown option $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# slot: set only on a last try. keys: how to get to fastboot, plain ASCII only,
+# since a notification can show markup.
+slot="" keys="Get to fastboot with the phone's own keys, not the buttons below."
+read_tries() {
+  local LC_ALL=C state="" line=""
+  local last='^slot=([ab]) (.+ )?last-try=yes$' sentence='^fastboot-keys=([A-Z][A-Za-z0-9 +,-]{1,158}\.)$'
+  { IFS= read -r state; IFS= read -r line; } <"$1"
+  [[ $state =~ $last ]] && slot=${BASH_REMATCH[1]}
+  [[ $line =~ $sentence ]] && keys="Get to fastboot with the phone's keys, not the buttons below: ${BASH_REMATCH[1]}"
+}
+tries=${OMAMOBILE_SLOT_TRIES:-/run/omamobile-slot-tries}
+[[ -r $tries ]] && read_tries "$tries"
+if ((!anyway)) && [[ -n $slot ]]; then
+  again=(omamobile-reboot --anyway) label="Restart anyway"
+  [[ $verb == poweroff ]] && again+=(--poweroff) label="Power off anyway"
+  # asked: when the question was last shown. A second tap goes on, a double
+  # tap doesn't.
+  asked=0 stamp=${XDG_RUNTIME_DIR:-/nonexistent}/omamobile-reboot-asked
+  [[ -r $stamp ]] && read -r asked <"$stamp"
+  [[ $asked =~ ^[0-9]{1,12}$ ]] || asked=0
+  age=$((EPOCHSECONDS - 10#$asked))
+  if ((age >= 0 && age < 3)); then
+    exit 3
+  elif ((age < 0 || age > 60)) && { echo "$EPOCHSECONDS" >"$stamp"; } 2>/dev/null; then
+    # Older senders know neither option. Transient: the card isn't brought back
+    # after the restart, when the tries may be full again. The first action is
+    # also what a tap on the card runs, so it does nothing.
+    # The card shows two lines of the text until it is opened: the command first.
+    file=$(command -v omarchy-notification-send) sender="" options=() actions=()
+    [[ -n $file ]] && sender=$(<"$file")
+    [[ $sender == *--transient* ]] && options=(--transient)
+    [[ $sender == *--action* ]] && actions=(--action "Not now" true --action "$label" "${again[@]}")
+    if omarchy-notification-send -u critical "${options[@]}" "The next boot may start Android" \
+      "In fastboot, run on a computer: fastboot --set-active=$slot. Slot $slot is on its last try, and Android can wipe your data. $keys To go on anyway, try again within a minute." \
+      "${actions[@]}"; then
+      echo "omamobile-reboot: not done, the next boot uses slot $slot's last try; run it again within a minute, or with --anyway, to go on" >&2
+      exit 3
+    fi
+  fi
+fi
 
 if command -v omarchy-system >/dev/null 2>&1; then
-  exec omarchy-system reboot
-elif command -v omarchy-system-reboot >/dev/null 2>&1; then
-  exec omarchy-system-reboot
+  exec omarchy-system "$action"
+elif command -v "$old" >/dev/null 2>&1; then
+  exec "$old"
 fi
-exec "${OMAMOBILE_SYSTEMCTL:-systemctl}" reboot --no-wall
+exec "${OMAMOBILE_SYSTEMCTL:-systemctl}" "$verb" --no-wall
