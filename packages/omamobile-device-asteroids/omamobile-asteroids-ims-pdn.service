@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
-# Opt-in IMS PDN bearer unit for VoLTE via imsd on Nothing Phone (3a)
-# (asteroids / SM7635). Inert unless /etc/omamobile/ims.enable exists and
-# the running kernel provides xfrm_user, esp4, and esp6.
+# Manual on-demand IMS PDN bearer helper for Nothing Phone (3a)
+# (asteroids / SM7635). Boot-time VoLTE runs ims-pdn-up.sh asynchronously
+# inside imsd.service via asteroids-imsd-launch so a locked SIM never stalls
+# multi-user.target or leaves a failed unit.
 [Unit]
-Description=Nothing Phone (3a) IMS PDN (ims bearer) for imsd
+Description=Nothing Phone (3a) IMS PDN (ims bearer) manual helper
 ConditionPathExists=/etc/omamobile/ims.enable
 Wants=ModemManager.service omamobile-asteroids-modem.service
 After=ModemManager.service omamobile-asteroids-modem.service
-Before=imsd.service
 
 [Service]
 Type=oneshot
@@ -15,6 +15,3 @@ RemainAfterExit=yes
 ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6
 ExecStart=/usr/libexec/ims-pdn-up.sh
 TimeoutStartSec=900
-
-[Install]
-WantedBy=multi-user.target

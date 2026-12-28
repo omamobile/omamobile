@@ -7,6 +7,8 @@ sh -n reboot
 sh -n asteroids-wlan-mac
 sh -n asteroids-bt-addr
 sh -n asteroids-modem
+sh -n asteroids-imsd-launch
+sh -n asteroids-rtc
 sh -n uwsm/env.d/20-omamobile-asteroids-graphics
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' asteroids-sms-watch
 bash -n PKGBUILD
@@ -24,7 +26,12 @@ for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-add
          uwsm/env.d/20-omamobile-asteroids-graphics \
          80-asteroids-gpu.rules 90-asteroids-wlan-mac.rules \
          90-asteroids-bt-addr.rules omamobile-bt-addr@.service \
-         asteroids-modem omamobile-asteroids-rmtfs.service \
+         90-asteroids-rtc.rules asteroids-rtc \
+         omamobile-asteroids-rtc-restore.service \
+         omamobile-asteroids-rtc-save.service \
+         omamobile-asteroids-rtc-save.timer \
+         asteroids-modem asteroids-imsd-launch \
+         omamobile-asteroids-rmtfs.service \
          omamobile-asteroids-tqftpserv.service omamobile-asteroids-modem.service \
          omamobile-asteroids-ims-pdn.service 10-asteroids-imsd.conf \
          10-asteroids-call-audio.conf \
@@ -46,12 +53,15 @@ grep -qx 'ConditionPathExists=/etc/omamobile/ims.enable' omamobile-asteroids-ims
 grep -qx 'ConditionPathExists=/etc/omamobile/ims.enable' 10-asteroids-imsd.conf
 grep -qx 'ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6' omamobile-asteroids-ims-pdn.service
 grep -qx 'ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6' 10-asteroids-imsd.conf
+grep -qx 'ExecStart=/usr/lib/omamobile/asteroids-imsd-launch' 10-asteroids-imsd.conf
+! grep -q '^WantedBy=' omamobile-asteroids-ims-pdn.service
+! grep -qE '^[^#]*/dev/rtc' asteroids-rtc
 grep -qx 'Environment="OMATEL_CALL_PROFILE=HiFi (Earpiece, Mic)"' 10-asteroids-call-audio.conf
 grep -q "stream0.vol_ctrl0 MultiMedia1 Playback Volu' 4096" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 grep -q 'SectionDevice\."Earpiece"' ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 grep -q "Left Amp Switch' 0" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 grep -q "Right Amp Mode' Receiver" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
-grep -q "stream0.vol_ctrl0 MultiMedia1 Playback Volu' 2048" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q "stream0.vol_ctrl0 MultiMedia1 Playback Volu' 6144" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 ! grep -q 'PlaybackMixerElem' ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 
 # Check reboot-to.c compiles cleanly on aarch64 hosts (or inside ALARM container)

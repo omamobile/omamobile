@@ -31,6 +31,10 @@ package() {
     "$pkgdir/usr/lib/omamobile/asteroids-bt-addr"
   install -Dm755 "$startdir/asteroids-modem" \
     "$pkgdir/usr/lib/omamobile/asteroids-modem"
+  install -Dm755 "$startdir/asteroids-imsd-launch" \
+    "$pkgdir/usr/lib/omamobile/asteroids-imsd-launch"
+  install -Dm755 "$startdir/asteroids-rtc" \
+    "$pkgdir/usr/lib/omamobile/asteroids-rtc"
   install -Dm755 "$startdir/asteroids-sms-watch" \
     "$pkgdir/usr/lib/omamobile/asteroids-sms-watch"
 
@@ -59,8 +63,16 @@ package() {
     "$pkgdir/usr/lib/udev/rules.d/90-asteroids-wlan-mac.rules"
   install -Dm644 "$startdir/90-asteroids-bt-addr.rules" \
     "$pkgdir/usr/lib/udev/rules.d/90-asteroids-bt-addr.rules"
+  install -Dm644 "$startdir/90-asteroids-rtc.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/90-asteroids-rtc.rules"
   install -Dm644 "$startdir/omamobile-bt-addr@.service" \
     "$pkgdir/usr/lib/systemd/system/omamobile-bt-addr@.service"
+  install -Dm644 "$startdir/omamobile-asteroids-rtc-restore.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-rtc-restore.service"
+  install -Dm644 "$startdir/omamobile-asteroids-rtc-save.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-rtc-save.service"
+  install -Dm644 "$startdir/omamobile-asteroids-rtc-save.timer" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-rtc-save.timer"
   install -Dm644 "$startdir/omamobile-asteroids-rmtfs.service" \
     "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-rmtfs.service"
   install -Dm644 "$startdir/omamobile-asteroids-tqftpserv.service" \
@@ -108,6 +120,11 @@ package() {
   ln -s ../bluetooth.service "$wants/bluetooth.service"
   ln -s ../neard.service "$wants/neard.service"
   ln -s ../omamobile-nfc-open.service "$wants/omamobile-nfc-open.service"
+
+  local twants="$pkgdir/usr/lib/systemd/system/timers.target.wants"
+  install -d "$twants"
+  ln -s ../omamobile-asteroids-rtc-save.timer \
+    "$twants/omamobile-asteroids-rtc-save.timer"
 
   local uwants="$pkgdir/usr/lib/systemd/user/default.target.wants"
   install -d "$uwants"

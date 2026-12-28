@@ -75,6 +75,43 @@ case "${1:-}" in
         qmicli -p -d qrtr://0 --dms-get-operating-mode >/dev/null 2>&1 && break
         sleep 1
       done
+      # Ensure Primary GW provisioning is bound BEFORE ModemManager probes
+      # (otherwise ModemManager latches sim-missing on cold boots where MPSS
+      # leaves the USIM application in 'detected' without an active session).
+      bound=0
+      for _ in $(seq 12); do
+        cs=$(qmicli -p -d qrtr://0 --uim-get-card-status 2>/dev/null || true)
+        if printf '%s\n' "$cs" | awk '/Primary GW:/ && tolower($0) ~ /slot/ { ok=1 } END { exit !ok }'; then
+          bound=1
+          break
+        fi
+        slot_aid=$(printf '%s\n' "$cs" | awk '
+          /^Slot \[([0-9]+)\]:/ { s=$2; gsub(/[^0-9]/, "", s); u=0; f=0; next }
+          /Application type:.*usim/ { u=1; next }
+          u && /Application ID:/ { f=1; next }
+          u && f { gsub(/[ \t]/, ""); print s, $0; exit }
+        ')
+        if [ -n "$slot_aid" ]; then
+          slot=${slot_aid%% *}
+          aid=${slot_aid#* }
+          if qmicli -p -d qrtr://0 --uim-change-provisioning-session="slot=$slot,activate=yes,session-type=primary-gw-provisioning,aid=$aid" >/dev/null 2>&1; then
+            log "UIM primary-gw-provisioning activated on slot $slot"
+          fi
+          unset aid slot_aid
+          for _ in $(seq 10); do
+            cs=$(qmicli -p -d qrtr://0 --uim-get-card-status 2>/dev/null || true)
+            if printf '%s\n' "$cs" | awk '/Primary GW:/ && tolower($0) ~ /slot/ { ok=1 } END { exit !ok }'; then
+              bound=1
+              break
+            fi
+            sleep 1
+          done
+          break
+        fi
+        sleep 2
+      done
+      unset cs
+      [ "$bound" = 1 ] || log "UIM primary-gw-provisioning not bound (no SIM or slow UIM)"
       qmicli -p -d qrtr://0 --dms-set-operating-mode=online >/dev/null 2>&1 || true
     fi
     log "MPSS running and online"

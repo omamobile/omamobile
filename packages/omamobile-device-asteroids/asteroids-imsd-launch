@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Wrapper for imsd.service on Nothing Phone (3a): runs ims-pdn-up.sh inside the
+# Type=simple main process instead of ExecStartPre so waiting for modem
+# registration or SIM PIN unlock never stalls multi-user.target or
+# power-profiles-daemon.service.
+set -eu
+
+load_env_file() {
+  file=$1
+  [ -r "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    # Strip leading whitespace
+    line=${line#"${line%%[! 	]*}"}
+    case "$line" in
+      ''|'#'*) continue ;;
+      *=*)
+        key=${line%%=*}
+        val=${line#*=}
+        case "$key" in
+          [A-Za-z_]*[!A-Za-z0-9_]*|[!A-Za-z_]*) continue ;;
+        esac
+        case "$val" in
+          \"*\") val=${val#\"}; val=${val%\"} ;;
+          \'*\') val=${val#\'}; val=${val%\'} ;;
+        esac
+        export "$key=$val"
+        ;;
+    esac
+  done < "$file"
+}
+
+/usr/libexec/ims-pdn-up.sh
+if [ -x /usr/libexec/imsd-handover.sh ]; then
+  /usr/libexec/imsd-handover.sh || true
+fi
+
+unset IMSD_IDLE DEV LOCAL PCSCF PCSCF_DISCOVERED PCSCF_DISCOVERY
+load_env_file /run/imsd.env
+load_env_file /etc/imsd.env
+
+exec /usr/bin/imsd

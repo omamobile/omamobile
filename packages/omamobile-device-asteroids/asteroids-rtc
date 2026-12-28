@@ -1,0 +1,100 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Manage a software wall-clock offset for Nothing Phone (3a)'s read-only
+# PMK8550 RTC (rtc-pm8xxx counts monotonically from 1970, and CONFIG_RTC_HCTOSYS
+# steps the system clock back to 1970 when rtc_pm8xxx probes).
+#
+# Never opens or writes /dev/rtc0, and never moves the system clock backwards.
+set -eu
+
+RTC_EPOCH=/sys/class/rtc/rtc0/since_epoch
+OFFSET_FILE=/var/lib/omamobile/rtc-offset
+TIMESYNC_CLOCK=/var/lib/systemd/timesync/clock
+MIN_VALID_EPOCH=1767225600  # 2026-01-01T00:00:00Z
+MAX_VALID_EPOCH=4102444800  # 2100-01-01T00:00:00Z
+
+is_uint() {
+  case "${1:-}" in
+    ''|*[!0-9]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+is_int() {
+  case "${1:-}" in
+    ''|'-') return 1 ;;
+    -*) is_uint "${1#-}" ;;
+    *) is_uint "$1" ;;
+  esac
+}
+
+read_rtc() {
+  [ -r "$RTC_EPOCH" ] || return 1
+  rtc=$(tr -d ' \t\r\n' < "$RTC_EPOCH")
+  is_uint "$rtc" || return 1
+  printf '%s\n' "$rtc"
+}
+
+do_restore() {
+  rtc=$(read_rtc) || exit 0
+  target=""
+  src=""
+  if [ -r "$OFFSET_FILE" ]; then
+    off=$(tr -d ' \t\r\n' < "$OFFSET_FILE")
+    if is_int "$off"; then
+      target=$((rtc + off))
+      src="rtc-offset"
+    fi
+  fi
+  if [ -z "$target" ] && [ -e "$TIMESYNC_CLOCK" ]; then
+    saved=$(stat -c %Y "$TIMESYNC_CLOCK" 2>/dev/null || true)
+    if is_uint "$saved"; then
+      target=$saved
+      src="timesync-clock"
+    fi
+  fi
+  if [ -z "$target" ] || [ "$target" -lt "$MIN_VALID_EPOCH" ] || [ "$target" -gt "$MAX_VALID_EPOCH" ]; then
+    exit 0
+  fi
+  now=$(date -u +%s)
+  if [ "$((target - now))" -le 5 ]; then
+    exit 0
+  fi
+  date -u -s "@$target" >/dev/null
+  echo "asteroids-rtc: restored wall clock from $src (rtc=$rtc target=$target)"
+}
+
+do_save() {
+  rtc=$(read_rtc) || exit 0
+  now=$(date -u +%s)
+  if [ "$now" -lt "$MIN_VALID_EPOCH" ] || [ "$now" -gt "$MAX_VALID_EPOCH" ]; then
+    exit 0
+  fi
+  synced=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo no)
+  if [ "$synced" != yes ] && [ -r "$OFFSET_FILE" ]; then
+    exit 0
+  fi
+  off=$((now - rtc))
+  if [ -r "$OFFSET_FILE" ]; then
+    old=$(tr -d ' \t\r\n' < "$OFFSET_FILE")
+    if is_int "$old"; then
+      diff=$((off - old))
+      [ "$diff" -lt 0 ] && diff=$((-diff))
+      if [ "$diff" -le 2 ]; then
+        exit 0
+      fi
+    fi
+  fi
+  mkdir -p /var/lib/omamobile
+  tmp="$OFFSET_FILE.tmp.$$"
+  printf '%s\n' "$off" > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$OFFSET_FILE"
+  echo "asteroids-rtc: saved rtc offset $off (rtc=$rtc synced=$synced)"
+}
+
+case "${1:-}" in
+  restore) do_restore ;;
+  save) do_save ;;
+  *) echo "usage: asteroids-rtc restore|save" >&2; exit 2 ;;
+esac

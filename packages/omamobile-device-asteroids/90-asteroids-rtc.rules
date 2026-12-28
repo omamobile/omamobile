@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# PMK8550 rtc-pm8xxx is read-only and counts from 1970; CONFIG_RTC_HCTOSYS
+# clobbers the system clock when rtc0 probes. Restore wall time from our saved
+# software RTC offset as soon as rtc0 appears, without ever writing /dev/rtc0.
+ACTION=="add", SUBSYSTEM=="rtc", KERNEL=="rtc0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-asteroids-rtc-restore.service"

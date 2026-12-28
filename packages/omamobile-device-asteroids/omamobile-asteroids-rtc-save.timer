@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Periodically refresh PMK8550 RTC software offset after NTP sync
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=6h
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

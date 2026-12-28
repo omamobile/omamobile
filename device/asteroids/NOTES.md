@@ -574,6 +574,39 @@ Full gated runbook, forensic MBNv7 A/B audit, and GPT sector record:
   `tools/phone-smoke` (`boot (required) | ok [slot b]`, `storage guard
   (required) | ok`; `omamobile-asteroids-ims-pdn.service` timed out after
   `300 s` only because the SIM PIN was still locked on the fresh boot).
+- `[V]` **Daily-driver cold-boot polish (`2026-12-28`, hands-free Slot B cold
+  boot verified):**
+  - **PMK8550 read-only RTC software offset (`asteroids-rtc` +
+    `90-asteroids-rtc.rules` + `omamobile-asteroids-rtc-{restore.service,save.timer,save.service}`):**
+    `rtc_pm8xxx.ko` (`CONFIG_RTC_HCTOSYS=y`) stepped the system clock back to
+    `1970-08-11` when probing `rtc0`. Restoring `rtc0/since_epoch + offset`
+    on `rtc0` `add` snaps wall time back to exact `2026-12-28` within `1 s`
+    even offline without ever opening/writing `/dev/rtc0`, while
+    `omamobile-asteroids-rtc-save.timer` + shutdown `ExecStop` keep
+    `/var/lib/omamobile/rtc-offset` synced after NTP.
+  - **Cold-boot QMI UIM Primary GW provisioning (`asteroids-modem`):**
+    On cold boots with read-only `rmtfs -r`, MPSS leaves the USIM application
+    in `detected` without a `Primary GW` session until userspace binds it,
+    causing `ModemManager` to latch `sim-missing`. Activating
+    `--uim-change-provisioning-session="slot=<n>,activate=yes,session-type=primary-gw-provisioning,aid=..."`
+    (scanning slots 1 and 2, never logging AID) in `asteroids-modem` before
+    `ModemManager` starts fixed cold-boot cellular reliability (matching
+    OnePlus 13 `dodge`).
+  - **Non-blocking VoLTE startup (`asteroids-imsd-launch` +
+    `10-asteroids-imsd.conf`):** Moved `ims-pdn-up.sh` out of `ExecStartPre`
+    into `imsd.service`'s `Type=simple` main process, cleared pre-start
+    `EnvironmentFile=` and unset stale `IMSD_IDLE`, and kept
+    `omamobile-asteroids-ims-pdn.service` manual-only. Cold boot time dropped
+    from `10m 45s` to **`13.0 s`** (`graphical.target` in `7.8 s`), `0` failed
+    systemd units (`tools/phone-smoke`: `systemd units | ok | none failed`),
+    and hands-free cold boot brought up Vivacom BG 5G (`96%`) + `imsd:
+    REGISTERED (fresh)` (`4` ESP SAs) automatically with SIM PIN disabled.
+  - **Earpiece volume tuning (`HiFi.conf`):** Because Nothing's `tfa98xx.cnt`
+    `receiver` profile already disables DC-DC boost (`DCA=0`) and applies
+    hardware receiver attenuation, raised `SectionDevice."Earpiece"`
+    `stream0.vol_ctrl0` from `2048` (`-12 dB`) to `6144` (`-2.5 dB`, `+9.5 dB`)
+    while keeping `Left Amp Switch = 0`, `Right Amp Mode = Receiver`, and
+    PipeWire software volume underneath.
 
 ## Remaining gaps vs. Pixel 7 Pro (`cheetah`)
 
