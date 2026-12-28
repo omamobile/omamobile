@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Clears the stage 2 session marker once the display session is healthy; see
+# omamobile-caiman-graphics-confirm.
+[Unit]
+Description=Confirm the Pixel 9 Pro gs_decon session is healthy
+ConditionPathExists=/etc/omamobile/caiman-gs-decon
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-caiman-graphics-confirm

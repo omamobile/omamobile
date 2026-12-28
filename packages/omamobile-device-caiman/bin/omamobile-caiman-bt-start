@@ -1,0 +1,82 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Start caiman's Bluetooth (hci_uart: the BCM4390 on the APM UART, patch RAM
+# download about 4 s) at boot, hang-safe, before the session: the shell binds
+# org.bluez once and never retries. On by default; /etc/omamobile/caiman-no-bt
+# turns it off. hci_uart is blacklisted for autoload
+# (modprobe.d/omamobile-caiman-guards.conf), so this script is the only thing
+# that loads it, after a marker has been written and synced. A load that
+# returns but fails is logged and skipped; only a step that never comes back
+# keeps the marker: the next boot leaves Bluetooth alone and says so, and
+# after reading the previous boot's log, "omamobile-caiman-bt-start --retry"
+# starts again. bluetoothd starts only once hci0 exists (its unit is
+# conditional on /sys/class/bluetooth); the address service
+# (omamobile-bt-addr@.service) runs first.
+#   omamobile-caiman-bt-start [--retry]
+# OMAMOBILE_CAIMAN_ROOT: a scratch root for the package tests (fake /sys).
+set -uo pipefail
+
+root=${OMAMOBILE_CAIMAN_ROOT:-}
+if [[ -n $root ]]; then
+  [[ $root == /* && $root != / && -d $root ]] || exit 2
+fi
+state=$root/var/lib/omamobile
+marker=$state/caiman-bt-started
+optout=$root/etc/omamobile/caiman-no-bt
+node=$root/proc/device-tree/soc/usi@155d00c0/serial@155d0000/bluetooth
+fw=$root/usr/lib/firmware/updates/brcm/BCM.google,zumapro-caiman.hcd
+hci=$root/sys/class/bluetooth/hci0
+
+log() { echo "omamobile-caiman-bt: $*"; }
+loaded() { [[ -d $root/sys/module/$1 ]]; }
+
+case ${1:-} in
+  '') ;;
+  --retry) rm -f "$marker" ;;
+  *) log "usage: omamobile-caiman-bt-start [--retry]"; exit 2 ;;
+esac
+
+if [[ -e $optout ]]; then
+  log "$optout exists; Bluetooth is left alone"
+  exit 0
+fi
+if [[ -e $marker ]]; then
+  log "the last start ($(cat "$marker" 2>/dev/null)) never finished; Bluetooth stays off this boot."
+  log "after checking the previous boot's log, retry with: omamobile-caiman-bt-start --retry"
+  exit 0
+fi
+# A node without "status" is enabled (the overlay's bluetooth node has none)
+enabled() {
+  [[ -d $1 ]] || return 1
+  [[ -e $1/status ]] || return 0
+  case $(tr -d '\0' < "$1/status") in okay|ok) return 0 ;; *) return 1 ;; esac
+}
+if ! enabled "$node" || [[ ! -e $fw ]]; then
+  log "no enabled Bluetooth node or BCM4390 patch file in this boot; nothing to do"
+  exit 0
+fi
+# Once per boot: a loaded driver is never unloaded or retried (AGENTS.md).
+if [[ ${1:-} != --retry ]] && loaded hci_uart; then
+  log "already started this boot"
+  exit 0
+fi
+
+mkdir -p "$state"
+phase() { printf '%s %s\n' "$(date -Is)" "$1" > "$marker"; sync -f "$marker" 2>/dev/null || sync; }
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+
+phase bt
+fail=
+modprobe hci_uart || fail="hci_uart failed (see dmesg)"
+if [[ -z $fail ]]; then
+  for _ in $(seq 40); do [[ -e $hci ]] && break; sleep 0.25; done
+  [[ -e $hci ]] || fail="no hci0 after the driver loaded (see dmesg)"
+fi
+finish
+if [[ -n $fail ]]; then
+  log "$fail; skipped (this load returned, so the marker is clear; --retry tries again)"
+  exit 1
+fi
+# Blocks behind a queued omamobile-bt-addr@hci0 (Before=bluetooth.service).
+timeout 60 systemctl start bluetooth.service || { log "bluetooth.service did not start"; exit 1; }
+log "up: Bluetooth (hci0)"

@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# systemd-sleep hook for the Pixel 9 Pro's BCM4390: brcmfmac's D3 and "hot resume" leave the firmware mute
+# (every dcmd times out), unlike tegu's BCM4383 which re-probes; so brcmfmac is unloaded for the sleep.
+root=${OMAMOBILE_CAIMAN_ROOT:-}
+MARK=$root/run/omamobile/wifi-unloaded-for-sleep
+loaded() { grep -q '^brcmfmac ' "$root/proc/modules" 2>/dev/null; }
+mkdir -p "${MARK%/*}"
+case "$1" in
+  pre)
+    rm -f "$MARK"
+    loaded || exit 0
+    timeout 20 rmmod brcmfmac_wcc brcmfmac 2>/dev/null
+    loaded && { logger -t omamobile-caiman-wifi "brcmfmac would not unload; sleeping with it"; exit 0; }
+    : > "$MARK"
+    ;;
+  post)
+    [[ -e $MARK ]] || exit 0
+    rm -f "$MARK"
+    # NetworkManager reconnects on its own once wlp1s0 is back, about 10 s.
+    modprobe brcmfmac || logger -t omamobile-caiman-wifi "brcmfmac failed to load after the sleep"
+    ;;
+esac
+exit 0

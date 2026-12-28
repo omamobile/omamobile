@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Started with the display manager (display-manager.service.d/10-omamobile-caiman.conf).
+[Unit]
+Description=Confirm the Pixel 9 Pro gs_decon session after boot
+ConditionPathExists=/etc/omamobile/caiman-gs-decon
+
+[Timer]
+OnActiveSec=90

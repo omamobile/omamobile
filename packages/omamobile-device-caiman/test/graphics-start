@@ -1,0 +1,145 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-caiman-graphics-start in a scratch root: off without the opt-in
+# file, the stage comes from it, the marker is down and synced before gs_decon
+# loads, a failed load is skipped and clears the marker, a leftover marker
+# keeps the display off until --retry. modprobe, sync and sleep are fakes.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+script=$PWD/bin/omamobile-caiman-graphics-start
+fail() { printf 'not ok - graphics-start: %s\n' "$1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export OMAMOBILE_CAIMAN_ROOT=$tmp/root TEST_LOG=$tmp/calls TEST_ROOT=$tmp/root
+r=$tmp/root
+marker=$r/var/lib/omamobile/caiman-graphics-started
+export TEST_MARKER=$marker
+devices=$r/sys/bus/platform/devices
+mkdir -p "$tmp/bin" "$devices/1f000000.gpu" "$devices/19470000.display-controller" \
+  "$r/sys/bus/platform/drivers/panthor" "$r/sys/bus/platform/drivers/gs-decon" "$r/etc/omamobile" "$r/dev/dri/by-path" "$r/proc/sys/kernel"
+export PATH=$tmp/bin:$PATH
+cat > "$tmp/bin/modprobe" <<'XEOF'
+#!/bin/bash
+set -euo pipefail
+test -s "$TEST_MARKER"
+grep -qx synced "$TEST_LOG"
+[[ ${FAIL_MODULE:-} != "$1" ]] || { echo "$*" >> "$TEST_LOG"; exit 1; }
+case $1 in
+  panthor) ln -sfn "$TEST_ROOT/sys/bus/platform/drivers/panthor" "$TEST_ROOT/sys/bus/platform/devices/1f000000.gpu/driver" ;;
+  gs_decon) ln -sfn "$TEST_ROOT/sys/bus/platform/drivers/gs-decon" "$TEST_ROOT/sys/bus/platform/devices/19470000.display-controller/driver"
+            mkdir -p "$TEST_ROOT/dev/dri"; : > "$TEST_ROOT/dev/dri/card1"
+            ln -sfn "$TEST_ROOT/dev/dri/card1" "$TEST_ROOT/dev/dri/by-path/platform-19470000.display-controller-card" ;;
+esac
+echo "$*" >> "$TEST_LOG"
+XEOF
+printf '#!/bin/bash\necho synced >> "$TEST_LOG"\n' > "$tmp/bin/sync"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/sleep"
+chmod +x "$tmp/bin/"*
+reset() {
+  : > "$TEST_LOG"
+  rm -rf "$marker" "$devices/1f000000.gpu/driver" "$devices/19470000.display-controller/driver" \
+    "$r/sys/module" "$r/run" "$r/proc/sys/kernel/"* "$r/dev/dri/card1" "$r/dev/dri/by-path/"* "$r/etc/omamobile/caiman-gs-decon"
+}
+loads() { grep -v '^synced$' "$TEST_LOG" | tr '\n' ',' | sed 's/,$//'; }
+
+# No opt-in file: nothing loads, simpledrm stays
+reset
+out=$("$script")
+[[ -z $(loads) && ! -e $marker && $out == *"stays on simpledrm"* ]] || fail "no opt-in file still loaded: $(loads)"
+
+# Empty file: stage 2, and the session gets the display's card
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+out=$("$script")
+[[ $(loads) == "panthor,gs_dsim_cmd,gs_decon stage=2 fbdev=0" ]] || fail "stage 2 loads: $(loads)"
+[[ $out == *"up: GPU, display (stage 2)"* ]] || fail "stage 2 summary: $out"
+[[ $(awk '{print $NF}' "$marker") == session && -s $marker ]] || fail "stage 2 did not leave the session marker"
+[[ $(cat "$r/proc/sys/kernel/panic_on_oops") == 1 && $(cat "$r/proc/sys/kernel/panic") == 10 \
+  && $(cat "$r/proc/sys/kernel/softlockup_panic") == 1 && $out == *"set kernel/panic_on_oops=1"* ]] || fail "panic sysctls not set"
+[[ $(cat "$r/run/omamobile-caiman-display-card") == /dev/dri/card1 ]] || fail "no display card file"
+
+# Stages 0 and 1: no DRM device, so no card file
+for s in 0 1; do
+  reset; echo "$s" > "$r/etc/omamobile/caiman-gs-decon"
+  out=$("$script")
+  [[ $(loads) == *"gs_decon stage=$s fbdev=0" && $out == *"display (stage $s)"* ]] || fail "stage $s: $(loads)"
+  [[ ! -e $r/run/omamobile-caiman-display-card && ! -e $marker ]] || fail "stage $s wrote a card file or kept the marker"
+  [[ $(cat "$r/proc/sys/kernel/panic_on_oops") == 1 ]] || fail "stage $s did not set panic_on_oops"
+done
+
+# A bad stage loads nothing
+reset; echo 7 > "$r/etc/omamobile/caiman-gs-decon"
+out=$("$script")
+[[ -z $(loads) && $out == *"not 0, 1 or 2"* ]] || fail "a bad stage loaded: $(loads)"
+
+# A failed gs_decon: exit 1, marker cleared, no card file
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+out=$(FAIL_MODULE=gs_decon "$script") && fail "a failed load exits 0"
+[[ ! -e $marker && $out == *"failed: display"* && ! -e $r/run/omamobile-caiman-display-card ]] || fail "failed gs_decon: $out"
+
+# panthor fails: the display still comes up
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+out=$(FAIL_MODULE=panthor "$script") && fail "a failed GPU exits 0"
+[[ $(loads) == *"gs_decon stage=2 fbdev=0" && $out == *"up: display (stage 2)"* ]] || fail "failed panthor: $out"
+
+# No display controller: nothing to do
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+mv "$devices/19470000.display-controller" "$tmp/decon"
+out=$("$script")
+[[ -z $(loads) && $out == *"no display controller"* ]] || fail "no decon: $(loads)"
+mv "$tmp/decon" "$devices/19470000.display-controller"
+
+# No opt-in: sysctls untouched
+reset; "$script" >/dev/null
+[[ ! -e $r/proc/sys/kernel/panic_on_oops ]] || fail "sysctls set without a gs_decon load"
+
+# A session marker (stage 2 not confirmed) keeps it off and says so
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+printf '%s session\n' "$(date -Is)" > "$marker"
+out=$("$script")
+[[ -z $(loads) && $out == *"stage 2 session was not confirmed last boot"* && -s $marker ]] || fail "session marker: $out"
+
+# A leftover marker keeps it off until --retry
+reset; : > "$r/etc/omamobile/caiman-gs-decon"
+printf '%s display\n' "$(date -Is)" > "$marker"
+out=$("$script")
+[[ -s $marker && -z $(loads) && $out == *"--retry"* ]] || fail "a leftover marker did not hold"
+"$script" --retry >/dev/null
+[[ $(awk '{print $NF}' "$marker") == session && $(loads) == *"gs_decon stage=2"* ]] || fail "--retry did not start again"
+
+# Already loaded this boot
+reset; : > "$r/etc/omamobile/caiman-gs-decon"; mkdir -p "$r/sys/module/gs_decon"
+out=$("$script")
+[[ -z $(loads) && $out == *"already started"* ]] || fail "a loaded gs_decon was retried"
+
+# graphics-confirm: clears the session marker only on a healthy session
+confirm=$PWD/bin/omamobile-caiman-graphics-confirm
+stats=$devices/19470000.display-controller/stats
+printf '#!/bin/bash\n[[ -z ${BUMP:-} ]] || echo "frame_done $((RANDOM + 100000))" > "$TEST_ROOT/sys/bus/platform/devices/19470000.display-controller/stats"\n' > "$tmp/bin/sleep"
+printf '#!/bin/bash\nprintf "%%s" "${TEST_DMESG:-}"\n' > "$tmp/bin/dmesg"
+chmod +x "$tmp/bin/"*
+session() {
+  reset; : > "$r/etc/omamobile/caiman-gs-decon"
+  printf '%s session\n' "$(date -Is)" > "$marker"
+  mkdir -p "$r/run" "$r/dev/dri" "$r/proc/4242/fd" "$r/proc/sys/kernel"
+  echo /dev/dri/card1 > "$r/run/omamobile-caiman-display-card"
+  : > "$r/dev/dri/card1"; ln -sfn "$r/dev/dri/card1" "$r/proc/4242/fd/7"
+  echo Hyprland > "$r/proc/4242/comm"; echo "frame_done 5" > "$stats"
+  echo 1 > "$r/proc/sys/kernel/panic_on_oops"; echo 1 > "$r/proc/sys/kernel/softlockup_panic"
+}
+session
+BUMP=1 "$confirm" >/dev/null || fail "healthy session not confirmed"
+[[ ! -e $marker && $(cat "$r/proc/sys/kernel/panic_on_oops") == 0 && $(cat "$r/proc/sys/kernel/softlockup_panic") == 0 ]] \
+  || fail "confirm left the marker or sysctls"
+session; "$confirm" >/dev/null && fail "frozen frames confirmed"
+[[ -e $marker && $(cat "$r/proc/sys/kernel/panic_on_oops") == 1 ]] || fail "frozen frames cleared the marker"
+session; TEST_DMESG='[ 12.3] Internal error: Oops - BTI: 0' BUMP=1 "$confirm" >/dev/null && fail "oops confirmed"
+[[ -e $marker ]] || fail "oops cleared the marker"
+session; rm "$r/proc/4242/fd/7"; BUMP=1 "$confirm" >/dev/null && fail "no card holder confirmed"
+[[ -e $marker ]] || fail "no holder cleared the marker"
+session; echo foo > "$r/proc/4242/comm"; BUMP=1 "$confirm" >/dev/null && fail "no Hyprland confirmed"
+reset; : > "$r/etc/omamobile/caiman-gs-decon"; printf '%s display\n' "$(date -Is)" > "$marker"
+"$confirm" >/dev/null || fail "confirm acted on a non-session marker"
+[[ -e $marker ]] || fail "confirm cleared a non-session marker"
+rm -f "$marker"; "$confirm" >/dev/null || fail "confirm without marker fails"
+
+"$script" --bogus >/dev/null 2>&1 && fail "a bad argument is accepted"
+echo 'ok - graphics-start: opt-in file and stage, marker first, failures skipped, --retry works'

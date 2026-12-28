@@ -1,0 +1,62 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# systemd-sleep hook for the Pixel 9 Pro's CPU idle states: the sleep runs in WFI.
+# Taken from omamobile-device-tegu: on the Pixel 9a, C2 through s2idle sometimes never woke, and with C2 off
+# for the sleep 300 of 300 RTC-woken sleeps came back (device/tegu/SLEEP-PLAN.md S1). Same zuma family here.
+#
+# So before the sleep: every idle state deeper than state0 that is enabled
+# is disabled on every CPU, and noted. After the wake: the noted ones are
+# enabled again, so the cores still power down while the phone is awake.
+# A state someone disabled by hand stays disabled. On a kernel without
+# deeper states (without the cpuidle overlay) nothing happens.
+#
+# This covers a systemd sleep only: a sleep written
+# straight to /sys/power/state (rtcwake -m freeze) skips it. To test C2 in
+# the sleep on purpose, make /etc/omamobile/cpuidle-keep-across-sleep: the
+# hook then only logs. Logs to /var/log/omamobile/cpuidle-sleep.log.
+# OMAMOBILE_CAIMAN_ROOT: a scratch root for the package tests.
+root=${OMAMOBILE_CAIMAN_ROOT:-}
+C=$root/sys/devices/system/cpu
+D=$root/run/omamobile
+N=$D/cpuidle-disabled-for-sleep
+KEEP=$root/etc/omamobile/cpuidle-keep-across-sleep
+L=$root/var/log/omamobile/cpuidle-sleep.log
+mkdir -p "$D" "${L%/*}"
+log() { echo "$(date -Is) $1: $2" >> "$L"; }
+# Enable the noted states again and drop the note. $1: the pass, for the log.
+restore() {
+  local f n=0
+  while read -r f; do
+    [[ -e $f ]] || continue
+    if { echo 0 > "$f"; } 2>/dev/null; then n=$((n + 1)); else log "$1" "could not enable $f"; fi
+  done < "$N"
+  rm -f "$N"
+  if [[ $1 == pre ]]; then
+    log pre "$n idle states enabled again (the note of a sleep whose post pass never ran)"
+  else
+    log post "$n idle states enabled again"
+  fi
+}
+case "$1" in
+  pre)
+    # A note still here is from a sleep whose "post" never ran (systemd-sleep
+    # killed between the two passes): its states are enabled again first, so
+    # they aren't taken for hand-disabled ones and left off for good.
+    [[ -e $N ]] && restore pre
+    if [[ -e $KEEP ]]; then
+      log pre "$KEEP exists: the idle states are left as they are"
+      exit 0
+    fi
+    n=0
+    for f in "$C"/cpu[0-9]*/cpuidle/state[1-9]*/disable; do
+      [[ -e $f ]] || continue
+      [[ $(cat "$f") == 0 ]] || continue
+      if { echo 1 > "$f"; } 2>/dev/null; then echo "$f" >> "$N"; n=$((n + 1)); else log pre "could not disable $f"; fi
+    done
+    ((n)) && log pre "$n deeper idle states disabled for the sleep"
+    ;;
+  post)
+    [[ -e $N ]] && restore post
+    ;;
+esac
+exit 0

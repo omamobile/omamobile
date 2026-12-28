@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 9 Pro bring-up only; in no default DTB_OVERLAYS. Gives each core
+ * stock's own C2 state (psci-suspend-param 0x10000, core power-down) so
+ * cpuidle stops being "none". Values from stock's idle-states: the A520
+ * cores (cpu0-3), the A720 cores (cpu4-6) and the X4 (cpu7) each have their
+ * own latencies. No cluster or domain state on purpose: powering down
+ * cluster 0 stops ACPM answering DVFS and resets the phone.
+ *
+ * Tegu marks these states google,no-s2idle (a vendor property, not in the
+ * upstream binding) because s2idle through C2 never woke; this kernel has no
+ * such property, so the sleep must disable cpuidle/state1 by hand.
+ */
+&{/cpus} {
+	idle-states {
+		entry-method = "psci";
+
+		klein_cpu_sleep: klein-cpu-sleep {
+			compatible = "arm,idle-state";
+			idle-state-name = "c2";
+			arm,psci-suspend-param = <0x10000>;
+			local-timer-stop;
+			entry-latency-us = <70>;
+			exit-latency-us = <160>;
+			min-residency-us = <2000>;
+		};
+
+		makalu_cpu_sleep: makalu-cpu-sleep {
+			compatible = "arm,idle-state";
+			idle-state-name = "c2";
+			arm,psci-suspend-param = <0x10000>;
+			local-timer-stop;
+			entry-latency-us = <150>;
+			exit-latency-us = <190>;
+			min-residency-us = <2500>;
+		};
+
+		makaluelp_cpu_sleep: makaluelp-cpu-sleep {
+			compatible = "arm,idle-state";
+			idle-state-name = "c2";
+			arm,psci-suspend-param = <0x10000>;
+			local-timer-stop;
+			entry-latency-us = <235>;
+			exit-latency-us = <220>;
+			min-residency-us = <3500>;
+		};
+	};
+};
+
+&cpu0 { cpu-idle-states = <&klein_cpu_sleep>; };
+&cpu1 { cpu-idle-states = <&klein_cpu_sleep>; };
+&cpu2 { cpu-idle-states = <&klein_cpu_sleep>; };
+&cpu3 { cpu-idle-states = <&klein_cpu_sleep>; };
+&cpu4 { cpu-idle-states = <&makalu_cpu_sleep>; };
+&cpu5 { cpu-idle-states = <&makalu_cpu_sleep>; };
+&cpu6 { cpu-idle-states = <&makalu_cpu_sleep>; };
+&cpu7 { cpu-idle-states = <&makaluelp_cpu_sleep>; };

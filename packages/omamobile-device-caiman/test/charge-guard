@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-caiman-charge-guard against a fake sysfs.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/max77779-charger" "$tmp/max77779-battery"
+export OMAMOBILE_CHARGE_SYSFS=$tmp OMAMOBILE_CHARGE_STATE=$tmp/state
+b=$tmp/max77779-charger/charge_behaviour
+echo "[auto] inhibit-charge" > "$b"
+run() { bin/omamobile-caiman-charge-guard --once; }
+temp() { echo "$1" > "$tmp/max77779-battery/temp"; }
+beh() { echo "$1" > "$b"; }
+want() { [[ $(cat "$b") == "$1" ]] || fail "$2: charge_behaviour is '$(cat "$b")', want '$1'"; }
+
+out=$(run 2>&1); [[ $out == *"no battery temperature"* ]] || fail "no temp file: logged";want "[auto] inhibit-charge" "no reading leaves it"
+temp 449; run; want "[auto] inhibit-charge" "44.9 C"
+temp 510; run; want inhibit-charge "51 C"
+temp 420; run; want inhibit-charge "42 C holds (hysteresis)"
+temp 400; run; want auto "40 C releases"
+# someone else's inhibit is not released
+beh inhibit-charge; temp 300; run; want inhibit-charge "foreign inhibit stays"
+# restart while held: the state file survives, the guard still releases
+beh inhibit-charge; : > "$tmp/state"; temp 350; run; want auto "release after a restart"
+# somebody else released it meanwhile: state dropped, nothing written
+: > "$tmp/state"; beh "[auto] inhibit-charge"; temp 300; run; [[ ! -e $tmp/state ]] || fail "stale state removed"

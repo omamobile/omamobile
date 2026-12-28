@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# The real display (gs_decon) and the GPU, hang-safe. Opt-in: it runs only
+# when /etc/omamobile/caiman-gs-decon exists (its content is the gs_decon
+# stage), and no wants link enables it; the display manager pulls it in
+# (display-manager.service.d/10-omamobile-caiman.conf) and the condition
+# keeps it off otherwise, so simpledrm stays the default.
+[Unit]
+Description=Bring up the Pixel 9 Pro display controller and GPU (hang-safe, opt-in)
+After=local-fs.target systemd-modules-load.service
+Before=display-manager.service
+ConditionPathExists=/etc/omamobile/caiman-gs-decon
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-caiman-graphics-start
+RemainAfterExit=yes
+TimeoutStartSec=120

@@ -1,0 +1,182 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The S5400 modem bring-up steps on caiman (device/tegu/MODEM-PLAN.md's M3-M5
+# as the modem-cpif overlay allows), run by hand on the phone, as root. Each
+# step prints PASS/FAIL lines and the kernel lines that decide them, and keeps
+# the step's whole kernel log under /var/log/omamobile/.
+#   omamobile-caiman-modem-step status   modules, lines, devices; changes nothing
+#   omamobile-caiman-modem-step m3       bind CPIF with the modem unpowered
+#   omamobile-caiman-modem-step m4       rfsd alone on RAM copies of the NV
+#                                         partitions (omamobile-modem's
+#                                         OMAMOBILE_MODEM_STAGE=rfsd), CP off
+#   omamobile-caiman-modem-step m5       first boot of the CP to ONLINE, left
+#                                         on; fresh boot only (allow_hw=1)
+# m3 loads the link driver without allow_hw, so nothing can power the modem;
+# rollback is a reboot (cpif does not unload). MODEM_STEP_WAIT (60 s): how
+# long m3 watches for a power-on or link line that must not come; m4 runs
+# rfsd for MODEM_STEP_RFSD (25 s), then stops it and checks nothing stays;
+# m5 waits MODEM_STEP_BOOT (150 s) for ONLINE (cbd may try MODEM_STEP_CBD_ATTEMPTS, 3, boots), a dead-man stops it at 300 s
+# unless ONLINE was seen. The NV stays in RAM copies (overlay off).
+set -uo pipefail
+
+logdir=/var/log/omamobile
+dbg=/sys/kernel/debug
+fails=0
+
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*"; fails=$((fails + 1)); }
+loaded() { [[ -d /sys/module/$1 ]]; }
+
+# Kernel lines since this step's marker
+since() { dmesg | sed -n "/omamobile-modem-step $1 start/,\$p"; }
+
+lines() { grep -E 'AP2CP|CP2AP' "$dbg/gpio" 2>/dev/null | sed -E 's/^ *gpio-[0-9]+ *\( *\|([A-Z0-9_]+) *\) *(in|out) *(hi|lo).*/\1 \2 \3/'; }
+
+devices() {
+  echo "devices: $(cd /dev && ls -d umts_* gnss_* oem_* 2>/dev/null | tr '\n' ' ')"
+  echo "rmnet: $(ls /sys/class/net | grep -c '^rmnet')"
+}
+
+status() {
+  local m
+  for m in spmi_gpio_bitbang pcie_gs201_cp shm_ipc cpif; do
+    echo "module $m: $(loaded $m && echo loaded || echo -)"
+  done
+  if loaded pcie_gs201_cp; then
+    echo "allow_hw: $(cat /sys/module/pcie_gs201_cp/parameters/allow_hw)"
+    grep -E '^(perst|PMU|state|faults)' "$dbg/gs201-pcie-cp/status" 2>/dev/null
+  fi
+  lines
+  devices
+}
+
+m3() {
+  local log=$1 wait=${MODEM_STEP_WAIT:-60} m d out k
+  if loaded pcie_gs201_cp && [[ $(cat /sys/module/pcie_gs201_cp/parameters/allow_hw) == Y ]]; then
+    fail "pcie_gs201_cp already loaded with allow_hw=1: reboot first"
+    return
+  fi
+  echo "omamobile-modem-step m3 start" > /dev/kmsg
+  for m in pcie_gs201_cp shm_ipc cpif; do
+    modprobe "$m" || fail "modprobe $m"
+  done
+  sleep 3
+  k=$(since m3)
+  grep -E 'cpif|cp_shmem|s5400|gs201' <<<"$k" | grep -vE 'cp_shmem_probe: cp_num|create_io_device' | tail -25
+
+  grep -q 'cpif_probe: cpif: done' <<<"$k" && pass "cpif probe" || fail "cpif probe"
+  out=$(grep -E 'xxx|Oops|Call trace|BUG:' <<<"$k" | head -3)
+  [[ -z $out ]] && pass "no xxx/Oops" || fail "xxx/Oops: $out"
+  grep -q 'gnss_v_base=' <<<"$k" && pass "GNSS_FW mapped" || fail "GNSS_FW not mapped"
+  for d in umts_boot0 umts_ipc0 umts_ipc1 umts_rfs0 umts_router gnss_boot gnss_dump; do
+    [[ -c /dev/$d ]] || fail "/dev/$d missing"
+  done
+  [[ -c /dev/umts_boot0 && -c /dev/gnss_dump ]] && pass "char devices"
+  m=$(ls /sys/class/net | grep -c '^rmnet')
+  ((m == 30)) && pass "30 rmnet" || fail "rmnet $m, not 30"
+  out=$(lines | awk '$1 ~ /^AP2CP/ && $3 != "lo"')
+  [[ -z $out ]] && pass "every AP2CP line low" || fail "AP2CP high: $out"
+
+  echo "watching ${wait}s for a power-on or link line"
+  sleep "$wait"
+  k=$(since m3)
+  out=$(grep -iE 'poweron|power-on|link up|PMIC reg' <<<"$k" | head -3)
+  [[ -z $out ]] && pass "modem stayed off" || fail "modem activity: $out"
+  devices
+  printf '%s\n' "$k" > "$log"
+}
+
+# device/cheetah/MODEM-PLAN.md M3.4.4's pass and stop lines
+m4() {
+  local log=$1 run=${MODEM_STEP_RFSD:-25} unit=x-modem-rfsd j out p n
+  local chroot=/usr/lib/omamobile-vendor/omamobile-vendor-chroot
+  for p in "$chroot" /usr/lib/omamobile-vendor/modem/root/vendor/bin/rfsd \
+           /etc/omamobile/modem-nv.sha256 /var/lib/omamobile-vendor/modem/props.conf; do
+    [[ -e $p ]] || { fail "missing $p"; return; }
+  done
+  [[ -c /dev/umts_rfs0 ]] || { fail "CPIF not bound: run m3 first"; return; }
+  [[ $(cat /sys/module/pcie_gs201_cp/parameters/allow_hw) == N ]] ||
+    { fail "allow_hw=1: rfsd must run with the modem unpowerable"; return; }
+  systemctl reset-failed "$unit" 2>/dev/null
+  systemd-run --quiet --unit="$unit" -E OMAMOBILE_MODEM_STAGE=rfsd "$chroot" modem start ||
+    { fail "systemd-run"; return; }
+  sleep "$run"
+  j=$(journalctl -q -o cat -u "$unit" -b)
+  printf '%s\n' "$j" > "$log"
+  grep -E 'RAM copy|checksum|baseband|Modem Path|Touch|Verified|IsCsum|rfsd' <<<"$j" | head -30
+  echo "modem_state: $(cat /sys/devices/platform/cpif/modem_state 2>/dev/null)"
+  systemctl stop "$unit"; sleep 2
+
+  n=$(grep -c 'RAM copy matches the backup' <<<"$j")
+  ((n == 5)) && pass "5 RAM copies match the backup" || fail "RAM copies matching: $n of 5"
+  n=$(grep -c 'stock checksum matches' <<<"$j")
+  ((n == 3)) && pass "3 stock NV checksums" || fail "stock NV checksums: $n of 3"
+  grep -q 'Modem Path : /mnt/vendor/modem_img/images/default/modem.bin' <<<"$j" &&
+    pass "rfsd read modem.bin's TOC" || fail "no 'Modem Path' line"
+  grep -q 'Verified' <<<"$j" && pass "rfsd Verified" || fail "no Verified"
+  out=$(grep -E 'differs from the backup|checksum does not match|is not a file|baseband .*differs|Radio version changed|Going to clear EFS|EFS.*cleared|Expand|Create .*Size|TOC record is broken|Failed to touch|TOC not found|Bypass radio versions|no /chosen' <<<"$j" | head -5)
+  [[ -z $out ]] && pass "no stop line" || fail "STOP: $out"
+  [[ $(cat /sys/devices/platform/cpif/modem_state 2>/dev/null) == OFFLINE ]] &&
+    pass "modem OFFLINE" || fail "modem_state not OFFLINE"
+  n=$(( $(losetup -l | grep -cE '/nv/[a-z_]+\.img') + $(grep -cE 'modem-nv|modem_img' /proc/mounts) ))
+  ((n == 0)) && pass "no loop or mount left" || fail "$n loop/mount left after stop"
+}
+
+# device/cheetah/MODEM-PLAN.md M3.4.5
+m5() {
+  local log=$1 boot=${MODEM_STEP_BOOT:-150} unit=x-modem-m5 j k out ufs0 ufs1 i st
+  # The S5400 ROM stalls in BL1 on about one boot in five; stock cbd is restarted by init
+  local tries=${MODEM_STEP_CBD_ATTEMPTS:-3}
+  local chroot=/usr/lib/omamobile-vendor/omamobile-vendor-chroot
+  loaded cpif && { fail "cpif already loaded: m5 needs a fresh boot"; return; }
+  [[ -e /etc/omamobile/modem-nv-overlay-enable ]] &&
+    { fail "NV overlay enabled: m5 keeps the NV in RAM only"; return; }
+  ufs0=$(dmesg | grep -c ufshcd_err_handler)
+  echo "omamobile-modem-step m5 start" > /dev/kmsg
+  modprobe pcie_gs201_cp allow_hw=1 && modprobe shm_ipc && modprobe cpif ||
+    { fail "modprobe"; return; }
+  sleep 2
+  systemctl reset-failed "$unit" x-modem-deadman 2>/dev/null
+  systemd-run --quiet --unit=x-modem-deadman --on-active=300 systemctl stop "$unit"
+  systemd-run --quiet --unit="$unit" -E OMAMOBILE_MODEM_CBD_ATTEMPTS="$tries" "$chroot" modem start || { fail "systemd-run"; return; }
+  for ((i = 0; i < boot; i += 5)); do
+    sleep 5
+    st=$(cat /sys/devices/platform/cpif/modem_state 2>/dev/null)
+    [[ $st == ONLINE ]] && break
+    systemctl -q is-active "$unit" || break
+  done
+  echo "modem_state after ${i}s: $st"
+  [[ $st == ONLINE ]] && systemctl stop x-modem-deadman.timer
+  j=$(journalctl -q -o cat -u "$unit" -b)
+  k=$(since m5)
+  { printf '%s\n' "$j"; echo ===; printf '%s\n' "$k"; } > "$log"
+  grep -E 'link up|link down|IOCTL_POWER|ONLINE|CRASH|capability part|s51xx.*probe|doorbell' <<<"$k" | tail -15
+  grep -E 'CP ONLINE|not ONLINE|cbd exit|crash|baseband' <<<"$j" | tail -8
+  grep -iE 'ERROR|fail' <<<"$j" | grep -v fp-shim | tail -8
+  ufs1=$(dmesg | grep -c ufshcd_err_handler)
+
+  [[ $st == ONLINE ]] && pass "CP ONLINE" || fail "CP $st, not ONLINE"
+  grep -q 'link up: Gen1' <<<"$k" && pass "ROM link (Gen1)" || fail "no Gen1 link"
+  out=$(grep -oE 'link up: Gen[0-9] x[0-9]' <<<"$k" | tail -1)
+  echo "last link: $out"
+  out=$(grep -E 'Oops|BUG:|Call trace|watchdog|panic' <<<"$k" | head -3)
+  [[ -z $out ]] && pass "no Oops/panic" || fail "kernel: $out"
+  ((ufs1 == ufs0)) && pass "no UFS error handler" || fail "UFS error handler $ufs0 -> $ufs1"
+  out=$(grep -E 'Radio version changed|Going to clear EFS|EFS.*cleared|Expand|Create .*Size|TOC record is broken|Failed to touch' <<<"$j" | head -3)
+  [[ -z $out ]] && pass "no rfsd stop line" || fail "rfsd: $out"
+  grep -E '^(faults|state)' "$dbg/gs201-pcie-cp/status" 2>/dev/null
+}
+
+[[ $(id -u) == 0 ]] || { echo "run as root" >&2; exit 2; }
+case ${1:-} in
+  status) status ;;
+  m3|m4|m5)
+    mkdir -p "$logdir"
+    log=$logdir/modem-step-$1-$(date +%Y%m%d-%H%M%S).log
+    "$1" "$log"
+    echo "log: $log"
+    if ((fails)); then echo "$1: FAIL ($fails)"; exit 1; fi
+    echo "$1: PASS"
+    ;;
+  *) sed -n 6,20p "$0" >&2; exit 2 ;;
+esac

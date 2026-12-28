@@ -1,0 +1,103 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-caiman-bt-start in a scratch root: the marker is down and synced
+# before hci_uart loads, a failed load or a missing hci0 is skipped and clears
+# the marker, a leftover marker keeps Bluetooth off until --retry, the opt-out
+# file and a missing prerequisite load nothing, bluetoothd starts only after
+# hci0 exists. modprobe, sync, sleep, systemctl and timeout are fakes.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+script=$PWD/bin/omamobile-caiman-bt-start
+fail() { printf 'not ok - bt-start: %s\n' "$1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export OMAMOBILE_CAIMAN_ROOT=$tmp/root TEST_LOG=$tmp/calls TEST_ROOT=$tmp/root
+r=$tmp/root
+marker=$r/var/lib/omamobile/caiman-bt-started
+export TEST_MARKER=$marker
+node=$r/proc/device-tree/soc/usi@155d00c0/serial@155d0000/bluetooth
+fw=$r/usr/lib/firmware/updates/brcm/BCM.google,zumapro-caiman.hcd
+mkdir -p "$tmp/bin" "$node" "$r/usr/lib/firmware/updates/brcm" "$r/etc/omamobile" "$r/sys/class/bluetooth"
+printf 'okay\0' > "$node/status"; : > "$fw"
+export PATH=$tmp/bin:$PATH
+cat > "$tmp/bin/modprobe" <<'XEOF'
+#!/bin/bash
+set -euo pipefail
+test -s "$TEST_MARKER"
+grep -qx synced "$TEST_LOG"
+[[ ${FAIL_MODULE:-} != "$1" ]] || { echo "$*" >> "$TEST_LOG"; exit 1; }
+mkdir -p "$TEST_ROOT/sys/module/hci_uart"
+[[ ${NO_HCI:-} ]] || mkdir -p "$TEST_ROOT/sys/class/bluetooth/hci0"
+echo "$*" >> "$TEST_LOG"
+XEOF
+cat > "$tmp/bin/systemctl" <<'XEOF'
+#!/bin/bash
+test -e "$TEST_ROOT/sys/class/bluetooth/hci0"
+[[ ${FAIL_SYSTEMCTL:-} ]] && exit 1
+echo "systemctl $*" >> "$TEST_LOG"
+XEOF
+printf '#!/bin/bash\nshift; exec "$@"\n' > "$tmp/bin/timeout"
+printf '#!/bin/bash\necho synced >> "$TEST_LOG"\n' > "$tmp/bin/sync"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/sleep"
+chmod +x "$tmp/bin/"*
+reset() {
+  : > "$TEST_LOG"
+  rm -rf "$marker" "$r/sys/module" "$r/sys/class/bluetooth/"* "$r/etc/omamobile/caiman-no-bt"
+}
+loads() { grep -v '^synced$' "$TEST_LOG" | tr '\n' ',' | sed 's/,$//'; }
+
+# Default: hci_uart, then bluetoothd once hci0 exists; the marker is gone after
+reset
+out=$("$script")
+[[ $(loads) == "hci_uart,systemctl start bluetooth.service" ]] || fail "loads: $(loads)"
+[[ $out == *"up: Bluetooth (hci0)"* && ! -e $marker ]] || fail "summary or marker: $out"
+
+# Opt-out file: nothing loads
+reset; : > "$r/etc/omamobile/caiman-no-bt"
+out=$("$script")
+[[ -z $(loads) && ! -e $marker && $out == *"left alone"* ]] || fail "opt-out loaded: $(loads)"
+
+# Missing prerequisites: nothing loads
+reset; mv "$fw" "$tmp/hidden"
+out=$("$script")
+[[ -z $(loads) && ! -e $marker && $out == *"nothing to do"* ]] || fail "missing patch loaded: $(loads)"
+mv "$tmp/hidden" "$fw"
+reset; printf 'disabled\0' > "$node/status"
+out=$("$script")
+[[ -z $(loads) && $out == *"nothing to do"* ]] || fail "a disabled node loaded: $(loads)"
+printf 'okay\0' > "$node/status"
+# No status property: enabled, as the overlay leaves it
+reset; rm -f "$node/status"
+out=$("$script")
+grep -qx hci_uart "$TEST_LOG" || fail "a node without status was taken as disabled: $out"
+printf 'okay\0' > "$node/status"
+
+# A failed hci_uart: skipped, marker cleared, bluetoothd not started
+reset
+out=$(FAIL_MODULE=hci_uart "$script") && fail "a failed load exits 0"
+[[ ! -e $marker && $(loads) == "hci_uart" && $out == *"hci_uart failed"* ]] || fail "failed load: $out"
+
+# No hci0: bluetoothd not started
+reset
+out=$(NO_HCI=1 "$script") && fail "no hci0 exits 0"
+[[ ! -e $marker && $(loads) == "hci_uart" && $out == *"no hci0"* ]] || fail "no hci0: $out"
+
+# bluetoothd fails: reported, marker clear
+reset
+out=$(FAIL_SYSTEMCTL=1 "$script") && fail "a failed bluetoothd exits 0"
+[[ ! -e $marker && $out == *"bluetooth.service did not start"* ]] || fail "failed bluetoothd: $out"
+
+# A leftover marker keeps it off until --retry
+reset
+printf '%s bt\n' "$(date -Is)" > "$marker"
+out=$("$script")
+[[ -s $marker && -z $(loads) && $out == *"--retry"* ]] || fail "a leftover marker did not hold"
+"$script" --retry >/dev/null
+[[ ! -e $marker && $(loads) == "hci_uart,systemctl start bluetooth.service" ]] || fail "--retry did not start again: $(loads)"
+
+# Already loaded this boot
+reset; mkdir -p "$r/sys/module/hci_uart"
+out=$("$script")
+[[ -z $(loads) && $out == *"already started"* ]] || fail "a loaded hci_uart was retried"
+
+"$script" --bogus >/dev/null 2>&1 && fail "a bad argument is accepted"
+echo 'ok - bt-start: marker first, failures skipped, opt-out and --retry work'

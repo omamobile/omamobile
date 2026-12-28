@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 9 Pro bring-up only; Wi-Fi (BCM4390 b1) on PCIe channel 1. Turns on
+ * WL_REG_ON, the PCIe host, its PHY, the root port and the endpoint. Their
+ * drivers stay blacklisted; they are loaded by hand on the boot that tests it.
+ */
+&wlan_reg_on {
+	status = "okay";
+};
+
+&pcie_1 {
+	status = "okay";
+
+	pcie@0,0 {
+		status = "okay";
+
+		wifi@0,0 {
+			status = "okay";
+		};
+	};
+};
+
+&pcie_1_phy {
+	status = "okay";
+};
