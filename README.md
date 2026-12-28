@@ -69,6 +69,12 @@ Large trees live outside the repo: the Android-side sources, images and captures
 - Google's proprietary firmware and binaries are never committed: our scripts extract them from the user's own factory image.
 - No code from unlicensed sources. Google's GPL kernel, upstream Linux, postmarketOS and Mesa are fine.
 
+## Community apps
+
+Apps by other people that you build and install yourself. They aren't part of Omamobile: not in its images or its package repository, and not supported here.
+
+- [Strum](https://github.com/waynenilsen/strum): an unofficial, touch-first Spotify player for Linux (MIT). It needs Spotify Premium, and asks before it downloads Soloist, Spotify's closed-source player. Its Arch package recipe is in its own repository ([`packaging/arch/PKGBUILD`](https://github.com/waynenilsen/strum/blob/main/packaging/arch/PKGBUILD)). So far it has only been built on x86_64: it hasn't been built or tested on aarch64 hardware, phones included, and playback hasn't been tried with a real Spotify account yet.
+
 ## Contributing
 
 Bringing up another device, fixing a driver or improving the phone shell: start with [CONTRIBUTING.md](CONTRIBUTING.md). It covers the safety model (stock Android stays on slot A, the read-only storage guard, backups, dead-man switches), the build and flash loop, a step-by-step guide to bringing up a new device, and how to submit kernel and package changes. AI coding agents should also read [AGENTS.md](AGENTS.md). The status of each device is in [docs/DEVICES.md](docs/DEVICES.md), and what's next in [docs/ROADMAP.md](docs/ROADMAP.md).
