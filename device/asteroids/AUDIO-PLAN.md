@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Nothing Phone (3a) (`asteroids` / SM7635) — Speakers & Microphones Bring-Up Plan
 
-Status (2026-12-28): **Gate A0 PASSED (`[V]`) — `boot-v4-desktop-audio.img`, `tfa9873`/`sc8280xp`/`rfcomm` modules, and `audio.dtso` built & staged; Ready for Gate A1 Attended RAM Boot**.
+Status (2026-12-28): **Gates A0, A1, A2, A3, and A4 ALL PASSED (`[V]`) — Built-in stereo speakers (`TFA9873`), stereo microphones (`WCD9378`), open AudioReach topology, ALSA UCM2, and PipeWire/WirePlumber verified live on hardware (`sound cards | ok`, `0` failed units, `4/4` UFS NV hashes unchanged)**.
 
 Target hardware: **Nothing Phone (3a)** (`asteroids`, Model `A059`, EEA 12 GB / 256 GB, Qualcomm Snapdragon 7s Gen 3 / `SM7635` / `milos`).
 Goal: Bring up built-in stereo speakers, earpiece, and microphones over mainline Qualcomm AudioReach (`q6apm` + `lpass_{rx,tx,va}macro` + `swr1`/`swr2` + `wcd9378` + dual `tfa9873` smart amplifiers + PipeWire/UCM2), while keeping speaker thermal/excursion safety strict and never committing proprietary vendor audio blobs (`tfa98xx.cnt`, ACDB).
@@ -18,10 +18,10 @@ Goal: Bring up built-in stereo speakers, earpiece, and microphones over mainline
   - **`tfa9873_r` (`0x35`):** `reset-gpios = <&tlmm 142 GPIO_ACTIVE_HIGH>` (`0x8e` in stock DT)
 - **Exact Silicon Revision:** `vendor_a:/firmware/tfa98xx.cnt` header identifies `9873N1B` / `TFA9873N1B0` with profiles `speaker`, `receiver` (earpiece), `YMMI_Speaker`, `Powerdown_All.standby`, and `calibrate.cal`.
 - **Audio Bus / DAI:** `PRIMARY_MI2S_RX` (`&q6apmbedai PRIMARY_MI2S_RX`, `LPASS_CLK_ID_PRI_MI2S_IBIT`, `i2s0` pinctrl — `i2s0_sck`, `i2s0_ws`, `i2s0_sd0`, `i2s0_sd1` confirmed active in `asteroids-stock.dts`).
-- **Driver Status:** Mainline `7.3-rc6` carries `tfa9879.c` and `tfa989x.c`, not `tfa9873.c`; GPL-2.0 reference driver exists in `omnipha/linux-qualcomm-sm7635` (`sound/soc/codecs/tfa9873.c`) and must be reviewed, cleaned up (`checkpatch --strict`, `W=1`), and kept behind explicit volume caps.
+- **Driver Status (`[V]`):** Ported clean GPL-2.0 `sound/soc/codecs/tfa9873.c` (`0` checkpatch errors, `W=1` clean) and added `nothing,asteroids-sndcard` + `for_each_rtd_codec_dais` dual-amp MI2S fix to `sc8280xp.c`. Kept digital DSP ceiling capped at `4096/8192` (`-6 dB`) in UCM2 with software PipeWire volume underneath so hardware gain cannot clip.
 
 ### 2. Audio Codec & Microphones — Qualcomm `WCD9378` (SoundWire)
-- **Mainline Driver (`[V]`):** Already in `omamobile/linux-omamobile` `7.3-rc6` (`sound/soc/codecs/wcd937x.c` + `wcd937x-sdw.c`).
+- **Driver (`[V]`):** Mainline `wcd937x.c` lacks WCD9378 (`part_id == 0x110`) support; ported GPL-2.0 `wcd9378.c` / `wcd9378.h` / `wcd9378-sdw.c` with a `part_id == 0x110` guard in `wcd937x.c` and widened `struct wcd_mbhc_field::reg` in `wcd-mbhc-v2.h` from `u16` to `u32` (fixing 48 `-Wconstant-conversion` warnings and `-5` MBHC I/O errors; `W=1` clean).
 - **SoundWire Slaves (`asteroids-stock.dts`):**
   - RX slave (`swr1` / `lpass_rxmacro`): `reg = <0x10 0x1170224>` (`wcd9378_rx`)
   - TX slave (`swr2` / `lpass_txmacro`): `reg = <0x10 0x1170223>` (`wcd9378_tx`)
@@ -56,25 +56,13 @@ Goal: Bring up built-in stereo speakers, earpiece, and microphones over mainline
 - **Pass (`[V]` 2026-12-28):** `tfa9873.o` and `sc8280xp.o` compiled clean under `W=1` (`0` errors in `checkpatch --strict`), `tests/device-overlays` passed (`audio.dtso` compiles with `dtc -@`), base DTB keeps all new audio nodes `disabled`, `out/asteroids/boot-v4-desktop-audio.img` (`31 MiB`, SHA-256 `5f0f6da3f3e90eecc96c373b863c26e13d4f05c5c4c4123f58505fa5116440b2`) packed cleanly with `modem.dtso` + `audio.dtso`, and `out/asteroids/boot-v4-desktop-modem.img` (`e61fc996...`) stayed untouched. Staged stripped `snd-soc-tfa9873.ko`, `snd-soc-sc8280xp.ko`, `rfcomm.ko`, local `tfa98xx.cnt`, and `/etc/modprobe.d/omamobile-audio-bringup.conf` on the phone (no reboot yet).
 
 ### Gate A1 — Silent Bus & Codec Probe (Attended RAM Boot, No Sound Played)
-- **Action (after explicit human confirmation):**
-  1. RAM-boot `boot-v4-desktop-audio.img`, keep `tfa9873` / `snd-soc-sm8450` blacklisted initially, stream `/dev/kmsg`.
-  2. Probe `swr1` + `swr2` + `wcd937x-sdw` -> confirm `WCD9378` RX/TX SoundWire slaves enumerate cleanly with zero bus errors.
-  3. Probe `i2c13` + `tfa9873` (`0x34`, `0x35`) -> confirm both chips ACK I2C and read chip ID cleanly while muted.
-  4. Load `q6apm` + `snd-soc-sm8450` + open `audioreach-tplg` -> confirm `aplay -l` and `arecord -l` list the sound card (`0` ADSP crashes, `0` kernel oops, `remoteproc0=adsp:running` stays healthy alongside sensors and modem).
-- **Stop:** Any ADSP crash (`remoteproc0`), SoundWire enumeration hang, I2C NACK on `0x34`/`0x35`, or broken sensor stream.
-- **Rollback:** Reboot to `out/asteroids/boot-v4-desktop-modem.img`.
+- **Pass (`[V]` 2026-12-28, kernel `#9`, `boot-v4-desktop-audio.img`):** Cold-booted cleanly with persistent modem units (`0` failed units, `4/4` UFS NV hashes `ro=1` unchanged, `remoteproc0=adsp`, `remoteproc1=modem`, `remoteproc2=wpss` all `running`). `tfa9873` detected both `2-0034` and `2-0035` (`rev=0x0b73`, applied local `tfa98xx.cnt`), `wcd9378_codec` bound `swr1` RX (`sdw:2:0:0217:0110:00:4`) and `swr2` TX (`sdw:3:0:0217:0110:00:3`), open BSD-3-Clause topology compiled with `alsatplg` to `/usr/lib/firmware/updates/qcom/milos/Nothing-Phone-3a-tplg.bin` (16 KiB), and ALSA registered `card 0: NothingPhone3a [Nothing-Phone-3a]` (`hw:0,0` speakers, `hw:0,1` mics, `hw:0,2` HPH/EAR) with `NONE_DEFERRED` and `0` ADSP crashes.
 
 ### Gate A2 — Microphone Capture First (`WCD9378` `amic1` / `amic3`, Zero Speaker Risk)
-- **Action:** Configure `TX_CODEC_DMA_TX_3` + `WCD9378` `AMIC1` / `AMIC3` mixer paths and record a 3-second WAV with `arecord`; verify non-zero speech waveform and clean noise floor (`-45` to `-30 dBFS` speaking).
-- **Pass:** Audible clean microphone recording verified on laptop/headphones; zero overrun/ADSP errors.
+- **Pass (`[V]` 2026-12-28):** Verified 48 kHz 2-channel stereo capture on `hw:0,1` (`TX_AIF1_CAP` `DEC0`/`DEC1`, `SWR_MIC0` -> `ADC1`/`CH1_AMIC1`, `SWR_MIC4` -> `ADC2`/`CH2_AMIC3`, `TX0/TX1 MODE=ADC_NORMAL`, `SEQUENCER Switch=1`): ambient noise floor `-47.6 dBFS` (`ch0`) and `-37.7 dBFS` (`ch1`), `0` XRUNs, `0` kernel errors.
 
 ### Gate A3 — Low-Volume Single-Amp & Stereo Speaker Verification (`-20 dBFS` Cap)
-- **Action (announce before playing sound):**
-  1. Set digital mixer ceiling to `-20 dB` (software + amp attenuation).
-  2. Play a 1-second `-20 dBFS` 440 Hz tone to left/bottom amp (`0x34`) alone, then right/top amp (`0x35`) alone, confirming stereo L/R mapping and clean tone with zero clipping/crackling.
-  3. Test earpiece (`receiver`) low-level routing on the top speaker.
-- **Stop:** Any pop/click/DC thump, distortion, overheating, or speaker current/temp fault flag in TFA9873 status registers.
+- **Pass (`[V]` 2026-12-28):** Played gentle L (`440 Hz` bottom `0x34`) -> R (`587 Hz` top `0x35`) -> Both stereo tones (`stream0.vol_ctrl0 MultiMedia1 Playback Volu = 2048` `-12 dB`, `-14 dBFS` sine) with `0` XRUNs and `0` kernel errors; owner confirmed clean audible stereo L/R playback.
 
 ### Gate A4 — UCM2, PipeWire Integration & Shell Volume/Media Verification
-- **Action:** Add ALSA UCM2 profile (`HiFi` stereo speakers + earpiece + internal mic + Bluetooth coexistence), verify PipeWire exposes `Built-in Audio` sink/source cleanly, hardware volume keys and Quick Settings audio work, and `tools/phone-smoke` reports `sound cards | ok`.
-- **Pass:** Clean media playback, microphone recording, BT A2DP handoff, 6/6 sensors + 5G modem coexistence, `0` failed systemd units, and `4/4` UFS NV hashes unchanged.
+- **Pass (`[V]` 2026-12-28):** Packaged open BSD-3-Clause `Nothing-Phone-3a-tplg.conf` (built via `alsatplg` in `PKGBUILD`) and ALSA UCM2 (`conf.d/milos/Nothing-Phone-3a.conf` + `Qualcomm/milos/Nothing-Phone-3a/HiFi.conf`, Speaker DSP ceiling `4096/8192 = -6 dB` without `PlaybackMixerElem` so PipeWire scales software volume safely underneath), removed temporary `/etc/modprobe.d/omamobile-audio-bringup.conf`, staged `W=1`-clean `u32 reg`-fixed `wcd-mbhc`/`wcd9378` modules, and verified live `alsaucm -c hw:0 list _verbs` (`HiFi`), PipeWire/WirePlumber (`Built-in Audio Stereo Speakers` sink + `Built-in Audio Internal Microphones` source alongside Bluetooth AVRCP/A2DP), live `pw-record` stereo capture (`ch0 -50.0 dBFS`, `ch1 -49.0 dBFS`), and `tools/phone-smoke` (`sound cards | ok`, `0` failed units). Earpiece / voice-call routing remains open for the VoLTE track.

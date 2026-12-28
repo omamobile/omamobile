@@ -448,21 +448,52 @@ Full gated runbook and results: [MODEM-PLAN.md](MODEM-PLAN.md). Verified on
   `modemst2`, `fsg`, `fsc` matched pre-radio off-repo `SHA256SUMS` `4/4`
   byte-for-byte after live 5G + SMS testing.
 
+## 2026-12-28: Phase 8 — Built-in stereo speakers, microphones, UCM2, and PipeWire (`[V]`)
+
+Full gated runbook and results: [AUDIO-PLAN.md](AUDIO-PLAN.md). Verified on
+`7.3.0-rc6-omamobile-push1-g7ac3b99b38a0-dirty #9`
+(`out/asteroids/boot-v4-desktop-audio.img`, SHA-256
+`5f0f6da3f3e90eecc96c373b863c26e13d4f05c5c4c4123f58505fa5116440b2`, built with
+`device/asteroids/overlays/modem.dtso` + `audio.dtso`):
+
+- `[V]` **Cold-boot persistent modem + audio coexistence:** Booted cleanly with
+  `omamobile-asteroids-{rmtfs,tqftpserv,modem}.service` + `ModemManager.service`
+  active (`0` failed units, `remoteproc0/1/2` all `running`, `4/4` UFS NV
+  hashes `ro=1` byte-for-byte unchanged).
+- `[V]` **Sound card, dual `TFA9873` amps, and `WCD9378` SoundWire codec:**
+  Dual `tfa9873` amps (`2-0034` bottom / `2-0035` top, `rev=0x0b73`, loading
+  owner's local off-repo `tfa98xx.cnt`), `wcd9378_codec` (`swr1` RX + `swr2` TX
+  with `u32 reg` fix in `wcd-mbhc-v2.h`), `sc8280xp` (`nothing,asteroids-sndcard`
+  with `for_each_rtd_codec_dais` dual-amp MI2S fix), and open BSD-3-Clause
+  topology (`Nothing-Phone-3a-tplg.conf` compiled via `alsatplg`) registered
+  `card 0: NothingPhone3a [Nothing-Phone-3a]` (`hw:0,0` speakers, `hw:0,1`
+  mics, `hw:0,2` HPH/EAR) with `0` ADSP crashes.
+- `[V]` **Verified live audio + PipeWire/UCM2:**
+  - Microphones (`hw:0,1`): 48 kHz stereo capture of `AMIC1` (`ADC1`/`SWR_MIC0`)
+    + `AMIC3` (`ADC2`/`SWR_MIC4`) verified in raw ALSA (`-47.6` / `-37.7 dBFS`)
+    and PipeWire `pw-record` (`-50.0` / `-49.0 dBFS`, `0` XRUNs).
+  - Speakers (`hw:0,0`): Gentle L (`440 Hz` bottom `0x34`) -> R (`587 Hz` top
+    `0x35`) -> Both stereo tones verified audibly by owner (`0` XRUNs / kernel
+    errors); UCM2 caps AudioReach digital gain at `4096/8192` (`-6 dB`) without
+    exposing `PlaybackMixerElem` so PipeWire scales software volume safely below
+    clipping.
+  - PipeWire/WirePlumber: `wpctl status` exposes `Built-in Audio Stereo
+    Speakers` and `Built-in Audio Internal Microphones` alongside Bluetooth A2DP.
+  - Also compiled `CONFIG_BT_RFCOMM=m` (`rfcomm.ko`) for future Bluetooth HFP.
+
 ## Remaining gaps vs. Pixel 7 Pro (`cheetah`)
 
 This port is **WIP** and not yet at Pixel 7 Pro parity. Open items:
 
 1. Native Slot B boot (Slot B firmware parity + `CONTRIBUTING.md §3.1` Qualcomm
    A/B GPT review; currently RAM-booted via `fastboot boot` chainloader).
-2. Speakers and microphones (ADSP AudioReach / speaker amps / earpiece / UCM2).
-3. VoLTE voice calls (`imsd` + voice call audio routing; emergency calls).
-4. Cameras (CAMSS + main/telephoto/ultrawide/front sensors + `libcamera`).
-5. GNSS / GPS (QMI LOC / GeoClue outdoor fix).
-6. Suspend (`s2idle`) and measured standby power baselines.
-7. Optical UDFPS fingerprint unlock (`fprintd` / QSEE).
-8. NFC physical tag tap verification (`neard` + `omamobile-nfc-open` are active
+2. VoLTE voice calls (`imsd` + earpiece/voice-call audio routing; emergency calls).
+3. Cameras (CAMSS + main/telephoto/ultrawide/front sensors + `libcamera`).
+4. GNSS / GPS (QMI LOC / GeoClue outdoor fix).
+5. Suspend (`s2idle`) and measured standby power baselines.
+6. Optical UDFPS fingerprint unlock (`fprintd` / QSEE).
+7. NFC physical tag tap verification (`neard` + `omamobile-nfc-open` are active
    and polling on `/org/neard/nfc0`).
-9. USB-C role-switch and active charging limit control (telemetry only today).
-10. Upstreaming clean per-subsystem kernel PRs to `omamobile/linux-omamobile`
-    (`tools/kernel-pr-check` + human `Signed-off-by:`) and cold-boot soaking
-    the persistent modem systemd units (plus `BT_RFCOMM` for Bluetooth HFP).
+8. USB-C role-switch and active charging limit control (telemetry only today).
+9. Upstreaming clean per-subsystem kernel PRs to `omamobile/linux-omamobile`
+   (`tools/kernel-pr-check` + human `Signed-off-by:`).

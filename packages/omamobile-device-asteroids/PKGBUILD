@@ -5,15 +5,17 @@ pkgrel=1
 pkgdesc="Omamobile support for the Nothing Phone (3a) (asteroids / SM7635): reboot-to, USB networking, storage guard, Adreno 810, WCN6750 Wi-Fi/BT, and Hyprland config"
 arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
-license=(MIT)
+license=(MIT BSD-3-Clause)
 depends=(bash systemd util-linux)
-makedepends=(gcc)
+makedepends=(gcc alsa-utils)
 backup=(etc/pacman.d/omamobile-mirrorlist)
 
 build() {
   gcc -nostdlib -static -ffreestanding -fno-stack-protector \
     -fno-asynchronous-unwind-tables -Oz \
     -o "$srcdir/reboot-to" "$startdir/reboot-to.c"
+  alsatplg -c "$startdir/Nothing-Phone-3a-tplg.conf" \
+    -o "$srcdir/Nothing-Phone-3a-tplg.bin"
 }
 
 check() {
@@ -75,6 +77,12 @@ package() {
     "$pkgdir/usr/lib/systemd/system/iio-sensor-proxy.service.d/10-asteroids-sensors.conf"
   install -Dm644 "$startdir/50-asteroids-modules.conf" \
     "$pkgdir/usr/lib/modules-load.d/50-asteroids-modules.conf"
+  install -Dm644 "$srcdir/Nothing-Phone-3a-tplg.bin" \
+    "$pkgdir/usr/lib/firmware/updates/qcom/milos/Nothing-Phone-3a-tplg.bin"
+  install -Dm644 "$startdir/ucm2/conf.d/milos/Nothing-Phone-3a.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/conf.d/milos/Nothing-Phone-3a.conf"
+  install -Dm644 "$startdir/ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf"
   install -Dm644 "$startdir/hypr/device.lua" \
     "$pkgdir/usr/share/omamobile/hypr/device.lua"
   install -Dm644 "$startdir/70-asteroids.conf" \

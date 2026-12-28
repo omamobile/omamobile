@@ -28,6 +28,9 @@ for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-add
          omamobile-asteroids-tqftpserv.service omamobile-asteroids-modem.service \
          asteroids-sms-watch omamobile-asteroids-sms-watch.service \
          10-asteroids-modemmanager.conf \
+         Nothing-Phone-3a-tplg.conf \
+         ucm2/conf.d/milos/Nothing-Phone-3a.conf \
+         ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf \
          50-asteroids-modules.conf hypr/device.lua; do
   [ -r "$f" ] || { echo "missing $f" >&2; exit 1; }
 done
@@ -37,6 +40,8 @@ grep -qx 'export FD_MESA_DEBUG=gmem' uwsm/env.d/20-omamobile-asteroids-graphics
 grep -qx 'ExecStart=/usr/bin/rmtfs -r -v -o /var/lib/omamobile/modem-efs' omamobile-asteroids-rmtfs.service
 ! grep -q -- ' -P' omamobile-asteroids-rmtfs.service
 ! grep -q '^ExecStop=' omamobile-asteroids-modem.service
+grep -q "stream0.vol_ctrl0 MultiMedia1 Playback Volu' 4096" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+! grep -q 'PlaybackMixerElem' ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 
 # Check reboot-to.c compiles cleanly on aarch64 hosts (or inside ALARM container)
 if [ "$(uname -m)" = "aarch64" ] && command -v gcc >/dev/null 2>&1; then
