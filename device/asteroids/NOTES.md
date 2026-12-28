@@ -495,13 +495,51 @@ Full gated runbook and results: [AUDIO-PLAN.md](AUDIO-PLAN.md). Verified on
   the USB cable is replugged. Left `charge-limit.conf` intentionally omitted
   until the Nothing OS `NT_CHARGE_ENABLE` / ADSP re-arm path is solved cleanly.
 
+## 2026-12-28: Phase 9 — VoLTE voice calls (`imsd`) and hardware earpiece routing (`[V]`)
+
+Full gated runbook and carrier findings: [VOLTE-PLAN.md](VOLTE-PLAN.md). Verified
+on `7.3.0-rc6-omamobile-push1-g7ac3b99b38a0-dirty #10`
+(`out/asteroids/boot-v4-desktop-volte.img`, SHA-256
+`7c23e7f1cf2814c7e0d5ac2ddcb5c17b3c00114cedf8189c7b84438547687678`):
+
+- `[V]` **Kernel IPsec + `tfa9873` hardware Receiver earpiece mode:**
+  Added `XFRM_USER`, `INET_ESP`, `INET6_ESP`, `INET{,6}_XFRM_TUNNEL`, `NET_KEY`,
+  and `CRYPTO_NULL` to `device/asteroids/kernel.config` (`modprobe -a xfrm_user
+  esp4 esp6` verified). Extended `sound/soc/codecs/tfa9873.c` with `Amp Switch`
+  and `Amp Mode` (`Speaker` / `Receiver`, applying `tfa98xx.cnt` profile records
+  with `DCA=0` boost off in `Receiver` mode; `checkpatch --strict` and `W=1`
+  clean). Added `SectionDevice."Earpiece"` (`Left Amp Switch = 0`, `Right Amp
+  Mode = Receiver`, `stream0.vol_ctrl0 = 2048` `-12 dB`) to UCM2 `HiFi.conf`;
+  PipeWire exposes `HiFi (Mic, Speaker)` and `HiFi (Earpiece, Mic)` cleanly.
+- `[V]` **Live VoLTE registration and audible calls (Vivacom BG `284-03`):**
+  Built Catcrafts `imsd` (`640d26124885` + Omamobile PR #1529 patches + IPv4 IMS
+  PDN/P-CSCF discovery support, `10/10` unit tests passing) and `omatel-agent`
+  (`omamobile/omatel#21` with `OMATEL_CALL_PROFILE="HiFi (Earpiece, Mic)"`).
+  Opt-in `omamobile-asteroids-ims-pdn.service` + `imsd.service` (gated behind
+  `/etc/omamobile/ims.enable` and IPsec module check) brought up Vivacom's
+  IPv4-only IMS PDN (`qmapmux0.1` alongside `qmapmux0.0` 5G data), discovered
+  IPv4 P-CSCFs automatically via QMI WDS PCO, established `4` IPsec ESP SAs
+  (`aes-cbc` + `hmac-sha-1-96`), logged `REGISTERED (fresh)` + `reg-event: our
+  binding is active` with `<redacted>` PII, and placed live audible outgoing
+  VoLTE calls to carrier IVR `123` (`PRECOND=1`, `CODECS=AMR-WB,PCMA`;
+  `rx=254, rx_played=254, tx=274, tx_mic=257, late=0, qdrop=0`) through the top
+  earpiece with bottom speaker silent and automatic restore to stereo speakers
+  on hang-up. Incoming calls (`MT INVITE`) remain untested; emergency calls
+  (`112`, `911`) are unsupported.
+- `[V]` **Post-call safety invariants & `phone-smoke`:** All `107/107`
+  non-`userdata` UFS partitions remained `ro=1`, `4/4` UFS NV hashes matched
+  the pre-radio EFS snapshot byte-for-byte, `0` systemd units failed, and
+  `tools/phone-smoke` passed all required checks.
+
 ## Remaining gaps vs. Pixel 7 Pro (`cheetah`)
 
 This port is **WIP** and not yet at Pixel 7 Pro parity. Open items:
 
 1. Native Slot B boot (Slot B firmware parity + `CONTRIBUTING.md §3.1` Qualcomm
    A/B GPT review; currently RAM-booted via `fastboot boot` chainloader).
-2. VoLTE voice calls (`imsd` + earpiece/voice-call audio routing; emergency calls).
+2. Incoming VoLTE call (`MT INVITE`) verification and emergency call support
+   (outgoing VoLTE calls + hardware earpiece routing are verified; `imsd` IPv4
+   support and `omatel#21` are pending upstream merge).
 3. Cameras (CAMSS + main/telephoto/ultrawide/front sensors + `libcamera`).
 4. GNSS / GPS (QMI LOC / GeoClue outdoor fix).
 5. Suspend (`s2idle`) and measured standby power baselines.

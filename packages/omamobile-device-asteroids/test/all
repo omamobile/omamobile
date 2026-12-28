@@ -26,6 +26,8 @@ for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-add
          90-asteroids-bt-addr.rules omamobile-bt-addr@.service \
          asteroids-modem omamobile-asteroids-rmtfs.service \
          omamobile-asteroids-tqftpserv.service omamobile-asteroids-modem.service \
+         omamobile-asteroids-ims-pdn.service 10-asteroids-imsd.conf \
+         10-asteroids-call-audio.conf \
          asteroids-sms-watch omamobile-asteroids-sms-watch.service \
          10-asteroids-modemmanager.conf \
          Nothing-Phone-3a-tplg.conf \
@@ -40,7 +42,16 @@ grep -qx 'export FD_MESA_DEBUG=gmem' uwsm/env.d/20-omamobile-asteroids-graphics
 grep -qx 'ExecStart=/usr/bin/rmtfs -r -v -o /var/lib/omamobile/modem-efs' omamobile-asteroids-rmtfs.service
 ! grep -q -- ' -P' omamobile-asteroids-rmtfs.service
 ! grep -q '^ExecStop=' omamobile-asteroids-modem.service
+grep -qx 'ConditionPathExists=/etc/omamobile/ims.enable' omamobile-asteroids-ims-pdn.service
+grep -qx 'ConditionPathExists=/etc/omamobile/ims.enable' 10-asteroids-imsd.conf
+grep -qx 'ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6' omamobile-asteroids-ims-pdn.service
+grep -qx 'ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6' 10-asteroids-imsd.conf
+grep -qx 'Environment="OMATEL_CALL_PROFILE=HiFi (Earpiece, Mic)"' 10-asteroids-call-audio.conf
 grep -q "stream0.vol_ctrl0 MultiMedia1 Playback Volu' 4096" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q 'SectionDevice\."Earpiece"' ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q "Left Amp Switch' 0" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q "Right Amp Mode' Receiver" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
+grep -q "stream0.vol_ctrl0 MultiMedia1 Playback Volu' 2048" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 ! grep -q 'PlaybackMixerElem' ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 
 # Check reboot-to.c compiles cleanly on aarch64 hosts (or inside ALARM container)

@@ -67,10 +67,16 @@ package() {
     "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-tqftpserv.service"
   install -Dm644 "$startdir/omamobile-asteroids-modem.service" \
     "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-modem.service"
+  install -Dm644 "$startdir/omamobile-asteroids-ims-pdn.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-asteroids-ims-pdn.service"
   install -Dm644 "$startdir/omamobile-asteroids-sms-watch.service" \
     "$pkgdir/usr/lib/systemd/user/omamobile-asteroids-sms-watch.service"
   install -Dm644 "$startdir/10-asteroids-modemmanager.conf" \
     "$pkgdir/usr/lib/systemd/system/ModemManager.service.d/10-asteroids-modemmanager.conf"
+  install -Dm644 "$startdir/10-asteroids-imsd.conf" \
+    "$pkgdir/usr/lib/systemd/system/imsd.service.d/10-asteroids-imsd.conf"
+  install -Dm644 "$startdir/10-asteroids-call-audio.conf" \
+    "$pkgdir/usr/lib/systemd/user/omatel-agent.service.d/10-asteroids-call-audio.conf"
   install -Dm644 "$startdir/10-asteroids-hexagonrpcd.conf" \
     "$pkgdir/usr/lib/systemd/system/hexagonrpcd-adsp-sensorspd.service.d/10-asteroids-hexagonrpcd.conf"
   install -Dm644 "$startdir/10-asteroids-sensors.conf" \
