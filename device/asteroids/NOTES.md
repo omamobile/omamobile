@@ -531,12 +531,59 @@ on `7.3.0-rc6-omamobile-push1-g7ac3b99b38a0-dirty #10`
   the pre-radio EFS snapshot byte-for-byte, `0` systemd units failed, and
   `tools/phone-smoke` passed all required checks.
 
+## 2026-12-28: Phase 10 — Standalone Slot B boot (AVB footer + unplugged reboot, local §3.1 event) (`[V]`)
+
+Full gated runbook, forensic MBNv7 A/B audit, and GPT sector record:
+[SLOT-B-INSTALL-PLAN.md](SLOT-B-INSTALL-PLAN.md). Verified on
+`7.3.0-rc6-omamobile-push1-g7ac3b99b38a0-dirty #10`
+(`out/asteroids/boot-v4-slotb-volte.img`, `96 MiB` AVB-footed, SHA-256
+`ae86f6b4d7bc9be6f54f0828ee09dc724bf33c7fb399de0b8a936372eb9aeaa5`):
+
+- `[V]` **Forensic MBNv7 A/B parity & ARB audit:** Verified all `19/19`
+  Qualcomm MBNv7 low-level firmware partitions (`xbl` [`sw_id=0x35,0x36`],
+  `xbl_config`, `multiimgoem`, `uefi`, `aop`, `aop_config`, `tz`, `hyp`, `abl`,
+  `keymaster`, `devcfg`, `qupfw`, `uefisecapp`, `imagefv`, `shrm`, `cpucp`,
+  `cpucp_dtb`, `featenabler`, `xbl_ramdump`) have byte-identical
+  `common_metadata`, `qti_metadata`, and `oem_metadata`, anti-rollback index
+  `0`, identical `QC_IMAGE_VERSION_STRING` (`BOOT.MXF.2.1-01955-LANAI-1.88923.7`,
+  `TZ.XF.5.28.0`), identical `175 B` `vendor_boot_{a,b}` bootconfig, and
+  `vbmeta_{a,b}` `rollback_idx=0`.
+- `[V]` **AVB hash footer & Stage 1 bootconfig forwarding:** Stock `vbmeta_b`
+  chains `boot` (Rollback Index Location `3`), so unlocked Qualcomm ABL
+  requires a 96 MiB (`100,663,296 B`) `AVBf` hash footer (`SHA256_RSA4096`,
+  `rollback_index=1775347200`, matching `bin/omamobile`'s `AVB_FOOTERS`) on
+  `boot_b` without touching `vbmeta_b`. Stage 1 enables `CONFIG_BOOT_CONFIG=y`
+  (zero storage drivers) and forwards `androidboot.slot_suffix=_b` only (never
+  `_a`) to Stage 2.
+- `[V]` **Cold Slot B boot + GPT bit-54 marking (local §3.1 event) + unplugged
+  standalone reboot:** After passing a non-destructive RAM dry-run (Gate S1),
+  flashed **ONLY `boot_b`** (`sde40`), set Slot B active, and cold-booted
+  standalone in `11 s` (Gate S2). Marked `boot_b` successful (`bit 54` ->
+  `0x007f000000000000`, `priority 3, active yes, retry 7, successful yes,
+  unbootable no`, entry-array CRC `0xb64cf54c -> 0x1f3768b1`, LBAs `1, 3,
+  1048572, 1048575`, `8/8` sector backups verified) via `tools/mark-slot-b` on
+  the owner's development handset (Gate S3; transparently disclosed as a local
+  `CONTRIBUTING.md §3.1` event while `device/asteroids/device.conf` stays
+  locked at `BOOT_METHOD=ram-only` pending maintainer §3.1 review). Unplugged
+  USB and rebooted via **System → Reboot** (Gate S4): cold-booted standalone
+  into Omarchy 4.5 + Hyprland (`initramfs` -> Arch `switch_root` in `2.61 s`),
+  persisted `slot-successful:b = yes` / `retry 7`, kept `/dev/sda` & `/dev/sde`
+  removed with ONLY `userdata` and `boot_b` writable (`106/106` other
+  partitions `ro=1`), preserved `4/4` UFS NV hashes byte-for-byte, kept Slot A
+  stock Android untouched, and passed all required checks in
+  `tools/phone-smoke` (`boot (required) | ok [slot b]`, `storage guard
+  (required) | ok`; `omamobile-asteroids-ims-pdn.service` timed out after
+  `300 s` only because the SIM PIN was still locked on the fresh boot).
+
 ## Remaining gaps vs. Pixel 7 Pro (`cheetah`)
 
 This port is **WIP** and not yet at Pixel 7 Pro parity. Open items:
 
-1. Native Slot B boot (Slot B firmware parity + `CONTRIBUTING.md §3.1` Qualcomm
-   A/B GPT review; currently RAM-booted via `fastboot boot` chainloader).
+1. `CONTRIBUTING.md §3.1` Qualcomm A/B GPT review + `device.conf` Slot B
+   integration (unplugged standalone Slot B boot is verified on the owner's
+   handset via `boot_b` AVB hash footer + local `tools/mark-slot-b`; repo
+   `device.conf` remains locked at `BOOT_METHOD=ram-only` pending §3.1 review
+   and `omamobile-asteroids-ims-pdn.service` SIM-locked boot-wait polish).
 2. Incoming VoLTE call (`MT INVITE`) verification and emergency call support
    (outgoing VoLTE calls + hardware earpiece routing are verified; `imsd` IPv4
    support and `omatel#21` are pending upstream merge).

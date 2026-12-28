@@ -38,10 +38,34 @@ log "patched live memory map ($N bytes) into stage2.dtb"
 $B gzip -dc /c/Image.gz > /t/Image || hold "gunzip stage2 Image.gz failed"
 log "decompressed stage2 Image, loading kexec"
 
+CMDLINE=$($B cat /c/cmdline)
+SLOT_SUFFIX=""
+if [ -r /proc/bootconfig ]; then
+  SLOT_SUFFIX=$($B awk -F= '/^androidboot\.slot_suffix/ {
+    v=$2; gsub(/^[ \t"]+|[ \t"]+$/, "", v); print v; exit
+  }' /proc/bootconfig)
+fi
+if [ -z "$SLOT_SUFFIX" ] && [ -r /proc/device-tree/chosen/bootargs ]; then
+  for tok in $($B cat /proc/device-tree/chosen/bootargs); do
+    case "$tok" in
+      androidboot.slot_suffix=*) SLOT_SUFFIX=${tok#androidboot.slot_suffix=} ;;
+    esac
+  done
+fi
+# Safety: forward ONLY _b (Omamobile slot). Never forward _a so Slot A's
+# boot partitions always stay strictly read-only even on RAM boots from Slot A.
+case "$SLOT_SUFFIX" in
+  _b)
+    log "forwarding androidboot.slot_suffix=_b to stage 2"
+    CMDLINE="$CMDLINE androidboot.slot_suffix=_b" ;;
+  *)
+    log "slot_suffix=${SLOT_SUFFIX:-none} not forwarded (only _b allowed)" ;;
+esac
+
 K="/c/lib/ld-musl-aarch64.so.1 --library-path /c/lib /c/kexec"
 $K -c -l /t/Image --dtb=/t/s.dtb --initrd=/c/initrd.lz4 \
   --mem-min=0xa8000000 \
-  --command-line="$($B cat /c/cmdline)" >/dev/kmsg 2>&1 || hold "kexec -c -l failed"
+  --command-line="$CMDLINE" >/dev/kmsg 2>&1 || hold "kexec -c -l failed"
 
 log "jumping into stage 2"
 $K -e

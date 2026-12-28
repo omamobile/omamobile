@@ -4,14 +4,18 @@
 # configured to hand over to the Arch Linux ARM + Omarchy + Hyprland rootfs
 # (either on userdata labeled "omamobile-root", or read-only over USB NFS).
 #
-# NEVER flash this image while Slot B firmware parity is unresolved; boot it
-# non-destructively via `fastboot -s "$FASTBOOT_SERIAL" boot`.
+# Default output is RAM-only (boot via `fastboot -s "$FASTBOOT_SERIAL" boot`).
+# Only `--slot-b` packs the AVB-footed 96 MiB image for `boot_b`; flashing
+# `boot_b` requires explicit owner confirmation and `CONTRIBUTING.md §3.1` review.
 #
 # Usage:
 #   tools/asteroids/build-v4-desktop                  # userdata (omamobile-root)
 #   tools/asteroids/build-v4-desktop --modem-overlay  # + modem.dtso -> boot-v4-desktop-modem.img
 #   tools/asteroids/build-v4-desktop --audio-overlay  # + audio.dtso -> boot-v4-desktop-audio.img
 #   tools/asteroids/build-v4-desktop --modem-overlay --audio-overlay
+#   tools/asteroids/build-v4-desktop --modem-overlay --audio-overlay --slot-b
+#       # AVB-footed 96 MiB Slot B image (boot_b + userdata allowlist, bootconfig _b forwarding)
+#       # Flashing boot_b requires explicit owner confirmation and CONTRIBUTING.md §3.1 review.
 #   tools/asteroids/build-v4-desktop --nfs HOST:DIR   # zero-write USB NFS root
 set -euo pipefail
 
@@ -23,11 +27,13 @@ source "$repo/omamobile.conf"
 NFS_SPEC=""
 MODEM_OVERLAY=0
 AUDIO_OVERLAY=0
+SLOT_B=0
 while (($#)); do
   case "$1" in
     --nfs) NFS_SPEC="${2:?--nfs requires HOST:PATH}"; shift ;;
     --modem-overlay) MODEM_OVERLAY=1 ;;
     --audio-overlay) AUDIO_OVERLAY=1 ;;
+    --slot-b) SLOT_B=1 ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) printf 'error: unknown argument %s\n' "$1" >&2; exit 2 ;;
   esac
@@ -118,6 +124,17 @@ OV="$D/overlay"
 rm -rf "$OV" && mkdir -p "$OV/etc"
 if [[ -n "$NFS_SPEC" ]]; then
   printf '%s\n' "$NFS_SPEC" > "$OV/etc/omamobile-nfsroot"
+elif (( SLOT_B )); then
+  # Slot B standalone boot: allowlist boot_b (on LUN sde, only opened when
+  # running on androidboot.slot_suffix=_b) and userdata (labeled omamobile-root).
+  # Whole-disk nodes /dev/sda and /dev/sde are deleted by initramfs/init; all
+  # 106 other partitions (including all Slot A, bootloader, and NV partitions)
+  # remain strictly ro=1.
+  printf 'boot_b userdata\n' > "$OV/etc/omamobile-ufs-rw"
+  printf 'sde\n' > "$OV/etc/omamobile-ufs-rw-luns"
+  printf 'running\n' > "$OV/etc/omamobile-ufs-rw-slot"
+  printf 'omamobile-root\n' > "$OV/etc/omamobile-root-label"
+  printf 'no\n' > "$OV/etc/omamobile-usb-recovery"
 else
   # Strictly userdata ONLY: zero boot/firmware partitions writable!
   printf 'userdata\n' > "$OV/etc/omamobile-ufs-rw"
@@ -173,7 +190,11 @@ L
 # 4. Build Stage 1 with desktop initramfs payload (zero storage drivers!)
 cd "$KERNEL_DIR"
 [[ -f "$STAGE1_OUT/.configured" ]] || die "run tools/asteroids/build-v4-chain once first"
-scripts/config --file "$STAGE1_OUT/.config" --set-str INITRAMFS_SOURCE "$D/list1"
+scripts/config --file "$STAGE1_OUT/.config" \
+  --set-str INITRAMFS_SOURCE "$D/list1" \
+  --enable BOOT_CONFIG \
+  --set-str CMDLINE "rdinit=/c/init bootconfig panic=10 irqchip.gicv3_nolpi=1 clk_ignore_unused pd_ignore_unused" \
+  --enable CMDLINE_FORCE
 make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 olddefconfig
 for c in SCSI MMC SCSI_UFSHCD BLK_DEV_NVME ATA MTD; do
   if grep -q "^CONFIG_${c}=" "$STAGE1_OUT/.config"; then
@@ -186,6 +207,8 @@ make -s O="$STAGE1_OUT" ARCH=arm64 LLVM=1 -j"$JOBS" Image.gz
 
 if [[ -n "$NFS_SPEC" ]]; then
   IMG_OUT="$OUT/boot-v4-nfs.img"
+elif (( SLOT_B )); then
+  IMG_OUT="$OUT/boot-v4-slotb-volte.img"
 elif (( AUDIO_OVERLAY )); then
   IMG_OUT="$OUT/boot-v4-desktop-audio.img"
 elif (( MODEM_OVERLAY )); then
@@ -195,5 +218,22 @@ else
 fi
 say "Packing Android header v4 desktop boot image -> $IMG_OUT"
 python3 "$MKBOOTIMG_PY" --header_version 4 --kernel "$STAGE1_OUT/arch/arm64/boot/Image.gz" -o "$IMG_OUT"
+if (( SLOT_B )); then
+  AVBTOOL="${AVBTOOL:-$TOOLCHAIN_DIR/avb/avbtool.py}"
+  AVB_KEY="${AVB_KEY:-$TOOLCHAIN_DIR/avb/test/data/testkey_rsa4096.pem}"
+  [[ -f "$AVBTOOL" && -f "$AVB_KEY" ]] || die "missing avbtool/testkey in $TOOLCHAIN_DIR/avb"
+  SALT=$(sha256sum "$IMG_OUT" | cut -d' ' -f1)
+  say "Appending AVB hash footer (96 MiB, SHA256_RSA4096, rollback 1775347200) -> $IMG_OUT"
+  python3 -I "$AVBTOOL" add_hash_footer \
+    --image "$IMG_OUT" \
+    --partition_name boot \
+    --partition_size 100663296 \
+    --algorithm SHA256_RSA4096 \
+    --key "$AVB_KEY" \
+    --salt "$SALT" \
+    --rollback_index 1775347200 \
+    --prop com.android.build.boot.os_version:14 \
+    --prop com.android.build.boot.security_patch:2026-11-05
+fi
 ls -lh "$IMG_OUT"
 sha256sum "$IMG_OUT"
