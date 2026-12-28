@@ -63,7 +63,9 @@ optdepends=(
   'omaphone: Phone tile on the car viewport'
   'omamessages: Messages tile on the car viewport'
 )
-options=('!debug' '!lto' '!strip')
+# !makeflags: the static library's recipe takes the libraries out of
+# package.blood while it runs, so with -j the shared library fails to link
+options=('!debug' '!lto' '!strip' '!makeflags')
 _blood_url=https://github.com/anomalyco/blood
 source=("linux-auto-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "blood-src::git+$_blood_url.git#commit=$_bloodcommit")
