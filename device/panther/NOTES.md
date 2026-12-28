@@ -31,8 +31,15 @@ Pixel 7 Pro's [RADIOS-CAMERA-PLAN](../cheetah/RADIOS-CAMERA-PLAN.md) section
   `7.3.0-rc6-omamobile-push1-g0e507ff6061b`, which adds
   [linux-omamobile#482](https://github.com/omamobile/linux-omamobile/pull/482)
   and turns `pmic-2` on, so that the RTC alarm could wake the phone.
-- **Not tested:** reading or writing NDEF, neard, long sleeps, and loading
-  the driver at boot.
+- **NDEF through neard (2026-12-28):** on the same kernel as the second
+  sleep, with neard 0.20 started by hand and a Pixel 9 emulating a Type 4
+  tag. neard read its text record 11 times. One write went through, and
+  after a neard restart the new text was read back; the Pixel 9's log shows
+  the same exchange. The kernel logged two
+  `exynos5-hsi2c 10970000.i2c: rx timeout` lines during the write test,
+  cause unknown.
+- **Not tested:** physical tags (Type 2 stickers among them), long sleeps,
+  and loading the driver at boot.
 
 ## 2026-12-20: AoC, speakers, microphones, sensors and auto-sleep on a second Pixel 7
 
