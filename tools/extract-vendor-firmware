@@ -562,20 +562,29 @@ case $DEVICE_OPT in
     ) ;;
   asteroids)
     # Nothing Phone (3a) (A059 / SM7635 / milos): read verified GPU, ADSP,
-    # WPSS/WCN6750 Wi-Fi 6, and WCN6750 Bluetooth 5.4 firmware directly from
-    # the owner's modem, bluetooth and vendor partition images without mounting.
+    # IPA, MPSS modem, TFA9873 speaker tuning, WPSS/WCN6750 Wi-Fi 6, and
+    # WCN6750 Bluetooth 5.4 firmware directly from the owner's modem, bluetooth
+    # and vendor partition images without mounting.
     DEVICE=asteroids OWN_PARTS=1 VENDOR_DEVICE=Asteroids BT_CHIP=""
     VENDOR_HINT="a custom ROM's vendor? put a stock Nothing OS vendor.img in SOURCE: it is taken before vendor_a.img"
     QCOM_FW=qcom/milos/nothing/asteroids
     SPLIT=(
       "modem/image/adsp|$QCOM_FW/adsp.mdt"
       "modem/image/adsp_dtb|$QCOM_FW/adsp_dtb.mdt"
+      "modem/image/ipa_fws|$QCOM_FW/ipa_fws.mdt"
+      "modem/image/modem|$QCOM_FW/modem.mdt"
       "modem/image/qca6750/wpss|qca6750/wpss.mdt"
     )
     MAP=(
       "vendor/firmware/gen80300_sqe.fw|qcom/gen80300_sqe.fw"
       "vendor/firmware/gen80300_gmu.bin|qcom/gen80300_gmu.bin"
       "vendor/firmware/gen80300_zap.mbn|qcom/gen80300_zap.mbn"
+      "vendor/firmware/tfa98xx.cnt|tfa98xx.cnt"
+      "modem/image/adspr.jsn|$QCOM_FW/adspr.jsn"
+      "modem/image/adsps.jsn|$QCOM_FW/adsps.jsn"
+      "modem/image/adspua.jsn|$QCOM_FW/adspua.jsn"
+      "modem/image/battmgr.jsn|$QCOM_FW/battmgr.jsn"
+      "modem/image/modemr.jsn|$QCOM_FW/modemr.jsn"
       "modem/image/qca6750/bdwlan.elf|ath11k/WCN6750/hw1.0/board.bin"
       "modem/image/qca6750/regdb.bin|ath11k/WCN6750/hw1.0/regdb.bin"
       "bluetooth/image/msbtfw12.mbn|qca/msbtfw12.mbn"

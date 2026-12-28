@@ -480,6 +480,20 @@ Full gated runbook and results: [AUDIO-PLAN.md](AUDIO-PLAN.md). Verified on
   - PipeWire/WirePlumber: `wpctl status` exposes `Built-in Audio Stereo
     Speakers` and `Built-in Audio Internal Microphones` alongside Bluetooth A2DP.
   - Also compiled `CONFIG_BT_RFCOMM=m` (`rfcomm.ko`) for future Bluetooth HFP.
+- `[V]` **Firmware extractor updated (`tools/extract-vendor-firmware -d asteroids`):**
+  Extended to extract `ipa_fws`, `modem`, `adspr`/`adsps`/`adspua`/`battmgr`/`modemr`
+  JSON service registries, and `vendor/firmware/tfa98xx.cnt` speaker tuning
+  alongside GPU/ADSP/WPSS/BT firmware; verified against both `tests/extract-vendor-firmware`
+  and the handset's own `modem_a.img` / `bluetooth_a.img` / `vendor_a.img` backups.
+- `[V]` **Battery charge-limit probe (`qcom-battmgr-bat`):** Tested
+  `charge_control_start_threshold` / `charge_control_end_threshold` live on
+  `57%` battery (`+1.07 A` charging). Writing `end=55` immediately stopped
+  charging (`status=Full`, `-4.5 mA`), confirming PMIC GLINK charge control
+  reaches hardware; however, once SM7635 ADSP firmware latches `Full` on a
+  USB session, raising `end` to `85` or `100` (even toggling `BATT_CHG_CTRL_EN=0`
+  and `BATTMGR_CHG_CTRL_LIMIT_EN` `enable=0`) does not resume charging until
+  the USB cable is replugged. Left `charge-limit.conf` intentionally omitted
+  until the Nothing OS `NT_CHARGE_ENABLE` / ADSP re-arm path is solved cleanly.
 
 ## Remaining gaps vs. Pixel 7 Pro (`cheetah`)
 

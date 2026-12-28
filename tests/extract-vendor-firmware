@@ -576,7 +576,12 @@ make_asteroids() {
   fat_img "$s/modem_a.img"; fat_img "$s/bluetooth_a.img"; cp "$t/ext4.img" "$s/vendor_a.img"
   make_mdt "$s/modem_a.img.d/image" adsp "$g"
   make_mdt "$s/modem_a.img.d/image" adsp_dtb "$g"
+  make_mdt "$s/modem_a.img.d/image" ipa_fws "$g"
+  make_mdt "$s/modem_a.img.d/image" modem "$g"
   make_mdt "$s/modem_a.img.d/image/qca6750" wpss "$g"
+  for j in adspr adsps adspua battmgr modemr; do
+    printf '{"sr_version": "%s"}\n' "$g" > "$s/modem_a.img.d/image/$j.jsn"
+  done
   printf '\177ELF bdwlan %s' "$g" > "$s/modem_a.img.d/image/qca6750/bdwlan.elf"
   printf 'REGDB %s' "$g" > "$s/modem_a.img.d/image/qca6750/regdb.bin"
   printf '{"Metabuild_Info": {"Meta_Build_ID": "Milos.LA.2.0.1-fictional-%s"}}\n' "$g" \
@@ -586,15 +591,19 @@ make_asteroids() {
   dd if=/dev/zero bs=4096 count=2 status=none > "$v/firmware/gen80300_sqe.fw"
   dd if=/dev/zero bs=4096 count=2 status=none > "$v/firmware/gen80300_gmu.bin"
   printf '\177ELF zap %s' "$g" > "$v/firmware/gen80300_zap.mbn"
+  printf 'PM\0\0tfa9873 %s' "$g" > "$v/firmware/tfa98xx.cnt"
   printf 'ro.product.vendor.device=Asteroids\nro.vendor.build.fingerprint=Nothing/Asteroids/Asteroids:14/fictional-%s\n' "$g" \
     > "$v/build.prop"
 }
 AST_QCOM=qcom/milos/nothing/asteroids
 ASTEROIDS_FILES=$( {
   printf '%s\n' qcom/gen80300_sqe.fw qcom/gen80300_gmu.bin qcom/gen80300_zap.mbn \
+    tfa98xx.cnt \
+    "$AST_QCOM/adspr.jsn" "$AST_QCOM/adsps.jsn" "$AST_QCOM/adspua.jsn" \
+    "$AST_QCOM/battmgr.jsn" "$AST_QCOM/modemr.jsn" \
     ath11k/WCN6750/hw1.0/board.bin ath11k/WCN6750/hw1.0/regdb.bin \
     qca/msbtfw12.mbn qca/msnv12.bin
-  for x in adsp adsp_dtb; do
+  for x in adsp adsp_dtb ipa_fws modem; do
     printf '%s\n' "$AST_QCOM/$x.mdt" "$AST_QCOM/$x.b00" "$AST_QCOM/$x.b01" "$AST_QCOM/$x.b02" "$AST_QCOM/$x.b03"
   done
   printf '%s\n' qca6750/wpss.mdt qca6750/wpss.b00 qca6750/wpss.b01 qca6750/wpss.b02 qca6750/wpss.b03
