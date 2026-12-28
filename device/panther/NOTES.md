@@ -23,8 +23,16 @@ Pixel 7 Pro's [RADIOS-CAMERA-PLAN](../cheetah/RADIOS-CAMERA-PLAN.md) section
 - **rfkill:** with NFC blocked, power-up is refused.
 - **Polling:** five activations out of five of an ISO-DEP target over NFC-A.
   What was held to the phone wasn't recorded.
-- **Not tested:** reading or writing NDEF, neard, NFC across suspend, and
-  loading the driver at boot.
+- **Suspend (2026-12-28):** one s2idle sleep each way, both under 30 s, with
+  the same card before and after. With NFC on during the sleep, the first
+  poll after the wake found the card without a power cycle, and so did three
+  more after one. With NFC off, it powered up again and found the card three
+  times out of three. The second sleep ran on
+  `7.3.0-rc6-omamobile-push1-g0e507ff6061b`, which adds
+  [linux-omamobile#482](https://github.com/omamobile/linux-omamobile/pull/482)
+  and turns `pmic-2` on, so that the RTC alarm could wake the phone.
+- **Not tested:** reading or writing NDEF, neard, long sleeps, and loading
+  the driver at boot.
 
 ## 2026-12-20: AoC, speakers, microphones, sensors and auto-sleep on a second Pixel 7
 
