@@ -30,15 +30,16 @@ existing `mesa`, `vulkan-panfrost`, or `vulkan-mesa-implicit-layers` packages.
 ## Pinned Source & Archive Verification
 
 - **Repository:** `https://github.com/freesilicon/mesa`
-- **Pinned commit:** `3a58c1afc9a1974b3634efdef5a8ff1f571d0f02` (`feat/pvr-volcanic-dxt-48-1536`, including `#80`, `#81`, `#82`)
-- **Archive URL:** `https://github.com/freesilicon/mesa/archive/3a58c1afc9a1974b3634efdef5a8ff1f571d0f02.tar.gz`
-- **Verified size:** `47598630` bytes (captured `2026-12-18`)
-- **SHA-256:** `8bb476aaa5b4172cb7c57cb47577e637b0ed3143a797565b828641cee1c6f62f`
-- **BLAKE2 (`b2sums`):** `7c0f658c04c6e2d5bbaa5ff62bef9683791e7cd25218713c1c0d6c1f61dd2bd8f6b7400c064f66a676e1fb85b687347c2dd7012ce87e819d92fc9e487c2eaae2`
+- **Verified release tag / branch:** `freepvr-v0.3.0` on `main` (upstream Mesa base tag `upstream-base` = `cff2896e3297`)
+- **Pinned commit:** `036c26c8ea9e9bd70cad451387359e367c731cdd`
+- **Archive URL:** `https://github.com/freesilicon/mesa/archive/036c26c8ea9e9bd70cad451387359e367c731cdd.tar.gz`
+- **Verified size:** `48947396` bytes (captured `2026-12-28`)
+- **SHA-256:** `b6f34ca39b8d43b43db7d007d622f6260e8a272d470f603d457cadd07b592356`
+- **BLAKE2 (`b2sums`):** `91a005e7019cc736afecd43a411f45c648305dae998c90414698dd51c0783fab8e738ff1786cf0a60d6618fcd4d450f8955c9bf20c5ea5770d97b74280192172`
 
 If GitHub regenerates tarball metadata across time, re-verify by cloning
-commit `3a58c1afc9a1974b3634efdef5a8ff1f571d0f02` from `freesilicon/mesa`
-and confirming `git rev-parse '3a58c1afc9a1974b3634efdef5a8ff1f571d0f02^{tree}'`
+tag `freepvr-v0.3.0` (`036c26c8ea9e9bd70cad451387359e367c731cdd`) from `freesilicon/mesa`
+and confirming `git rev-parse '036c26c8ea9e9bd70cad451387359e367c731cdd^{tree}'`
 and all source diff contents before updating sums.
 
 ## Hardware Scope & Coexistence
@@ -50,8 +51,9 @@ and all source diff contents before updating sums.
   `DRM_PVR_DEV_QUERY_FW_INFO_GET` ioctl.
 - **Pixel 10 (`mustang`, `rango`):** `DXT-48-1536` (`BVNC 71.2.2448.1212`)
   table entries live in Mesa; requires the kernel `drm/imagination` Volcanic
-  DRM + platform stack (submitted separately in `derekross/linux-omamobile`) and
-  locally extracted `rgx.fw.signed` from the user's own factory image.
+  DRM + platform stack (submitted separately in `omamobile/linux-omamobile`,
+  tracking `omamobile/linux-omamobile#487`) and locally extracted
+  `rgx.fw.signed` from the user's own factory image.
 - **Unenabled targets:** While `freesilicon/mesa` also carries `CXTP-48-1536`
   table entries, Pixel 11 kernel support is not part of this series; this
   package targets Pixel 10 (`mustang`, `rango`) only. Installing `vulkan-freepvr`

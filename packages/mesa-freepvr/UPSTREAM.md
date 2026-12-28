@@ -6,8 +6,8 @@ Target upstream project: [`mesa/mesa`](https://gitlab.freedesktop.org/mesa/mesa)
 ## Provenance & Base Relationship
 
 - **Fork repository:** `https://github.com/freesilicon/mesa`
-- **Pinned snapshot commit:** `3a58c1afc9a1974b3634efdef5a8ff1f571d0f02` (`feat/pvr-volcanic-dxt-48-1536`, including `#80`, `#81`, `#82`)
-- **Fork comparison base (`cff2896e3297`):** PowerVR Volcanic work
+- **Pinned verified release:** tag `freepvr-v0.3.0` on `main` (`036c26c8ea9e9bd70cad451387359e367c731cdd`, promoted from `feat/pvr-volcanic-dxt-48-1536` including `#248` GLSL-generated BPTC shaders, `7f6e32b8` MMU fix, `#497` automated provenance firewall & Linux X11/Wayland CI, and `#520` `docs/freepvr/release-manifest.json`)
+- **Fork comparison base (`upstream-base` = `cff2896e3297`):** PowerVR Volcanic work
   built atop upstream Mesa `cff2896e3297`, adding Volcanic `csbgen`, PCO
   compiler (`src/imagination/pco/`), Volcanic `BVNC` hardware device tables
   (`dxt-48-1536.h` for Tensor G5 / Laguna `71.2.2448.1212`), optional Volcanic
@@ -45,16 +45,18 @@ Target upstream project: [`mesa/mesa`](https://gitlab.freedesktop.org/mesa/mesa)
     total entries (`14` tagged `[V-PROBE]` + `[V-HW:hw_pck_conv_fmt]` and
     `30` tagged `[V-HW:hw_pck_conv_fmt]` only). The `[V-HW]` runs executed
     through the `pvrsrvkm` path on stock Android on retail Pixel 10 silicon
-    (which `-D imagination-srv=false` omits from `vulkan-freepvr`).
-    `vkCreateDevice` and live Vulkan compute dispatch have also been verified
-    on Linux `drm/imagination` (`1.0.0`) on Pixel 10 (`mustang`) running
-    `7.3.0-rc6-omamobile-g41b84d22276b` (built from
-    `omamobile/linux-omamobile` `4155155aa` stacked with `#417` → `#419` →
-    `#418` → `#421` → `#420` (`b63d5fbaa`) → `#423` (`bc76798d7..fce82f93f`)
-    → `#416` (`34845c335..11d24678f`) → `#422` (`0d3a1a95f..26999085f`),
-    plus local Slot B enablement commit `41b84d222` enabling the Laguna
-    Slot B peripherals, `brcmfmac` `runtime_resume` guard, and
-    `android,trusty-smc-v1` in the `vendor_kernel_boot_b` DTB).
+    (which `-D imagination-srv=false` omits from `vulkan-freepvr`), and
+    `freepvr-v0.3.0` (`036c26c8e`) additionally passes automated CI provenance
+    checks (`bin/freepvr-provenance-firewall.py`: `0` findings across `440`
+    files, pinning `pvr_volcanic_bptc_spv.h` against checked-in GLSL sources
+    `pvr_volcanic_bptc_bc{7,6h}.comp` via SHA-256), Linux `X11 + Wayland`
+    `-D imagination-srv=false` CI (`45/45` `meson test --suite imagination`
+    pass), and live Pixel 10 (`DXT-48-1536`) Vulkan `1.4.368` compute smoke
+    (`1024/1024` exact, `0` faults). Companion Linux `drm/imagination` (`1.0.0`)
+    Volcanic 3D kernel support is tracked publicly in
+    `omamobile/linux-omamobile#487` (head `6f88c2f4b`, adding Laguna Volcanic
+    3D support and the DDK `25.3` / FW ABI `0x21` guard against
+    `omamobile/linux-omamobile` `main`).
   - `[UPSTREAM-ROGUE]` / `[UPSTREAM-DRM]`: upstream Mesa Rogue `src/imagination/`
     (`cff2896e3297`) and dual-licensed `MIT OR GPL-2.0` Linux
     `drivers/gpu/drm/imagination/`.
