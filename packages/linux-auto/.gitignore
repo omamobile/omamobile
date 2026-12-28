@@ -3,3 +3,5 @@ src/
 pkg/
 *.pkg.tar.*
 linux-auto-*.tar.gz
+blood-*.tar.gz
+blood-src/
