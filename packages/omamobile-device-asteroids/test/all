@@ -9,6 +9,9 @@ sh -n asteroids-bt-addr
 sh -n asteroids-modem
 sh -n asteroids-imsd-launch
 sh -n asteroids-rtc
+sh -n omamobile-asteroids-nfc
+sh -n omamobile-asteroids-ims-sleep
+sh -n 90-asteroids-imsd
 sh -n uwsm/env.d/20-omamobile-asteroids-graphics
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' asteroids-sms-watch
 bash -n PKGBUILD
@@ -24,7 +27,11 @@ for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-add
          79-asteroids-iio-sensor-proxy.rules 10-asteroids-hexagonrpcd.conf \
          10-asteroids-sensors.conf 70-asteroids.conf \
          uwsm/env.d/20-omamobile-asteroids-graphics \
-         80-asteroids-gpu.rules 90-asteroids-wlan-mac.rules \
+         80-asteroids-gpu.rules 80-asteroids-ufs-pm.rules \
+         10-omamobile-sleep.conf \
+         omamobile-asteroids-nfc omamobile-asteroids-ims-sleep \
+         90-asteroids-imsd \
+         90-asteroids-wlan-mac.rules \
          90-asteroids-bt-addr.rules omamobile-bt-addr@.service \
          90-asteroids-rtc.rules asteroids-rtc \
          omamobile-asteroids-rtc-restore.service \
@@ -56,6 +63,10 @@ grep -qx 'ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6' 10-asteroid
 grep -qx 'ExecStart=/usr/lib/omamobile/asteroids-imsd-launch' 10-asteroids-imsd.conf
 ! grep -q '^WantedBy=' omamobile-asteroids-ims-pdn.service
 ! grep -qE '^[^#]*/dev/rtc' asteroids-rtc
+grep -qx 'SuspendState=freeze' 10-omamobile-sleep.conf
+grep -qx 'MemorySleepMode=s2idle' 10-omamobile-sleep.conf
+grep -qx 'AllowHibernation=no' 10-omamobile-sleep.conf
+grep -q 'ATTR{spm_lvl}="5"' 80-asteroids-ufs-pm.rules
 grep -qx 'Environment="OMATEL_CALL_PROFILE=HiFi (Earpiece, Mic)"' 10-asteroids-call-audio.conf
 grep -q "stream0.vol_ctrl0 MultiMedia1 Playback Volu' 4096" ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf
 grep -q 'SectionDevice\."Earpiece"' ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf

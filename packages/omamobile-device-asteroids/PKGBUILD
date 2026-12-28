@@ -59,6 +59,16 @@ package() {
     "$pkgdir/usr/lib/udev/rules.d/79-asteroids-iio-sensor-proxy.rules"
   install -Dm644 "$startdir/80-asteroids-gpu.rules" \
     "$pkgdir/usr/lib/udev/rules.d/80-asteroids-gpu.rules"
+  install -Dm644 "$startdir/80-asteroids-ufs-pm.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/80-asteroids-ufs-pm.rules"
+  install -Dm644 "$startdir/10-omamobile-sleep.conf" \
+    "$pkgdir/usr/lib/systemd/sleep.conf.d/10-omamobile.conf"
+  install -Dm755 "$startdir/omamobile-asteroids-nfc" \
+    "$pkgdir/usr/lib/systemd/system-sleep/omamobile-asteroids-nfc"
+  install -Dm755 "$startdir/omamobile-asteroids-ims-sleep" \
+    "$pkgdir/usr/lib/systemd/system-sleep/omamobile-asteroids-ims-sleep"
+  install -Dm755 "$startdir/90-asteroids-imsd" \
+    "$pkgdir/usr/lib/NetworkManager/dispatcher.d/90-asteroids-imsd"
   install -Dm644 "$startdir/90-asteroids-wlan-mac.rules" \
     "$pkgdir/usr/lib/udev/rules.d/90-asteroids-wlan-mac.rules"
   install -Dm644 "$startdir/90-asteroids-bt-addr.rules" \

@@ -608,6 +608,40 @@ Full gated runbook, forensic MBNv7 A/B audit, and GPT sector record:
     while keeping `Left Amp Switch = 0`, `Right Amp Mode = Receiver`, and
     PipeWire software volume underneath.
 
+## 2026-12-28: Phase 11 — Suspend (`s2idle`) & Standby Power (`[V]`)
+
+Full gated runbook and measured power logs: [SUSPEND-PLAN.md](SUSPEND-PLAN.md).
+Verified on `7.3.0-rc6-omamobile-push1-g7ac3b99b38a0-dirty #10` (Slot B):
+
+- `[V]` **Forced `s2idle` (`freeze`) & UFS `spm_lvl=5`:** Qualcomm PSCI
+  advertises `deep`, so `/sys/power/mem_sleep` defaults to `[deep]`;
+  `10-omamobile-sleep.conf` locks systemd to `SuspendState=freeze` /
+  `MemorySleepMode=s2idle` with hibernation disabled. `pm_test=platform`
+  uncovered UFS `ufshcd_uic_hibern8_exit: ret = 5` at `spm_lvl=3`;
+  `80-asteroids-ufs-pm.rules` sets `spm_lvl=5` (Device PowerDown + Link OFF),
+  eliminating the error and resuming UFS cleanly in `31.7 ms`.
+- `[V]` **Power-key & RTC wake + multi-cycle `systemctl suspend` soak:**
+  Passed `pm_test` (`freezer`, `devices`, `platform`), first real `12 s`
+  `s2idle`, Power-key wake (`IRQ 145: pmic_pwrkey`; patched `omamobile-sleepd`
+  to recognize `pmic_pwrkey` and light the lock screen), and 10+ consecutive
+  `systemctl suspend` cycles with Wi-Fi 6 (`ath11k_ahb`, `23.1 ms`), 5G
+  (`qmapmux0.0`, `22.2 ms`), VoLTE (`qmapmux0.1` + `imsd` + `4` ESP SAs via
+  `omamobile-asteroids-ims-sleep` and `90-asteroids-imsd` NM dispatcher),
+  ST54J NFC poll-pause hook (`omamobile-asteroids-nfc`), display, touch, and
+  audio all recovering cleanly (`0` failed units, `4/4` UFS NV hashes `ro=1`
+  unchanged). Noted upstream `modemmanager 1.24.2-2`
+  `mm_iface_modem_count_bearers` abort on suspend with 2 multiplexed bearers
+  (systemd auto-restarts MM cleanly and `90-asteroids-imsd` restores VoLTE).
+- `[V]` **Measured unplugged standby battery drain (`qcom-battmgr-bat` +
+  `qcom_stats`):**
+  - Screen-off awake (30 s, Wi-Fi + 5G + VoLTE active): **`230.9 mA` (`958 mW`)**.
+  - Unplugged real `s2idle` (63 s, `rc=0`, `IRQ 244`): **`81.2 mA` (`336 mW`)**
+    (`d_cc = 1,421 μAh`, ~65% power drop, ~60 h / 2.5 days standby on 5,000 mAh),
+    achieving **`99.5%` APSS** (`59.71 s / 60 s`) and **`98.3%` MPSS**
+    (`61.93 s / 63 s`) sleep residency (`aosd`/`cxsd`/`ddr` stay `0` while
+    `clk_ignore_unused`/`pd_ignore_unused` remain on cmdline).
+  - Enabled `omamobile-sleep` auto-sleep toggle (`omamobile-sleepd`).
+
 ## Remaining gaps vs. Pixel 7 Pro (`cheetah`)
 
 This port is **WIP** and not yet at Pixel 7 Pro parity. Open items:
@@ -622,7 +656,9 @@ This port is **WIP** and not yet at Pixel 7 Pro parity. Open items:
    support and `omatel#21` are pending upstream merge).
 3. Cameras (CAMSS + main/telephoto/ultrawide/front sensors + `libcamera`).
 4. GNSS / GPS (QMI LOC / GeoClue outdoor fix).
-5. Suspend (`s2idle`) and measured standby power baselines.
+5. Deep SoC sleep (`CXSD` / `AOSD` / dropping `clk_ignore_unused` &
+   `pd_ignore_unused` — `s2idle` already works at `81.2 mA` / `336 mW` with
+   `99.5%` APSS & `98.3%` MPSS residency).
 6. Optical UDFPS fingerprint unlock (`fprintd` / QSEE).
 7. NFC physical tag tap verification (`neard` + `omamobile-nfc-open` are active
    and polling on `/org/neard/nfc0`).

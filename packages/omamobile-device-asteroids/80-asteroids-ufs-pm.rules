@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Use UFS system power-management level 5 (Device PowerDown + Link OFF) so
+# s2idle avoids hibern8-exit UIC error 5 on resume (~32 ms clean link re-init)
+# and drops UFS standby power during sleep.
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="1d84000.ufshc", ATTR{spm_lvl}="5"

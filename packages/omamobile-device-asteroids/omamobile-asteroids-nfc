@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# systemd-sleep hook for Nothing Phone (3a) ST54J NFC (neard): pause active
+# tag polling before s2idle and restore it on resume (same precaution as
+# Pixel 9a / 8 Pro ST54L NFC).
+set -u
+
+A=/org/neard/nfc0
+D=/run/omamobile
+mkdir -p "$D"
+
+prop() {
+  out=$(busctl --timeout=3 get-property org.neard "$A" org.neard.Adapter "$1" 2>/dev/null) || { echo unknown; return; }
+  case "$out" in
+    'b true') echo true ;;
+    'b false') echo false ;;
+    *) echo unknown ;;
+  esac
+}
+
+case "${1:-}" in
+  pre)
+    [ "$(prop Powered)" = true ] || exit 0
+    if [ "$(prop Polling)" != false ]; then
+      : > "$D/nfc-was-polling"
+      busctl --timeout=3 call org.neard "$A" org.neard.Adapter StopPollLoop >/dev/null 2>&1 || true
+      for _ in 1 2 3 4 5; do
+        [ "$(prop Polling)" = false ] && break
+        sleep 0.2
+      done
+    fi
+    ;;
+  post)
+    if [ -e "$D/nfc-was-polling" ]; then
+      if busctl --timeout=3 call org.neard "$A" org.neard.Adapter StartPollLoop s Initiator >/dev/null 2>&1; then
+        rm -f "$D/nfc-was-polling"
+      fi
+    fi
+    ;;
+esac
+exit 0

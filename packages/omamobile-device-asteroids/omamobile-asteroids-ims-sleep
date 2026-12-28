@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# systemd-sleep hook for Nothing Phone (3a) ModemManager 1.24.2 + VoLTE:
+# On PrepareForSleep(true), NetworkManager disconnects all bearers on qrtr0;
+# reusing a disconnected QMAP-multiplexed MMBearerQmi object across reconnects
+# triggers a ModemManager 1.24.2 NULL-deref crash (SIGSEGV). Stop imsd cleanly
+# (preserving IPsec SA state) and delete disconnected bearers before sleep so
+# resume allocates fresh bearer objects; 90-asteroids-imsd restores VoLTE as
+# soon as cellular reconnects.
+set -u
+
+case "${1:-}" in
+  pre)
+    if [ -e /etc/omamobile/ims.enable ]; then
+      systemctl stop imsd.service 2>/dev/null || true
+    fi
+    if command -v mmcli >/dev/null 2>&1; then
+      for b in $(mmcli -m 0 -K 2>/dev/null | awk -F: '/modem\.generic\.bearers\.value/ {gsub(/ /, "", $2); print $2}'); do
+        conn=$(mmcli -b "$b" -K 2>/dev/null | awk -F: '/bearer\.status\.connected[[:space:]]*:/ {gsub(/ /, "", $2); print $2; exit}')
+        if [ "$conn" = no ]; then
+          mmcli -m 0 --delete-bearer="$b" >/dev/null 2>&1 || true
+        fi
+      done
+    fi
+    ;;
+  post)
+    ;;
+esac
+exit 0
