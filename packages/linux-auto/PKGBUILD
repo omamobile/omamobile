@@ -12,21 +12,22 @@
 #
 # Everything the build needs is in the source arrays: the release, the Blood
 # compiler for the build architecture, and Blood's own repository at the commit
-# linux-auto's package.lock names, which holds the proto, uint and zip
-# packages. After makepkg has fetched and checked those, nothing uses the
-# network (BLOOD_OFFLINE) and no upstream install script runs.
+# linux-auto's package.lock names, which holds the proto package. After makepkg
+# has fetched and checked those, nothing uses the network (BLOOD_OFFLINE) and
+# no upstream install script runs.
 #
 # A new release: see README.md.
 pkgname=linux-auto
-pkgver=0.2.0
-pkgrel=2
+pkgver=0.3.0
+pkgrel=1
 _bloodver=0.0.22
-# package.lock's commit for proto, uint and zip (the v$_bloodver tag)
+# package.lock's commit for proto (the v$_bloodver tag)
 _bloodcommit=0d07ddcf89721ce27cff19f8a346029fc0f28937
 pkgdesc="Linux Auto: Android Auto phone + touch-first Omamobile companion"
 arch=(aarch64 x86_64)
 url="https://github.com/waynenilsen/linux-auto"
-license=('MIT')
+# GPL as a whole (COPYING), with an MIT user interface
+license=('GPL-3.0-or-later AND MIT')
 depends=(
   bluez
   bluez-libs
@@ -71,7 +72,7 @@ source=("linux-auto-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "blood-src::git+$_blood_url.git#commit=$_bloodcommit")
 source_x86_64=("$_blood_url/releases/download/v$_bloodver/blood-$_bloodver-linux-x86_64.tar.gz")
 source_aarch64=("$_blood_url/releases/download/v$_bloodver/blood-$_bloodver-linux-arm64.tar.gz")
-sha256sums=('ceb08dc4f10fa33414ecb3dc481153b77c89a95be73e6379cc27a885d4c545c2'
+sha256sums=('384ae5f886eabfe7cba1ea274c80ee32cda1cd69e5e3ab7f9aeb205d52677011'
             SKIP) # a git source, pinned by its commit
 # As in the release's own SHA256SUMS.txt
 sha256sums_x86_64=('f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b')
@@ -107,27 +108,21 @@ prepare() {
 build() {
   cd "linux-auto-$pkgver"
   _blood_env
-  make PREFIX=/usr VERSION="$pkgver" cli lib
+  make PREFIX=/usr cli lib
 }
 
 check() {
   cd "linux-auto-$pkgver"
-  # The controller tests expect no library, and would load the one in lib/
-  LINUX_AUTO_LIB=/nonexistent PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=ui \
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=ui \
     python3 -m unittest discover -s tests/ui -t . -p 'test_*.py'
 }
 
 package() {
   cd "linux-auto-$pkgver"
   _blood_env
-  make PREFIX=/usr VERSION="$pkgver" DESTDIR="$pkgdir" install
+  make PREFIX=/usr DESTDIR="$pkgdir" install
 
-  # Opt-in means nothing starts by itself. The udev rule starts
-  # linux-auto.service on USB events even when the owner never enabled it, and
-  # the service wants the USB controller that carries the phone's SSH.
-  rm -rf "$pkgdir/usr/lib/udev"
-  # Hyprland's old config format, and the guide that says to source it: the
-  # phone's Hyprland reads Lua (README.md)
-  rm -f "$pkgdir/usr/share/linux-auto/hyprland-linux-auto.conf" \
-    "$pkgdir/usr/share/doc/linux-auto/omamobile.md"
+  # The rule only tags /dev/usb_accessory with uaccess. 73-seat-late.rules
+  # turns that tag into an ACL, so the rule has to sort before it.
+  mv "$pkgdir/usr/lib/udev/rules.d/"{99,70}-linux-auto-aoa.rules
 }
