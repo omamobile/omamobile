@@ -35,7 +35,9 @@ Slot B is not marked successful: marking it is a write to the eMMC's GPT
 attributes, which needs this phone's CONTRIBUTING.md §3.1 entry. Every boot
 of slot B spends one of its three tries; at zero the bootloader starts
 slot A, whose system no longer has its root. `fastboot --set-active=b` from
-the buttons' fastboot (Volume Down + Power) gives B three tries again.
+the buttons' fastboot (Volume Down + Power) gives B three tries again; it
+writes the slot flags, so ask the maintainer first, as for the other slot
+steps.
 
 **Writes made by hand on 2026-11-24**, outside `bin/omamobile` (whose
 `flash` and `push` refuse `android-v2`) and `tools/install-phone`, with the

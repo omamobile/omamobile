@@ -161,14 +161,18 @@ A5. **A stock boot.** `fastboot --set-active=a`, `fastboot reboot`.
 
 A6. **Back to slot B, and a fresh backup.** `fastboot --set-active=b`,
     `fastboot reboot`; from Linux, `tools/nv-backup -d sargo DIR` into a new
-    directory, and `--check <BACKUP-2026-11-25>` (the NV
-    partitions the same; `devinfo` may differ, it changes with the
-    bootloader's state). The slot flags are not in `devinfo` on this phone
-    but in GPT attributes, read with `fastboot getvar all`; both slots'
-    flags before and after go into NOTES.md's table. Risk: none.
+    directory, and `--check <BACKUP-2026-11-25>`. If stock stopped in
+    recovery, the NV partitions are the same. After a full Android boot,
+    stock's modem stack may have written some of them, so a difference is
+    expected there and the new backup becomes the reference. `devinfo` may
+    differ either way, it changes with the bootloader's state. The slot
+    flags are not in `devinfo` on this phone but in GPT attributes, read
+    with `fastboot getvar all`; both slots' flags before and after go into
+    NOTES.md's table. Risk: none.
 
 After this, slot B's §3.1 entry (the GPT mark) can be proposed on its own.
 
 Slot B is unmarked: each boot spends one of its three tries. Prefer
-restarting services over rebooting; `fastboot --set-active=b` restores the
-tries.
+restarting services over rebooting. `fastboot --set-active=b` restores the
+tries, but it writes the slot flags: ask the maintainer first, as for the
+other slot steps.
