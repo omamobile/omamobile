@@ -159,7 +159,7 @@ lib() { readlink -f "$(find "$x/usr/lib" "$x/lib" -name "$1" | sed -n 1p)"; }
 
 cp "$STAGE2_DTB" "$D/stage2.dtb"
 python3 -I "$here/dtb-memory-offset.py" "$D/stage2.dtb" > "$D/memoff"
-STAGE2_CMDLINE="rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused arm-smmu.disable_bypass=0 panic=10 console=tty0"
+STAGE2_CMDLINE="${STAGE2_CMDLINE:-rdinit=/init arm-smmu.disable_bypass=0 panic=10 console=tty0}"
 printf '%s\n' "$STAGE2_CMDLINE" > "$D/cmdline"
 
 cat > "$D/list1" <<L

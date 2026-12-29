@@ -67,6 +67,8 @@ package() {
     "$pkgdir/usr/lib/systemd/system-sleep/omamobile-asteroids-nfc"
   install -Dm755 "$startdir/omamobile-asteroids-ims-sleep" \
     "$pkgdir/usr/lib/systemd/system-sleep/omamobile-asteroids-ims-sleep"
+  install -Dm755 "$startdir/omamobile-asteroids-wifi" \
+    "$pkgdir/usr/lib/systemd/system-sleep/omamobile-asteroids-wifi"
   install -Dm755 "$startdir/90-asteroids-imsd" \
     "$pkgdir/usr/lib/NetworkManager/dispatcher.d/90-asteroids-imsd"
   install -Dm644 "$startdir/90-asteroids-wlan-mac.rules" \

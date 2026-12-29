@@ -11,6 +11,7 @@ sh -n asteroids-imsd-launch
 sh -n asteroids-rtc
 sh -n omamobile-asteroids-nfc
 sh -n omamobile-asteroids-ims-sleep
+sh -n omamobile-asteroids-wifi
 sh -n 90-asteroids-imsd
 sh -n uwsm/env.d/20-omamobile-asteroids-graphics
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' asteroids-sms-watch
@@ -30,6 +31,7 @@ for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-add
          80-asteroids-gpu.rules 80-asteroids-ufs-pm.rules \
          10-omamobile-sleep.conf \
          omamobile-asteroids-nfc omamobile-asteroids-ims-sleep \
+         omamobile-asteroids-wifi \
          90-asteroids-imsd \
          90-asteroids-wlan-mac.rules \
          90-asteroids-bt-addr.rules omamobile-bt-addr@.service \
@@ -58,6 +60,7 @@ grep -qx 'export QSG_RHI_BACKEND=vulkan' uwsm/env.d/20-omamobile-asteroids-graph
 grep -q -- '--use-angle=vulkan' uwsm/env.d/20-omamobile-asteroids-graphics
 ! grep -q 'FD_MESA_DEBUG=gmem' uwsm/env.d/20-omamobile-asteroids-graphics
 grep -q 'ATTR{polling_interval}="10"' 80-asteroids-gpu.rules
+grep -q 'KERNEL=="890000.serial", ATTR{power/control}="auto"' 80-asteroids-gpu.rules
 grep -qx 'ExecStart=/usr/bin/rmtfs -r -v -o /var/lib/omamobile/modem-efs' omamobile-asteroids-rmtfs.service
 ! grep -q -- ' -P' omamobile-asteroids-rmtfs.service
 ! grep -q '^ExecStop=' omamobile-asteroids-modem.service

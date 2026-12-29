@@ -642,6 +642,43 @@ Verified on `7.3.0-rc6-omamobile-push1-g7ac3b99b38a0-dirty #10` (Slot B):
     `clk_ignore_unused`/`pd_ignore_unused` remain on cmdline).
   - Enabled `omamobile-sleep` auto-sleep toggle (`omamobile-sleepd`).
 
+## 2026-12-29: Phase 12 — Deep SoC Sleep & Standby Optimization (`[V]`)
+
+Verified on `7.3.0-rc6-omamobile-push1-g7ac3b99b38a0-dirty #12` (both RAM-booted
+and flashed to Slot B; cold boot `11.53 s`, `5.90 s` to `graphical.target`, `0`
+failed units, `4/4` UFS NV partitions `ro=1`):
+
+- `[V]` **Unused clock/GDSC/regulator cleanup:** Dropped `clk_ignore_unused`,
+  `pd_ignore_unused`, and `regulator_ignore_unused` from Stage 2 cmdline and
+  built `CONFIG_SM_CAMCC_MILOS=y` + `CONFIG_SM_VIDEOCC_MILOS=y` in-kernel so
+  `clk: Disabling unused clocks` and `PM: genpd: Disabling unused power
+  domains` power down unused camera PLLs and video clocks/GDSCs at boot.
+- `[V]` **Interconnect `sync_state`, live `ddr_stats`, and `MC0` sleep floor:**
+  Disabled unbound `&crypto` (`crypto@1dfa000`) so all `12/12` interconnect
+  providers reach `state_synced=1` (zero `INT_MAX` votes). Added `qcom,qmp =
+  <&aoss_qmp>` to `sram@c3f0000` (matching stock DTB) to enable live
+  `/sys/kernel/debug/qcom_stats/ddr_stats`. Added `bcm_mc0.sleep_floor = true`
+  (`vote_y[QCOM_ICC_BUCKET_SLEEP] = 1`, matching SM8750 `dodge`) to prevent
+  Qualcomm RPMh `PS_HOLD` hardware resets when the last DDR voter drops out
+  during unplugged `s2idle` (3/3 clean unplugged wakes).
+- `[V]` **ADSP Island sleep (`92.2%`), `WPSS` power-off (`100%`), and BT UART
+  runtime PM:** Added `SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+  pm_runtime_force_resume)` to `wcd9378-sdw`, `lpass-{rx,tx,va,wsa}-macro`,
+  `soundwire/qcom`, and `pinctrl-milos-lpass-lpi`, moving `adsp` &
+  `adsp_island` from `0%` (permanently held awake by audio macro clocks) to
+  **`92.2%`** (`253.8 s / 275.3 s`, 50 wakeups). Added
+  `omamobile-asteroids-wifi` (`systemd-sleep` unbind/bind of `17110040.wifi`)
+  so `WPSS` powers off `100%` during `s2idle` and re-boots cleanly after thaw
+  in ~`380 ms` once `pd-mapper`/`tqftpserv` are awake. Switched `890000.serial`
+  (BT UART11) to `power/control="auto"` (verified BT power-on/scan and
+  return to `suspended`, dropping its `qup1_core_master` vote).
+- `[V]` **Measured unplugged deep-sleep standby (`275.3 s` / `4 min 35 s`,
+  live 5G + VoLTE active):** `d_cc = 4,855 μAh` -> **`63.5 mA` (`246 mW` @
+  `3.876 V` OCV, ~79 h / 3.3 days on 5,000 mAh)** — a **26.8% standby power
+  reduction** vs Phase 11 (`336 mW` / `81.2 mA`), with `95.2%` APSS, `92.2%`
+  ADSP/Island, `100%` WPSS off, `59.1%` MPSS, and `75.2%` DDR at `547 MHz`
+  floor (`cxsd`/`aosd` stay `0` by design under the `MC0` sleep floor).
+
 ## Remaining gaps vs. Pixel 7 Pro (`cheetah`)
 
 This port is **WIP** and not yet at Pixel 7 Pro parity. Open items:
@@ -656,9 +693,10 @@ This port is **WIP** and not yet at Pixel 7 Pro parity. Open items:
    support and `omatel#21` are pending upstream merge).
 3. Cameras (CAMSS + main/telephoto/ultrawide/front sensors + `libcamera`).
 4. GNSS / GPS (QMI LOC / GeoClue outdoor fix).
-5. Deep SoC sleep (`CXSD` / `AOSD` / dropping `clk_ignore_unused` &
-   `pd_ignore_unused` — `s2idle` already works at `81.2 mA` / `336 mW` with
-   `99.5%` APSS & `98.3%` MPSS residency).
+5. Full `CXSD`/`AOSD` entry without the `MC0` sleep floor (`s2idle` already
+   runs at `63.5 mA` / `246 mW` with live 5G + VoLTE, `95.2%` APSS, `92.2%`
+   ADSP/Island, `100%` WPSS off, and `clk_ignore_unused`/`pd_ignore_unused`
+   dropped; `MC0` sleep floor is required to avoid RPMh `PS_HOLD` reset).
 6. Optical UDFPS fingerprint unlock (`fprintd` / QSEE).
 7. NFC physical tag tap verification (`neard` + `omamobile-nfc-open` are active
    and polling on `/org/neard/nfc0`).

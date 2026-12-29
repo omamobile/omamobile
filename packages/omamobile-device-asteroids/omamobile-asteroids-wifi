@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Power down WCN6750 WPSS cleanly before s2idle (so WPSS draws zero standby
+# power and cannot block deep sleep) and re-bind after thaw once userspace
+# pd-mapper and tqftpserv are awake (~380 ms recovery).
+set -u
+
+DEV=17110040.wifi
+DRV=/sys/bus/platform/drivers/ath11k
+FLAG=/run/omamobile-asteroids-wifi-unbound
+
+case "${1:-}" in
+  pre)
+    if [ -e "$DRV/$DEV" ]; then
+      if printf '%s' "$DEV" > "$DRV/unbind" 2>/dev/null; then
+        touch "$FLAG"
+      fi
+    fi
+    ;;
+  post)
+    if [ -f "$FLAG" ]; then
+      rm -f "$FLAG"
+      [ -e "$DRV/$DEV" ] || printf '%s' "$DEV" > "$DRV/bind" 2>/dev/null || true
+    fi
+    ;;
+esac
+exit 0

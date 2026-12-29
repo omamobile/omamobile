@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Adreno 810 (3d00000.gpu) devfreq governor and verified 264-1050 MHz OPP range
-# (1150 MHz triggers GMU/ACD throttling on SM7635 speedbin 0), plus keep WCN6750
-# Bluetooth UART11 (890000.serial) awake across HCI transfers.
+# (1150 MHz triggers GMU/ACD throttling on SM7635 speedbin 0), plus allow WCN6750
+# Bluetooth UART11 (890000.serial) to runtime-suspend when idle so it drops its
+# qup1_core_master interconnect vote.
 ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="3d00000.gpu", ATTR{governor}="simple_ondemand"
 ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="3d00000.gpu", ATTR{min_freq}="264000000"
 ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="3d00000.gpu", ATTR{max_freq}="1050000000"
 ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="3d00000.gpu", ATTR{polling_interval}="10"
-ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="890000.serial", ATTR{power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="890000.serial", ATTR{power/control}="auto"
 ACTION=="add", SUBSYSTEM=="leds", KERNEL=="white:torch", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"
