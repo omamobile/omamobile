@@ -119,3 +119,5 @@ echo "# tests/malibu-stock-kms-probe"
 tests/malibu-stock-kms-probe
 echo "# tests/husky-deadman-blocked"   # the charger check reads modprobe's configuration, not the files
 tests/husky-deadman-blocked
+echo "# tests/dtb-reservations.py"   # the packer's warning about live reservations the stage 2 DTB lacks, on made-up trees
+python3 tests/dtb-reservations.py
