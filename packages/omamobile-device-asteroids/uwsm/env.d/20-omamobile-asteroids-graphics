@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
-# Adreno 810 (freedreno a8xx on Mesa 26.3): sysmem rendering fails depth-test
-# (depth buffer clear leaves depth at 0.0, so GL_LESS drops all fragments),
-# causing single-draw or low-cost frames in Qt Quick, Chromium, and GL/GLES
-# apps to render black or flicker whenever freedreno picks sysmem over GMEM.
-# Forcing GMEM keeps full hardware Adreno 810 acceleration (UBWC/tiling intact)
-# across the session.
-export FD_MESA_DEBUG=gmem
+# Adreno 810 (SM7635 / Mesa 26.3): Turnip Vulkan 1.4 is fully conformant and
+# avoids freedreno a8xx Gallium GLES sysmem depth-test bugs and GMEM binning
+# stalls (which caused 2-4s app launch delays, 800ms 4K zoom freezes, and
+# Electron/Chromium hangs). Route GTK4, Qt6 Quick, and Chromium ANGLE onto
+# Turnip Vulkan; quickshell keeps a scoped GLES+GMEM drop-in in 70-asteroids.conf.
+export GSK_RENDERER=vulkan
+export QSG_RHI_BACKEND=vulkan
+export CHROMIUM_USER_FLAGS="--use-gl=angle --use-angle=vulkan --enable-features=DefaultANGLEVulkan,VulkanFromANGLE,CanvasOopRasterization,TouchpadOverscrollHistoryNavigation,OverlayScrollbar,WebRtcPipeWireCamera"

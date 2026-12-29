@@ -51,8 +51,13 @@ for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-add
   [ -r "$f" ] || { echo "missing $f" >&2; exit 1; }
 done
 
+grep -qx 'QSG_RHI_BACKEND=opengl' 70-asteroids.conf
 grep -qx 'FD_MESA_DEBUG=gmem' 70-asteroids.conf
-grep -qx 'export FD_MESA_DEBUG=gmem' uwsm/env.d/20-omamobile-asteroids-graphics
+grep -qx 'export GSK_RENDERER=vulkan' uwsm/env.d/20-omamobile-asteroids-graphics
+grep -qx 'export QSG_RHI_BACKEND=vulkan' uwsm/env.d/20-omamobile-asteroids-graphics
+grep -q -- '--use-angle=vulkan' uwsm/env.d/20-omamobile-asteroids-graphics
+! grep -q 'FD_MESA_DEBUG=gmem' uwsm/env.d/20-omamobile-asteroids-graphics
+grep -q 'ATTR{polling_interval}="10"' 80-asteroids-gpu.rules
 grep -qx 'ExecStart=/usr/bin/rmtfs -r -v -o /var/lib/omamobile/modem-efs' omamobile-asteroids-rmtfs.service
 ! grep -q -- ' -P' omamobile-asteroids-rmtfs.service
 ! grep -q '^ExecStop=' omamobile-asteroids-modem.service
