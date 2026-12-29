@@ -37,6 +37,8 @@ package() {
     "$pkgdir/usr/lib/omamobile/asteroids-rtc"
   install -Dm755 "$startdir/asteroids-sms-watch" \
     "$pkgdir/usr/lib/omamobile/asteroids-sms-watch"
+  install -Dm755 "$startdir/asteroids-hyprland-watchdog" \
+    "$pkgdir/usr/lib/omamobile/asteroids-hyprland-watchdog"
 
   install -Dm644 "$startdir/20-usb-gadget.network" \
     "$pkgdir/usr/lib/systemd/network/20-usb-gadget.network"
@@ -101,6 +103,8 @@ package() {
     "$pkgdir/usr/lib/systemd/system/imsd.service.d/10-asteroids-imsd.conf"
   install -Dm644 "$startdir/10-asteroids-call-audio.conf" \
     "$pkgdir/usr/lib/systemd/user/omatel-agent.service.d/10-asteroids-call-audio.conf"
+  install -Dm644 "$startdir/60-asteroids-recovery.conf" \
+    "$pkgdir/usr/lib/systemd/user/wayland-wm@hyprland.desktop.service.d/60-asteroids-recovery.conf"
   install -Dm644 "$startdir/10-asteroids-hexagonrpcd.conf" \
     "$pkgdir/usr/lib/systemd/system/hexagonrpcd-adsp-sensorspd.service.d/10-asteroids-hexagonrpcd.conf"
   install -Dm644 "$startdir/10-asteroids-sensors.conf" \

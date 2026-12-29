@@ -1,15 +1,28 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# NetworkManager dispatcher hook for Nothing Phone (3a): whenever cellular
-# (qmapmux0.0 / qrtr0) comes up (after resume or a mobile-data toggle) and
-# VoLTE is opted in (/etc/omamobile/ims.enable), bring imsd + qmapmux0.1 back
-# up if absent.
+# NetworkManager dispatcher hook for Nothing Phone (3a):
+# - On cellular down: delete disconnected QMI bearers so ModemManager 1.24.2
+#   never reuses a stale QMAP-multiplexed MMBearerQmi object (which triggers a
+#   NULL-deref SIGSEGV on the next mobile-data reconnect).
+# - On cellular up (after resume or a mobile-data toggle): when VoLTE is opted
+#   in (/etc/omamobile/ims.enable), bring imsd + qmapmux0.1 back up if absent.
 set -u
 
 iface=${1:-}
 action=${2:-}
 
 case "$iface:$action" in
+  qmapmux0.0:down|qrtr0:down)
+    if command -v mmcli >/dev/null 2>&1; then
+      for b in $(mmcli -m any -K 2>/dev/null | awk -F: '/modem\.generic\.bearers\.value/ {gsub(/ /, "", $2); print $2}'); do
+        conn=$(mmcli -b "$b" -K 2>/dev/null | awk -F: '/bearer\.status\.connected[[:space:]]*:/ {gsub(/ /, "", $2); print $2; exit}')
+        if [ "$conn" = no ]; then
+          mmcli -m any --delete-bearer="$b" >/dev/null 2>&1 || true
+        fi
+      done
+    fi
+    exit 0
+    ;;
   qmapmux0.0:up|qrtr0:up) ;;
   *) exit 0 ;;
 esac

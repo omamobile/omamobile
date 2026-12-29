@@ -6,4 +6,4 @@
 # Turnip Vulkan; quickshell keeps a scoped GLES+GMEM drop-in in 70-asteroids.conf.
 export GSK_RENDERER=vulkan
 export QSG_RHI_BACKEND=vulkan
-export CHROMIUM_USER_FLAGS="--use-gl=angle --use-angle=vulkan --enable-features=DefaultANGLEVulkan,VulkanFromANGLE,CanvasOopRasterization,TouchpadOverscrollHistoryNavigation,OverlayScrollbar,WebRtcPipeWireCamera"
+export CHROMIUM_USER_FLAGS="--use-gl=angle --use-angle=vulkan --enable-features=DefaultANGLEVulkan,VulkanFromANGLE,CanvasOopRasterization,TouchpadOverscrollHistoryNavigation,OverlayScrollbar,WebRtcPipeWireCamera --disable-background-media-suspend --disable-backgrounding-occluded-windows"

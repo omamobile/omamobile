@@ -1,0 +1,49 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Phone-safe Hyprland launcher for Nothing Phone (3a): replaces start-hyprland's
+# --safe-mode ("daisy" fallback screen, which has no shell, touch launcher, or
+# on-screen keyboard on a touch-only phone). On a transient compositor crash
+# (e.g. a touch-down race during session lock), restart Hyprland with the full
+# Omarchy config (up to 3 times per 60 s) so omarchy-shell and phone keybinds
+# recover automatically.
+set -u
+
+child=0
+stopping=0
+
+stop_child() {
+  stopping=1
+  if (( child > 0 )); then
+    kill -TERM "$child" 2>/dev/null || true
+  fi
+}
+trap stop_child TERM INT HUP
+
+crashes=0
+window_start=$SECONDS
+
+while true; do
+  /usr/bin/Hyprland "$@" &
+  child=$!
+  wait "$child"
+  rc=$?
+  child=0
+
+  (( stopping )) && exit "$rc"
+  (( rc == 0 )) && exit 0
+
+  if (( SECONDS - window_start > 60 )); then
+    crashes=0
+    window_start=$SECONDS
+  fi
+
+  if (( ++crashes > 3 )); then
+    logger -t asteroids-hyprland-watchdog "Hyprland crashed $crashes times in 60s; exiting (rc=$rc)."
+    exit "$rc"
+  fi
+
+  logger -t asteroids-hyprland-watchdog "Hyprland crashed (rc=$rc); restarting full Omarchy session (attempt $crashes/3)."
+  # Ensure no stale omarchy-launch-shell loop lingers against the dead socket.
+  pkill -x quickshell 2>/dev/null || true
+  sleep 0.5
+done

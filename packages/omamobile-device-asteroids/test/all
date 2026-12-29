@@ -13,6 +13,7 @@ sh -n omamobile-asteroids-nfc
 sh -n omamobile-asteroids-ims-sleep
 sh -n omamobile-asteroids-wifi
 sh -n 90-asteroids-imsd
+bash -n asteroids-hyprland-watchdog
 sh -n uwsm/env.d/20-omamobile-asteroids-graphics
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' asteroids-sms-watch
 bash -n PKGBUILD
@@ -46,6 +47,7 @@ for f in LICENSE PKGBUILD reboot-to.c reboot asteroids-wlan-mac asteroids-bt-add
          10-asteroids-call-audio.conf \
          asteroids-sms-watch omamobile-asteroids-sms-watch.service \
          10-asteroids-modemmanager.conf \
+         asteroids-hyprland-watchdog 60-asteroids-recovery.conf \
          Nothing-Phone-3a-tplg.conf \
          ucm2/conf.d/milos/Nothing-Phone-3a.conf \
          ucm2/Qualcomm/milos/Nothing-Phone-3a/HiFi.conf \
@@ -58,6 +60,9 @@ grep -qx 'FD_MESA_DEBUG=gmem' 70-asteroids.conf
 grep -qx 'export GSK_RENDERER=vulkan' uwsm/env.d/20-omamobile-asteroids-graphics
 grep -qx 'export QSG_RHI_BACKEND=vulkan' uwsm/env.d/20-omamobile-asteroids-graphics
 grep -q -- '--use-angle=vulkan' uwsm/env.d/20-omamobile-asteroids-graphics
+grep -q -- '--disable-background-media-suspend' uwsm/env.d/20-omamobile-asteroids-graphics
+grep -q -- '--test-quick-suspend-resume' 10-asteroids-modemmanager.conf
+grep -q 'asteroids-hyprland-watchdog' 60-asteroids-recovery.conf
 ! grep -q 'FD_MESA_DEBUG=gmem' uwsm/env.d/20-omamobile-asteroids-graphics
 grep -q 'ATTR{polling_interval}="10"' 80-asteroids-gpu.rules
 grep -q 'KERNEL=="890000.serial", ATTR{power/control}="auto"' 80-asteroids-gpu.rules

@@ -15,10 +15,10 @@ case "${1:-}" in
       systemctl stop imsd.service 2>/dev/null || true
     fi
     if command -v mmcli >/dev/null 2>&1; then
-      for b in $(mmcli -m 0 -K 2>/dev/null | awk -F: '/modem\.generic\.bearers\.value/ {gsub(/ /, "", $2); print $2}'); do
+      for b in $(mmcli -m any -K 2>/dev/null | awk -F: '/modem\.generic\.bearers\.value/ {gsub(/ /, "", $2); print $2}'); do
         conn=$(mmcli -b "$b" -K 2>/dev/null | awk -F: '/bearer\.status\.connected[[:space:]]*:/ {gsub(/ /, "", $2); print $2; exit}')
         if [ "$conn" = no ]; then
-          mmcli -m 0 --delete-bearer="$b" >/dev/null 2>&1 || true
+          mmcli -m any --delete-bearer="$b" >/dev/null 2>&1 || true
         fi
       done
     fi
