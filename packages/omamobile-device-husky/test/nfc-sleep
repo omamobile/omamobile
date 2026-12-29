@@ -1,0 +1,107 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The NFC sleep hook in a scratch root, with a fake busctl: the poll loop is
+# stopped before the sleep and started again after it, the adapter is
+# powered off only behind the flag file, and nothing is called without
+# neard. Same cases as the 9a's test/sleep-hooks NFC part.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+nfc=$PWD/vendor/systemd/system-sleep/omamobile-husky-nfc
+fail() { printf 'not ok - nfc-sleep: %s\n' "$1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export OMAMOBILE_HUSKY_ROOT=$tmp/root
+export TEST_LOG=$tmp/calls
+export TEST_NFC=$tmp/nfc
+mkdir -p "$tmp/bin" "$OMAMOBILE_HUSKY_ROOT/etc/omamobile" "$TEST_NFC"
+export PATH=$tmp/bin:$PATH
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/sleep"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/sync"
+# busctl: Polling and Powered are files in TEST_NFC; calls and sets are logged
+cat > "$tmp/bin/busctl" <<'EOF'
+#!/bin/bash
+# TEST_MODE: noneard (exit 1, no output), stuck (StopPollLoop leaves
+# Polling on), startfail (StartPollLoop exits 1)
+[[ $1 == --timeout=3 ]] || { echo "busctl without --timeout=3: $*" >> "$TEST_LOG"; exit 1; }
+shift
+[[ ${TEST_MODE:-} == noneard ]] && exit 1
+case $1 in
+  get-property) [[ -e $TEST_NFC/$5 ]] && echo 'b true' || echo 'b false' ;;
+  call) echo "busctl call $5" >> "$TEST_LOG"
+        [[ $5 == StopPollLoop && ${TEST_MODE:-} != stuck ]] && rm -f "$TEST_NFC/Polling"
+        if [[ $5 == StartPollLoop ]]; then
+          [[ ${TEST_MODE:-} == startfail ]] && { echo 'Call failed: busy' >&2; exit 1; }
+          : > "$TEST_NFC/Polling"
+        fi ;;
+  set-property) echo "busctl set $5 $7" >> "$TEST_LOG"
+        [[ $7 == true ]] && : > "$TEST_NFC/Powered" || rm -f "$TEST_NFC/Powered"
+        [[ $7 == true ]] || rm -f "$TEST_NFC/Polling" ;;
+esac
+exit 0
+EOF
+chmod +x "$tmp/bin/"*
+hook() { "$nfc" "$1" || fail "the hook exited $? on $1 (${TEST_MODE:-normal})"; }
+calls() { tr '\n' ';' < "$TEST_LOG" | sed 's/;$//'; }
+run=$OMAMOBILE_HUSKY_ROOT/run/omamobile
+power_off=$OMAMOBILE_HUSKY_ROOT/etc/omamobile/nfc-power-off-across-sleep
+nfc_log=$OMAMOBILE_HUSKY_ROOT/var/log/omamobile/nfc-sleep.log
+
+# NFC powered and polling, no flag file: the poll loop is stopped before and
+# started again after; the adapter stays powered; both readings are logged
+: > "$TEST_LOG"; rm -f "$power_off" "$nfc_log"; : > "$TEST_NFC/Polling"; : > "$TEST_NFC/Powered"
+hook pre
+[[ $(calls) == "busctl call StopPollLoop" ]] || fail "NFC pre: $(calls)"
+[[ -e $run/nfc-was-polling && ! -e $run/nfc-was-powered ]] || fail "NFC pre notes: polling only"
+[[ -e $TEST_NFC/Powered ]] || fail "NFC pre powered the adapter off without the flag"
+hook post
+[[ $(calls) == "busctl call StopPollLoop;busctl call StartPollLoop" ]] || fail "NFC post: $(calls)"
+[[ ! -e $run/nfc-was-polling && ! -e $run/nfc-was-powered ]] || fail "NFC post left its notes"
+grep -q ' pre: polling=false powered=true$' "$nfc_log" || fail "NFC pre is not logged: $(cat "$nfc_log")"
+grep -q ' post: polling=true powered=true$' "$nfc_log" || fail "NFC post is not logged: $(cat "$nfc_log")"
+
+# Powered but not polling: nothing to stop, nothing to restart, still logged
+: > "$TEST_LOG"; rm -f "$nfc_log" "$TEST_NFC/Polling"
+hook pre; hook post
+[[ -z $(calls) ]] || fail "an idle NFC adapter was touched: $(calls)"
+grep -q ' pre: polling=false powered=true$' "$nfc_log" || fail "an idle adapter is not logged"
+
+# With the flag file: stopped and powered off before, powered on and polling after
+: > "$TEST_LOG"; : > "$power_off"; : > "$TEST_NFC/Polling"
+hook pre
+[[ $(calls) == "busctl call StopPollLoop;busctl set Powered false" ]] || fail "NFC pre with the flag: $(calls)"
+[[ -e $run/nfc-was-polling && -e $run/nfc-was-powered ]] || fail "NFC pre with the flag left no notes"
+hook post
+[[ $(calls) == "busctl call StopPollLoop;busctl set Powered false;busctl set Powered true;busctl call StartPollLoop" ]] || fail "NFC post with the flag: $(calls)"
+[[ -e $TEST_NFC/Powered && -e $TEST_NFC/Polling ]] || fail "NFC post with the flag did not bring the adapter back"
+rm -f "$power_off"
+
+# NFC off (no neard): nothing is called
+: > "$TEST_LOG"; rm -f "$TEST_NFC"/*
+hook pre; hook post
+[[ -z $(calls) ]] || fail "an off NFC adapter was touched: $(calls)"
+
+# neard missing (busctl exits 1, no output): nothing is called, logged as unreadable
+: > "$TEST_LOG"; rm -f "$nfc_log"; : > "$TEST_NFC/Polling"; : > "$TEST_NFC/Powered"
+TEST_MODE=noneard hook pre; TEST_MODE=noneard hook post
+[[ -z $(calls) ]] || fail "busctl failing was taken for an adapter: $(calls)"
+grep -q ' pre: Powered unreadable' "$nfc_log" || fail "an unreadable Powered is not logged: $(cat "$nfc_log")"
+[[ ! -e $run/nfc-was-polling ]] || fail "a note was left without neard"
+
+# Polling still on after StopPollLoop: logged loudly, note kept, post restores
+: > "$TEST_LOG"; rm -f "$nfc_log"
+TEST_MODE=stuck hook pre
+grep -q ' pre: WARNING: Polling is still true going into the sleep' "$nfc_log" || fail "stuck polling is not logged: $(cat "$nfc_log")"
+[[ -e $run/nfc-was-polling ]] || fail "stuck polling dropped the note"
+rm -f "$TEST_NFC/Polling"; hook post
+[[ $(calls) == "busctl call StopPollLoop;busctl call StartPollLoop" ]] || fail "post after stuck polling: $(calls)"
+[[ ! -e $run/nfc-was-polling ]] || fail "post after stuck polling left the note"
+
+# StartPollLoop fails: the note survives and the next post tries again
+: > "$TEST_LOG"; rm -f "$nfc_log"; : > "$TEST_NFC/Polling"
+hook pre
+TEST_MODE=startfail hook post
+[[ -e $run/nfc-was-polling ]] || fail "a failed StartPollLoop dropped the note"
+grep -q ' post: StartPollLoop failed, kept for the next wake' "$nfc_log" || fail "a failed StartPollLoop is not logged: $(cat "$nfc_log")"
+hook post
+[[ $(calls) == "busctl call StopPollLoop;busctl call StartPollLoop;busctl call StartPollLoop" ]] || fail "the next post did not retry: $(calls)"
+[[ ! -e $run/nfc-was-polling && -e $TEST_NFC/Polling ]] || fail "the retry did not restore polling"
+printf 'ok - nfc-sleep: stop before, start after, power-off only behind the flag, nothing without neard, failures logged and retried, exit 0 always\n'

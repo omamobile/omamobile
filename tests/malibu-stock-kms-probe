@@ -1,0 +1,456 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Exercise malibu-stock-kms-probe against intercepted DRM ioctls. No /dev/dri access.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+cat >"$scratch/drm_wrap.c" <<'C'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+
+#define FAKE_DRM_FD 77
+#define DUMB_HANDLE 5
+#define FB_ID 508
+#define BLOB_ID 901
+
+static uint32_t g_dumb_buf[16];
+
+static void log_op(const char *msg)
+{
+    const char *path = getenv("CALL_LOG");
+    FILE *f;
+
+    if (!path)
+        return;
+    f = fopen(path, "a");
+    assert(f);
+    fprintf(f, "%s\n", msg);
+    assert(fclose(f) == 0);
+}
+
+int __real_open(const char *pathname, int flags, ...);
+int __wrap_open(const char *pathname, int flags, ...)
+{
+    if (strcmp(pathname, "/dev/dri/card0") == 0 || strcmp(pathname, "/dev/dri/card9") == 0) {
+        if (getenv("FAIL_OPEN")) {
+            errno = ENOENT;
+            return -1;
+        }
+        log_op("open");
+        return FAKE_DRM_FD;
+    }
+    if (flags & O_CREAT) {
+        va_list ap;
+        mode_t mode;
+
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+        return __real_open(pathname, flags, mode);
+    }
+    return __real_open(pathname, flags);
+}
+
+int __real_close(int fd);
+int __wrap_close(int fd)
+{
+    if (fd == FAKE_DRM_FD) {
+        log_op("close");
+        return 0;
+    }
+    return __real_close(fd);
+}
+
+unsigned int __wrap_sleep(unsigned int seconds)
+{
+    char buf[64];
+
+    snprintf(buf, sizeof(buf), "sleep:%u", seconds);
+    log_op(buf);
+    return 0;
+}
+
+void *__real_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+void *__wrap_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
+{
+    if (fd == FAKE_DRM_FD) {
+        assert(length == sizeof(g_dumb_buf));
+        assert(offset == 0x1000);
+        assert((prot & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE));
+        (void)addr;
+        (void)flags;
+        log_op("mmap");
+        return g_dumb_buf;
+    }
+    return __real_mmap(addr, length, prot, flags, fd, offset);
+}
+
+int __real_munmap(void *addr, size_t length);
+int __wrap_munmap(void *addr, size_t length)
+{
+    if (addr == g_dumb_buf) {
+        assert(length == sizeof(g_dumb_buf));
+        for (size_t i = 0; i < sizeof(g_dumb_buf) / sizeof(g_dumb_buf[0]); i++)
+            assert(g_dumb_buf[i] == 0x001e293bU);
+        log_op("munmap");
+        return 0;
+    }
+    return __real_munmap(addr, length);
+}
+
+static void add_prop(uint32_t id, const char *name, uint64_t val,
+                     uint32_t *ids, uint64_t *vals, uint32_t *n)
+{
+    (void)name;
+    ids[*n] = id;
+    vals[*n] = val;
+    (*n)++;
+}
+
+int __real_ioctl(int fd, unsigned long request, ...);
+int __wrap_ioctl(int fd, unsigned long request, ...)
+{
+    va_list ap;
+    void *arg;
+
+    if (fd != FAKE_DRM_FD) {
+        va_start(ap, request);
+        arg = va_arg(ap, void *);
+        va_end(ap);
+        return __real_ioctl(fd, request, arg);
+    }
+
+    va_start(ap, request);
+    arg = va_arg(ap, void *);
+    va_end(ap);
+
+    switch (request) {
+    case DRM_IOCTL_SET_CLIENT_CAP: {
+        struct drm_set_client_cap *cap = arg;
+        char buf[64];
+
+        snprintf(buf, sizeof(buf), "cap:%llu=%llu",
+                 (unsigned long long)cap->capability,
+                 (unsigned long long)cap->value);
+        log_op(buf);
+        return 0;
+    }
+    case DRM_IOCTL_MODE_GETRESOURCES: {
+        struct drm_mode_card_res *res = arg;
+        uint32_t *crtcs = (uint32_t *)(uintptr_t)res->crtc_id_ptr;
+        uint32_t *conns = (uint32_t *)(uintptr_t)res->connector_id_ptr;
+        uint32_t *encs = (uint32_t *)(uintptr_t)res->encoder_id_ptr;
+
+        res->count_fbs = 0;
+        res->count_crtcs = 2;
+        res->count_connectors = 2;
+        res->count_encoders = 1;
+        crtcs[0] = 32;
+        crtcs[1] = 33;
+        conns[0] = 502;
+        conns[1] = 499;
+        encs[0] = 469;
+        log_op("getresources");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_GETCONNECTOR: {
+        struct drm_mode_get_connector *c = arg;
+        struct drm_mode_modeinfo *modes = (struct drm_mode_modeinfo *)(uintptr_t)c->modes_ptr;
+        uint32_t *encs = (uint32_t *)(uintptr_t)c->encoders_ptr;
+
+        c->count_props = 0;
+        if (c->connector_id == 502) {
+            c->connector_type = DRM_MODE_CONNECTOR_DisplayPort;
+            c->connection = 2;
+            c->count_modes = 0;
+            c->count_encoders = 0;
+            c->encoder_id = 0;
+            return 0;
+        }
+        assert(c->connector_id == 499);
+        c->connector_type = DRM_MODE_CONNECTOR_DSI;
+        c->connection = getenv("DISCONNECTED") ? 2 : 1;
+        c->encoder_id = 469;
+        c->count_encoders = 1;
+        encs[0] = 469;
+        c->count_modes = 2;
+        memset(modes, 0, sizeof(*modes) * 2);
+        modes[0].hdisplay = 1080;
+        modes[0].vdisplay = 2404;
+        modes[0].vrefresh = 60;
+        snprintf(modes[0].name, sizeof(modes[0].name), "1080x2404x60");
+        modes[1].hdisplay = 4;
+        modes[1].vdisplay = 4;
+        modes[1].vrefresh = 120;
+        modes[1].type = DRM_MODE_TYPE_PREFERRED;
+        snprintf(modes[1].name, sizeof(modes[1].name), "4x4x120");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_GETENCODER: {
+        struct drm_mode_get_encoder *e = arg;
+
+        assert(e->encoder_id == 469);
+        e->crtc_id = 32;
+        e->possible_crtcs = 0x3;
+        return 0;
+    }
+    case DRM_IOCTL_MODE_GETCRTC: {
+        struct drm_mode_crtc *c = arg;
+
+        c->fb_id = c->crtc_id == 32 ? FB_ID : 0;
+        c->mode_valid = c->crtc_id == 32 ? 1 : 0;
+        c->mode.hdisplay = 1344;
+        c->mode.vdisplay = 2992;
+        return 0;
+    }
+    case DRM_IOCTL_MODE_GETPLANERESOURCES: {
+        struct drm_mode_get_plane_res *pr = arg;
+        uint32_t *pids = (uint32_t *)(uintptr_t)pr->plane_id_ptr;
+
+        pr->count_planes = 2;
+        pids[0] = 250;
+        pids[1] = 253;
+        return 0;
+    }
+    case DRM_IOCTL_MODE_GETPLANE: {
+        struct drm_mode_get_plane *p = arg;
+
+        if (p->plane_id == 250) {
+            p->possible_crtcs = 0x1;
+            p->crtc_id = 0;
+            p->fb_id = 0;
+            return 0;
+        }
+        assert(p->plane_id == 253);
+        p->possible_crtcs = 0x1;
+        p->crtc_id = 32;
+        p->fb_id = FB_ID;
+        return 0;
+    }
+    case DRM_IOCTL_MODE_OBJ_GETPROPERTIES: {
+        struct drm_mode_obj_get_properties *gp = arg;
+        uint32_t *ids = (uint32_t *)(uintptr_t)gp->props_ptr;
+        uint64_t *vals = (uint64_t *)(uintptr_t)gp->prop_values_ptr;
+        uint32_t n = 0;
+
+        if (gp->obj_type == DRM_MODE_OBJECT_CONNECTOR && gp->obj_id == 499) {
+            add_prop(101, "CRTC_ID", 32, ids, vals, &n);
+            add_prop(102, "brightness_level", 2960, ids, vals, &n);
+        } else if (gp->obj_type == DRM_MODE_OBJECT_CRTC && gp->obj_id == 32) {
+            add_prop(201, "ACTIVE", 1, ids, vals, &n);
+            add_prop(202, "MODE_ID", 50, ids, vals, &n);
+        } else if (gp->obj_type == DRM_MODE_OBJECT_PLANE && gp->obj_id == 250) {
+            add_prop(301, "type", 0, ids, vals, &n);
+        } else if (gp->obj_type == DRM_MODE_OBJECT_PLANE && gp->obj_id == 253) {
+            add_prop(301, "type", 1, ids, vals, &n);
+            add_prop(302, "FB_ID", FB_ID, ids, vals, &n);
+            add_prop(303, "CRTC_ID", 32, ids, vals, &n);
+            add_prop(304, "SRC_X", 0, ids, vals, &n);
+            add_prop(305, "SRC_Y", 0, ids, vals, &n);
+            add_prop(306, "SRC_W", 0, ids, vals, &n);
+            add_prop(307, "SRC_H", 0, ids, vals, &n);
+            add_prop(308, "CRTC_X", 0, ids, vals, &n);
+            add_prop(309, "CRTC_Y", 0, ids, vals, &n);
+            add_prop(310, "CRTC_W", 0, ids, vals, &n);
+            if (!getenv("DROP_ATOMIC_PROP"))
+                add_prop(311, "CRTC_H", 0, ids, vals, &n);
+        }
+        gp->count_props = n;
+        return 0;
+    }
+    case DRM_IOCTL_MODE_GETPROPERTY: {
+        struct drm_mode_get_property *p = arg;
+        const char *name = NULL;
+
+        switch (p->prop_id) {
+        case 101: name = "CRTC_ID"; break;
+        case 102: name = "brightness_level"; break;
+        case 201: name = "ACTIVE"; break;
+        case 202: name = "MODE_ID"; break;
+        case 301: name = "type"; break;
+        case 302: name = "FB_ID"; break;
+        case 303: name = "CRTC_ID"; break;
+        case 304: name = "SRC_X"; break;
+        case 305: name = "SRC_Y"; break;
+        case 306: name = "SRC_W"; break;
+        case 307: name = "SRC_H"; break;
+        case 308: name = "CRTC_X"; break;
+        case 309: name = "CRTC_Y"; break;
+        case 310: name = "CRTC_W"; break;
+        case 311: name = "CRTC_H"; break;
+        }
+        assert(name != NULL);
+        snprintf(p->name, sizeof(p->name), "%s", name);
+        return 0;
+    }
+    case DRM_IOCTL_MODE_CREATE_DUMB: {
+        struct drm_mode_create_dumb *d = arg;
+
+        assert(d->width == 4 && d->height == 4 && d->bpp == 32);
+        d->handle = DUMB_HANDLE;
+        d->pitch = 16;
+        d->size = sizeof(g_dumb_buf);
+        log_op("create_dumb");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_MAP_DUMB: {
+        struct drm_mode_map_dumb *m = arg;
+
+        assert(m->handle == DUMB_HANDLE);
+        m->offset = 0x1000;
+        log_op("map_dumb");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_ADDFB2: {
+        struct drm_mode_fb_cmd2 *fb = arg;
+
+        assert(fb->width == 4 && fb->height == 4);
+        assert(fb->handles[0] == DUMB_HANDLE);
+        fb->fb_id = FB_ID;
+        log_op("addfb2");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_SETCRTC: {
+        struct drm_mode_crtc *c = arg;
+
+        assert(c->crtc_id == 32 && c->fb_id == FB_ID && c->mode_valid == 1);
+        assert(c->mode.hdisplay == 4 && c->mode.vdisplay == 4 && c->mode.vrefresh == 120);
+        log_op("setcrtc");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_CREATEPROPBLOB: {
+        struct drm_mode_create_blob *b = arg;
+        const struct drm_mode_modeinfo *m = (const struct drm_mode_modeinfo *)(uintptr_t)b->data;
+
+        assert(b->length == sizeof(*m));
+        assert(m->hdisplay == 4 && m->vdisplay == 4);
+        b->blob_id = BLOB_ID;
+        log_op("createpropblob");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_DESTROYPROPBLOB: {
+        struct drm_mode_destroy_blob *b = arg;
+
+        assert(b->blob_id == BLOB_ID);
+        log_op("destroypropblob");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_ATOMIC: {
+        struct drm_mode_atomic *a = arg;
+
+        assert(a->flags == DRM_MODE_ATOMIC_ALLOW_MODESET);
+        assert(a->count_objs == 3);
+        log_op("atomic");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_RMFB: {
+        uint32_t *id = arg;
+
+        assert(*id == FB_ID);
+        log_op("rmfb");
+        return 0;
+    }
+    case DRM_IOCTL_MODE_DESTROY_DUMB: {
+        struct drm_mode_destroy_dumb *d = arg;
+
+        assert(d->handle == DUMB_HANDLE);
+        log_op("destroy_dumb");
+        return 0;
+    }
+    default:
+        errno = ENOTTY;
+        return -1;
+    }
+}
+C
+
+${CC:-cc} -Wall -Wextra -Werror tools/malibu/malibu-stock-kms-probe.c "$scratch/drm_wrap.c" \
+  -Wl,--wrap=open,--wrap=close,--wrap=ioctl,--wrap=mmap,--wrap=munmap,--wrap=sleep \
+  -o "$scratch/probe"
+
+python3 - "$scratch" <<'PY'
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+work = Path(sys.argv[1])
+probe = str(work / 'probe')
+log = work / 'ops'
+
+def run(args, extra_env=None):
+    log.unlink(missing_ok=True)
+    env = dict(os.environ, CALL_LOG=str(log), LC_ALL='C')
+    if extra_env:
+        env.update(extra_env)
+    res = subprocess.run([probe, *args], env=env, capture_output=True, text=True, timeout=5)
+    ops = log.read_text().splitlines() if log.exists() else []
+    return res, ops
+
+# --help and bad arguments
+res, ops = run(['--help'])
+assert res.returncode == 0 and '--dump' in res.stdout and ops == [], (res, ops)
+
+for bad in [['--bogus'], ['--hold', '-1'], ['--hold', 'abc'], ['/dev/dri/card0', '1', 'extra']]:
+    res, ops = run(bad)
+    assert res.returncode == 2 and ops == [], (bad, res, ops)
+
+# --dump read-only inspection
+res, ops = run(['--dump', '--card', '/dev/dri/card0'])
+assert res.returncode == 0, res
+assert 'DRM resources: crtcs=2 connectors=2 encoders=1' in res.stdout, res.stdout
+assert 'connector[1] id=499 type=16 conn=1 modes=2 enc=469' in res.stdout, res.stdout
+assert 'brightness_level' in res.stdout, res.stdout
+assert 'DRM planes: count=2' in res.stdout, res.stdout
+assert ops == ['open', 'getresources', 'cap:2=1', 'close'], ops
+
+# Legacy SETCRTC prefers DRM_MODE_TYPE_PREFERRED and cleans up
+res, ops = run(['--card', '/dev/dri/card9', '--hold', '3'])
+assert res.returncode == 0, res
+assert 'SETCRTC OK: conn=499 crtc=32 fb=508 mode=4x4@120' in res.stdout, res.stdout
+assert ops == [
+    'open', 'getresources', 'create_dumb', 'map_dumb', 'mmap', 'munmap',
+    'addfb2', 'setcrtc', 'sleep:3', 'rmfb', 'destroy_dumb', 'close',
+], ops
+
+# Atomic modeset with --no-hold skips sleep and cleans up blob/fb/dumb
+res, ops = run(['--atomic', '--no-hold'])
+assert res.returncode == 0, res
+assert 'ATOMIC OK: conn=499 crtc=32 plane=253 fb=508 mode=4x4@120' in res.stdout, res.stdout
+assert ops == [
+    'open', 'getresources', 'create_dumb', 'map_dumb', 'mmap', 'munmap',
+    'addfb2', 'cap:2=1', 'cap:3=1', 'createpropblob', 'atomic',
+    'destroypropblob', 'rmfb', 'destroy_dumb', 'close',
+], ops
+
+# Error paths clean up allocated resources
+res, ops = run(['--dump'], {'FAIL_OPEN': '1'})
+assert res.returncode == 1 and ops == [], (res, ops)
+
+res, ops = run(['--no-hold'], {'DISCONNECTED': '1'})
+assert res.returncode == 1 and ops == ['open', 'getresources', 'close'], (res, ops)
+
+res, ops = run(['--atomic', '--no-hold'], {'DROP_ATOMIC_PROP': '1'})
+assert res.returncode == 1, res
+assert ops == [
+    'open', 'getresources', 'create_dumb', 'map_dumb', 'mmap', 'munmap',
+    'addfb2', 'cap:2=1', 'cap:3=1', 'createpropblob', 'destroypropblob',
+    'rmfb', 'destroy_dumb', 'close',
+], ops
+
+print('ok - malibu-stock-kms-probe handles --dump, preferred-mode SETCRTC, --atomic, and cleanup on errors')
+PY

@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# omamobile-r8q-fingerprint-modprobe: load the fingerprint stack's modules.
+#
+# goodix_gw9558 (AP power/reset side of the GW9558 sensor), qcom_qseecom_user
+# (/dev/qseecom, the QSEE TA loader) and sg (RPMB access for qseecomd). The
+# modules are =m and only probe once the fingerprint overlays enable their DT
+# nodes; loading them early is harmless and leaves the stack ready for
+# omamobile-fingerprint. The panel's local HBM option ships with the
+# fingerprint package (usr/lib/modprobe.d/omamobile-fingerprint-lhbm.conf).
+set -eu
+for m in goodix_gw9558 qcom_qseecom_user sg; do
+  modprobe "$m" || echo "r8q-fingerprint: modprobe $m failed" >&2
+done

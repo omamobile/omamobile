@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+# Point Aquamarine at the MediaTek KMS display card and force software rendering
+# until a userspace PowerVR DRI driver is available.
+gta7_card=$(readlink -f /dev/dri/by-path/platform-mediatek-drm.1.auto-card 2>/dev/null || true)
+case "$gta7_card" in
+  /dev/dri/card[0-9]*)
+    if [ -c "$gta7_card" ]; then
+      export AQ_DRM_DEVICES="$gta7_card"
+    fi
+    ;;
+esac
+unset gta7_card
+export LIBGL_ALWAYS_SOFTWARE=1
+export GALLIUM_DRIVER=llvmpipe
+export QT_QUICK_BACKEND=software
+unset QSG_RHI_BACKEND
+# Do NOT set MESA_LOADER_DRIVER_OVERRIDE=kms_swrast: eglInitialize on the GBM
+# platform then fails (EGL_NOT_INITIALIZED) and Hyprland aborts in initEGL.
+# Mesa picks llvmpipe for the KMS-only mediatek-drm card by itself.
+# Leave half of the eight A53 cores to applications.
+export LP_NUM_THREADS=4
+# No screen reader on the tablet: skip the AT-SPI bridge in GTK/Chromium.
+export NO_AT_BRIDGE=1

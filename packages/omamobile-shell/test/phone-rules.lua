@@ -4,7 +4,7 @@
 -- layout depends on (TOUCH-PLAN 2.2, 2.3, 3.5) have to be there, with the
 -- later rule winning where two set the same thing, as in Hyprland.
 -- Run from the package directory: lua test/phone-rules.lua
-local config, rules = {}, {}
+local config, rules, animations, curves = {}, {}, {}, {}
 local function merge(into, from)
   for k, v in pairs(from) do
     if type(v) == "table" and type(into[k]) == "table" then
@@ -22,6 +22,15 @@ hl = {
   config = function(t) merge(config, t) end,
   window_rule = function(t) rules[#rules + 1] = t end,
   layer_rule = noop,
+  -- FADE_CASE=refused: a Hyprland that raises an error on both calls
+  animation = function(t)
+    if os.getenv("FADE_CASE") == "refused" then error("no such animation") end
+    animations[#animations + 1] = t
+  end,
+  curve = function(name, t)
+    if os.getenv("FADE_CASE") == "refused" then error("no such curve") end
+    curves[name] = t
+  end,
   device = function(t) devices[#devices + 1] = t end,
   unbind = function(keys)
     local kept = {}
@@ -42,7 +51,29 @@ o = {
 o.bind("CTRL + ALT + DELETE", "Close all windows", "omarchy-hyprland-window-close-all")
 o.bind("ALT + TAB", "Focus on next window", hl.dsp.window.cycle_next())
 o.bind("F9", "Start dictation (push-to-talk)", "voxtype record start")
+-- The optional device hook (/usr/share/omamobile/hypr/device.lua), with no
+-- file, a valid one, a syntax error and a runtime error (DEVICE_HOOK_CASE).
+-- Only that one path is redirected, to a temporary file; with no case set
+-- the hook path reads as absent, so no file on the host takes part.
+local hook_case = os.getenv("DEVICE_HOOK_CASE") or "absent"
+local real_open, real_dofile = io.open, dofile
+local hook_path = "/usr/share/omamobile/hypr/device.lua"
+local hook_tmp = os.tmpname()
+local hook_source = {
+  valid = "omamobile_hook_ran = true",
+  syntax = "this is not Lua!",
+  runtime = 'error("fixture device error")',
+}
+os.remove(hook_tmp)
+if hook_source[hook_case] then
+  local f = assert(real_open(hook_tmp, "w"))
+  f:write(hook_source[hook_case]); f:close()
+end
+io.open = function(path, ...) return real_open(path == hook_path and hook_tmp or path, ...) end
+dofile = function(path) return real_dofile(path == hook_path and hook_tmp or path) end
 dofile("hypr/phone.lua")
+io.open, dofile = real_open, real_dofile
+os.remove(hook_tmp)
 
 local failed = false
 local function check(ok, what)
@@ -110,8 +141,10 @@ check(effect(tensaku, "maximize") == true and effect(tensaku, "float") == false,
 
 local pip = { tag = "pip" }
 local size, move = effect(pip, "size"), effect(pip, "move")
--- Hyprland's expression for a screen of w x h logical px: muParser's min()
--- and arithmetic, nothing else in these
+-- Hyprland's expression for a screen of w x h logical px: muParser's min(),
+-- rint() and arithmetic, nothing else in these
+local function rint(x) return math.floor(x + 0.5) end
+_G.rint = rint
 local function px(expr, w, h)
   if type(expr) ~= "string" or expr:find("%s") then return nil end
   local lua_expr = expr:gsub("monitor_w", tostring(w)):gsub("monitor_h", tostring(h)):gsub("min%(", "math.min(")
@@ -121,10 +154,11 @@ end
 local function pip_at(w, h)
   if type(size) ~= "table" then return nil end
   local x, y = px(size[1], w, h), px(size[2], w, h)
-  return x and y and string.format("%.0fx%.0f", x, y)
+  return x and y and string.format("%gx%g", x, y)
 end
 check(effect(pip, "maximize") == false and pip_at(480, 1040) == "300x169",
   "picture-in-picture is 300x169 on the 7 Pro, not maximized")
+check(px(size[2], 480, 1040) == 169, "picture-in-picture height on the 7 Pro is 169, not 168.75")
 check(pip_at(450, 1010) == "281x158" and pip_at(504, 1122) == "315x177" and pip_at(360, 808) == "225x127",
   "picture-in-picture takes the same share of any phone's screen (9a, 8 Pro, a 360 px screen)")
 check(pip_at(1040, 480) == "300x169", "picture-in-picture keeps its size with the phone on its side")
@@ -149,7 +183,11 @@ local function find(keys, release)
 end
 local function device_is(b, inclusive)
   local d = b.opts.device
-  return d ~= nil and d.inclusive == inclusive and #d.list == 1 and d.list[1] == osk
+  if d == nil or d.inclusive ~= inclusive or d.list[1] ~= osk then return false end
+  -- squeekboard's own keys are squeekboard's alone; what is kept from the
+  -- on-screen keyboard is kept from Tactus too
+  if inclusive then return #d.list == 1 end
+  return #d.list == 2 and d.list[2] == "hl-virtual-keyboard-tactus"
 end
 local function one(keys, release, command)
   local f = find(keys, release)
@@ -168,10 +206,29 @@ for _, keys in ipairs({ "CTRL + ALT + DELETE", "ALT + TAB", "ALT + SHIFT + TAB",
   local f = find(keys)
   local ok = #f > 0
   for _, b in ipairs(f) do ok = ok and device_is(b, false) end
-  check(ok, keys .. " is bound for every keyboard but squeekboard")
+  check(ok, keys .. " is bound for every keyboard but the on-screen ones")
 end
 check(#find("ALT + TAB") == 2 and find("ALT + TAB")[1].dispatcher.dsp == "cycle_next", "Alt + Tab keeps both of Omarchy's actions")
 local f9 = find("F9", true)
 check(#f9 == 1 and f9[1].dispatcher == "voxtype record stop", "F9 still stops Voxtype on release")
+
+-- Going home and app switches change workspaces: a short fade, the last
+-- word on the workspaces leaf, and nothing else of Omarchy's animations.
+local ws = nil
+for _, a in ipairs(animations) do if a.leaf == "workspaces" then ws = a end end
+if os.getenv("FADE_CASE") == "refused" then
+  -- every check above and below ran on a phone.lua whose two fade calls raised an error
+  check(#animations == 0 and next(curves) == nil, "a refused fade leaves the cut, and phone.lua loads past it")
+else
+  check(ws ~= nil and ws.enabled == true and ws.style == "fade" and ws.speed > 0 and ws.speed <= 3,
+    "going home and switching apps fade in at most 300 ms")
+  check(#animations == 1, "phone.lua changes no other animation")
+  -- Hyprland rejects an animation whose curve it doesn't know: the fade's is one phone.lua defines itself
+  local curve = ws and curves[ws.bezier]
+  check(curve ~= nil and curve.type == "bezier" and #curve.points == 2, "the fade's curve is defined in phone.lua")
+end
+
+check(omamobile_hook_ran == (hook_case == "valid" or nil),
+  "device hook (" .. hook_case .. "): runs only when valid, and the shared rules stand")
 
 os.exit(failed and 1 or 0)

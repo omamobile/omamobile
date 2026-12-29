@@ -23,12 +23,19 @@ default route, and gets it back as soon as nothing else is left: otherwise a
 dead bearer's route plus its DNS can outlive a short Wi-Fi outage, make
 NetworkManager's connectivity check fail through it and keep the phone
 offline with Wi-Fi up.
+
+Around a system sleep the default route is taken away (SleepHold): at
+logind's announcement NetworkManager takes Wi-Fi down, and a route through
+the bearer would carry everything that had been talking over Wi-Fi, bring
+the modem's link up and make the kernel refuse the sleep.
 """
+import configparser
 import fcntl
 import ipaddress
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import struct
 import subprocess
@@ -76,6 +83,15 @@ def looks_silent(routed, before, after):
     return routed and after[1] > before[1] and after[0] == before[0]
 
 
+def internet_path(routed, others):
+    """What leads out, as the journal names it: the bearer alone, something
+    else (Wi-Fi, a VPN, the USB gadget's route; the bearer may be behind it),
+    or nothing at all, the moment before the cellular route is put back."""
+    if routed and not others:
+        return 'cellular'
+    return 'Wi-Fi/other' if others else 'none'
+
+
 def guarded(step):
     """One pass of the route watch; the error of a failed or stalled `ip`, or
     None. Such a failure is retried: when this service exits the cellular
@@ -109,7 +125,7 @@ class Resolver:
 
     def update(self, cellular, servers):
         if cellular:
-            content = '# Omarchy Mobile cellular fallback (session only)\n' + ''.join('nameserver ' + s + '\n' for s in servers)
+            content = '# Omamobile cellular fallback (session only)\n' + ''.join('nameserver ' + s + '\n' for s in servers)
             current = self.path.read_text()
             if self.owned is None or current != self.owned:
                 self.original = current
@@ -148,6 +164,15 @@ def resolver_for(servers, dev):
     if target.startswith('/run/systemd/resolve/'):
         return ResolvedLink(servers, dev)
     return Resolver(RESOLVER)
+
+
+def switched_off(config=None):
+    """Mobile data is off ([data] enabled = no, which "omamobile-sit data
+    off" stores). A missing or unreadable value means on, as before."""
+    try:
+        return not paths.config(config)['data'].getboolean('enabled', True)
+    except (ValueError, OSError, configparser.Error):
+        return False
 
 
 def roaming_blocked(config=None, state=None):
@@ -210,6 +235,10 @@ def clear_stale():
     INTERFACE.unlink(missing_ok=True)
 
 
+class NothingAnswered(RuntimeError):
+    """No rmnet device carried the bearer."""
+
+
 def find_device(address, cid, probe=None, stopped=lambda: False):
     """Bring each unused candidate up with the bearer's /32 and the metric-700
     default route until one carries it (ping -I binds to the device, so the
@@ -246,7 +275,57 @@ def find_device(address, cid, probe=None, stopped=lambda: False):
             return dev
     if stopped():
         raise InterruptedError('Stopped while looking for the bearer device')
-    raise RuntimeError('No rmnet device carries the internet bearer (no ping answered)')
+    raise NothingAnswered('No rmnet device carries the internet bearer (no ping answered)')
+
+
+# The wait before the devices are tried again, in seconds: doubling from the
+# first to the longest, and never above RETRY_ALONE while nothing else leads
+# out (cellular is then the only chance to be online).
+RETRY_FIRST = 10
+RETRY_LONGEST = 300
+RETRY_ALONE = 60
+
+
+def retry_delay(tries, others):
+    delay = min(RETRY_FIRST * 2 ** (tries - 1), RETRY_LONGEST)
+    return delay if others else min(delay, RETRY_ALONE)
+
+
+def others_lead_out():
+    """Some other default route (Wi-Fi, USB) exists. A failed `ip` counts as
+    none, which only means the shorter wait."""
+    try:
+        return bool(json.loads(run('ip', '-j', 'route', 'show', 'default')))
+    except (RuntimeError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def find_carrier(address, cid, stopped, ended):
+    """find_device, tried again after a growing wait while no device answers
+    (a used-up allowance, no signal at start-up, a network that drops these
+    pings). Failing instead made systemd start the service every 10 s for the
+    rest of the boot, and each start tries up to eight devices with two 3 s
+    pings each, which keeps the modem's link awake (#715 counted 290
+    restarts). stopped: the service is being stopped. ended: the bearer or
+    the modem is gone, so waiting is over."""
+    tries = 0
+    while True:
+        try:
+            return find_device(address, cid, stopped=stopped)
+        except NothingAnswered as error:
+            tries += 1
+            if tries == 1:
+                print(f'{error}; trying again, at most {RETRY_LONGEST // 60} minutes apart', flush=True)
+        since = time.monotonic()
+        others = others_lead_out()
+        look_at = since + 5
+        while time.monotonic() - since < retry_delay(tries, others):
+            time.sleep(1)
+            if stopped() or ended():
+                raise InterruptedError('Stopped while waiting to look for the bearer device')
+            if time.monotonic() >= look_at:
+                others = others_lead_out()
+                look_at = time.monotonic() + 5
 
 
 def wait_for_bearer(seconds):
@@ -257,11 +336,140 @@ def wait_for_bearer(seconds):
         time.sleep(1)
 
 
+# How long after a sleep the cellular default route waits for Wi-Fi.
+RETURN_GRACE = 10
+SLEEP_MATCH = ("type='signal',interface='org.freedesktop.login1.Manager',"
+               "member='PrepareForSleep'")
+
+
+def sleep_signal(line):
+    """True or False for a logind PrepareForSleep line of busctl's JSON
+    monitor (a sleep is starting, or is over), None for anything else."""
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(message, dict) or message.get('member') != 'PrepareForSleep':
+        return None
+    data = (message.get('payload') or {}).get('data')
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], bool):
+        return data[0]
+    return None
+
+
+class SleepWatch:
+    """logind's sleep announcements, read without blocking. Without busctl
+    nothing is heard, and the route simply stays as it was."""
+
+    def __init__(self):
+        self.buffer = b''
+        try:
+            self.process = subprocess.Popen(
+                ['busctl', 'monitor', '--system', '--json=short', '--match', SLEEP_MATCH],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            os.set_blocking(self.process.stdout.fileno(), False)
+        except OSError:
+            self.process = None
+
+    def wait(self, seconds):
+        """Sleep up to seconds; return the announcements heard, in order."""
+        if not self.process:
+            time.sleep(seconds)
+            return []
+        heard = []
+        ready, _, _ = select.select([self.process.stdout], [], [], seconds)
+        if ready:
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            if not chunk:   # the monitor ended: go on without it
+                self.close()
+                return heard
+            self.buffer += chunk
+            *lines, self.buffer = self.buffer.split(b'\n')
+            for line in lines:
+                state = sleep_signal(line.decode(errors='replace'))
+                if state is not None:
+                    heard.append(state)
+        return heard
+
+    def close(self):
+        if self.process:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+            self.process = None
+
+
+class SleepHold:
+    """The cellular default route around a system sleep.
+
+    When the system goes to sleep NetworkManager takes Wi-Fi down first, and
+    the bearer's default route is then the only one: whatever was talking
+    over Wi-Fi sends through the bearer in that moment, the modem's link
+    comes up, and the kernel refuses the sleep because of it. So the route
+    goes at logind's announcement. After the sleep it waits for something
+    else to lead out again, or for RETURN_GRACE without that: put back at
+    once, it carried a few seconds of traffic at every wake, and the answers
+    to that traffic ended the next sleeps early.
+    """
+
+    def __init__(self, grace=RETURN_GRACE):
+        self.grace = grace
+        self.sleeping = False
+        self.held = False       # the route is ours to bring back
+        self.back_at = None     # when it returns if nothing else leads out
+
+    @property
+    def active(self):
+        """True while the route's presence is this class's business."""
+        return self.sleeping or self.back_at is not None
+
+    def announced(self, routed):
+        """A sleep is starting. True when the route has to go now."""
+        if self.sleeping:
+            return False
+        self.sleeping = True
+        # Still waiting to return after the last sleep counts as held.
+        self.held = routed or self.back_at is not None
+        self.back_at = None
+        return routed
+
+    def over(self, now, allowed=True):
+        """The sleep is over; allowed is False when roaming forbids data."""
+        if not self.sleeping:
+            return
+        self.sleeping = False
+        if self.held and allowed:
+            self.back_at = now + self.grace
+        self.held = False
+
+    def returns(self, others, now):
+        """True once: the route comes back now (others: another default
+        route exists)."""
+        if self.sleeping or self.back_at is None:
+            return False
+        if others or now >= self.back_at:
+            self.back_at = None
+            return True
+        return False
+
+    def cancel(self):
+        """Roaming took the route away for good: nothing to bring back."""
+        self.held = False
+        self.back_at = None
+
+
 def main():
     os.umask(0o077)
     lock = os.open(paths.RUN / 'data-network.lock', os.O_CREAT | os.O_RDWR, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     clear_stale()
+    # Boot and sitd's reconnect start this service whatever the user chose:
+    # the choice is read here, so a clean exit leaves mobile data off.
+    if switched_off():
+        print('Mobile data is switched off; nothing to set up', flush=True)
+        return
     wait_for_bearer(60)
     data = RESPONSE.read_bytes()
     address, dns = configuration(data)
@@ -275,8 +483,10 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     resolver = None
+    sleeps = None
     try:
-        dev = find_device(address, data[2], stopped=lambda: stopping)
+        dev = find_carrier(address, data[2], stopped=lambda: stopping,
+                           ended=lambda: not (cp.online() and RESPONSE.exists()))
         addressed = True
         resolver = resolver_for(dns, dev)
         if roaming_blocked():
@@ -286,6 +496,7 @@ def main():
         last = None
         seen = counters(json.loads(run('ip', '-j', '-s', 'link', 'show', 'dev', dev)))
         check_at = time.monotonic() + 30
+        hold = SleepHold()
 
         def watch():
             nonlocal last, seen, check_at
@@ -297,15 +508,24 @@ def main():
                     run('ip', 'route', 'del', 'default', 'dev', dev, 'metric', '700')
                     print('Roaming with data roaming off; the cellular default route is removed', flush=True)
                 resolver.update(False, dns)
+                hold.cancel()
                 last = None
                 return
             # With Wi-Fi up but rated limited, the carrier's DNS would keep
             # NetworkManager's own check failing and Wi-Fi penalised.
             cellular = routed and not others
             resolver.update(cellular, dns)
-            if cellular != last:
-                print('Default internet path', 'cellular' if cellular else 'Wi-Fi/other', flush=True)
-                last = cellular
+            path = internet_path(routed, others)
+            if path != last:
+                print('Default internet path', path, flush=True)
+                last = path
+            if hold.active:
+                if hold.returns(bool(others), time.monotonic()):
+                    if not routed:
+                        run('ip', 'route', 'add', 'default', 'dev', dev, 'src', address, 'metric', '700')
+                    print('The cellular default route is back', 'behind Wi-Fi' if others else 'as the only way out', flush=True)
+                    last = None
+                return
             if not routed and not others:
                 run('ip', 'route', 'add', 'default', 'dev', dev, 'src', address, 'metric', '700')
                 print('Nothing else leads out; the cellular default route is back', flush=True)
@@ -317,6 +537,16 @@ def main():
                     now = counters(json.loads(run('ip', '-j', '-s', 'link', 'show', 'dev', dev)))
                 seen = now
                 check_at = time.monotonic() + 30
+        def announced(state):
+            if not state:
+                hold.over(time.monotonic(), not roaming_blocked())
+                return
+            routes = json.loads(run('ip', '-j', 'route', 'show', 'default'))
+            routed = any(r.get('dev') == dev and r.get('metric') == 700 for r in routes)
+            if hold.announced(routed):
+                run('ip', 'route', 'del', 'default', 'dev', dev, 'metric', '700')
+                print('Sleep announced; the cellular default route is away until it is over', flush=True)
+        sleeps = SleepWatch()
         failing = None
         while not stopping and cp.online() and RESPONSE.exists():
             error = guarded(watch)
@@ -325,11 +555,15 @@ def main():
             elif failing and not error:
                 print('Network checks work again', flush=True)
             failing = error
-            time.sleep(2 if error else .5)
+            for state in sleeps.wait(2 if error else .5):
+                guarded(lambda state=state: announced(state))
     except InterruptedError:
-        # Stopped while probing: find_device has put the candidate back.
+        # Stopped, or the bearer ended, while probing or waiting to:
+        # find_device has put the candidate back.
         pass
     finally:
+        if sleeps:
+            sleeps.close()
         if resolver:
             resolver.restore()
         if dev:

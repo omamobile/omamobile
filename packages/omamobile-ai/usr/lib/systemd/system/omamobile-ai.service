@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Omamobile AI supervisor
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/omamobile-ai
+Restart=on-failure
+RestartSec=10
+# EX_CONFIG: a missing MODEL_PATH is a configuration problem; do not restart-loop.
+RestartPreventExitStatus=78
+Environment=OMAMOBILE_AI_CONFIG=/etc/omamobile-ai.conf
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

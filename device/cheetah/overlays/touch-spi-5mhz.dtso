@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: MIT
+// Opt-in overlay for a Pixel 7 Pro with an aftermarket replacement display.
+//
+// The stock panel's touch controller frames its SPI reads correctly at the
+// device tree's 10 MHz. Some aftermarket replacement OLEDs carry a touch
+// controller that, at 10 MHz, drops or repeats a byte at the start of some
+// reads ("bad continued read header" in dmesg): the touch report shifts and
+// one touch registers several times (multi-fire). Halving the touchscreen SPI
+// clock to 5 MHz frames the reads reliably and fixes it.
+//
+// The stock panel is fine at 10 MHz, so this is deliberately NOT in the
+// device's default DTB_OVERLAYS. Enable it only on a phone with an affected
+// aftermarket panel: add "touch-spi-5mhz" to DTB_OVERLAYS in
+// device/cheetah/device.conf, then rebuild the images and reflash.
+/dts-v1/;
+/plugin/;
+
+&{/soc@0/usi@10d100c0/spi@10d10000/touchscreen@0} {
+	spi-max-frequency = <5000000>;
+};

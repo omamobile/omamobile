@@ -17,6 +17,8 @@
 #   persist:/ss/0 changed   -> refused
 #   a writable partition    -> refused
 #   hand-made copies        -> the TDP copy checked against persist:/ss/0
+#   an empty provenance     -> provisioned again (TDP copy still checked),
+#                              refused when there is no TDP copy
 #   a start that never ran  -> the next boot skips once, the one after starts
 #   the path overrides      -> ignored without OMAMOBILE_FP_TEST=1
 #   the inner start         -> refused without this boot's preflight token
@@ -197,6 +199,28 @@ pf && fail "a hand-made TDP copy that differs from persist:/ss/0 is refused"
 grep -c 'differs from persist:/ss/0' "$t/out" >/dev/null || { cat "$t/out"; fail "provision is the check that refuses it"; }
 pass "hand-made copies: TDP checked against persist:/ss/0, mfg_data adopted only if it matches"
 
+# An empty record (a hang right after a first start, before the rename
+# reached the disk: the record and mfg_data.img came back empty, the TDP
+# copy intact) is provisioned again, not read as done
+phone
+mkdir -p "$S/persist-ss"
+cp "$t/p/persistfs/ss/0" "$S/persist-ss/0"; : > "$S/mfg_data.img"; : > "$S/provenance"
+pf || { cat "$t/out"; fail "an empty provenance is provisioned again"; }
+[[ $(awk '$2 == "persist-ss/0" {print $1}' "$S/provenance") == "$(sha256sum < "$S/persist-ss/0" | cut -d' ' -f1)" ]] ||
+  fail "the new record has the TDP copy's hash"
+cmp -s "$S/mfg_data.img" "$t/p/dev/sda6" || fail "the empty mfg_data.img is copied again"
+phone
+mkdir -p "$S/persist-ss"
+echo other > "$S/persist-ss/0"; : > "$S/provenance"
+pf && fail "an empty provenance doesn't let a differing TDP copy through"
+grep -c 'differs from persist:/ss/0' "$t/out" >/dev/null || { cat "$t/out"; fail "the TDP check still refuses it"; }
+phone
+mkdir -p "$S"; : > "$S/provenance"
+pf && fail "an empty provenance with no TDP copy is refused"
+grep -c 'is empty and there is no TDP copy' "$t/out" >/dev/null || { cat "$t/out"; fail "the refusal names the missing copy"; }
+[[ ! -e $S/persist-ss/0 && ! -e $marker ]] || fail "no TDP copy recreated and no marker left"
+pass "an empty provenance: provisioned again, with the TDP copy still checked; never recreated without one"
+
 # A start that never got running (Trusty halted): the next boot skips once
 phone; pf || fail "setup"
 rm -rf "$t/p/run"; echo boot-2 > "$t/p/boot_id"     # a reboot; still pending
@@ -224,7 +248,7 @@ pass "the device, state and path overrides need OMAMOBILE_FP_TEST=1"
 # The inner start needs this boot's preflight token
 phone; pf || fail "setup"
 for tok in "" wrong none 0123456789abcdef0123456789abcdef; do
-  if PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_STATE=$S \
+  if PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_DEVICE=cheetah OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_STATE=$S \
      OMAMOBILE_FP_IN_NS=1 OMAMOBILE_FP_TOKEN=$tok "$RUNNER" start storage > "$t/out" 2>&1; then
     fail "the inner start with token '$tok' is refused"
   fi
@@ -249,7 +273,7 @@ sed "s|/run/omamobile-fp|$t/p/run/omamobile-fp|g" omamobile-fingerprint.install 
 [[ -e $marker ]] || fail "post_upgrade marks a proxy started by an older runner"
 pf && fail "after that marker, a start in the upgrade boot is refused"
 for tok in "" none "$(sed -n 's/.* token //p' "$marker")"; do
-  if PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_STATE=$S \
+  if PATH=$t/p/bin:$PATH OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_DEVICE=cheetah OMAMOBILE_FP_RUN=$t/p/run/omamobile-fp OMAMOBILE_FP_STATE=$S \
      OMAMOBILE_FP_IN_NS=1 OMAMOBILE_FP_TOKEN=$tok "$RUNNER" start storage > "$t/out" 2>&1; then
     fail "the inner start passes post_upgrade's marker with token '$tok'"
   fi

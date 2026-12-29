@@ -22,7 +22,8 @@
 # What it does, in order; any failure stops it:
 #  1. Locally: SHA256SUMS.sig is a good signature by the release key
 #     (keys/fingerprint.release, which omamobile-keyring must trust and not
-#     revoke; checked against the keyring's public keys in this repository,
+#     revoke, in an omamobile-revoked that tools/lib/signing.sh finds well
+#     formed; checked against the keyring's public keys in this repository,
 #     never the bundle's own omamobile.gpg), every file matches SHA256SUMS,
 #     manifest.json is covered by it, lists exactly the bundle's files with
 #     their sizes and SHA-256, names this codename and version, gives
@@ -55,15 +56,17 @@
 #     index).
 #
 # Server settings are tools/repo-publish's: OMAMOBILE_PKGS_HOST
-# (raven@nostr01.derekross.me), OMAMOBILE_PKGS_PORT (1022),
+# (omapub@nostr01.derekross.me), OMAMOBILE_PKGS_PORT (1022),
 # OMAMOBILE_PKGS_PATH (/var/www/html/pkgs.omamobile.org); the account must be
-# in `deployers`. OMAMOBILE_PKGS_URL (https://pkgs.omamobile.org) is where
+# in `deployers`. Since 2026-11-17 only omapub may write there, and only with
+# the build host's key: run this on the build host (tools/release upload
+# prints how). OMAMOBILE_PKGS_URL (https://pkgs.omamobile.org) is where
 # it is read back.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 ROOT=$PWD
 
-HOST=${OMAMOBILE_PKGS_HOST:-raven@nostr01.derekross.me}
+HOST=${OMAMOBILE_PKGS_HOST:-omapub@nostr01.derekross.me}
 PORT=${OMAMOBILE_PKGS_PORT:-1022}
 DEST=${OMAMOBILE_PKGS_PATH:-/var/www/html/pkgs.omamobile.org}
 URL=${OMAMOBILE_PKGS_URL:-https://pkgs.omamobile.org}
@@ -113,7 +116,9 @@ keyring=$ROOT/packages/omamobile-keyring
 fpr=$(tr -d '[:space:]' < "$fpr_file")
 [[ $fpr =~ ^[0-9A-F]{40}$ ]] || die "keys/fingerprint.release does not hold a 40-digit fingerprint"
 cut -d: -f1 "$keyring/omamobile-trusted" | grep -cxF "$fpr" >/dev/null || die "omamobile-keyring does not trust the release key $fpr"
-if cut -d: -f1 "$keyring/omamobile-revoked" 2>/dev/null | grep -cxF "$fpr" >/dev/null; then
+source tools/lib/signing.sh
+revoked=$(revoked_list "$ROOT") || die "$revoked"
+if [[ $'\n'$revoked$'\n' == *$'\n'"$fpr"$'\n'* ]]; then
   die "the release key $fpr is revoked in omamobile-keyring"
 fi
 tmp=$(mktemp -d)

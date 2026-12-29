@@ -14,6 +14,7 @@ import "TilesModel.js" as TilesModel
 import "NotificationsModel.js" as NotificationsModel
 import "Readable.js" as Readable
 import "MediaModel.js" as MediaModel
+import "WifiModel.js" as WifiModel
 
 // Pull-down quick settings for the phone. The sheet drops from the top edge
 // over the status bar, collapsed as on Android: a clock header, the first
@@ -120,11 +121,24 @@ Item {
   }
 
   onOpenRefreshMovingChanged: resumeOpenRefresh()
-  onOpenedChanged: { if (!opened) cancelOpenRefresh() }
+  onOpenedChanged: { connectingReads = 0; if (!opened) cancelOpenRefresh() }
   Timer {
     id: openRefreshTimer
     interval: 48
     onTriggered: root.runOpenRefresh()
+  }
+
+  // "Connecting" on the Mobile data tile ends by itself, so read again while
+  // it shows. The sheet stays open when the screen goes off: give up after
+  // 20 reads, about a minute, until it is opened again.
+  readonly property bool dataConnecting: probed.data === "on" && probed.data_status === "Connecting"
+  property int connectingReads: 0
+  onDataConnectingChanged: connectingReads = 0
+  Timer {
+    interval: 3000
+    repeat: true
+    running: root.opened && !root.openRefreshMoving && root.dataConnecting && root.connectingReads < 20
+    onTriggered: { root.connectingReads++; if (!probeProc.running) root.refreshProbe() }
   }
 
   // Host-initiated close (`shell hide`).
@@ -391,8 +405,12 @@ Item {
     return decodeURIComponent(String(Qt.resolvedUrl(name)).replace(/^file:\/\//, ""))
   }
 
+  // A read already running may have looked before the change this one is
+  // for: read once more after it, and keep the taps until then.
+  property bool probeAgain: false
   function refreshProbe() {
-    if (!probeProc.running) probeProc.running = true
+    if (probeProc.running) probeAgain = true
+    else probeProc.running = true
   }
 
   function probedOn(id, key) {
@@ -436,9 +454,10 @@ Item {
       waitForEnd: true
       onStreamFinished: {
         root.probed = TilesModel.parseProbe(text)
-        if (root.actionQueue.length === 0 && !actionProc.running) root.optimistic = ({})
+        if (!root.probeAgain && !probeLater.running && root.actionQueue.length === 0 && !actionProc.running) root.optimistic = ({})
       }
     }
+    onExited: if (root.probeAgain) { root.probeAgain = false; running = true }
   }
 
   Process {
@@ -450,7 +469,7 @@ Item {
   Timer {
     id: probeLater
     interval: 1500
-    onTriggered: { root.optimistic = ({}); root.refreshProbe() }
+    onTriggered: root.refreshProbe()
   }
 
   // Airplane mode: Wi-Fi, Bluetooth and WWAN rfkill switches together.
@@ -557,7 +576,7 @@ Item {
   Timer {
     id: screenshotLater
     interval: 450
-    onTriggered: Quickshell.execDetached(["omarchy-capture-screenshot", "fullscreen"])
+    onTriggered: Quickshell.execDetached(["sh", root.scriptPath("screenshot.sh")])
   }
 
   // Screen recording through omamobile-screenrecord (wf-recorder; Omarchy's
@@ -666,11 +685,7 @@ Item {
 
     readonly property bool backendAvailable: Networking.backend === NetworkBackendType.NetworkManager
     readonly property var devices: Networking.devices ? Networking.devices.values : []
-    readonly property var device: {
-      for (var i = 0; i < devices.length; i++)
-        if (devices[i] && devices[i].type === DeviceType.Wifi) return devices[i]
-      return null
-    }
+    readonly property var device: WifiModel.findDevice(devices, DeviceType.Wifi)
     readonly property var network: {
       var networks = device && device.networks ? device.networks.values : []
       for (var i = 0; i < networks.length; i++)
@@ -721,6 +736,28 @@ Item {
     id: recordPanelItem
     onBackRequested: root.backToSheet(recordPanelItem)
     onStartRequested: function(audio) { screenRecord.start(audio) }
+  }
+
+  // The Wi-Fi and Bluetooth pages scan while they are open, and a lock (the
+  // power key, idle) doesn't close them. The lock service isn't one a
+  // third-party plugin can bind to, so its state is asked while one is open.
+  Process {
+    id: pageLockCheck
+    command: ["omarchy-shell", "lock", "isLocked"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        if (String(line).trim() !== "true") return
+        wifiPicker.close()
+        bluetoothPanelItem.close()
+      }
+    }
+  }
+  Timer {
+    id: pageLockTimer
+    interval: 5000
+    repeat: true
+    running: wifiPicker.opened || bluetoothPanelItem.opened
+    onTriggered: if (!pageLockCheck.running) pageLockCheck.running = true
   }
 
   // A page's back glyph: close it and bring the sheet back.
@@ -814,7 +851,9 @@ Item {
 
   function refreshDnd() {
     if (dndProc.running) return
-    dndProc.command = ["qs", "ipc", "-p", Quickshell.shellDir, "call", "notifications", "dndState"]
+    // Omarchy 4.5 calls the read isDnd; 4.0 called it dndState, and each
+    // answers "Function not found" to the other's name. Ask 4.5's first.
+    dndProc.command = ["sh", "-c", "for m in isDnd dndState; do v=$(qs ipc -p \"$1\" call notifications $m 2>/dev/null); case $v in on|off) echo $v; exit 0;; esac; done", "sh", Quickshell.shellDir]
     dndProc.running = true
   }
 
@@ -838,11 +877,17 @@ Item {
   // Clear all goes through the service's own IPC, on this shell instance like
   // the DND tile: dismissAll moves the toasts on screen into history, then
   // clear empties history (both run in order on the service's file queue).
+  // Omarchy 4.5 keeps them in live.json and history.json in the same
+  // directory instead, and has no clear: where history.json exists, the
+  // shade reads those two files, and Clear all forgets every notification
+  // it read once dismissAll has closed the toasts (they keep their keys).
   readonly property string notificationsDir: Quickshell.env("HOME") + "/.local/state/omarchy/notifications"
   // Where the bar's unread count starts from: the newest notification the
   // shade has shown (omamobile.bar reads it at start and hears it by IPC).
   readonly property string stateDir: Quickshell.env("HOME") + "/.local/state/omamobile"
   property var notifications: []
+  // The forget name of every notification the last read found.
+  property var notificationFiles: []
   property double nowMs: Date.now()
   property double seenStamp: 0
   property double seenWritten: 0
@@ -897,13 +942,16 @@ Item {
 
   Process {
     id: notificationsRead
-    command: ["sh", "-c", "for f in \"$1\"/*.json \"$1\"/history/*.json; do [ -f \"$f\" ] && awk 1 \"$f\"; done; exit 0",
+    command: ["sh", "-c",
+              "if [ -e \"$1/history.json\" ]; then for f in \"$1/live.json\" \"$1/history.json\"; do [ -f \"$f\" ] && awk 1 \"$f\"; done; "
+              + "else for f in \"$1\"/*.json \"$1\"/history/*.json; do [ -f \"$f\" ] && awk 1 \"$f\"; done; fi; exit 0",
               "sh", root.notificationsDir]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         var view = NotificationsModel.shown(text, root.hiddenNotifications, Date.now())
         root.hiddenNotifications = view.hidden
+        root.notificationFiles = view.files
         // Only a change replaces the rows: a new list rebuilds every row, and
         // one being swiped would be dropped from under the finger.
         if (JSON.stringify(view.entries) !== JSON.stringify(root.notifications))
@@ -964,8 +1012,10 @@ Item {
     notifications = []
     if (clearProc.running) return
     clearProc.command = ["sh", "-c",
-      "qs ipc -p \"$1\" call notifications dismissAll; qs ipc -p \"$1\" call notifications clear",
-      "sh", Quickshell.shellDir]
+      "if [ -e \"$2/history.json\" ]; then shell=$1; shift 2; qs ipc -p \"$shell\" call notifications dismissAll; "
+      + "for name; do qs ipc -p \"$shell\" call notifications forget \"$name\"; done; "
+      + "else qs ipc -p \"$1\" call notifications dismissAll; qs ipc -p \"$1\" call notifications clear; fi; exit 0",
+      "sh", Quickshell.shellDir, root.notificationsDir].concat(notificationFiles)
     clearProc.running = true
   }
 
@@ -1048,8 +1098,10 @@ Item {
     function toggle() { if (available) root.runTileAction("mobile-data", !enabled) }
     // The chevron (and a long press): the Mobile network page
     // (omamobile.mobilenetwork), through the CLI, since a plugin only
-    // summons its own panels. Shown with a modem only.
-    readonly property bool details: available
+    // summons its own panels. Shown with a modem, and with one the owner
+    // switched off on that page, which is where it is switched back on.
+    readonly property bool details: available || detailsUnavailable
+    readonly property bool detailsUnavailable: !available && root.probed.data_switch === "off"
     function openDetails() {
       root.dismiss()
       Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.mobilenetwork", "{}"])
@@ -1130,7 +1182,9 @@ Item {
 
   Process {
     id: locationRead
-    command: ["omamobile-gnss", "status", "--json"]
+    // Look on PATH first: without omamobile-gnss, starting it would log a
+    // missing-binary warning at every opening of the shade.
+    command: ["sh", "-c", "command -v omamobile-gnss >/dev/null 2>&1 || exit 127; exec omamobile-gnss status --json"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -1415,7 +1469,7 @@ Item {
   // 0 = tucked above the screen, 1 = fully down. Driving the window's
   // visibility from this lets the sheet finish sliding up before it unmaps.
   property real reveal: opened ? 1 : 0
-  Behavior on reveal { NumberAnimation { id: revealAnimation; duration: 220; easing.type: Easing.OutCubic } }
+  Behavior on reveal { NumberAnimation { id: revealAnimation; duration: Style.duration(220); easing.type: Easing.OutCubic } }
 
   readonly property color foreground: Commons.Color.popups.text
   readonly property int pad: Style.spacing.panelPadding
@@ -1765,9 +1819,9 @@ Item {
                   model: editModel
                   property int dragIndex: -1
 
-                  move: Transition { NumberAnimation { properties: "x,y"; duration: 140; easing.type: Easing.OutCubic } }
-                  moveDisplaced: Transition { NumberAnimation { properties: "x,y"; duration: 140; easing.type: Easing.OutCubic } }
-                  removeDisplaced: Transition { NumberAnimation { properties: "x,y"; duration: 140 } }
+                  move: Transition { NumberAnimation { properties: "x,y"; duration: Style.duration(140); easing.type: Easing.OutCubic } }
+                  moveDisplaced: Transition { NumberAnimation { properties: "x,y"; duration: Style.duration(140); easing.type: Easing.OutCubic } }
+                  removeDisplaced: Transition { NumberAnimation { properties: "x,y"; duration: Style.duration(140) } }
 
                   delegate: Item {
                     width: editGrid.cellWidth
@@ -2100,6 +2154,7 @@ Item {
     available: !!backend && backend.available
     busy: !!backend && backend.busy === true
     details: !!backend && backend.details === true
+    detailsUnavailable: !!backend && backend.detailsUnavailable === true
     longPress: !!backend && backend.longPress === true
     onClicked: if (backend) backend.toggle()
     onDetailsRequested: if (backend && typeof backend.openDetails === "function") backend.openDetails()

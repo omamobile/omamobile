@@ -7,7 +7,7 @@
 -- not divisible by 3 at all (Hyprland moved it to 3.2, with a warning). A
 -- handheld panel gets the 7 Pro's 170.7 logical px per inch instead, snapped
 -- to the nearest clean scale: 3 on the 7 Pro, 2.4 on the 9a (450x1010, the
--- UI at 97% of the 7 Pro's size), 8/3 on the 8 Pro (504x1122, at 93%).
+-- UI at 96% of the 7 Pro's size from the 64x145 mm the driver reports), 8/3 on the 8 Pro (504x1122, at 93%).
 --
 -- omamobile-setup-user loads this from the user's monitors.lua, once, at
 -- the top, and makes omarchy_monitor_scale (the scale of Omarchy's rule for
@@ -47,13 +47,21 @@ function M.handheld(name)
   return name:match("^DSI%-") ~= nil or name:match("^DPI%-") ~= nil or name:match("^Unknown%-") ~= nil
 end
 
+-- DRM's size when the connector has none of its own: the mode at 96 dpi,
+-- width_mm = floor(hdisplay * 254 / 960). simpledrm reports that (285x635 mm
+-- on a 1080x2400 panel) until the panel driver sets the glass's size.
+function M.drm_guess_mm(px)
+  return math.floor((tonumber(px) or 0) * 254 / 960)
+end
+
 -- Pixels per inch along the diagonal, or nil when the size is missing or
--- can't be a screen's: 0x0 from a panel driver that sets none, or an EDID
--- that gives its aspect ratio ("16x9 mm"), which comes out at thousands of
--- pixels per inch.
+-- can't be a screen's: 0x0 from a panel driver that sets none, simpledrm's
+-- 96 dpi guess, or an EDID that gives its aspect ratio ("16x9 mm"), which
+-- comes out at thousands of pixels per inch.
 function M.ppi(w, h, mm_w, mm_h)
   w, h, mm_w, mm_h = tonumber(w) or 0, tonumber(h) or 0, tonumber(mm_w) or 0, tonumber(mm_h) or 0
   if w <= 0 or h <= 0 or mm_w <= 0 or mm_h <= 0 then return nil end
+  if math.abs(mm_w - M.drm_guess_mm(w)) <= 1 and math.abs(mm_h - M.drm_guess_mm(h)) <= 1 then return nil end
   local ppi = math.sqrt(w * w + h * h) / (math.sqrt(mm_w * mm_w + mm_h * mm_h) / 25.4)
   if ppi < 50 or ppi > 1000 then return nil end
   return ppi
@@ -136,7 +144,7 @@ end
 -- nothing reloads.
 function M.setup()
   M.seen, M.rules, M.panel, M.panel_name = {}, {}, nil, nil
-  M.follows, M.gdk_follows, M.gdk = false, false, nil
+  M.follows, M.gdk_follows, M.gdk, M.fallback = false, false, nil, nil
   -- A Hyprland whose API has moved on (an option or an event renamed) must
   -- not take monitors.lua down with it: the fallbacks there still apply.
   local function guarded(what, fn, ...)
@@ -169,7 +177,18 @@ function M.setup()
     -- After a reload this output would be the panel: its scale comes from
     -- omarchy_monitor_scale, if that still asks this module for it
     local panel = M.handheld(name) and not M.panel
-    local off = (M.follows or not panel) and math.abs((tonumber(m.scale) or 0) - s) > 0.001
+    local current = tonumber(m.scale) or 0
+    local computed_off = math.abs(current - s) > 0.001
+    -- A later rule (Omarchy's display scaling) already applied a scale that
+    -- is not the fallback this module handed the panel: a reload would leave
+    -- that rule in place, so skip it.
+    local still_fallback = panel and M.fallback and math.abs(current - M.fallback) <= 0.001
+    local off
+    if panel then
+      off = M.follows and still_fallback and computed_off
+    else
+      off = computed_off
+    end
     local gdk = panel and M.gdk_follows and M.gdk ~= M.gdk_for(s)
     if off or gdk then
       reloading = true
@@ -194,6 +213,7 @@ end
 -- otherwise `fallback` (the value the line had before) until a reload.
 function M.monitor_scale(fallback)
   M.follows = true
+  M.fallback = fallback
   return M.panel or fallback
 end
 

@@ -34,11 +34,11 @@ end
 
 -- Their panels (owl/phone.js BOARDS: pixels and px/in), and the size in mm
 -- DRM reports where it has been read on the phone: 71x155 on the 7 Pro
--- (hyprctl monitors -j), 70x155 on the 8 Pro (kernel #154). For the 9a, the
--- size its density gives, and a range around it.
+-- (hyprctl monitors -j), 70x155 on the 8 Pro (kernel #154), 64x145 on the
+-- 9a (what the driver reports).
 local phones = {
   { "cheetah", "Pixel 7 Pro", 1440, 3120, 512, { 71, 155 }, 3, "480x1040", 100 },
-  { "tegu", "Pixel 9a", 1080, 2424, 422, false, 2.4, "450x1010", 97 },
+  { "tegu", "Pixel 9a", 1080, 2424, 422, { 64, 145 }, 2.4, "450x1010", 97 },
   { "husky", "Pixel 8 Pro", 1344, 2992, 489, { 70, 155 }, 8 / 3, "504x1122", 93 },
 }
 local unpack = table.unpack or unpack
@@ -57,11 +57,11 @@ for _, p in ipairs(phones) do
   check(M.gdk_for(s) == 3, model .. ": GDK_SCALE 3")
 end
 -- A panel driver reports whole millimetres: a millimetre either way of the
--- 9a's 65x146 still gives 2.4, of the 8 Pro's 70x155 still 8/3, and of the
--- 7 Pro's 71x155 still 3.
+-- 9a's 64x145 (what the driver reports) still gives 2.4, of the 8 Pro's
+-- 70x155 still 8/3, and of the 7 Pro's 71x155 still 3.
 local steady = true
 for dw = -1, 1 do for dh = -1, 1 do
-  steady = steady and near(M.scale_for("DSI-1", 1080, 2424, 65 + dw, 146 + dh), 2.4)
+  steady = steady and near(M.scale_for("DSI-1", 1080, 2424, 64 + dw, 145 + dh), 2.4)
     and near(M.scale_for("DSI-1", 1344, 2992, 70 + dw, 155 + dh), 8 / 3)
     and near(M.scale_for("DSI-1", 1440, 3120, 71 + dw, 155 + dh), 3)
 end end
@@ -82,11 +82,14 @@ check(near(M.scale_for("DP-1", 2560, 1440, 597, 336), 1), "27-inch 1440p: 1")
 check(near(M.scale_for("HDMI-A-1", 1920, 1080, 531, 299), 1), "24-inch 1080p: 1, never below")
 check(near(M.scale_for("HEADLESS-1", 1920, 1080, 0, 0), 1), "a headless output (no size): 1")
 check(M.scale_for("DSI-1", 1080, 2424, 0, 0) == nil, "a panel that reports no size keeps monitors.lua's scale")
+check(M.scale_for("DSI-1", 1080, 2400, 285, 635) == nil and M.scale_for("Unknown-1", 1080, 2400, 285, 635) == nil
+  and M.ppi(1080, 2400, 285, 635) == nil,
+  "simpledrm's 96 dpi guess (285x635 mm) is no size: the panel keeps monitors.lua's scale")
 check(M.scale_for("DSI-1", 1080, 2424, 16, 9) == nil and near(M.scale_for("DP-1", 1920, 1080, 16, 9), 1),
   "an EDID's aspect ratio in place of a size counts as no size")
 check(near(M.scale_for("Unknown-1", 1440, 3120, 71, 155), 3), "the boot framebuffer (simpledrm, Unknown-1) is the panel")
 check(M.scale_for("DSI-1", 0, 0, 71, 155) == nil, "an output without a mode gets no rule")
-check(near(M.scale_for("DSI-1", 3120, 1440, 155, 71), 3) and near(M.scale_for("DSI-1", 2424, 1080, 146, 65), 2.4),
+check(near(M.scale_for("DSI-1", 3120, 1440, 155, 71), 3) and near(M.scale_for("DSI-1", 2424, 1080, 145, 64), 2.4),
   "turned on its side, the same scale")
 check(near(M.scale_for("DSI-1", 1644, 3840, 65, 152), M.snap(643 / M.PHONE_PPI, 1644, 3840)) and M.scale_for("DSI-1", 1644, 3840, 65, 152) > 3,
   "a denser panel than the 7 Pro's goes above 3")
@@ -105,7 +108,7 @@ check(M.gdk_for(2) == 2 and M.gdk_for(1.5) == 2 and M.gdk_for(1) == 1 and M.gdk_
 
 local panels = {
   cheetah = { name = "DSI-1", width = 1440, height = 3120, physical_width = 71, physical_height = 155 },
-  tegu = { name = "DSI-1", width = 1080, height = 2424, physical_width = 65, physical_height = 146 },
+  tegu = { name = "DSI-1", width = 1080, height = 2424, physical_width = 64, physical_height = 145 },
   husky = { name = "DSI-1", width = 1344, height = 2992, physical_width = 70, physical_height = 155 },
   blind = { name = "DSI-1", width = 1080, height = 2424, physical_width = 0, physical_height = 0 },
   dp = { name = "DP-1", width = 3840, height = 2160, physical_width = 597, physical_height = 336, refresh_rate = 59.94 },
@@ -235,6 +238,11 @@ do
   config({ pinned = 2 })
   H.connect(panels.tegu); H.start(); H.run_timers()
   check(H.reloads() == 0, "cold start with the user's own number: nothing to reload for")
+  H = hyprland({})
+  config({ rule = 2 })
+  H.connect(panels.tegu); H.start(); H.run_timers()
+  check(H.reloads() == 0 and near(H.rule("DSI-1").scale, 2),
+    "cold start with a custom scale from Omarchy's display scaling: no pointless reload")
   H = hyprland({})
   config({ copied = true })
   H.connect(panels.tegu); H.start(); H.run_timers()

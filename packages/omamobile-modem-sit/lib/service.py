@@ -39,6 +39,7 @@ import sqlite3
 import struct
 import subprocess
 import time
+from pathlib import Path
 
 import cp
 import paths
@@ -53,11 +54,24 @@ from sms_codec import submit, received_pdu, number
 import carrier_manifest
 from voice_audio import AudioRefused, VoiceAudio, aoc_card
 
+# A call left ringing this long is a ring nobody will answer (the network
+# gives up on an unanswered call within about a minute): it no longer holds
+# back the internet bearer's reconnect. A missed call the modem never ended
+# stayed ringing-in for good on the 9a (#729), and would have kept mobile data
+# down after a bearer drop until a reboot.
+RING_LIMIT = 120
+
+# How many shown texts (each part of a long one counts) are remembered, to spot
+# a repeat from the network. A count, as the clock may be wrong at boot.
+SHOWN_LIMIT = 1000
+
 STATES = {0: 'active', 1: 'held', 2: 'dialing', 3: 'ringing-out', 4: 'ringing-in', 5: 'waiting',
           6: 'terminated', 7: 'held', 8: 'active'}
 RATS = {0: '', 1: 'GPRS', 2: 'EDGE', 3: 'UMTS', 9: 'HSDPA', 10: 'HSUPA', 11: 'HSPA',
         14: 'LTE', 15: 'HSPA+', 16: 'GSM', 20: 'LTE-CA', 21: 'NR', 22: 'NR'}
 SOCKET = paths.RUN / 'socket'
+# The panel's power, which the shell drives (bl_power 4 = off, 0 = on).
+BACKLIGHT = Path(os.environ.get('OMAMOBILE_SIT_BACKLIGHT', '/sys/class/backlight'))
 # GET_RADIO_POWER / IND_RADIO_STATE_CHANGED (MODEM-SIT-RESEARCH 3.1):
 # INITIALIZED and STOP_NETWORK are off, START_NETWORK on, POWER_OFF is the
 # state without a SIM (M4.1i), RESET is unavailable. GET_RADIO_POWER answers
@@ -156,6 +170,7 @@ def database(path):
     db.executescript('''
       CREATE TABLE IF NOT EXISTS received (id TEXT PRIMARY KEY, number TEXT, text TEXT, timestamp TEXT, consumed INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS imported (id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS shown (digest TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS parts (id TEXT PRIMARY KEY, sender TEXT, reference INTEGER, total INTEGER, seq INTEGER, text TEXT, timestamp TEXT, received REAL);
       CREATE TABLE IF NOT EXISTS outgoing (id TEXT PRIMARY KEY, digest TEXT, state TEXT, error TEXT, completed INTEGER DEFAULT 0);
     ''')
@@ -167,6 +182,14 @@ def database(path):
     db.execute("UPDATE outgoing SET state='unknown', error='Delivery uncertain after service restart; check with the recipient' WHERE state='sending'")
     db.commit()
     return db
+
+
+def sms_digest(number, timestamp, concat, text, data):
+    """The same for each delivery of one text: the modem's reference and the
+    service-centre prefix can differ, the service centre's timestamp doesn't.
+    An unreadable timestamp became the time of arrival, so it never matches.
+    Two equal texts from one sender in the same second can't be told apart."""
+    return hashlib.sha256(json.dumps([number, timestamp, concat, text, data]).encode()).hexdigest()
 
 
 # IND_REG_FAILED (stock ProtocolRegistrationFailedAdapter): 0x08 PLMN (6
@@ -191,8 +214,88 @@ def operator_name(payload):
     names = [payload[a:b].split(b'\0', 1)[0].decode('utf-8', 'replace').strip()
              for a, b in ((6, 38), (38, 102))]
     good = [n for n in names if n and n.isprintable()]
-    return dict(plmn=plmn if plmn.isdigit() else '', name=good[0] if good else '')
+    return dict(plmn=plmn if plmn.isdigit() else '', operator=good[0] if good else '')
 
+
+def internet_dropped(payload, response=None):
+    """Whether a data-call list (an IND_DATA_CALL_LIST_CHANGED payload or a
+    GET_DATA_CALL_LIST response) no longer lists the internet bearer that was
+    set up (data_call.RESPONSE's CID). Only "gone": a bearer listed inactive
+    is still the modem's to report on, and its record is what releases it.
+    False when no internet bearer is set up or the list can't be read."""
+    try:
+        items = data_call.entries(payload)
+        if response is None:
+            response = data_call.RESPONSE.read_bytes()
+    except (RuntimeError, OSError):
+        return False
+    if len(response) < 5:
+        return False
+    return all(i[2] != response[2] for i in items)
+
+
+def data_call_change(payload, response=None):
+    """One log line for an IND_DATA_CALL_LIST_CHANGED: each listed bearer's
+    summary (CID, PDP type, status, active, counts; never an address), then
+    what it means for the internet bearer the data service set its device up
+    from (data_call.RESPONSE, written at setup and read once by
+    omamobile-sit-data): still listed as set up, listed with other addresses
+    or DNS, listed inactive, or gone. On 2026-11-15 mobile data stopped after
+    a sleep with the modem up while the phone's side of the link still
+    worked (M6-D); this line says whether the modem changed the bearer
+    under it."""
+    try:
+        items = data_call.entries(payload)
+    except RuntimeError as error:
+        return f'Data-call list changed: unreadable ({error})'
+    listed = '; '.join(data_call.summary(item) for item in items) or 'no bearers'
+    if response is None:
+        try:
+            response = data_call.RESPONSE.read_bytes()
+        except OSError:
+            return f'Data-call list changed: {listed}; no internet bearer set up'
+    if len(response) < 5:
+        return f'Data-call list changed: {listed}; the internet bearer record is unreadable'
+    cid = response[2]
+    item = next((i for i in items if i[2] == cid), None)
+    if item is None:
+        meaning = f'the internet bearer (CID {cid}) is gone from the list'
+    elif not item[3]:
+        meaning = f'the internet bearer (CID {cid}) is listed inactive'
+    else:
+        # Only the fields both messages name: the addresses, gateways and DNS
+        # (bytes 5 to 0x42, as omamobile-sit-data reads them) and the P-CSCF
+        # list. The setup response and a list item aren't known to share a
+        # size or their later fields (AMBR, QoS) on this modem.
+        same = (len(item) >= 0x42 and len(response) >= 0x42 and item[5:0x42] == response[5:0x42]
+                and data_call.pcscf_addresses(item) == data_call.pcscf_addresses(response))
+        meaning = (f'the internet bearer (CID {cid}) has its setup addresses and DNS' if same else
+                   f'the internet bearer (CID {cid}) is listed with other addresses or DNS than at setup')
+        if item[3] == 1:
+            meaning += ', dormant'
+        if len(item) != len(response):
+            meaning += f' (list item {len(item)} bytes, setup response {len(response)})'
+    return f'Data-call list changed: {listed}; {meaning}'
+
+
+def network_time(payload):
+    """IND_NITZ_TIME_RECEIVED (0x0905), the network's time and time zone
+    (NITZ). Payload as read on a Pixel 9a: a flag byte, then year (from
+    2000), month, day, hour, minute and second in UTC, the zone as a signed
+    count of quarter hours, the DST adjustment in hours, two bytes not
+    decoded, and the network's PLMN as ASCII digits. None when short."""
+    if len(payload) < 9:
+        return None
+    year, month, day, hour, minute, second = payload[1:7]
+    zone = struct.unpack_from('<b', payload, 7)[0]
+    plmn = ''
+    for byte in payload[9:]:
+        if 0x30 <= byte <= 0x39:
+            plmn += chr(byte)
+        elif plmn:
+            break
+    return dict(utc=f'{2000 + year:04d}-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}:{second:02d}Z',
+                offset_minutes=zone * 15, dst=payload[8], plmn=plmn if len(plmn) in (5, 6) else '')
 
 def reset_indication(packet):
     """The log line for IND_PHONE_RESET (0x0804): the payload length and the
@@ -216,9 +319,17 @@ class Service:
         self.audio_error = ''
         self.muted = False
         self.pending = None
-        self.hangup_deadline = None
+        self.release_by = {}  # call ID: (deadline, True for a set-up), see expect_release()
         self.release_unconfirmed = False
         self.screen_on = None
+        self.next_screen_check = 0
+        # [control] follow_screen: off by default; on where a device's
+        # drop-in says so (the 7 Pro's, after MODEM-PLAN M6 passed there:
+        # calls and texts with the screen dark, 2026-11-14).
+        try:
+            self.follow = self.settings['control'].getboolean('follow_screen', False)
+        except ValueError:
+            self.follow = False
         self.indication_counts = {}
         self.net = dict(reg='unknown', rat='', operator='', plmn='')
         self.last_registration = None
@@ -228,9 +339,19 @@ class Service:
         self.manifest_setting = self.settings['network'].get('carrier_manifest', '').strip()
         self.manifest_sent = False
         self.carrier_status = None
+        self.network_time = None
         # The payload of the latest IND_DATA_CALL_LIST_CHANGED (the modem's
         # own attach bearer shows up there); read by start-up, never logged raw.
         self.data_call_list = None
+        # The internet bearer's setup as start-up made it (apn, ip_type), for
+        # setting it up again when the modem drops it; None before start-up
+        # or without an internet bearer. A reconnect is due at reconnect_at
+        # (monotonic), its tries counted for the backoff.
+        self.internet_setup = None
+        self.reconnect_at = None
+        self.reconnect_tries = 0
+        self.reconnecting = False
+        self.reconnect_data = False
         self.sim = dict(state='unknown')
         self.radio = 'unknown'
         self.current_stage = 'starting'
@@ -301,6 +422,17 @@ class Service:
     def live(self):
         return [c for c in self.calls.values() if c['state'] != 'terminated']
 
+    def expect_release(self, call, setup=False):
+        """The radio goes off if this call isn't resolved in 12 seconds.
+
+        After a hang-up only the end of that call resolves it. After a dial
+        or an answer with no reply (setup) the outcome is just unknown, so
+        news that the call goes on resolves it too. Kept per call: with two
+        calls, the end of one says nothing about the other."""
+        if setup and call['id'] in self.release_by:
+            return  # a hang-up is already waited for
+        self.release_by[call['id']] = (time.monotonic() + 12, setup)
+
     def save_calls(self):
         # A restart must not silently abandon a possibly connected call.
         path = paths.RUN / 'active.json'
@@ -315,6 +447,10 @@ class Service:
         self.calls[call['id']] = call
         self.save_calls()
         return call
+
+    def remember_shown(self, digests):
+        self.db.executemany('INSERT OR IGNORE INTO shown VALUES (?)', [(d,) for d in digests])
+        self.db.execute('DELETE FROM shown WHERE rowid <= (SELECT MAX(rowid) FROM shown) - ?', (SHOWN_LIMIT,))
 
     def ingest(self, path):
         key = path.stem
@@ -331,7 +467,10 @@ class Service:
             concat = sms.pop('concat')
             data = sms.pop('data').hex()
             sms.pop('port')
-            if concat:
+            digest = sms_digest(sms['number'], sms['timestamp'], concat, sms['text'], data)
+            if self.db.execute('SELECT 1 FROM shown WHERE digest=?', (digest,)).fetchone():
+                print('SMS delivered again; already shown', flush=True)
+            elif concat:
                 ref, total, seq = concat
                 self.db.execute('INSERT OR IGNORE INTO parts(id,sender,reference,total,seq,text,timestamp,received,data) VALUES (?,?,?,?,?,?,?,?,?)',
                                 (key, sms['number'], ref, total, seq, sms['text'], sms['timestamp'], time.time(), data))
@@ -345,9 +484,14 @@ class Service:
                     self.db.execute('INSERT OR IGNORE INTO received(id,number,text,timestamp,data) VALUES (?,?,?,?,?)',
                                     (key, sms['number'], sms['text'], sms['timestamp'], data))
                     self.db.execute('DELETE FROM parts WHERE sender=? AND reference=? AND total=?', (sms['number'], ref, total))
+                    # Only now: a part repeated while others are missing must
+                    # still count as fresh for the 24 hours above.
+                    self.remember_shown(sms_digest(p['sender'], p['timestamp'], (ref, total, p['seq']), p['text'], p['data'])
+                                        for p in by_seq.values())
             else:
                 self.db.execute('INSERT OR IGNORE INTO received(id,number,text,timestamp,data) VALUES (?,?,?,?,?)',
                                 (key, sms['number'], sms['text'], sms['timestamp'], data))
+                self.remember_shown([digest])
         self.db.execute('INSERT OR IGNORE INTO imported VALUES (?)', (key,))
         self.db.commit()
 
@@ -357,8 +501,15 @@ class Service:
         self.indication_counts[key] = self.indication_counts.get(key, 0) + 1
         if ident in (0x010c, 0x010d, 0x0d1e, 0x0d20):
             reference = persist_sms(packet)
-            self.client.request(0x0d1d if ident >= 0x0d00 else 0x0102, struct.pack('<IBI', 1, reference, 0))
-            print('SMS stored and acknowledged', flush=True)
+            try:
+                self.client.request(0x0d1d if ident >= 0x0d00 else 0x0102, struct.pack('<IBI', 1, reference, 0))
+                print('SMS stored and acknowledged', flush=True)
+            except (ModemError, TimeoutError) as error:
+                # The message is safe on disk. Without the acknowledgement
+                # the network may send it again; that's no reason to end
+                # calls and SMS for the rest of the boot.
+                print('SMS stored; the acknowledgement failed:',
+                      f'modem error {error.error}' if isinstance(error, ModemError) else 'no reply', flush=True)
             for path in paths.INBOX.glob('*.sit'):
                 self.ingest(path)
             self.publish()
@@ -379,6 +530,15 @@ class Service:
         elif ident == 0x0210:
             # IND_SIM_STATUS_CHANGED carries nothing we read: poll again.
             self.next_poll = 0
+        elif ident == 0x0905:
+            # IND_NITZ_TIME_RECEIVED: the network's time zone, for whoever
+            # sets the phone's zone from it. Kept as sent, with when it came.
+            nitz = network_time(packet[8:])
+            if nitz:
+                self.network_time = dict(nitz, received=int(time.time()))
+                print('Network time zone (NITZ): UTC%+d min, DST %d, network %s'
+                      % (nitz['offset_minutes'], nitz['dst'], nitz['plmn'] or 'unknown'), flush=True)
+                self.publish()
         elif ident == 0x0906:
             # IND_SIGNAL_STRENGTH, every second or two: publish on a change only.
             signal = signal_percent(lte_rsrp(packet[8:]))
@@ -396,8 +556,25 @@ class Service:
             self.answer_carrier_request()
         elif ident == 0x0604:
             # IND_DATA_CALL_LIST_CHANGED: kept for start-up's search for the
-            # modem's attach bearer (bringup.find_attach_bearer).
+            # modem's attach bearer (bringup.find_attach_bearer), and logged
+            # against the bearer the data service runs on.
             self.data_call_list = bytes(packet[8:])
+            try:
+                print(data_call_change(self.data_call_list), flush=True)
+            except Exception as error:   # a log line must never stop sitd
+                print('Data-call list changed: not described:', type(error).__name__, flush=True)
+            if internet_dropped(self.data_call_list) and self.internet_setup \
+                    and self.current_stage == 'running' and not self.reconnecting and self.reconnect_at is None:
+                # The network or the modem ended the internet bearer; nothing
+                # else brings it back (2026-11-15, M6-D: the modem listed CID 3
+                # gone at the wake where data stopped, and it stayed down).
+                self.reconnect_at = time.monotonic() + 3
+                self.reconnect_tries = 0
+                # Whether mobile data was on (the route service running), read
+                # now: the service exits by itself once the record is cleared.
+                self.reconnect_data = subprocess.run(
+                    ['systemctl', 'is-active', '--quiet', 'omamobile-sit-data.service'], check=False).returncode == 0
+                print('Internet bearer dropped by the modem; setting it up again in 3 s', flush=True)
         elif ident == 0x070e:
             # IND_NTW_STATE_CHANGED: read the registration again soon (it
             # can come every second or two while the modem searches).
@@ -419,6 +596,8 @@ class Service:
             # No auto-answer: a client presents the call and the user answers.
             self.new_call(caller, 'incoming', 'ringing-in', mid)
             print('Incoming call ringing', flush=True)
+            # Now, not at the loop's next turn: a data setup holds the loop.
+            self.broadcast()
         elif ident == 0x0d04:
             kind, mid, state, cause = call_status(packet)
             if kind != 1:
@@ -434,10 +613,17 @@ class Service:
             call['since'] = time.time()
             if state == 6:
                 call['reason'] = 'terminated' if cause == 16 else 'error'
+                self.release_by.pop(call['id'], None)
                 if not self.live():
                     self.audio_stop()
-                    self.hangup_deadline = None
+            elif self.release_by.get(call['id'], (0, False))[1] and \
+                    call['state'] in ('dialing', 'ringing-out', 'active', 'held'):
+                # The dial or the answer with no reply did go through. A call
+                # that only rings on says nothing about the answer, and under
+                # a pending dial it's another call.
+                del self.release_by[call['id']]
             self.save_calls()
+            self.broadcast()
 
     def answer_carrier_request(self):
         if not self.manifest_setting:
@@ -460,6 +646,91 @@ class Service:
             # Not resent: the modem's own status (0x4601) or a reboot decides.
             print('Carrier manifest not accepted:', error, flush=True)
 
+    def reconnect(self):
+        """Set the internet bearer up again once the modem dropped it (listed
+        it gone). Waits while a call is live and while not packet-registered;
+        stops with the radio off. If the modem lists the CID again with its
+        setup record in place, nothing is needed. Otherwise the route service
+        is stopped (it holds rmnet's configuration), a bearer the modem still
+        lists without a setup record (a setup that timed out) is released
+        through its ownership record, a record the modem no longer lists is
+        cleared, and the bearer is set up with start-up's APN and IP type.
+        The route service is started again only if it was running when the
+        bearer dropped (mobile data on). A failed try comes back after 15 s,
+        doubling to 5 minutes, and every 30 minutes after the twelfth. A try
+        holds sitd's loop (up to about two minutes: settle, registration,
+        setup), so none starts while a call is live."""
+        if self.reconnect_at is None or time.monotonic() < self.reconnect_at or not self.internet_setup:
+            return
+        if self.radio == 'off':
+            print('Internet bearer not set up again: the radio is off', flush=True)
+            self.reconnect_at = None
+            return
+        if any(c['state'] != 'ringing-in' or time.time() - c.get('since', 0) < RING_LIMIT
+               for c in self.live()):
+            self.reconnect_at = time.monotonic() + 15
+            return
+        cid = data_call.INTERNET_CID
+        state_path, response_path = bearer_paths(cid)
+        try:
+            ps = self.client.request(0x0701, timeout=5)
+            if len(ps) < 4 or ps[0] not in (1, 5):
+                self.reconnect_at = time.monotonic() + 30
+                return
+            items = data_call.entries(self.client.request(0x0602, timeout=10))
+            listed = next((i for i in items if i[2] == cid), None)
+            if listed is not None and response_path.exists():
+                print('Internet bearer listed again by the modem; no setup needed', flush=True)
+                self.reconnect_at = None
+                return
+            # Mobile data turned on since the drop counts too.
+            self.reconnect_data = self.reconnect_data or subprocess.run(
+                ['systemctl', 'is-active', '--quiet', 'omamobile-sit-data.service'], check=False).returncode == 0
+            subprocess.run(['systemctl', 'stop', 'omamobile-sit-data.service'], check=False)
+            if listed is not None:
+                # Held by the modem with no setup response: a setup that timed
+                # out. Released through its record before a new one.
+                print('Internet bearer listed without its setup; releasing it first', flush=True)
+                data_call.deactivate(self.client, cid)
+                # The list as the release left it: the network can end the
+                # IMS bearer together with this one (#1170), and the check
+                # below must see that, not the list from before.
+                items = data_call.entries(self.client.request(0x0602, timeout=10))
+            else:
+                state_path.unlink(missing_ok=True)
+                response_path.unlink(missing_ok=True)
+            # The network can end the IMS bearer together with the internet
+            # one (2026-11-18 02:25, an empty list): its record then names a
+            # CID the modem no longer lists, and activate() refused every try
+            # ("unresolved bearer ownership") until a reboot. Gone from the
+            # list, it holds nothing to release.
+            ims_state, ims_response = bearer_paths(data_call.IMS_CID)
+            if ims_state.exists() and data_call.IMS_CID not in {i[2] for i in items}:
+                print('IMS bearer record cleared: the modem no longer lists CID', data_call.IMS_CID, flush=True)
+                ims_state.unlink()
+                ims_response.unlink(missing_ok=True)
+            self.reconnecting = True
+            try:
+                data_call.activate(self.client, self.internet_setup['apn'],
+                                   ip_type=self.internet_setup['ip_type'], on_event=self.event)
+            finally:
+                self.reconnecting = False
+        except (ModemError, TimeoutError, RuntimeError, ValueError, OSError) as error:
+            self.reconnect_tries += 1
+            # After twelve, every 30 minutes: the record is gone by then, so
+            # no later list would bring the reconnect back.
+            delay = 1800 if self.reconnect_tries >= 12 else min(15 * 2 ** (self.reconnect_tries - 1), 300)
+            self.reconnect_at = time.monotonic() + delay
+            print('Internet bearer setup again failed:', type(error).__name__, error,
+                  f'(try {self.reconnect_tries}; next in {delay} s)', flush=True)
+            return
+        self.reconnect_at = None
+        self.reconnect_tries = 0
+        print('Internet bearer set up again', flush=True)
+        if self.reconnect_data:
+            subprocess.run(['systemctl', 'start', 'omamobile-sit-data.service'], check=False)
+        self.publish()
+
     def poll(self):
         """Read-only network status every 30 s (and at once after a change)."""
         if time.monotonic() < self.next_poll:
@@ -470,15 +741,19 @@ class Service:
             self.sim = sim_status(self.client.request(0x0200, timeout=5))
         except (ModemError, TimeoutError, ValueError) as error:
             print('SIM status poll failed:', type(error).__name__, flush=True)
+        raw_radio = None
         try:
             value = self.client.request(0x0801, timeout=5)
             if len(value) >= 4:
-                self.radio = RADIO.get(struct.unpack_from('<I', value)[0], 'unknown')
+                raw_radio = struct.unpack_from('<I', value)[0]
+                self.radio = RADIO.get(raw_radio, 'unknown')
         except (ModemError, TimeoutError) as error:
             print('Radio state poll failed:', type(error).__name__, flush=True)
+        registered = False
         try:
             ps = self.client.request(0x0701, timeout=5)
             if len(ps) >= 4:
+                registered = ps[0] in (1, 5)
                 self.net['reg'] = {0: 'not-registered', 1: 'home', 2: 'searching', 3: 'denied',
                                    5: 'roaming'}.get(ps[0], 'unknown')
                 self.net['rat'] = RATS.get(ps[3], str(ps[3]))
@@ -494,6 +769,10 @@ class Service:
                 self.net.update(operator='', plmn='')
         except (ModemError, TimeoutError, ValueError) as error:
             print('Status poll failed:', type(error).__name__, flush=True)
+        # The S5400 answers GET_RADIO_POWER with 1 (STOP_NETWORK) at AT+CFUN=1
+        # while registered. Only this poll's own reads count, not a stale reg.
+        if raw_radio == 1 and registered:
+            self.radio = 'on'
         self.publish()
 
     def pump(self):
@@ -502,7 +781,8 @@ class Service:
             if packet is None:
                 break
             self.event(packet)
-        if self.hangup_deadline and time.monotonic() > self.hangup_deadline:
+        now = time.monotonic()
+        if any(now > self.release_by.get(call['id'], (now,))[0] for call in self.live()):
             self.release_unconfirmed = True
             unconfirmed_release(self.client, 'hangup deadline expired')
 
@@ -570,7 +850,8 @@ class Service:
                      radio=self.radio, sim=dict(self.sim),
                      ims='registered' if voice or sms else self.ims_state,
                      apn=dict(self.apn), data_available=self.apn.get('source') != 'none',
-                     emergency_numbers=list(EMERGENCY + (EMERGENCY_NO_SIM if self.sim['state'] == 'absent' else ())))
+                     emergency_numbers=list(EMERGENCY + (EMERGENCY_NO_SIM if self.sim['state'] == 'absent' else ())),
+                     network_time=self.network_time)
         calls = [{k: v for k, v in c.items() if k != 'modem_id'} for c in self.calls.values()]
         if public:
             # No numbers in the world-readable copy.
@@ -642,12 +923,50 @@ class Service:
         tmp.chmod(0o644)
         tmp.replace(path)
 
+    def follow_screen(self, now=None):
+        """Tell the modem when the panel goes off or on, as stock's RIL does:
+        with the screen off it sends the optional signal and dormancy reports
+        no more (calls, SMS and registration changes still come), so it wakes
+        the AP less. Off only when a backlight positively reads off; never
+        during a call (stock keeps the reports then, and screen-state refuses
+        it), and a failed request waits 30 s before the next try. Only with
+        [control] follow_screen = yes in modem-sit.conf."""
+        if not self.follow:
+            return
+        now = time.monotonic() if now is None else now
+        if now < self.next_screen_check:
+            return
+        self.next_screen_check = now + 2
+        states = []
+        for power in sorted(BACKLIGHT.glob('*/bl_power')):
+            try:
+                states.append(power.read_text().strip() != '0')
+            except OSError:
+                pass
+        if not states:
+            return
+        on = not any(states)
+        if on == self.screen_on or (not on and self.live()):
+            return
+        try:
+            self.dispatch(dict(action='screen-state', on=on))
+            print('Screen', 'on' if on else 'off', 'told to the modem', flush=True)
+        except (OSError, RuntimeError, ValueError) as e:
+            print('Screen state not sent:', e, flush=True)
+            self.next_screen_check = now + 30
+
     def dispatch(self, request):
         action = request.get('action')
         if action == 'screen-state':
             on = request.get('on')
             if type(on) is not bool:
                 raise ValueError('Screen state must be boolean')
+            hold = request.get('hold', 0)
+            if type(hold) is not int or not 0 <= hold <= 60:
+                raise ValueError('Screen hold must be 0 to 60 s')
+            if hold and not self.follow:
+                # The sleep hook, on a phone that doesn't follow the screen.
+                return dict(screen_on=self.screen_on, following=False)
             if not on and self.live():
                 raise RuntimeError('Call in progress')
             if on != self.screen_on:
@@ -661,6 +980,10 @@ class Service:
                 # reporting. Cache only after both replies succeed.
                 self.client.request(0x0928, struct.pack('<I', 0xffffffff if on else 0), timeout=5)
                 self.screen_on = on
+            if hold:
+                # The sleep hook's "off" with the panel still lit: keep
+                # follow_screen from taking it back before the freeze.
+                self.next_screen_check = time.monotonic() + hold
             return dict(screen_on=self.screen_on)
         if action == 'radio':
             # The rollback for a running registration short of a reboot:
@@ -714,7 +1037,7 @@ class Service:
                 raise RuntimeError('The carrier rejected the call')
             except (TimeoutError, OSError):
                 # Keep ownership and resolve queued status before any repeat.
-                self.hangup_deadline = time.monotonic() + 12
+                self.expect_release(call, setup=True)
                 raise RuntimeError('Call setup is uncertain; checking the modem')
             self.pump()
             return dict(call=call['id'], number=destination)
@@ -735,17 +1058,31 @@ class Service:
             if action == 'accept':
                 if call['state'] not in ('ringing-in', 'waiting'):
                     raise RuntimeError('Call is not ringing')
+                # A second accept while the first is under way (the earpiece
+                # set-up takes ~2 s with no feedback, and a tap repeats, or
+                # two clients answer): answered once. Sent again, the modem
+                # refused it (error 2) while the call went active.
+                if call.get('answering'):
+                    return {}
                 if len(self.live()) != 1:
                     raise RuntimeError('Call waiting is not supported yet')
+                call['answering'] = True
                 self.audio_start()
                 try:
                     # Ordinary voice, audio send/receive, no video.
                     self.client.request(0x0d02, struct.pack('<HHH', 1, 1, 0))
+                except ModemError:
+                    # The modem answered "no": nothing is uncertain, the call
+                    # still rings. The release deadline is for an unknown
+                    # outcome; armed here, it switched the radio off 12 s into
+                    # a call that a refused duplicate answer had left active.
+                    call['answering'] = False
+                    raise
                 except BaseException:
-                    self.hangup_deadline = time.monotonic() + 12
+                    self.expect_release(call, setup=True)
                     raise
             else:
-                self.hangup_deadline = time.monotonic() + 12
+                self.expect_release(call)
                 self.client.request(0x0d03, bytes([call['modem_id'], 1, 0]))
             self.pump()
             return {}
@@ -800,6 +1137,17 @@ def notify(message):
         sock.sendall(message.encode())
 
 
+def requester_gone(connection):
+    """Whether the other end has closed the connection. A client sends one
+    line and keeps its end open for the reply."""
+    if not select.select([connection], [], [], 0)[0]:
+        return False
+    try:
+        return connection.recv(1, socket.MSG_PEEK) == b''
+    except OSError:
+        return True
+
+
 def serve_one(service, connection, clients):
     """One request on one connection. True if the connection became a
     subscriber (the caller then keeps it open)."""
@@ -823,6 +1171,11 @@ def serve_one(service, connection, clients):
             connection.sendall(json.dumps(dict(ok=True, result=dict(subscribed=True))).encode() + b'\n')
             service.subscribe(connection)
             return True
+        if isinstance(request, dict) and request.get('action') == 'dial' and requester_gone(connection):
+            # It waited behind a slow request (an SMS may take 90 s a part)
+            # until its client gave up and reported the call as failed.
+            print('Dial dropped: the requester has gone', flush=True)
+            return False
         result = service.dispatch(request)
         response = dict(ok=True, result=result)
     except UnconfirmedRelease:
@@ -891,7 +1244,7 @@ def probe():
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Omarchy Mobile SIT RIL: calls, SMS and data registration')
+    parser = argparse.ArgumentParser(description='Omamobile SIT RIL: calls, SMS and data registration')
     parser.add_argument('--bringup', action='store_true', help='register a freshly booted CP first')
     parser.add_argument('--probe', action='store_true', help='read-only status queries, then exit')
     args = parser.parse_args()
@@ -942,8 +1295,11 @@ def main():
         notify('READY=1\nSTATUS=registered')
         print('Calls and SMS service ready', flush=True)
         # Set by a device whose modem sends signal reports only after it's
-        # told the screen is on (the Pixel 9a's drop-in), while nothing else
-        # sends the screen state yet. Never set on the 7 Pro.
+        # told the screen is on (the Pixel 9a's drop-in). Nothing else sends
+        # the screen state unless the owner sets [control] follow_screen =
+        # yes (off by default; the 7 Pro's device drop-in sets it since
+        # MODEM-PLAN M6 passed there), which then follows the panel from here
+        # on. Never set on the 7 Pro.
         if args.bringup and os.environ.get('OMAMOBILE_SIT_SCREEN_ON_AT_START') == '1' \
                 and service.screen_on is None:
             service.dispatch(dict(action='screen-state', on=True))
@@ -951,6 +1307,9 @@ def main():
         while not stopping:
             service.pump()
             service.poll()
+            if args.bringup:  # without it the service writes nothing to the modem
+                service.follow_screen()
+                service.reconnect()
             if time.monotonic() >= next_cp_check:
                 if not cp.online():
                     raise RuntimeError('CP left ONLINE; the modem unit keeps its crash record')

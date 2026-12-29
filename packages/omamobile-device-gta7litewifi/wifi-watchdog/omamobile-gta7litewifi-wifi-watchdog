@@ -1,0 +1,42 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# gta7litewifi: the gen4m driver sometimes stays "connected" but passes no
+# traffic (after a reconnect/roam, or 4-way handshake timeouts). If the
+# gateway stops answering 3 checks in a row, power-cycle the WMT Wi-Fi
+# function and reconnect.
+# It also often times out the 4-way handshake on a fresh connect after a
+# disconnect. Two timeouts in a row make NetworkManager ask for a new key;
+# with no agent to answer it fails with no-secrets and stops autoconnecting
+# that network until an explicit activation. So when Wi-Fi is down and a
+# saved network is in range, connect explicitly, and power-cycle after 3
+# failed checks (a power-cycle clears the handshake failures).
+# Runs from a 30 s timer.
+state=/run/omamobile-wifi-watchdog
+[ -e /run/omamobile-wifi-resuming ] && exit 0   # a resume hook is reconnecting
+[ -e /dev/wmtWifi ] || exit 0
+[ "$(nmcli -t -f WIFI radio)" = enabled ] || exit 0
+# NetworkManager is still connecting: give it time (it times out by itself).
+nmcli -t -f DEVICE,STATE con show --active | grep -qx 'wlan0:activating' && exit 0
+con=$(nmcli -t -f NAME,DEVICE,STATE con show --active | awk -F: '$2=="wlan0" && $3=="activated"{print $1}')
+gw=$(ip -4 route show default dev wlan0 2>/dev/null | awk '{print $3; exit}')
+if [ -n "$gw" ] && ping -c2 -W2 -I wlan0 "$gw" >/dev/null 2>&1 && [ "$(nmcli networking connectivity check 2>/dev/null)" = full ]; then rm -f "$state"; exit 0; fi
+if [ -z "$con" ]; then
+  # Disconnected on purpose (nmcli device disconnect, or from the shell): leave it.
+  [ "$(nmcli -g GENERAL.AUTOCONNECT device show wlan0 2>/dev/null)" = yes ] || { rm -f "$state"; exit 0; }
+  # No saved network in range (away from home): nothing to fix.
+  saved=$(nmcli -t -f NAME,TYPE con show | awk -F: '$2=="802-11-wireless"{print $1}' |
+    while read -r c; do nmcli -g 802-11-wireless.ssid con show "$c" 2>/dev/null; done)
+  seen=$(nmcli -t -f SSID dev wifi list --rescan auto 2>/dev/null)
+  grep -qxFf <(printf '%s\n' "$saved" | grep .) <<<"$seen" || { rm -f "$state"; exit 0; }
+  timeout 45 nmcli device connect wlan0 >/dev/null 2>&1 && { rm -f "$state"; exit 0; }
+fi
+n=$(( $(cat "$state" 2>/dev/null || echo 0) + 1 )); echo $n > "$state"
+[ $n -lt 3 ] && exit 0
+logger -t wifi-watchdog "no traffic to gateway ${gw:-none} for $n checks; power-cycling Wi-Fi"
+rm -f "$state"
+nmcli radio wifi off; sleep 2
+echo 0 > /dev/wmtWifi; sleep 2; echo 1 > /dev/wmtWifi; sleep 4
+nmcli radio wifi on; sleep 3
+if [ -n "$con" ]; then timeout 50 nmcli con up "$con" >/dev/null 2>&1
+else sleep 5; timeout 45 nmcli device connect wlan0 >/dev/null 2>&1; fi
+exit 0

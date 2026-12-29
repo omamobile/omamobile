@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# bin/omamobile-husky-speaker-cal-wait with a stand-in systemctl that reads
+# the unit states from files: nothing here asks the real systemd.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+fail() { printf 'not ok - speaker-cal-wait: %s\n' "$1" >&2; exit 1; }
+mkdir -p "$T/bin" "$T/s"
+cat > "$T/bin/systemctl" <<'STUB'
+#!/bin/bash
+[[ $1 == --system ]] && shift
+case $1 in
+  is-enabled) [[ -e $S/hang ]] && exit 124; [[ -e $S/enabled ]] && echo enabled || { echo disabled; false; } ;;
+  is-system-running) cat "$S/system" ;;
+  list-jobs) cat "$S/job" 2>/dev/null; true ;;
+  show) case "$3 $4" in
+      "ActiveState omamobile-husky-speaker-cal.service") cat "$S/state" ;;
+      "ActiveState omamobile-husky-aoc.service") cat "$S/aocstate" ;;
+      "ConditionTimestampMonotonic omamobile-husky-speaker-cal.service") cat "$S/cond" ;;
+    esac ;;
+esac
+STUB
+chmod +x "$T/bin/systemctl"
+setup() {  # setup STATE AOCSTATE COND SYSTEM [JOB]
+  rm -rf "$T/s"; mkdir -p "$T/s" "$T/aoc"; : > "$T/s/enabled"
+  echo "$1" > "$T/s/state"; echo "$2" > "$T/s/aocstate"; echo "$3" > "$T/s/cond"; echo "$4" > "$T/s/system"
+  [[ -z ${5:-} ]] || echo "$5" > "$T/s/job"
+}
+# prints the seconds the wait took; the cap is 3 s here
+wrun() {
+  local s=$SECONDS rc=0
+  env PATH="$T/bin:$PATH" S="$T/s" OMAMOBILE_SPK_DONE="$T/s/done" OMAMOBILE_AOC_NODE="$T/aoc" \
+    OMAMOBILE_SPK_WAIT_CAP=3 OMAMOBILE_SPK_WAIT_STEP=0.05 bash "$here/bin/omamobile-husky-speaker-cal-wait" 2>"$T/err" || rc=$?
+  [[ $rc == 0 ]] || fail "always exits 0 (got $rc)"
+  echo $((SECONDS - s))
+}
+setup activating active 123 starting; : > "$T/s/done"
+(( $(wrun) <= 1 )) || fail "a stamp that is there: no wait"
+setup activating active 123 starting; ( sleep 1.5; : > "$T/s/done" ) &
+w=$(wrun); wait; (( w >= 1 && w <= 2 )) || fail "activating, then the stamp: waits for it ($w s)"
+setup inactive activating 0 starting "12 omamobile-husky-speaker-cal.service start waiting"; ( sleep 1.5; : > "$T/s/done" ) &
+w=$(wrun); wait; (( w >= 1 && w <= 2 )) || fail "a queued start job behind the AoC start: waits for the stamp ($w s)"
+setup activating active 123 starting
+w=$(wrun); (( w >= 3 && w <= 4 )) || fail "still activating: gives up at the cap ($w s)"
+grep -q 'starting anyway' "$T/err" || fail "the cap is logged"
+setup inactive active 123 starting
+(( $(wrun) <= 1 )) || fail "condition checked and failed (inactive, no job): no wait"
+setup failed active 123 running
+(( $(wrun) <= 1 )) || fail "the unit failed without a stamp: no wait"
+setup inactive failed 0 starting
+(( $(wrun) <= 1 )) || fail "the AoC start failed: no wait"
+setup active active 123 running
+(( $(wrun) <= 1 )) || fail "the unit is done (active) without a stamp: no wait"
+setup inactive activating 123 running
+(( $(wrun) <= 1 )) || fail "the AoC start activating alone (no job, condition checked): no wait"
+setup inactive active 0 starting; ( sleep 1.5; : > "$T/s/done" ) &
+w=$(wrun); wait; (( w >= 1 && w <= 2 )) || fail "never tried while the boot is starting: waits ($w s)"
+setup activating activating 0 starting; rm "$T/s/enabled"
+(( $(wrun) <= 1 )) || fail "unit not enabled: no wait"
+setup activating activating 0 starting; rmdir "$T/aoc"
+(( $(wrun) <= 1 )) || fail "no AoC node: no wait"
+setup deactivating active 123 starting "12 omamobile-husky-speaker-cal.service start running"; ( sleep 1.5; : > "$T/s/done" ) &
+w=$(wrun); wait; (( w >= 1 && w <= 2 )) || fail "deactivating (start timeout) with its job listed: waits for the stamp ($w s)"
+setup reloading active 123 starting; ( sleep 1.5; : > "$T/s/done" ) &
+w=$(wrun); wait; (( w >= 1 && w <= 2 )) || fail "reloading: waits for the stamp ($w s)"
+setup activating active 123 starting; : > "$T/s/hang"
+(( $(wrun) <= 1 )) || fail "systemctl is-enabled times out: no wait"
+grep -q 'is-enabled timed out or printed nothing' "$T/err" || fail "a timed-out is-enabled is logged"
+setup "" active 123 starting
+(( $(wrun) <= 1 )) || fail "systemctl show prints nothing: no wait"
+grep -q 'show timed out or printed nothing' "$T/err" || fail "an empty show is logged"
+setup activating active 123 starting; rm "$T/s/enabled"
+wrun >/dev/null; [[ ! -s $T/err ]] || fail "a unit that is simply not enabled logs nothing"
+echo "ok - speaker-cal-wait: waits for the stamp while the unit or its job is under way (the AoC start alone is not a reason) (cap); no wait when not enabled, no AoC, condition failed, unit failed, AoC failed, or done; deactivating with a job and reloading wait; a timed-out or empty systemctl is logged and does not wait"

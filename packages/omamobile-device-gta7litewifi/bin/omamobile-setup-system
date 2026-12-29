@@ -1,0 +1,37 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Omamobile's system setup for the Samsung Galaxy Tab A7 Lite Wi-Fi (gta7litewifi):
+# UTF-8 locale, time zone, and NTP (run by omamobile-firstboot). Safe to rerun.
+#   omamobile-setup-system [timezone]
+set -euo pipefail
+
+# UTF-8 locale (Qt and Omarchy's tools expect one)
+sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+locale-gen >/dev/null
+echo "LANG=en_US.UTF-8" > /etc/locale.conf
+
+# Time: no persistent RTC battery is guaranteed, so keep NTP on
+if [[ -n ${1:-} ]]; then
+  ln -sf "/usr/share/zoneinfo/$1" /etc/localtime
+fi
+systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || true
+
+# Hardware identity (ARM64 DT has no DMI/SMBIOS, so Settings reads /etc/machine-info)
+if [[ ! -f /etc/machine-info ]]; then
+  cat >/etc/machine-info <<'EOF'
+CHASSIS="tablet"
+HARDWARE_VENDOR="Samsung"
+HARDWARE_MODEL="Galaxy Tab A7 Lite (SM-T220)"
+PRETTY_HOSTNAME="Galaxy Tab A7 Lite"
+EOF
+fi
+
+# Firewall before any network: nothing comes in except SSH over the USB cable
+# (usb0, 172.16.42.0/24). Wi-Fi gets no open port.
+if command -v ufw >/dev/null 2>&1; then
+  ufw --force default deny incoming >/dev/null
+  ufw --force default allow outgoing >/dev/null
+  ufw allow in on usb0 to any port 22 proto tcp >/dev/null
+  ufw --force enable >/dev/null
+  systemctl enable ufw >/dev/null 2>&1 || true
+fi

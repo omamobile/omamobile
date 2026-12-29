@@ -101,7 +101,7 @@ out=$(ov apply --sums "$t/sums" --root "$t/root" --run "$t/run" 2>&1) || fail "a
 same "$t/root/efs/nv_normal.bin" "$t/expect-normal" || fail "nv_normal.bin comes from the overlay"
 same "$t/root/efs/nv_protected.bin" "$t/base/efs/nv_protected.bin" || fail "nv_protected.bin comes from the base"
 same "$t/root/modem_userdata/state/made-up.dat" "$t/base/modem_userdata/state/made-up.dat" || fail "modem_userdata comes from the base"
-ls "$t/root/efs" | grep -q omamobile-nv-tmp && fail "no temporary files left in the copy"
+ls "$t/root/efs" | grep -c omamobile-nv-tmp >/dev/null && fail "no temporary files left in the copy"
 python3 lib/omamobile-modem-cp nv-check "$t/root/efs" "$t/root/efs_backup" 2>/dev/null || fail "the layered copy passes the stock checksum check"
 pass "layering: the overlay over the base, protected files from the base"
 
@@ -135,7 +135,7 @@ pass "identity and calibration files are never taken from the overlay"
 
 # 5. A corrupt overlay (one byte of a stored object) falls back to the base.
 rm -rf "$s" "$s".set-aside-*; cp -a "$t/good-store" "$s"
-obj=$(find "$s/objects" -type f -size +1k | head -1)
+obj=$(find "$s/objects" -type f -size +1k | sed -n 1p)
 printf '\x00' | dd of="$obj" bs=1 seek=10 conv=notrunc status=none
 boot
 out=$(ov apply --sums "$t/sums" --root "$t/root" --run "$t/run" 2>&1) || fail "apply with a corrupt overlay: $out"
@@ -148,7 +148,7 @@ for breakage in manifest mode symlink; do
   case $breakage in
     manifest) sed -i 's/ stop$/ timer/' "$s/MANIFEST" ;;
     mode) chmod 0755 "$s" ;;
-    symlink) obj=$(find "$s/objects" -type f | head -1); mv "$obj" "$t/elsewhere"; ln -s "$t/elsewhere" "$obj" ;;
+    symlink) obj=$(find "$s/objects" -type f | sed -n 1p); mv "$obj" "$t/elsewhere"; ln -s "$t/elsewhere" "$obj" ;;
   esac
   boot
   out=$(ov apply --sums "$t/sums" --root "$t/root" --run "$t/run" 2>&1) || fail "apply ($breakage): $out"
@@ -191,7 +191,7 @@ before=$(sha256sum "$s/MANIFEST")
 for point in object rename; do
   out=$(OMAMOBILE_MODEM_NV_OVERLAY_FAIL_AT=$point ov capture --sums "$t/sums" --root "$t/root" --run "$t/run" 2>&1) && fail "an injected failure ($point) fails the capture"
   [[ $(sha256sum "$s/MANIFEST") == "$before" ]] || fail "the old MANIFEST survives a failure at $point"
-  ov status --sums "$t/sums" | grep -q '^state: valid, 2 file' || fail "the old overlay still loads after a failure at $point"
+  ov status --sums "$t/sums" | grep -c '^state: valid, 2 file' >/dev/null || fail "the old overlay still loads after a failure at $point"
 done
 out=$(ov capture --sums "$t/sums" --root "$t/root" --run "$t/run" 2>&1) || fail "capture after the failures: $out"
 [[ ! -e $s/MANIFEST.tmp && $(find "$s/objects" -type f | wc -l) -eq 2 ]] || fail "the next capture cleans leftovers and old objects"
@@ -251,7 +251,7 @@ out=$(ov reset)
 modem_writes 0x88
 out=$(ov capture --sums "$t/sums" --root "$t/root" --run "$t/run" --reason stop 2>&1)
 [[ $out == *"reset in this boot"* && ! -e $s ]] || fail "after a reset the stop's capture keeps nothing: $out"
-ov status --sums "$t/sums" | grep -q '^state: none' || fail "status after a reset: none"
+ov status --sums "$t/sums" | grep -c '^state: none' >/dev/null || fail "status after a reset: none"
 ov reset --all >/dev/null
 [[ ! -e $s.set-aside-20990101T000000 ]] || fail "reset --all removes the set-aside copies"
 boot

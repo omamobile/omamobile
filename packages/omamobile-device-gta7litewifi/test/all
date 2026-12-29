@@ -1,0 +1,96 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+./build "$tmp/build"
+./install "$tmp/root" "$tmp/build"
+[[ -x $tmp/root/usr/bin/reboot-to ]]
+[[ -x $tmp/root/usr/bin/omamobile-setup-system ]]
+[[ -f $tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules ]]
+[[ -f $tmp/root/usr/lib/systemd/network/20-usb-gadget.network ]]
+[[ -f $tmp/root/usr/lib/systemd/system.conf.d/10-omamobile-watchdog.conf ]]
+[[ -L $tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-gta7litewifi-wifi.service ]]
+[[ -L $tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-gta7litewifi-cpus.service ]]
+[[ -L $tmp/root/etc/systemd/system/systemd-firstboot.service ]]
+grep -q 'KeepConfiguration=yes' "$tmp/root/usr/lib/systemd/network/20-usb-gadget.network"
+[[ -x $tmp/root/usr/bin/omamobile-bt-addr ]]
+[[ -x $tmp/root/usr/bin/omamobile-wifi-start ]]
+[[ -f $tmp/root/usr/lib/udev/rules.d/80-omamobile-bt-addr.rules ]]
+[[ -f $tmp/root/usr/lib/systemd/system/omamobile-bt-addr@.service ]]
+[[ -f $tmp/root/etc/NetworkManager/conf.d/15-omamobile-gta7litewifi-wifi.conf ]]
+[[ -f $tmp/root/usr/share/uwsm/env.d/20-omamobile-gta7litewifi-graphics ]]
+[[ -f $tmp/root/usr/share/alsa/ucm2/conf.d/mt6765-mt6357/samsung-gta7litewifi.conf ]]
+[[ -f $tmp/root/usr/share/alsa/ucm2/Samsung/gta7litewifi/HiFi.conf ]]
+[[ -x $tmp/root/usr/lib/systemd/system-sleep/10-gta7litewifi-wifi ]]
+[[ -x $tmp/root/usr/lib/systemd/system-sleep/20-gta7litewifi-usb ]]
+[[ -x $tmp/root/usr/bin/omamobile-gta7litewifi-wifi-watchdog ]]
+[[ -f $tmp/root/usr/lib/systemd/system/omamobile-gta7litewifi-wifi-watchdog.service ]]
+[[ -L $tmp/root/usr/lib/systemd/system/timers.target.wants/omamobile-gta7litewifi-wifi-watchdog.timer ]]
+[[ -L $tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-gta7litewifi-charge.service ]]
+[[ -f $tmp/root/usr/lib/udev/rules.d/99-omamobile-emmc-scheduler.rules ]]
+grep -q 'transparent_hugepage/enabled .* madvise' "$tmp/root/usr/lib/tmpfiles.d/60-gta7litewifi-thp.conf"
+[[ -f $tmp/root/usr/share/omamobile/hypr/device.lua ]]
+[[ -x $tmp/root/usr/bin/omamobile-gta7litewifi-sensor-proxy ]]
+[[ -x $tmp/root/usr/bin/omamobile-gta7litewifi-autorotate ]]
+# The sensor proxy drop-in takes the AoC requirement and condition off omamobile-sensors' unit
+dropin="$tmp/root/usr/lib/systemd/system/omamobile-sensor-proxy.service.d/10-gta7litewifi.conf"
+grep -qx 'Requires=' "$dropin"
+grep -qx 'ConditionPathExists=' "$dropin"
+grep -qx 'ExecStart=/usr/bin/omamobile-gta7litewifi-sensor-proxy' "$dropin"
+if [[ -f ../../device/gta7litewifi/device.conf ]]; then
+  cmp -s device.conf ../../device/gta7litewifi/device.conf || { echo "not ok - device.conf drifted from descriptor" >&2; exit 1; }
+fi
+[[ -f $tmp/root/etc/geoclue/conf.d/95-omamobile-gta7litewifi.conf ]]
+[[ -L $tmp/root/etc/systemd/system/omamobile-gnss-nmea.socket ]]
+grep -q 'parameters/launch' "$tmp/root/usr/bin/omamobile-wifi-start"
+grep -q '^PACKAGE=omamobile-device-gta7litewifi$' "$tmp/root/usr/share/omamobile/device.conf"
+
+# Verify storage and Bluetooth udev rule invariants
+srule="$tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+grep -q 'KERNEL=="mmcblk\[0-9\]".*MODE="0000"' "$srule"
+grep -q 'KERNEL=="mmcblk\[0-9\]boot\[01\]".*MODE="0000"' "$srule"
+grep -q 'KERNEL=="mmcblk\[0-9\]gp\[0-3\]".*MODE="0000"' "$srule"
+grep -q 'SUBSYSTEM=="mmc_rpmb".*MODE="0000"' "$srule"
+grep -q 'ENV{ID_PART_ENTRY_NAME}!="userdata".*ENV{UDISKS_IGNORE}="1"' "$srule"
+grep -q 'ENV{DEVTYPE}=="host"' "$tmp/root/usr/lib/udev/rules.d/80-omamobile-bt-addr.rules"
+
+# Exercise omamobile-wifi-start against stand-in device and sysfs/proc files
+wstate="$tmp/wifi-state"
+wdev="$tmp/wmtWifi"
+wlaunch="$tmp/wmt-launch"
+wcountry="$tmp/wifi-country"
+: > "$wdev"
+echo 0 > "$wlaunch"
+: > "$wcountry"
+OMAMOBILE_WIFI_STATE="$wstate" OMAMOBILE_WIFI_DEV="$wdev" \
+  OMAMOBILE_WMT_LAUNCH="$wlaunch" OMAMOBILE_WIFI_COUNTRY_PROC="$wcountry" \
+  OMAMOBILE_WIFI_COUNTRY=US \
+  "$tmp/root/usr/bin/omamobile-wifi-start"
+[[ $(cat "$wdev") == 1 && $(cat "$wlaunch") == 1 && $(cat "$wcountry") == US && ! -e $wstate/wifi-bringup-started ]]
+# Pre-existing marker skips bring-up and leaves device untouched
+: > "$wdev"
+echo "2026-12-03T00:00:00Z" > "$wstate/wifi-bringup-started"
+OMAMOBILE_WIFI_STATE="$wstate" OMAMOBILE_WIFI_DEV="$wdev" \
+  OMAMOBILE_WMT_LAUNCH="$wlaunch" OMAMOBILE_WIFI_COUNTRY_PROC="$wcountry" \
+  OMAMOBILE_WIFI_COUNTRY=US \
+  "$tmp/root/usr/bin/omamobile-wifi-start"
+[[ ! -s $wdev && -e $wstate/wifi-bringup-started ]]
+# --retry clears the stale marker and brings Wi-Fi up
+OMAMOBILE_WIFI_STATE="$wstate" OMAMOBILE_WIFI_DEV="$wdev" \
+  OMAMOBILE_WMT_LAUNCH="$wlaunch" OMAMOBILE_WIFI_COUNTRY_PROC="$wcountry" \
+  OMAMOBILE_WIFI_COUNTRY=US \
+  "$tmp/root/usr/bin/omamobile-wifi-start" --retry
+[[ $(cat "$wdev") == 1 && ! -e $wstate/wifi-bringup-started ]]
+# Write failure clears the marker rather than falsely reporting a hang next boot
+if [[ -w /dev/full ]]; then
+  if OMAMOBILE_WIFI_STATE="$wstate" OMAMOBILE_WIFI_DEV=/dev/full \
+      OMAMOBILE_WMT_LAUNCH="$wlaunch" OMAMOBILE_WIFI_COUNTRY_PROC="$wcountry" \
+      OMAMOBILE_WIFI_COUNTRY=US \
+      "$tmp/root/usr/bin/omamobile-wifi-start" 2>/dev/null; then
+    echo "not ok - omamobile-wifi-start should fail on write error" >&2; exit 1
+  fi
+  [[ ! -e $wstate/wifi-bringup-started ]]
+fi
+echo "ok - omamobile-device-gta7litewifi package staging"

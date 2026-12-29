@@ -7,6 +7,29 @@ function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
+// The rounded corners of a phone's glass. A device package says how round
+// they are (OMAMOBILE_SCREEN_CORNER_RADIUS: the radius of the circle that
+// matches the corner, in panel pixels, with OMAMOBILE_SCREEN_PANEL_WIDTH, the
+// panel's width in the same pixels: the Pixel 10a's are 145 and 1080). With
+// the screen's logical width that is the radius in logical pixels; 0 when
+// either is missing or makes no sense, as for a phone that says nothing.
+function cornerRadius(radiusPx, panelWidthPx, logicalWidth) {
+  var r = Number(radiusPx), w = Number(panelWidthPx), lw = Number(logicalWidth)
+  if (!(r > 0) || !(w > 0) || !(lw > 0) || r >= w / 2) return 0
+  return r * lw / w
+}
+
+// How far from the bottom edge a box inset `side` from the side edges must
+// end so that its lower corners stay `gap` inside a corner of `radius`
+// (logical pixels), and never less than `margin`. The circle only stands in
+// for the glass's curve, hence the gap.
+function cornerClearance(radius, side, margin, gap) {
+  var r = Number(radius) || 0, m = Number(margin) || 0, x = Math.max(0, Number(side) || 0)
+  if (r <= 0 || x >= r) return m
+  var dx = r - x
+  return Math.max(m, Math.ceil(r - Math.sqrt(r * r - dx * dx) + (Number(gap) || 0)))
+}
+
 // Manifest defaults, overlaid with the plugin's entry in shell.json
 // (`plugins: [{ "id": "omamobile.launcher", "columns": 5, ... }]`).
 // The drawer's columns (TOUCH-PLAN 2.4): the configured count across the
@@ -161,6 +184,8 @@ function speedOf(samples, now) {
 
 if (typeof module !== "undefined") {
   module.exports = {
+    cornerRadius: cornerRadius,
+    cornerClearance: cornerClearance,
     drawerColumns: drawerColumns,
     mergedSettings: mergedSettings,
     argv: argv,

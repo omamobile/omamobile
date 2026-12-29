@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: 0BSD
+#
+# lpac, the open local profile assistant (SGP.22) for eSIM chips: download,
+# enable, disable and delete eSIM profiles. Arch Linux ARM doesn't package it.
+# omamobile-modem-sit's omamobile-esim runs it with its "stdio" APDU driver and
+# answers the APDUs over the modem's SIT channel, so only that driver and the
+# curl HTTP driver are built (no PC/SC, QMI or MBIM: no such modem here).
+#
+# Pinned to a commit on lpac's main, not the 2.3.0 tag: 2.3.0's stdio driver
+# tests json_request() the wrong way round and stops after its first request
+# (fixed on main by 977c3243, "fix(driver): 'json_request' interface was
+# changed", lpac#399; reported as lpac#436). Move to the next tag once it
+# carries that fix.
+#  - BUILD_TESTING=OFF: lpac's unit tests need Criterion, which Arch Linux ARM
+#    doesn't package.
+#  - USE_SYSTEM_DEPS=ON: Arch's own cjson. lpac otherwise fetches a cJSON fork
+#    whose two changes (DaveGamble/cJSON#949, #955) are CMake-only: a newer
+#    policy maximum and use as a subproject. lpac's code needs neither.
+#  - Built only when named (tools/build-packages NAMED_ONLY): opt-in, for an
+#    owner who uses omamobile-esim.
+
+pkgname=lpac
+_commit=2b8cfbcd2cd1c42e6ca05997706bd7eabbebaf4d
+pkgver=2.3.0.r20261126.2b8cfbc
+pkgrel=2
+pkgdesc='Local profile assistant (SGP.22) for eSIM chips, built with the stdio APDU and curl HTTP drivers'
+arch=(aarch64)
+url='https://github.com/estkme-group/lpac'
+# AGPL-3.0-only: src/, driver/, utils/. LGPL-2.1-only: euicc/ (libeuicc;
+# upstream's other choice, its commercial licence, is not used).
+# GPL-2.0-only: utils/lpac/list.h. CC0-1.0: euicc/sha256.c. MIT: cjson-ext and
+# the build files.
+license=(AGPL-3.0-only LGPL-2.1-only GPL-2.0-only CC0-1.0 MIT)
+depends=(curl cjson)
+makedepends=(cmake)
+source=("$pkgname-$_commit.tar.gz::https://github.com/estkme-group/lpac/archive/$_commit.tar.gz")
+sha256sums=('d58268cae10ef55227ddefa084d6e46a1f1bf40f42c3f8ed83e2ffe3bb901c1d')
+
+build() {
+  cmake -S "$pkgname-$_commit" -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DUSE_SYSTEM_DEPS=ON \
+    -DBUILD_TESTING=OFF \
+    -DLPAC_WITH_APDU_PCSC=OFF \
+    -DLPAC_WITH_APDU_AT=OFF \
+    -DLPAC_WITH_HTTP_CURL=ON
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  local l
+  for l in AGPL-3.0-only LGPL-2.1-only GPL-2.0-only CC0-1.0 MIT; do
+    install -Dm644 "$pkgname-$_commit/LICENSES/$l.txt" "$pkgdir/usr/share/licenses/$pkgname/$l.txt"
+  done
+}

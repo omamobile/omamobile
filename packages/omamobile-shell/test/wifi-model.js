@@ -25,6 +25,19 @@ test("finds the Wi-Fi device by type, preferring a connected one", () => {
   assert.strictEqual(M.findDevice(null, WIFI), null)
 })
 
+test("prefers managed primary Wi-Fi over unmanaged or auxiliary interfaces", () => {
+  const awareUnmanaged = { type: WIFI, connected: false, nmManaged: false, name: "aware_nmi0" }
+  const p2pManaged = { type: WIFI, connected: false, nmManaged: true, name: "p2p-dev-wlan0" }
+  const awareManaged = { type: WIFI, connected: false, nmManaged: true, name: "aware_nmi0" }
+  const wlan0 = { type: WIFI, connected: false, nmManaged: true, name: "wlan0" }
+  const minimal = { type: WIFI, connected: false }
+  assert.strictEqual(M.findDevice([awareUnmanaged, wlan0], WIFI), wlan0)
+  assert.strictEqual(M.findDevice([p2pManaged, awareManaged, wlan0], WIFI), wlan0)
+  assert.strictEqual(M.findDevice([awareUnmanaged, p2pManaged], WIFI), p2pManaged)
+  assert.strictEqual(M.findDevice([awareUnmanaged], WIFI), awareUnmanaged)
+  assert.strictEqual(M.findDevice([minimal], WIFI), minimal)
+})
+
 test("signal strength becomes a clamped whole percentage", () => {
   assert.strictEqual(M.signalPercent(0.734), 73)
   assert.strictEqual(M.signalPercent(1.2), 100)

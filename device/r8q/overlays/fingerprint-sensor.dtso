@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Bring-up overlay: enable the Goodix GW9558 optical fingerprint AP power/reset
+ * node on Samsung Galaxy S20 FE (r8q). SPI bus (GPIO 20-23) remains XPU-owned
+ * by QSEE; this only exposes /dev/goodix_fp (gpio67 LDO + gpio131 reset) and
+ * /sys/class/fingerprint/fingerprint/*.
+ */
+
+/dts-v1/;
+/plugin/;
+
+&fingerprint_sensor {
+	status = "okay";
+};

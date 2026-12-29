@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Battery charging policy (temperature window, input limit from USB-C)
+After=systemd-udevd.service
+
+[Service]
+ExecStart=/usr/bin/omamobile-gta7litewifi-charge
+Restart=always
+RestartSec=5
+# If the policy stops, leave charging inhibited rather than unsupervised.
+ExecStopPost=/bin/sh -c 'echo inhibit-charge > /sys/class/power_supply/mt6370-charger/charge_behaviour || true'
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run as root on the phone from device/dodge/timesync. Installs the early
+# clock restore (timesyncd clock file) and enables it. The host units
+# dodge-timesync.service and dodge-timesync.timer stay on the host.
+set -eu
+cd "$(dirname "$0")"
+install -Dm755 omamobile-clock-load /usr/local/lib/omamobile/omamobile-clock-load
+install -Dm644 omamobile-clock-load.service /etc/systemd/system/omamobile-clock-load.service
+systemctl daemon-reload
+systemctl enable omamobile-clock-load.service
+echo "installed omamobile-clock-load; it runs at the next boot"

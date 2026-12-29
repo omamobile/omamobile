@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=CPUs: bring cpu1..7 online, schedutil rate limit, core power-down in idle
+DefaultDependencies=no
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c "for c in /sys/devices/system/cpu/cpu[1-7]/online; do [ -w \"$c\" ] && echo 1 > \"$c\" || true; done"
+# schedutil: at most one speed change per 4 ms (the default 1 ms made the governor thread the busiest task at idle)
+ExecStart=/bin/sh -c "for f in /sys/devices/system/cpu/cpufreq/policy*/schedutil/rate_limit_us; do echo 4000 > \"$$f\" || true; done"
+# let idle cores power off (cpu-off-b / cpu-off-l through the SSPM); without this only WFI is used
+ExecStart=/bin/sh -c "echo 1 > /sys/module/mt6765_mcdi/parameters/enable || true"
+
+[Install]
+WantedBy=multi-user.target

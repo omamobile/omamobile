@@ -9,7 +9,10 @@
 # what is left of the lock's budget, so a stuck Hyprland can't hold the
 # suspend. A power-key wake lights the display again (omamobile-keys wake).
 # It also tells the lock the display went dark (omarchy-shell lock dark,
-# patch 0023), so the glance is up on the next wake.
+# patch 0023), so the glance is up on the next wake. Because Hyprland commits
+# DPMS disable asynchronously, it then waits (within the remaining lock budget,
+# capped at 2 s) for connected internal DRM connectors to report dpms=Off so
+# systemd-sleep does not freeze the compositor while DECON is still scanning.
 #
 # Against Omarchy 4.0.6 (4.0.6-1).
 #
@@ -18,7 +21,7 @@
 diff --git i/bin/omarchy-system-sleep-lock w/bin/omarchy-system-sleep-lock
 --- i/bin/omarchy-system-sleep-lock
 +++ w/bin/omarchy-system-sleep-lock
-@@ -105,6 +105,25 @@
+@@ -105,6 +105,47 @@
    exit 1
  }
  
@@ -39,12 +42,34 @@ diff --git i/bin/omarchy-system-sleep-lock w/bin/omarchy-system-sleep-lock
 +  # display goes dark; tell it, as omamobile-keys and omamobile-sleepd do.
 +  timeout --kill-after=0.1s "$seconds" omarchy-shell lock dark >/dev/null 2>&1 || true
 +  timeout --kill-after=0.1s "$seconds" omarchy-brightness-display off >/dev/null 2>&1 || true
++  # Hyprland's DPMS disable is asynchronous (~0.35-0.5 s to commit on gs-decon):
++  # wait for connected internal DRM connectors to report dpms=Off (within the
++  # remaining budget, capped at 2 s) so systemd-sleep does not freeze Hyprland
++  # while the display controller is still scanning out at 120 Hz.
++  local drm_root=${OMARCHY_DRM_PATH:-/sys/class/drm} wait_end=$((10#${EPOCHREALTIME//[!0-9]/} / 1000 + 2000))
++  local conn dpms_on=0
++  while (( $(remaining_ms) > 0 && 10#${EPOCHREALTIME//[!0-9]/} / 1000 < wait_end )); do
++    dpms_on=0
++    for conn in "$drm_root"/card*-DSI-*/dpms "$drm_root"/card*-eDP-*/dpms "$drm_root"/card*-LVDS-*/dpms; do
++      [[ -r $conn ]] || continue
++      [[ -r ${conn%/*}/status && $(<"${conn%/*}/status") == connected ]] || continue
++      if [[ $(<"$conn") != Off ]]; then
++        dpms_on=1
++        break
++      fi
++    done
++    (( dpms_on == 0 )) && break
++    sleep 0.05
++  done
++  if (( dpms_on )); then
++    printf 'omarchy-system-sleep-lock: internal DRM connector still not Off before suspend\n' >&2
++  fi
 +}
 +
  # Request the lock before touching monitor state, so a stuck Hyprland IPC call
  # cannot consume the window before Quickshell has begun securing the session.
  request_lock
-@@ -114,7 +133,7 @@
+@@ -114,7 +155,7 @@
  # inside the reserve derive_budget_ms already held back for logind.
  while (( $(remaining_ms) > 0 )); do
    case $(lock_state) in

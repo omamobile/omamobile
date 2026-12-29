@@ -29,6 +29,35 @@ Item {
 
   function close() { if (home) home.sheet = "" }
 
+  // A widget's settings with edits Save hasn't taken (the settings sheet
+  // keeps this up to date), and whether leaving has been asked about.
+  property bool settingsUnsaved: false
+  property bool confirmDiscard: false
+  // Whether the widget being approved is on a page already (the approval
+  // sheet keeps this up to date): where its "Not now", and Back, lead.
+  property bool approvePlaced: false
+  onWhichChanged: { confirmDiscard = false; if (which !== "settings") settingsUnsaved = false }
+
+  // Leaving without Save (the scrim, the header's cross, Back): a widget's
+  // unsaved settings are asked about first. The footer then offers Discard
+  // changes beside Save, and nothing is dropped until that is tapped.
+  function askDiscard() {
+    confirmDiscard = true
+    if (home && typeof home.flash === "function") home.flash("Unsaved changes: save or discard them")
+  }
+  function requestClose() {
+    if (which === "settings" && settingsUnsaved) askDiscard()
+    else close()
+  }
+  // One level of Back (HomeModel.sheetBack).
+  function back() {
+    if (!home || which === "") return false
+    var to = HomeModel.sheetBack(which, settingsUnsaved, approvePlaced)
+    if (to === "ask") askDiscard()
+    else home.sheet = to
+    return true
+  }
+
   // Scroll into view (TOUCH-PLAN 1.7). The home surface shrinks above the
   // on-screen keyboard, and so do the sheets, but nothing moved a sheet's
   // Flickable to the field being typed in. keepInView scrolls `flick` so the
@@ -60,7 +89,7 @@ Item {
   Rectangle {
     anchors.fill: parent
     color: Qt.rgba(0, 0, 0, 0.35)
-    MouseArea { anchors.fill: parent; onClicked: sheets.close() }
+    MouseArea { anchors.fill: parent; onClicked: sheets.requestClose() }
   }
 
   // Omarchy's surface: its corners (Style.cornerRadius) and its popup
@@ -113,7 +142,7 @@ Item {
         iconText: "󰅖"
         iconSize: Style.font.iconLarge
         foreground: sheets.fg
-        onClicked: sheets.close()
+        onClicked: sheets.requestClose()
       }
     }
 
@@ -667,6 +696,8 @@ Item {
         const type = approveFlick.placeType
         return sheets.home.layout.pages.some(function(p) { return p.items.some(function(i) { return i.type === type }) })
       }
+      onPlacedChanged: sheets.approvePlaced = placed
+      Component.onCompleted: sheets.approvePlaced = placed
 
       Column {
         id: approveColumn
@@ -675,7 +706,7 @@ Item {
 
         Label {
           width: parent.width
-          text: "This OWL widget runs inside the home screen, as you. Omarchy Mobile read its file and lists everything it can do below. Nothing runs until you allow it, and if the widget changes what it runs, it asks again."
+          text: "This OWL widget runs inside the home screen, as you. Omamobile read its file and lists everything it can do below. Nothing runs until you allow it, and if the widget changes what it runs, it asks again."
         }
 
         Section {
@@ -780,7 +811,7 @@ Item {
         Label {
           width: parent.width
           text: (approveFlick.builtin
-            ? "A built-in widget: " + HomeModel.owlStoreId(sheets.home.owlApproveId) + " from the OWL widget store, reviewed there and shipped with Omarchy Mobile."
+            ? "A built-in widget: " + HomeModel.owlStoreId(sheets.home.owlApproveId) + " from the OWL widget store, reviewed there and shipped with Omamobile."
             : "From your widgets folder (" + UserWidgets.tildePath(sheets.home.widgetsDir, sheets.home.homeDir) + "/" + sheets.home.owlApproveId + "). Nobody reviewed it.")
             + " This is a guard rail, not a sandbox: an allowed command runs with your rights."
         }
@@ -965,6 +996,8 @@ Item {
             width: pagesColumn.width
             height: sheets.touch + 8
             property bool confirm: false
+            // The row may now be another page.
+            onLayoutChanged: confirm = false
 
             Rectangle {
               anchors.fill: parent
@@ -1144,15 +1177,29 @@ Item {
         }
         onHeightChanged: sheets.keepInView(settingsFlick)
 
-        // Fields write here; Save hands the patch to the layout.
+        // Fields write here; Save hands the patch to the layout. They show
+        // value(), not config: a layout replaced meanwhile (the location
+        // fills in, home.json is edited) would put the saved text back.
         property var patch: ({})
+        // Unsaved edits, for leaving without Save (sheets.requestClose, Back).
+        onPatchChanged: sheets.settingsUnsaved = HomeModel.settingsChanged(patch, config)
+        Component.onDestruction: sheets.settingsUnsaved = false
         function put(key, value) { var p = Object.assign({}, patch); p[key] = value; patch = p }
         function value(key) { return patch[key] !== undefined ? patch[key] : config[key] }
         property string failure: ""
         property bool busy: false
         // Remove's first tap; a different widget's settings start over.
         property bool confirmRemove: false
-        onItemChanged: confirmRemove = false
+        // Edits belong to one widget; the same one comes back as a new object
+        // whenever the layout is replaced, and keeps them.
+        property string patchFor: ""
+        onItemChanged: {
+          confirmRemove = false
+          var id = item ? item.id : ""
+          if (id === patchFor) return
+          patchFor = id
+          patch = ({})
+        }
 
         function save() {
           if (!item) return
@@ -1213,14 +1260,14 @@ Item {
             visible: settingsFlick.item && settingsFlick.item.type === "clock"
             width: parent.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
             placeholderText: "Time format (empty: follow the system)"
-            text: settingsFlick.config.timeFormat || ""
+            text: settingsFlick.value("timeFormat") || ""
             onTextEdited: settingsFlick.put("timeFormat", text)
           }
           TextField {
             visible: settingsFlick.item && settingsFlick.item.type === "clock"
             width: parent.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
             placeholderText: "Date format"
-            text: settingsFlick.config.dateFormat || ""
+            text: settingsFlick.value("dateFormat") || ""
             onTextEdited: settingsFlick.put("dateFormat", text)
           }
 
@@ -1261,7 +1308,7 @@ Item {
             visible: settingsFlick.item && settingsFlick.item.type === "weather"
             width: parent.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
             placeholderText: settingsFlick.value("useLocation") !== false ? "Place when there is no location" : "City or place"
-            text: settingsFlick.config.place || ""
+            text: settingsFlick.value("place") || ""
             onTextEdited: settingsFlick.put("place", text)
           }
           Row {
@@ -1291,7 +1338,7 @@ Item {
               id: noteEdit
               anchors.fill: parent
               anchors.margins: Style.spacing.lg
-              text: settingsFlick.config.text || ""
+              text: settingsFlick.value("text") || ""
               color: sheets.fg
               font.family: Style.font.family
               font.pixelSize: Style.font.title
@@ -1315,7 +1362,10 @@ Item {
               required property var modelData
               width: form.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
               placeholderText: modelData.hint
-              text: settingsFlick.config[modelData.key] !== undefined && settingsFlick.config[modelData.key] !== "" ? String(settingsFlick.config[modelData.key]) : ""
+              text: {
+                var v = settingsFlick.value(modelData.key)
+                return v !== undefined && v !== "" ? String(v) : ""
+              }
               inputMethodHints: modelData.key === "interval" ? Qt.ImhDigitsOnly : Qt.ImhNone
               onTextEdited: settingsFlick.put(modelData.key, text)
             }
@@ -1459,13 +1509,24 @@ Item {
             onClicked: settingsFlick.save()
           }
           SheetButton {
-            visible: !!sheets.settingsUserId
+            visible: !!sheets.settingsUserId && !sheets.confirmDiscard
             label: "Edit with AI"
             onClicked: sheets.home.openCreate("edit", sheets.settingsUserId)
           }
         }
+        // Asked about unsaved edits (Back, the cross, a tap outside): Discard
+        // changes takes Remove's place until it or Save is tapped.
         SheetButton {
           anchors.right: parent.right
+          visible: sheets.confirmDiscard
+          label: "Discard changes"
+          danger: true
+          armed: true
+          onClicked: sheets.close()
+        }
+        SheetButton {
+          anchors.right: parent.right
+          visible: !sheets.confirmDiscard
           label: settingsFlick.confirmRemove ? "Remove?" : "Remove"
           danger: true
           armed: settingsFlick.confirmRemove

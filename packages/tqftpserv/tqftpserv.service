@@ -1,0 +1,16 @@
+[Unit]
+Description=QRTR TFTP service
+
+[Service]
+ExecStart=/usr/bin/tqftpserv
+Restart=always
+StateDirectory=tqftpserv
+# Hardening: reads are served from the firmware class paths
+# (/lib/firmware among them), which ProtectSystem=strict keeps
+# readable but read-only; writes land only under the state directory.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tqftpserv
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -18,6 +18,11 @@
 # Docker images: omamobile-alarm-base:<tarball sha256> (the plain tarball)
 # and omamobile-alarm-build:<hash> (keyrings, repositories, base-devel).
 
+# Plain http on purpose: os.archlinuxarm.org's TLS certificate does not
+# match the hostname (it is issued for archlinuxarm.org), so https fails
+# curl's verification. The download is not trusted on transport anyway:
+# alarm_fetch checks the tarball against its MD5 file and a detached
+# signature whose VALIDSIG must name the pinned key below.
 ALARM_URL=${ALARM_URL:-http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz}
 # Arch Linux ARM Build System <builder@archlinuxarm.org>
 ALARM_KEY=68B3537F39A313B3E574D06777193F152BDBE6A6
@@ -57,6 +62,8 @@ alarm_die() { printf '\e[31merror:\e[0m %s\n' "$*" >&2; exit 1; }
 # enabled and its flags: line must contain F, or the container cannot run it.
 alarm_require_binfmt() {
   local node=/proc/sys/fs/binfmt_misc/aarch64-linux
+  # An aarch64 laptop runs the container natively: no emulator needed
+  [[ $(uname -m) == aarch64 ]] && return 0
   if [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]]; then
     return 0
   fi
@@ -200,7 +207,7 @@ alarm_base_image() {
 }
 
 # The build image: the base plus initialised keyrings (Arch Linux ARM's,
-# Omarchy's from this laptop, Omarchy Mobile's from packages/, and
+# Omarchy's from this laptop, Omamobile's from packages/, and
 # $ALARM_LOCAL_KEY when set, which is part of the image's hash), the build
 # pacman.conf, base-devel, arch-install-scripts and a "builder" user with
 # this laptop's uid. Prints its tag. $1: the repository root.

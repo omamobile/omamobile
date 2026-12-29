@@ -24,8 +24,11 @@ rest starts the next chunk, so each pass stays short (about 0.5 s for up to
 Prints one JSON line per pass, {"text", "secs", "ms"}, or one status line
 and exits: {"status": "no-model" | "no-voxtype" | "no-audio"}. It ends on
 SIGTERM or SIGINT (the bar stops it when listening ends), when the capture
-ends, and after MAX_SECONDS whatever happens, so the microphone is never
-left open. --from WAV feeds a 16 kHz mono WAV (- for stdin) instead of the microphone, at
+ends, and a little after Voxtype's longest recording ([audio]
+max_duration_secs, see max_seconds) whatever happens, so the microphone is
+never left open. The loop keeps that limit, and the kernel keeps a second one a
+little later (an alarm with SIGALRM's default action), for a loop that no
+longer runs. --from WAV feeds a 16 kHz mono WAV (- for stdin) instead of the microphone, at
 --speed times real time: a check of the whole loop without recording.
 
 OMAMOBILE_VOXTYPE names the voxtype binary (tests use a fake one)."""
@@ -52,7 +55,14 @@ CUT_FROM, CUT_TO = 2.5, 0.5
 FRAME = 0.05
 # int16 RMS below which a chunk is silence (Whisper invents words for it)
 SILENCE_RMS = 120
-MAX_SECONDS = 75
+# The loop ends this long after Voxtype's own limit for a recording, which is
+# 60 s unless the config says otherwise and 10 minutes at most in the bar's
+# settings.
+MARGIN = 15
+MIN_SECONDS, MAX_SECONDS = 60, 600
+# The kernel's limit comes this long after the loop's own: room for the pass
+# under way to end.
+LIMIT_MARGIN = 15
 # A pass longer than this is dropped (killed): with a short context, Whisper
 # now and then loops on a chunk that is mostly silence ("for
 # alternatively.", 5.9 s on the Pixel 7 Pro); the next pass catches up.
@@ -84,6 +94,23 @@ def daemon_model(config_text):
             if m:
                 return m.group(1)
     return "base.en"
+
+
+def max_seconds(config_text):
+    """How long the loop may run: [audio]'s max_duration_secs in the user's
+    voxtype config, kept between MIN_SECONDS and MAX_SECONDS, plus MARGIN."""
+    section, longest = "", MIN_SECONDS
+    for line in str(config_text or "").split("\n"):
+        line = line.strip()
+        m = re.match(r"^\[([^\]]+)\]$", line)
+        if m:
+            section = m.group(1).strip()
+            continue
+        m = re.match(r"^max_duration_secs\s*=\s*(\d+)", line)
+        if section == "audio" and m:
+            longest = int(m.group(1))
+            break
+    return min(max(longest, MIN_SECONDS), MAX_SECONDS) + MARGIN
 
 
 def pick_model(installed, config_text):
@@ -189,22 +216,54 @@ def nice_child():
         pass
 
 
+# Set by the signal handler and read by the loop. A plain assignment, and no
+# threading.Event: a handler runs in the main thread between two of its
+# bytecodes and must not take a lock that thread may be holding. Event.set()
+# takes the event's own lock, and Event.wait() holds that lock for a few
+# bytecodes on every round of the loop. A SIGTERM that landed there blocked
+# the main thread for good while the capture thread went on: on a Pixel 9a
+# the microphone stayed open for 1 h 54 min, with the audio piling up in
+# memory, and the loop's own limit was no help, since the loop was the
+# thread that was blocked.
+STOP = [False]
+
+
+def request_stop(*_):
+    """The SIGTERM and SIGINT handler."""
+    STOP[0] = True
+    for p in list(CURRENT):
+        p.kill()
+
+
+def arm_limit(seconds):
+    """The limit the kernel keeps: SIGALRM, with its default action, ends the
+    process after seconds whatever its threads are doing, and its children go
+    with it (die_with_parent)."""
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(int(seconds))
+
+
 def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
 
 class Capture:
-    """The audio so far, filled by a thread."""
+    """The audio from the last commit on, filled by a thread."""
 
     def __init__(self):
         self.pcm = bytearray()
+        self.start = 0  # the sample pcm begins at
         self.lock = threading.Lock()
         self.ended = False
         self.proc = None
 
-    def snapshot(self):
+    def since(self, start):
+        """The audio from sample start on. What came before it is dropped: a
+        long recording would otherwise be copied whole on every look."""
         with self.lock:
+            del self.pcm[:(start - self.start) * BYTES]
+            self.start = start
             return bytes(self.pcm)
 
     def feed(self, read, pace=None):
@@ -293,14 +352,10 @@ def run(args):
         return 0
 
     cap = Capture()
-    stopping = threading.Event()
-
-    def on_signal(*_):
-        stopping.set()
-        for p in list(CURRENT):
-            p.kill()
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    limit = max_seconds(config_text)
+    arm_limit(limit + LIMIT_MARGIN)
 
     try:
         if args.get("from"):
@@ -313,20 +368,22 @@ def run(args):
 
     began = time.monotonic()
     committed, start, last_end, passes = "", 0, 0, 0
-    while not stopping.is_set() and time.monotonic() - began < MAX_SECONDS:
-        pcm = cap.snapshot()
-        total = len(pcm) // BYTES
+    while not STOP[0] and time.monotonic() - began < limit:
+        pcm = cap.since(start)
+        total = start + len(pcm) // BYTES
         step_now = plan(total, start, last_end, step)
         if step_now is None:
             if cap.ended:
                 break
-            stopping.wait(0.1)
+            # a signal's handler runs at once and the sleep then goes on to
+            # its end, so a stop is seen a tenth of a second later at most
+            time.sleep(0.1)
             continue
         if step_now[0] == "commit":
-            end = quietest_cut(pcm, step_now[2], step_now[3])
+            end = start + quietest_cut(pcm, step_now[2] - start, step_now[3] - start)
         else:
             end = step_now[2]
-        piece = pcm[start * BYTES:end * BYTES]
+        piece = pcm[:(end - start) * BYTES]
         last_end = total
         if rms(piece) < SILENCE_RMS:
             if step_now[0] == "commit":
@@ -337,9 +394,13 @@ def run(args):
             text = transcribe(voxtype, model_path, piece, pass_timeout(step))
         except (OSError, ValueError, subprocess.TimeoutExpired):
             text = None
-        if stopping.is_set():
+        if STOP[0]:
             break
         if text is None:
+            # The next pass catches up, but the chunk grows with each one that
+            # fails: past twice its length its words are given up.
+            if step_now[0] == "commit" and total - start >= 2 * COMMIT * RATE:
+                start = end
             continue
         passes += 1
         if step_now[0] == "commit":
@@ -349,6 +410,7 @@ def run(args):
         emit({"text": join(committed, text), "secs": round(total / RATE, 2),
               "ms": int((time.monotonic() - t0) * 1000), "model": model})
     cap.stop()
+    signal.alarm(0)
     return 0
 
 

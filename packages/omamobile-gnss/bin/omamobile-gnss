@@ -53,8 +53,15 @@ state() { systemctl "$1" "$2" 2>/dev/null || true; }
 
 # The chip's power: the GNSS rails (world-readable, unlike debugfs). No
 # vdd_gnss_core regulator means sec_acpm isn't loaded, so the rails are off.
+# On the Pixel 9a and 10a (gnss-slsi) the receiver is a core in the modem,
+# with no rail of its own: "modem" when its runtime (gnssd in the modem's
+# chroot) is up, which needs the CP online.
 powered() {
   local r
+  if [[ $ROOT == */gnss-slsi/root ]]; then
+    pgrep -x gnssd >/dev/null 2>&1 && echo modem || echo no
+    return
+  fi
   for r in /sys/class/regulator/regulator.*; do
     [[ $(cat "$r/name" 2>/dev/null) == vdd_gnss_core ]] || continue
     [[ $(cat "$r/state" 2>/dev/null) == enabled ]] && echo yes || echo no
@@ -97,7 +104,7 @@ status() {
       none|unknown) echo "orbit predictions (LTO): $lto" ;;
       *) echo "orbit predictions (LTO): ${lto} h old" ;;
     esac
-    [[ -d $ROOT ]] || echo "vendor files: missing ($ROOT; tools/extract-vendor-chroot -p gnss, or -p gnss-slsi -d tegu)"
+    [[ -d $ROOT ]] || echo "vendor files: missing ($ROOT; tools/extract-vendor-chroot -p gnss, or -p gnss-slsi -d tegu or -d stallion)"
   fi
 }
 

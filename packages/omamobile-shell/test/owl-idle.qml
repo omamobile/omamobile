@@ -36,6 +36,11 @@ Item {
   property int frames: 0
 
   OwlScheduler { id: scheduler }
+  // A scheduler nobody registered with: the default home screen has no OWL widget.
+  OwlScheduler { id: bare }
+  property bool softwareRender: false
+  property bool panelOff: false
+  OwlScheduler { id: gated; paused: false; stopped: top.softwareRender && top.panelOff }
 
   OwlWidget {
     id: owl
@@ -129,15 +134,19 @@ Item {
       tryVerify(function() { return scheduler.framing }, 1000)
     }
 
+    // tickDelay() returns the time to the next boundary, so in the last
+    // second of a hidden period the paused delay is legitimately shorter
+    // than a tick. Step over that boundary before pausing, or checks
+    // below assert something untrue about one second in every
+    // hiddenTickMs (it failed in CI that way).
+    function stepPastPausedBoundary() {
+      if (Phone.tickDelay(Date.now(), true) <= Phone.CLOCK.tickMs + 100)
+        wait(Phone.CLOCK.tickMs + 120)
+    }
+
     function test_5_paused_home_stops_frames_and_slows_the_tick() {
       verify(scheduler.tickInterval <= Phone.CLOCK.tickMs + 5)
-      // tickDelay() returns the time to the next boundary, so in the last
-      // second of a hidden period the paused delay is legitimately shorter
-      // than a tick. Step over that boundary before pausing, or the check
-      // below asserts something untrue about one second in every
-      // hiddenTickMs (it failed in CI that way).
-      if (Phone.tickDelay(Date.now(), true) <= Phone.CLOCK.tickMs + 5)
-        wait(Phone.CLOCK.tickMs + 20)
+      stepPastPausedBoundary()
       scheduler.paused = true
       tryVerify(function() { return !scheduler.framing }, 500, "covered or off: no frames")
       verify(scheduler.tickInterval > Phone.CLOCK.tickMs + 5, "the tick slows while paused (" + scheduler.tickInterval + " ms)")
@@ -183,6 +192,60 @@ Item {
       scheduler.setAnimating(quick, false)
       scheduler.setAnimating(heavy, false)
       scheduler.paused = false
+    }
+
+    function test_8_no_widgets_means_no_tick() {
+      // With no client registered, the 1 Hz tick must not run at all,
+      // armed on the first registration and disarmed when the last widget leaves.
+      compare(bare.ticking, false, "a home screen with no OWL widget wakes the shell for nothing")
+      const guest = { key: "guest", active: true, tick: function() {}, frame: function() {}, cost: function() { return 0 } }
+      bare.add(guest)
+      tryVerify(function() { return bare.ticking }, 1500, "the first widget arms the tick")
+      verify(bare.tickInterval <= Phone.CLOCK.tickMs + 5)
+      stepPastPausedBoundary()
+      bare.paused = true
+      verify(bare.ticking, "paused still ticks (slowly) while a widget is registered")
+      verify(bare.tickInterval > Phone.CLOCK.tickMs + 5, "the tick slows while paused (" + bare.tickInterval + " ms)")
+      bare.paused = false
+      bare.remove(guest)
+      compare(bare.ticking, false, "the last widget leaving disarms the tick")
+    }
+
+    function test_9_stopped_disarms_tick_and_frames() {
+      top.shown = true
+      scheduler.setAnimating(owl, true)
+      tryVerify(function() { return scheduler.framing && scheduler.ticking }, 1500)
+      scheduler.stopped = true
+      compare(scheduler.ticking, false)
+      compare(scheduler.framing, false)
+      scheduler.stopped = false
+      tryVerify(function() { return scheduler.framing && scheduler.ticking }, 1500)
+      scheduler.setAnimating(owl, false)
+    }
+
+    function test_10_panel_off_stops_only_under_software_backend() {
+      const guest = { key: "gated", active: true, tick: function() {}, frame: function() {}, cost: function() { return 0 } }
+      gated.add(guest)
+      tryVerify(function() { return gated.ticking }, 1500)
+
+      // Default/GPU backend: panelOff leaves OWL clock running.
+      top.softwareRender = false
+      top.panelOff = true
+      compare(gated.stopped, false)
+      compare(gated.ticking, true, "default/GPU keeps OWL tick running while panel is off")
+
+      // Software backend: panelOff stops OWL clock.
+      top.softwareRender = true
+      compare(gated.stopped, true)
+      compare(gated.ticking, false, "software backend stops OWL tick while panel is off")
+
+      top.panelOff = false
+      compare(gated.stopped, false)
+      tryVerify(function() { return gated.ticking }, 1500)
+
+      gated.remove(guest)
+      top.softwareRender = false
+      top.panelOff = false
     }
   }
 }

@@ -5,8 +5,7 @@
 # exits at the first match, the writer can get SIGPIPE, and pipefail then
 # fails the pipeline, so a check fails at random, or an "&& fail" check
 # passes. Use grep -c ... >/dev/null, which reads all its input. Comment lines
-# don't count. Left out: packages/omamobile-modem/test/nv-overlay until the
-# fix for #457 lands; and acpm-stage, aoc-stage, fingerprint-capture,
+# don't count. Left out: acpm-stage, aoc-stage, fingerprint-capture,
 # husky-deadman and wifi-w1-capture in tools/, whose remaining hits are
 # command strings run on the phone through tools/phone-ssh, in the phone's
 # shell without pipefail. tools/lib's files are sourced by pipefail scripts,
@@ -28,7 +27,7 @@ done
 # matched no file and the scan passed without reading a package test (#587):
 # each pathspec has to add a script to the scan.
 scan=(tests 'packages/*/test/*' bin tools rootfs)
-skip=(':(exclude)tests/grep-q-pipes' ':(exclude)packages/omamobile-modem/test/nv-overlay'
+skip=(':(exclude)tests/grep-q-pipes'
   ':(exclude)tools/'{acpm-stage,aoc-stage,fingerprint-capture,husky-deadman,wifi-w1-capture})
 pipefail_scripts() { git grep -l 'set -[a-z]*o pipefail' -- "$@" "${skip[@]}"; }
 for spec in "${scan[@]}"; do
