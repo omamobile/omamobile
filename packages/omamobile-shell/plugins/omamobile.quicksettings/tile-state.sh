@@ -38,45 +38,38 @@
 t() { timeout 3 "$@" 2>/dev/null; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# airplane
-if have rfkill; then
+# A private scratch directory for the concurrent probes. mktemp -d first, then
+# mktemp in the user's runtime directory; as a last resort a mkdir -m 700 with
+# no -p, which fails instead of accepting a directory someone else made first.
+rtd=${XDG_RUNTIME_DIR:-/tmp}
+tmp=$(mktemp -d 2>/dev/null) || tmp=$(mktemp -d -p "$rtd" 2>/dev/null) ||
+  { tmp="$rtd/omamobile-tile-state.$$"; mkdir -m 700 "$tmp" 2>/dev/null; } || {
+    echo "tile-state.sh: no private scratch directory" >&2; exit 1; }
+trap 'rm -rf "$tmp"' EXIT
+
+# airplane: read /sys/class/rfkill directly (zero fork) when present, falling
+# back to rfkill(8). OMAMOBILE_RFKILL_SYSFS overrides the sysfs path for tests.
+rfkill_dir=${OMAMOBILE_RFKILL_SYSFS:-/sys/class/rfkill}
+n_rf=0 b_rf=0
+for rf in "$rfkill_dir"/rfkill*; do
+  [ -r "$rf/type" ] && [ -r "$rf/soft" ] || continue
+  read -r rtype < "$rf/type"
+  case $rtype in
+    wlan|bluetooth|wwan)
+      n_rf=$((n_rf + 1))
+      read -r rsoft < "$rf/soft"
+      [ "$rsoft" = 1 ] && b_rf=$((b_rf + 1))
+      ;;
+  esac
+done
+if [ "$n_rf" -gt 0 ]; then
+  if [ "$b_rf" -eq "$n_rf" ]; then echo "airplane=on"; else echo "airplane=off"; fi
+elif have rfkill; then
   t rfkill -rn -o TYPE,SOFT | awk '
     $1 == "wlan" || $1 == "bluetooth" || $1 == "wwan" { n++; if ($2 == "blocked") b++ }
     END { print "airplane=" (n == 0 ? "none" : (b == n ? "on" : "off")) }'
 else
   echo "airplane=none"
-fi
-
-# hotspot
-if have nmcli; then
-  if t nmcli -t -f NAME connection show --active | grep -cx Hotspot >/dev/null; then
-    echo "hotspot=on"
-  else
-    echo "hotspot=off"
-  fi
-else
-  echo "hotspot=none"
-fi
-
-# powerprofile
-profile=$(have powerprofilesctl && t powerprofilesctl get)
-echo "powerprofile=${profile:-none}"
-
-# theme
-if have omarchy-theme-color; then
-  echo "theme_mode=$(t omarchy-theme-color mode)"
-fi
-name_file="$HOME/.local/state/omarchy/current/theme.name"
-[ -r "$name_file" ] && echo "theme_name=$(head -n1 "$name_file")"
-
-# nightlight
-if have hyprsunset && have omarchy-toggle-nightlight; then
-  case $(t omarchy-toggle-nightlight --status) in
-    *'"enabled":true'*) echo "nightlight=on" ;;
-    *) echo "nightlight=off" ;;
-  esac
-else
-  echo "nightlight=none"
 fi
 
 # stayawake
@@ -86,31 +79,86 @@ else
   echo "stayawake=off"
 fi
 
-# record
-if have omamobile-screenrecord && have wf-recorder; then
-  echo "record=$(t omamobile-screenrecord status || echo off)"
-else
-  echo "record=none"
-fi
+# theme_name
+name_file="$HOME/.local/state/omarchy/current/theme.name"
+[ -r "$name_file" ] && { read -r tname < "$name_file"; echo "theme_name=$tname"; }
+
+# Run IPC and CLI probes concurrently so the sheet doesn't wait for their
+# serial sum (especially Python powerprofilesctl, which is replaced by a direct
+# busctl D-Bus property read when busctl is available).
+(
+  if have nmcli; then
+    if t nmcli -t -f NAME connection show --active | grep -cx Hotspot >/dev/null; then
+      echo "hotspot=on"
+    else
+      echo "hotspot=off"
+    fi
+  else
+    echo "hotspot=none"
+  fi
+) > "$tmp/hotspot" &
+
+(
+  profile=""
+  if have busctl; then
+    raw=$(t busctl --system get-property org.freedesktop.UPower.PowerProfiles \
+      /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles ActiveProfile)
+    case $raw in
+      's "'*'"') q='"'; profile=${raw#s $q}; profile=${profile%$q} ;;
+    esac
+  fi
+  [ -n "$profile" ] || profile=$(have powerprofilesctl && t powerprofilesctl get)
+  echo "powerprofile=${profile:-none}"
+) > "$tmp/powerprofile" &
+
+(
+  if have omarchy-theme-color; then
+    echo "theme_mode=$(t omarchy-theme-color mode)"
+  fi
+) > "$tmp/theme_mode" &
+
+(
+  if have hyprsunset && have omarchy-toggle-nightlight; then
+    case $(t omarchy-toggle-nightlight --status) in
+      *'"enabled":true'*) echo "nightlight=on" ;;
+      *) echo "nightlight=off" ;;
+    esac
+  else
+    echo "nightlight=none"
+  fi
+) > "$tmp/nightlight" &
+
+(
+  if have omamobile-screenrecord && have wf-recorder; then
+    echo "record=$(t omamobile-screenrecord status || echo off)"
+  else
+    echo "record=none"
+  fi
+) > "$tmp/record" &
 
 # dictation: the daemon writes idle, recording or transcribing to its state
 # file (state_file = "auto" in Omarchy's voxtype config). A stale file
 # outlives a stopped daemon, so the user service has to be active too.
-if have voxtype; then
-  if t systemctl --user is-active --quiet voxtype.service; then
-    vstate=
-    [ -n "${XDG_RUNTIME_DIR:-}" ] && vstate=$(head -n1 "$XDG_RUNTIME_DIR/voxtype/state" 2>/dev/null)
-    case $vstate in
-      recording) echo "dictation=on" ;;
-      transcribing) echo "dictation=busy" ;;
-      *) echo "dictation=off" ;;
-    esac
+(
+  if have voxtype; then
+    if t systemctl --user is-active --quiet voxtype.service; then
+      vstate=
+      [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -r "$XDG_RUNTIME_DIR/voxtype/state" ] && read -r vstate < "$XDG_RUNTIME_DIR/voxtype/state"
+      case $vstate in
+        recording) echo "dictation=on" ;;
+        transcribing) echo "dictation=busy" ;;
+        *) echo "dictation=off" ;;
+      esac
+    else
+      echo "dictation=down"
+    fi
   else
-    echo "dictation=down"
+    echo "dictation=none"
   fi
-else
-  echo "dictation=none"
-fi
+) > "$tmp/dictation" &
+
+wait
+cat "$tmp/hotspot" "$tmp/powerprofile" "$tmp/theme_mode" "$tmp/nightlight" "$tmp/record" "$tmp/dictation" 2>/dev/null
 
 # data: the daemon's public state is world-readable; the bearer service's
 # state is what "data on|off" switches.

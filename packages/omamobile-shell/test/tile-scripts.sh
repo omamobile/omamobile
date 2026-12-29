@@ -12,7 +12,7 @@ pass() { printf 'ok - %s\n' "$1"; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fake=$tmp/bin; basic=$tmp/basic; log=$tmp/log
 mkdir -p "$fake" "$basic" "$tmp/home/.local/state/omarchy/current" "$tmp/state"
-for tool in sh awk sort cat head grep mkdir rm timeout printf; do
+for tool in sh awk sort cat head grep mkdir mktemp rm timeout printf; do
   ln -s "$(command -v "$tool")" "$basic/$tool"
 done
 : >"$log"
@@ -40,7 +40,7 @@ stub omarchy-powerprofiles-set 'echo "powerprofiles $*" >>'"$log"
 stub omamobile-sit 'echo "sit $*" >>'"$log"
 stub pgrep 'exit 1'
 
-run() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" PATH="$fake:$basic" sh "$@"; }
+run() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_RFKILL_SYSFS="$tmp/no-rfkill" PATH="$fake:$basic" sh "$@"; }
 
 printf 'wlan unblocked\nbluetooth blocked\nnfc unblocked\n' >"$tmp/state/rfkill"
 echo dark >"$tmp/state/mode"
@@ -100,7 +100,8 @@ pass "tile-action.sh refuses unknown tiles and states"
 # network code never reaches the status; an operator name does.
 ln -sf "$(command -v python3)" "$basic/python3"
 sit_state() { printf '%s\n' "$1" >"$tmp/state/sit.json"; env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" \
-  OMAMOBILE_SIT_STATE="$tmp/state/sit.json" OMAMOBILE_SIT_CONFIG="$tmp/state/sit.conf" PATH="$fake:$basic" sh "$dir/tile-state.sh"; }
+  OMAMOBILE_RFKILL_SYSFS="$tmp/no-rfkill" OMAMOBILE_SIT_STATE="$tmp/state/sit.json" OMAMOBILE_SIT_CONFIG="$tmp/state/sit.conf" \
+  PATH="$fake:$basic" sh "$dir/tile-state.sh"; }
 expect() { # output line description
   grep -cxF "$2" <<<"$1" >/dev/null || fail "$3 (got: $(tr '\n' ' ' <<<"$1"))"
 }
@@ -181,7 +182,7 @@ pass "tile-state.sh says Roaming, paused when roaming with data roaming off"
 # one line omamobile-modem-start leaves when it refuses to start the modem
 # (/run/omamobile/modem-refused) becomes the status, cut to a tile's width;
 # nothing else is printed without that file.
-no_modem() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_SIT_STATE="$tmp/state/missing.json" \
+no_modem() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_RFKILL_SYSFS="$tmp/no-rfkill" OMAMOBILE_SIT_STATE="$tmp/state/missing.json" \
   OMAMOBILE_MODEM_REFUSED="$tmp/state/refused" PATH="$fake:$basic" sh "$dir/tile-state.sh"; }
 rm -f "$tmp/state/refused"
 out=$(no_modem)
@@ -201,7 +202,7 @@ expect "$out" "data_status=$(printf 'x%.0s' $(seq 48))" "the reason is cut to 48
 rm -f "$tmp/state/refused"
 mkdir -p "$tmp/switch"
 switch_says() { printf '#!/bin/sh\necho %s\n' "'$1'" > "$tmp/switch/omamobile-modem-switch"; chmod +x "$tmp/switch/omamobile-modem-switch"; }
-switched() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_SIT_STATE="$tmp/state/missing.json" \
+switched() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_RFKILL_SYSFS="$tmp/no-rfkill" OMAMOBILE_SIT_STATE="$tmp/state/missing.json" \
   OMAMOBILE_MODEM_REFUSED="$tmp/state/refused" OMAMOBILE_MODEM_SWITCH="$tmp/switch/omamobile-modem-switch" \
   PATH="$fake:$basic" sh "$dir/tile-state.sh"; }
 switch_says '{"available": true, "enabled": false, "running": false, "started": false}'
@@ -247,3 +248,34 @@ for line in "omamobile-voice start" "omamobile-voice done"; do
   grep -cxF "$line" "$log" >/dev/null || fail "tile-action.sh runs: $line"
 done
 pass "dictation follows voxtype's service and state, opens and finishes the voice bar by direction"
+
+# Fast paths: direct /sys/class/rfkill read (zero fork) and busctl D-Bus
+# ActiveProfile read (avoids Python powerprofilesctl startup).
+mkdir -p "$tmp/rfkill-sysfs/rfkill0" "$tmp/rfkill-sysfs/rfkill1" "$tmp/rfkill-sysfs/rfkill2"
+echo wlan >"$tmp/rfkill-sysfs/rfkill0/type"; echo 1 >"$tmp/rfkill-sysfs/rfkill0/soft"
+echo bluetooth >"$tmp/rfkill-sysfs/rfkill1/type"; echo 1 >"$tmp/rfkill-sysfs/rfkill1/soft"
+echo nfc >"$tmp/rfkill-sysfs/rfkill2/type"; echo 0 >"$tmp/rfkill-sysfs/rfkill2/soft"
+stub busctl 'echo "busctl $*" >>'"$log"'; echo '\''s "power-saver"'\'''
+stub powerprofilesctl 'echo "powerprofilesctl-called" >>'"$log"'; echo balanced'
+: >"$log"
+out=$(env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_RFKILL_SYSFS="$tmp/rfkill-sysfs" PATH="$fake:$basic" sh "$dir/tile-state.sh")
+expect "$out" "airplane=on" "sysfs rfkill reads airplane=on while ignoring NFC"
+expect "$out" "powerprofile=power-saver" "busctl reads ActiveProfile without spawning powerprofilesctl"
+grep -q "powerprofilesctl-called" "$log" && fail "powerprofilesctl must not run when busctl succeeds"
+echo 0 >"$tmp/rfkill-sysfs/rfkill0/soft"
+out=$(env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_RFKILL_SYSFS="$tmp/rfkill-sysfs" PATH="$fake:$basic" sh "$dir/tile-state.sh")
+expect "$out" "airplane=off" "sysfs rfkill reads airplane=off when any radio is unblocked"
+stub busctl 'exit 1'
+: >"$log"
+out=$(env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_RFKILL_SYSFS="$tmp/rfkill-sysfs" PATH="$fake:$basic" sh "$dir/tile-state.sh")
+expect "$out" "powerprofile=balanced" "tile-state.sh falls back to powerprofilesctl when busctl fails"
+pass "tile-state.sh reads rfkill via sysfs and powerprofile via busctl with fallback"
+
+# Without mktemp the probes still get a private scratch directory (mkdir -m 700,
+# no -p) in the runtime directory, and nothing is left behind.
+nomk=$tmp/nomktemp; mkdir -p "$nomk" "$tmp/run-nomk"
+for tool in "$basic"/*; do [ "${tool##*/}" = mktemp ] || ln -s "$(readlink "$tool")" "$nomk/${tool##*/}"; done
+out=$(env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run-nomk" OMAMOBILE_RFKILL_SYSFS="$tmp/rfkill-sysfs" PATH="$fake:$nomk" sh "$dir/tile-state.sh")
+expect "$out" "powerprofile=balanced" "tile-state.sh works without mktemp"
+[ -z "$(ls -A "$tmp/run-nomk")" ] || fail "tile-state.sh leaves its scratch directory behind without mktemp"
+pass "tile-state.sh falls back to a private mkdir when mktemp is missing"
