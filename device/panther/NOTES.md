@@ -38,8 +38,17 @@ Pixel 7 Pro's [RADIOS-CAMERA-PLAN](../cheetah/RADIOS-CAMERA-PLAN.md) section
   the same exchange. The kernel logged two
   `exynos5-hsi2c 10970000.i2c: rx timeout` lines during the write test,
   cause unknown.
-- **Not tested:** physical tags (Type 2 stickers among them), long sleeps,
-  and loading the driver at boot.
+- **NTAG215 sticker, Type 2 (2026-12-30):** on
+  `7.3.0-rc6-omamobile-push1-g9f5f1d90e468`, a local kernel with the display
+  work. The sticker's raw memory read the same three times out of three.
+  Writes stopped after the first 4-byte block, 25 out of 25: the ST54J
+  reports the tag's 4-bit ACK with status 0x14, which the kernel's `nci`
+  took for an error. With
+  [linux-omamobile#514](https://github.com/omamobile/linux-omamobile/pull/514),
+  neard wrote a text record and read it back five times out of five.
+  `rx timeout` was logged in these runs too.
+- **Not tested:** other physical tags, long sleeps, and loading the driver
+  at boot.
 
 ## 2026-12-20: AoC, speakers, microphones, sensors and auto-sleep on a second Pixel 7
 
