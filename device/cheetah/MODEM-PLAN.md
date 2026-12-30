@@ -2743,9 +2743,10 @@ What the packages now do, opt-in and nothing enabled by them:
   leaves it, so a hang after ONLINE can't become a reset loop. A CP crash
   with the host alive keeps the unit running (the watcher records it) and
   ends in a normal stop at the reboot: the next boot starts again.
-  Recovery after a refusal: read the last boot's journal, then
-  `omamobile-modem-start --retry` (clears both and starts, outside the
-  unit) or `rm` the marker and `systemctl start omamobile-modem`.
+  Recovery after a refusal: read the last boot's journal, then `rm` the
+  marker and reboot. Starting only `omamobile-modem` leaves
+  `omamobile-sitd` down (#1239), and `omamobile-modem-start --retry`
+  (clears both and starts) runs the modem outside the unit sitd needs.
 - Nothing restarts the modem in place: `Restart=no` on the modem unit and
   sitd; `sit-data` and `mmd` restart themselves only (routes and a D-Bus
   bridge).
@@ -2912,16 +2913,16 @@ it can't or shouldn't start the modem.
   if the retry's boot ends unclean too, the next boot finds the stale
   marker with the copy still beside it (no clean stop since the last
   refusal), keeps the marker, makes no second copy, and refuses "(held)",
-  as does every boot after until `omamobile-modem-start --retry` (which
-  clears both markers and the copies) or `rm /var/lib/omamobile/modem-up*`
-  and `systemctl start omamobile-modem`. A clean stop of this boot's
+  as does every boot after until `rm /var/lib/omamobile/modem-up*` and a
+  reboot (`omamobile-modem-start --retry` clears both markers and the
+  copies too, but starts the modem without sitd). A clean stop of this boot's
   marker (`--stopped`, the reboot's shutdown) removes the copies too, so
   the count starts over. A flat battery or one forced reset therefore
   costs one boot's modem; a phone that hangs or resets because the modem
   is up stops after the second, instead of resetting on every other boot
   for ever with only a tile line in between. The hard stop from the first
   unclean end is the owner's choice: `touch /etc/omamobile/modem-hold`,
-  and the marker stays until `--retry` or `rm`. The bring-up latch
+  and the marker stays until `--retry`, or `rm` and a reboot. The bring-up latch
   (`modem-bringup-started`) keeps its hard stop: a hang in the bring-up
   itself is the one case nothing should repeat on its own.
 - **The tile says why.** Each refusal leaves one short line in
@@ -3040,7 +3041,7 @@ tools/phone-ssh 'sleep 120; systemctl is-active omamobile-modem omamobile-sitd o
 tools/phone-ssh 'touch /etc/omamobile/modem-hold; printf "%s boot %s\n" "$(date -Is)" 00000000-0000-0000-0000-000000000000 > /var/lib/omamobile/modem-up; sync'
 tools/phone-ssh 'sync; (sleep 1; reboot-to omamobile) >/dev/null 2>&1 &'
 tools/phone-ssh 'sleep 120; systemctl is-active omamobile-modem; journalctl -b -u omamobile-modem -o cat | grep -E "stays off|moved"; ls -l /var/lib/omamobile/modem-up; cat /run/omamobile/modem-refused'
-#   pass: failed; "stays off until omamobile-modem-start --retry"; the marker still in place; "(held)"
+#   pass: failed; "stays off until you rm ... and reboot" (before 0.1.31: "until omamobile-modem-start --retry"); the marker still in place; "(held)"
 #   then: rm -f /etc/omamobile/modem-hold /var/lib/omamobile/modem-up; reboot; the modem starts (as B9)
 #   stop: "moved" (the flag wasn't read: its path, /etc/omamobile/modem-hold)
 #   rollback: as B8

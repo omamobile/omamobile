@@ -145,7 +145,7 @@ XVC=$orig_xvc XFP=$orig_xfp
 
 # -p modem-svc is the Pixel 10a's: refused for any other device, before SOURCE
 # is read or -w created.
-for dev in cheetah raven tegu; do
+for dev in cheetah raven tegu rango; do
   rm -rf "$t/work"
   if PATH=$t/fake:$PATH "$XVC" -p modem-svc -d "$dev" -o "$t/out" -w "$t/work" "$t/missing.zip" > "$t/log" 2>&1; then
     fail "extract-vendor-chroot: -p modem-svc -d $dev: refused"
@@ -170,6 +170,20 @@ if grep -c "modem-svc profile is the Pixel 10a's" "$t/log" >/dev/null; then
 else
   pass "extract-vendor-chroot: -p modem-svc -d stallion: gets past the device check"
 fi
+
+# -d rango (the 10 Pro Fold): the modem profile only, refused before -w is
+# created. The modem profile gets as far as looking for SOURCE.
+for prof in gnss gnss-slsi waves modem; do
+  want="error: rango: the modem profile only so far"
+  [[ $prof != modem ]] || want="error: no such file: $t/missing.zip"
+  rm -rf "$t/work"
+  if PATH=$t/fake:$PATH "$XVC" -p "$prof" -d rango -o "$t/out" -w "$t/work" "$t/missing.zip" > "$t/log" 2>&1 ||
+     [[ $(cat "$t/log") != "$want" ]] || [[ $prof != modem && -e $t/work ]]; then
+    cat "$t/log"; fail "extract-vendor-chroot: -p $prof -d rango: ${want#error: }"
+  else
+    pass "extract-vendor-chroot: -p $prof -d rango: ${want#error: }"
+  fi
+done
 
 # -d husky (the 8 Pro): the gnss profile only, refused before -w is created.
 for prof in modem gnss-slsi waves; do

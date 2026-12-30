@@ -97,3 +97,39 @@ rc=0; STUB=$t PATH=$t/bin:$PATH timeout 10 "$tool" watch > "$t/out" 2>&1 || rc=$
 grep -qx 'power-profile: power-saver' "$t/out" && grep -qx 'power-profile: balanced' "$t/out" || fail "watch logs each profile"
 [[ $(ceilings) == "1950000 2367000 2687000 " && $(floors) == "$bottoms" ]] || fail "watch leaves the full range when the daemon goes"
 pass "watch applies the profile at start and on each change, and gives the top back when the daemon goes"
+
+# A TERM during the blocked read restores balanced. Simulate a stop sweep
+# reaching any frequency-list subshell started inside that trap.
+cat > "$t/bin/gdbus" <<'EOF'
+#!/bin/bash
+echo ready > "$STUB/ready"
+exec sleep 3
+EOF
+cat > "$t/bin/cat" <<'EOF'
+#!/bin/bash
+if [[ -f $STUB/stopping && $1 == */scaling_available_frequencies ]]; then
+  # Only terminate a direct child of our own isolated watcher.
+  read -r watcher < "$STUB/watcher"
+  [[ $(awk '/^PPid:/ {print $2}' "/proc/$PPID/status") == "$watcher" ]] || exit 2
+  kill -TERM "$PPID"
+  exit 143
+fi
+exec /usr/bin/cat "$@"
+EOF
+chmod +x "$t/bin/cat"
+echo 0 > "$t/count"
+STUB=$t PATH=$t/bin:$PATH setsid "$tool" watch > "$t/term.log" 2>&1 &
+watcher=$!
+echo "$watcher" > "$t/watcher"
+for ((i=0;i<200;i++)); do
+  [[ ! -s $t/ready ]] || break
+  sleep .01
+done
+[[ -s $t/ready && $(cat "$t/cpufreq/policy7/scaling_max_freq") == 1557000 ]] || fail "watch didn't reach power-saver"
+touch "$t/stopping"
+kill -TERM -- "-$watcher"
+rc=0
+wait "$watcher" || rc=$?
+[[ $rc == 0 ]] || fail "TERM cleanup exited $rc"
+[[ $(ceilings) == "1950000 2367000 2687000 " && $(floors) == "$bottoms" ]] || fail "TERM didn't restore all policies"
+pass "TERM restores balanced without spawning a frequency-list reader"

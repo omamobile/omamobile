@@ -207,7 +207,7 @@ Item {
     try { payload = JSON.parse(payloadJson || "{}") } catch (e) { payload = ({}) }
     var gesture = payload.gesture === true
     query = typeof payload.query === "string" ? payload.query : ""
-    refreshApps()
+    if (!gesture || query !== "" || apps.length === 0) refreshApps()
     opened = true
     focusInputOnShow = payload.focus === true
     focusDrawer()

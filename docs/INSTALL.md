@@ -5,13 +5,15 @@ This guide installs a release of Omamobile on a Pixel 7 Pro (codename `cheetah`)
 
 Omamobile is a community project built on [Omarchy](https://omarchy.org). It isn't an official Omarchy or Basecamp product.
 
+**Pixel 10 Pro Fold (`rango`): never make slot A active on it (`fastboot --set-active=a`), even where a step below, the installer or a download's README.txt says so.** On the Fold that the [notes](https://github.com/omamobile/omamobile/blob/main/device/rango/NOTES.md) describe, slot A held an older bootloader than slot B. There is no release for the Fold yet.
+
 It takes about an hour, most of it downloads and waiting. **New to this? Use [the guided install](#the-guided-install): one command, run from the release you download, that does every step below and tells you what to do at each point.** The numbered steps after it are the same install by hand, for when you want to do each part yourself. Installing from a web page or a desktop app is planned ([install experience plan](https://github.com/omamobile/omamobile/blob/main/docs/INSTALL-EXPERIENCE-PLAN.md)).
 
 ## Before you start: what happens to your phone
 
 - **Installing erases the phone's data.** Unlocking the bootloader erases it, and the installer replaces the user data partition (`userdata`) with Omamobile. Copy off anything you want to keep first: photos, messages, two-factor codes.
 - **Your data isn't encrypted yet, and the bootloader stays unlocked.** The lock screen keeps people out of the running phone, but it doesn't protect a lost or stolen one: someone who has the phone and a computer can read or change what is on it, saved passwords and keys included. Don't keep anything on it that would hurt you in the wrong hands, and if you lose the phone, change the passwords and revoke the keys that were on it. Encryption and a locked bootloader are planned ([security plan](https://github.com/omamobile/omamobile/blob/main/docs/SECURITY-PLAN.md)).
-- **Android stays on the phone as your way back.** A Pixel has two copies of its system, slot A and slot B. The installer writes only slot B and `userdata`. Stock Android stays on slot A, untouched, and [Going back to Android](#going-back-to-android) shows how to switch back.
+- **Android stays on the phone as your way back.** A Pixel has two copies of its system, slot A and slot B. The installer writes only slot B and `userdata`. Stock Android stays on slot A, untouched, and [Going back to Android](#going-back-to-android) shows how to switch back. On the Pixel 10 Pro Fold, slot A is no way back.
 - **The installer never touches the bootloader, the radio, or the partitions that hold your phone's identity and calibration** (`persist`, `efs`, `modem`, `devinfo`, `vbmeta`). It checks the phone before writing anything, shows every command it will run, and waits for you to type the phone's codename.
 - **This is a developer preview.** Calls, SMS and mobile data work on the one network tested so far (a Verizon-network SIM), with the carrier's APNs set by hand after the install (the release notes say how), and the phone doesn't yet go to sleep by itself when the screen turns off. A SIM with its **PIN lock on** doesn't work yet: there is no way to type the PIN on the phone, and the phone service stops at start-up ([#1192](https://github.com/omamobile/omamobile/issues/1192)). Turn the SIM's PIN lock off before you install (in Android on this phone, or in any other phone). Emergency calls (911, 112) don't work on this phone yet. Keep another phone for emergencies. Check the [device page](https://omamobile.org/devices/cheetah) for the current list.
 
@@ -115,6 +117,8 @@ sha256sum omamobile-rootfs-cheetah-<version>-aarch64.img.zst
 ```
 
 ## 3. Install
+
+**Not on the Pixel 10 Pro Fold:** don't make slot A active there. If the installer stops because of the slot, ask in an issue.
 
 Stock Android must be running from slot A, because Omamobile goes on slot B and stock stays on A as your way back. An Android system update can leave stock running from slot B; the installer refuses such a phone and says so. Then, in Fastboot Mode, make slot A active (`fastboot --set-active=a`), flash Google's factory image for your phone onto it with Google's own `flash-all` script (it erases Android's data: back up anything you want to keep first), check that Android starts, and come back to this step. The installer then may ask you to confirm the other slot's bootloader version with `--bootloader-slots-match`, as it explains. Reinstalling over an earlier Omamobile install, which runs from slot B, is the one case for `bash install --reinstall` (it needs no `--bootloader-slots-match`: the bootloader the phone reports is slot B's own, which it already runs; the guided install asks instead).
 
@@ -256,7 +260,9 @@ Use `omarchy update`, never `sudo pacman -Syu`, `omarchy-channel-set` or `omarch
 
 ## Going back to Android
 
-Stock Android is still on slot A.
+**Not on the Pixel 10 Pro Fold:** the steps below make slot A active. The way back there is Google's factory image for the Fold, the same build as before or a newer one, flashed while the phone runs from slot B. It erases the phone. We haven't tested this on a Fold.
+
+On the other phones, stock Android is still on slot A.
 
 1. Put the phone in Fastboot Mode: hold **Volume Down** and **Power** until "Fastboot Mode" appears (up to about 20 seconds).
 2. On your computer:
