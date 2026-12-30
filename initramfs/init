@@ -37,23 +37,38 @@ if grep -qw splash /proc/cmdline; then
   fi
 fi
 
-# --- UFS safety: every SCSI disk is read-only, before anything else runs ---
+# --- UFS safety: SCSI disks are made read-only before anything else runs ---
 # The UFS device holds irreplaceable per-device calibration (efs, persist,
 # modem_userdata). Until UFS support is trusted, mark every /dev/sd* disk and
-# partition read-only as soon as it appears, and never mount anything. The
-# driver is built in, so disks can exist before init starts or show up while
-# it runs: do one pass now, then keep a watcher running for the life of PID 1.
-# Nothing in this initramfs runs mdev/udev, so no one else touches the disks.
+# partition read-only and never mount anything. The driver is built in, so
+# disks can exist before init starts or show up while it runs. With no active
+# allowlist (NFS root, or a missing/malformed file) the first pass runs at
+# once; with an active allowlist it runs after the bounded startup wait for
+# the main LUN to show userdata (ufs_guard_wait below), and that first pass
+# always runs before the network, USB gadget or Arch. A watcher re-runs it
+# every 0.2s (1s fallback) for the life of PID 1 to catch later disks and
+# partitions. Nothing in this initramfs runs mdev/udev, so no one else
+# touches the disks.
 ufs_ro_log() { echo "omamobile: ufs-ro: $*" > /dev/kmsg; }
 # Storage guard. Everything on the UFS is read-only except an allowlist of
 # partitions we own: the running slot's boot images (in-place kernel
-# updates) and userdata (the Arch root). The kernel only lets a partition be written if
-# its whole disk is writable too, so the main disk (sda) stays writable but
-# its whole-disk node is removed, so nothing can write across partitions by
-# accident; a LUN the descriptor's UFS_RW_LUNS names is guarded the same way.
-# The other LUNs (on Pixels sdb, sdc, sdd: bootloader images) are read-only
-# at the disk level. Calibration partitions (efs, persist, modem_userdata...)
-# and all of the other slot stay read-only.
+# updates) and userdata (the Arch root). The main GPT LUN is discovered by
+# partition PARTNAME: userdata, or a slot-B boot marker as an early
+# candidate before userdata appears. The allowlist opens only once the main
+# LUN shows userdata, never by assuming /dev/sda: oulu's main GPT is UFS
+# LU2, and sdX names follow async probe order. If none or more than one
+# userdata partition or boot-marker disk matches, nothing is treated as the
+# main LUN and every disk and partition stays read-only (fail closed).
+# The kernel only lets a partition be written if its whole disk is writable
+# too, so the main disk stays writable only while a valid UFS_RW allowlist
+# can leave partitions writable, and its whole-disk node is removed so
+# nothing can write across partitions by accident; a LUN the descriptor's
+# UFS_RW_LUNS names is guarded the same way. With an empty or closed
+# allowlist the main disk is set read-only too before its node is removed.
+# The other LUNs (on Pixels sdb, sdc, sdd: bootloader images; on oulu the
+# 4 MiB LU0/LU1 boot LUNs) are read-only at the disk level. Calibration
+# partitions (efs, persist, modem_userdata...) and all of the other slot
+# stay read-only.
 # The allowlist is the descriptor's UFS_RW, which bin/omamobile initramfs
 # checks and packs into /etc/omamobile-ufs-rw. It fails closed: a missing,
 # empty or malformed file leaves every partition read-only, so Arch does not
@@ -69,8 +84,22 @@ ufs_ro_log() { echo "omamobile: ufs-ro: $*" > /dev/kmsg; }
 # say this init maps the list so; any other content in it closes the guard.
 UFS_RW=""
 UFS_RW_LUNS=""
-# Is $1 a disk that holds allowlisted partitions? sda always.
-ufs_rw_disk() { case " sda $UFS_RW_LUNS " in *" $1 "*) true ;; *) false ;; esac; }
+# Partition names that mark the main GPT LUN. userdata is authoritative;
+# the slot-B boot names let an early/partial scan (before userdata appears)
+# still recognise the GPT disk, but the allowlist only opens once the main
+# LUN shows userdata. Never calibration, slot A or bootloader partition
+# names. UFS_RW_LUNS disks are excluded: a descriptor that lists an extra
+# LUN (a test descriptor with UFS_RW_LUNS=sde) guards it as a named extra
+# LUN; boot_b on an unlisted LUN (the real dodge/enchilada descriptors,
+# which pack no LUN list) stays read-only.
+UFS_MAIN_MARKERS="userdata boot_b init_boot_b vendor_boot_b vendor_kernel_boot_b dtbo_b"
+UFS_MAIN=""
+# 1 when UFS_MAIN was chosen by PARTNAME=userdata (not only boot markers).
+UFS_MAIN_USERDATA=""
+UFS_MAIN_AMBIG=""
+# Set when the bounded startup wait for UFS discovery is ambiguous or times
+# out: the allowlist stays closed for the rest of the boot (fail closed).
+UFS_WAIT_FAILED=""
 # The running slot's suffix: _a or _b, or nothing. Run it in a subshell
 # ($(...)): it turns off globbing for the command line's words.
 ufs_slot_add() { # one value: the first is kept, another one makes it unknown
@@ -149,8 +178,9 @@ ufs_rw_load() {
   set -- $mapped
   UFS_RW="$*"
   ufs_ro_log "allowlist: $UFS_RW"
-  # LUNs besides sda that hold allowlisted partitions (the descriptor's
-  # UFS_RW_LUNS: enchilada's boot_b is on sde). Each is guarded as sda is.
+  # LUNs besides the discovered main LUN that hold allowlisted partitions
+  # (the descriptor's optional UFS_RW_LUNS; no current descriptor sets it,
+  # a test descriptor uses sde). Each is guarded as the main LUN is.
   # Malformed: none, so their partitions stay read-only.
   [ -s /etc/omamobile-ufs-rw-luns ] || return 0
   list=$(cat /etc/omamobile-ufs-rw-luns)
@@ -160,82 +190,389 @@ ufs_rw_load() {
     case "$p" in
       sd[b-z]) ;;
       *)
-        ufs_ro_log "malformed LUN list in /etc/omamobile-ufs-rw-luns: every LUN but sda read-only"
+        ufs_ro_log "malformed LUN list in /etc/omamobile-ufs-rw-luns: every LUN but the main LUN read-only"
         return 0 ;;
     esac
   done
   UFS_RW_LUNS="$*"
-  ufs_ro_log "LUNs with allowlisted partitions: sda $UFS_RW_LUNS"
 }
 ufs_rw_load
 mkdir -p /run/ufs-ro
-ufs_partname() { sed -n 's/^PARTNAME=//p' "$1/uevent" 2>/dev/null; }
+ufs_partname() { # sets ufs_part, so that a pass starts no process per partition
+  local l
+  ufs_part=""
+  [ -r "$1/uevent" ] || return 0
+  while read -r l; do
+    case "$l" in PARTNAME=*) ufs_part=${l#PARTNAME=} ;; esac
+  done < "$1/uevent"
+}
+# Recompute the main GPT LUN from partition PARTNAMEs on every pass. The
+# main disk is the unique sd disk holding userdata. Before userdata is
+# visible, a unique disk holding a slot-B boot marker is only a candidate:
+# it is recorded in UFS_MAIN, but the allowlist stays closed and the
+# startup wait keeps waiting until a disk shows userdata. More than one
+# userdata partition or boot-marker disk is ambiguous: UFS_MAIN stays empty
+# and UFS_MAIN_AMBIG is set, so ufs_rw_disk and the allowlist refuse
+# everything and the pass marks every disk and partition read-only.
+ufs_main_refresh() {
+  local d s part name users=0 user_disk="" user_parts="" bdisks=0 bdisk="" bnames=""
+  local old=$UFS_MAIN oldbad=$UFS_MAIN_AMBIG has_boot
+  for d in /sys/block/sd*; do
+    [ -d "$d" ] || continue
+    name=${d##*/}
+    case "$name" in sd[a-z]*) ;; *) continue ;; esac
+    if [ -n "$UFS_RW_LUNS" ]; then
+      case " $UFS_RW_LUNS " in *" $name "*) continue ;; esac
+    fi
+    has_boot=0
+    for s in "$d"/sd*; do
+      [ -r "$s/uevent" ] || continue
+      ufs_partname "$s"; part=$ufs_part
+      [ -n "$part" ] || continue
+      if [ "$part" = userdata ]; then
+        users=$((users + 1))
+        user_disk=$name
+        user_parts="$user_parts $name/${s##*/}"
+      fi
+      case " $UFS_MAIN_MARKERS " in
+        *" $part "*) has_boot=1 ;;
+      esac
+    done
+    if [ "$has_boot" = 1 ]; then
+      bdisks=$((bdisks + 1))
+      bdisk=$name
+      bnames="$bnames $name"
+    fi
+  done
+  UFS_MAIN=""
+  UFS_MAIN_USERDATA=""
+  UFS_MAIN_AMBIG=""
+  if [ "$users" = 1 ]; then
+    UFS_MAIN=$user_disk
+    UFS_MAIN_USERDATA=1
+  elif [ "$users" -gt 1 ]; then
+    UFS_MAIN_AMBIG="userdata on:$user_parts"
+  elif [ "$bdisks" = 1 ]; then
+    UFS_MAIN=$bdisk
+  elif [ "$bdisks" -gt 1 ]; then
+    UFS_MAIN_AMBIG="boot markers on:$bnames"
+  fi
+  if [ -n "$UFS_MAIN" ]; then
+    if [ "$old" != "$UFS_MAIN" ] || [ -n "$oldbad" ]; then
+      ufs_ro_log "main LUN discovered by PARTNAME: /dev/$UFS_MAIN"
+      if [ -n "$UFS_RW_LUNS" ]; then
+        ufs_ro_log "LUNs with allowlisted partitions: $UFS_MAIN $UFS_RW_LUNS"
+      fi
+    fi
+  elif [ -n "$UFS_MAIN_AMBIG" ]; then
+    if [ "$oldbad" != "$UFS_MAIN_AMBIG" ] || [ -n "$old" ]; then
+      ufs_ro_log "ambiguous main LUN ($UFS_MAIN_AMBIG): refusing every allowlist entry; every disk and partition read-only"
+      echo "omamobile: WARNING: ambiguous main LUN; every UFS disk and partition read-only" > /dev/tty0 2>/dev/null
+    fi
+  elif [ -n "$old" ] || [ -n "$oldbad" ]; then
+    ufs_ro_log "no main LUN found by PARTNAME; every disk and partition read-only"
+  fi
+}
+# Is $1 a disk the guard treats as writable at the disk level (whole-disk
+# node removed, allowlisted partitions left writable)? The discovered main
+# LUN once it shows userdata, and the descriptor's UFS_RW_LUNS. On an
+# ambiguous main LUN none; a boot-marker-only disk is not the main LUN for
+# the allowlist until userdata appears on it.
+ufs_rw_disk() {
+  [ -z "$UFS_WAIT_FAILED" ] || return 1
+  [ -z "$UFS_MAIN_AMBIG" ] || return 1
+  if [ -n "$UFS_MAIN" ] && [ "$UFS_MAIN_USERDATA" = 1 ] && [ "$1" = "$UFS_MAIN" ]; then return 0; fi
+  if [ -n "$UFS_RW_LUNS" ]; then
+    case " $UFS_RW_LUNS " in *" $1 "*) return 0 ;; esac
+  fi
+  return 1
+}
+# Is partition $1 (sdXm) with PARTNAME $2 allowed writable by UFS_RW? Only
+# on the discovered main LUN (once it shows userdata) or a descriptor-listed
+# UFS_RW_LUNS disk, never on an ambiguous/unknown main LUN, and only while
+# the disk itself is rw.
+ufs_partition_allowed() {
+  local name=$1 part=$2 disk
+  [ -n "$part" ] || return 1
+  [ -z "$UFS_WAIT_FAILED" ] || return 1
+  [ -z "$UFS_MAIN_AMBIG" ] || return 1
+  case " $UFS_RW " in *" $part "*) ;; *) return 1 ;; esac
+  disk=${name%%[0-9]*}
+  if [ -n "$UFS_RW_LUNS" ]; then
+    case " $UFS_RW_LUNS " in *" $disk "*) return 0 ;; esac
+  fi
+  [ -n "$UFS_MAIN" ] && [ "$UFS_MAIN_USERDATA" = 1 ] && [ "$disk" = "$UFS_MAIN" ] && return 0
+  return 1
+}
 ufs_ro_pass() {
-  local s ro name part disk
-  for s in /sys/block/sd* /sys/block/sd*/sd*; do
+  local s ro name disk part had wasrw allowed disk_ro
+  ufs_main_refresh
+  # Whole disks first: the main/listed LUN has its node removed; every
+  # other disk is made read-only at the disk level.
+  for s in /sys/block/sd*; do
     [ -r "$s/ro" ] || continue
     name=${s##*/}
-    [ -e "/run/ufs-ro/$name" ] && continue
-    [ -b "/dev/$name" ] || continue  # devtmpfs node not there yet: next pass
+    case "$name" in sd[a-z]*) ;; *) continue ;; esac
+    [ -e "/dev/$name" ] || continue
     if ufs_rw_disk "$name"; then
       if [ -s /etc/omamobile-nfsroot ]; then
+        [ -e "/run/ufs-ro/$name" ] && continue
         blockdev --setro "/dev/$name"
         read -r ro < "$s/ro"
         if [ "$ro" = 1 ]; then
           : > "/run/ufs-ro/$name"
           ufs_ro_log "/dev/$name set read-only for NFS root"
-          continue
+        else
+          ufs_ro_log "FAILED to set /dev/$name read-only for NFS root"
+          echo "omamobile: WARNING: /dev/$name is NOT read-only" > /dev/tty0 2>/dev/null
         fi
-        ufs_ro_log "FAILED to set /dev/$name read-only for NFS root"
-        echo "omamobile: WARNING: /dev/$name is NOT read-only" > /dev/tty0 2>/dev/null
         continue
       fi
-      rm -f "/dev/$name"
-      : > "/run/ufs-ro/$name"
-      ufs_ro_log "/dev/$name: whole-disk node removed (partitions guarded individually)"
+      read -r ro < "$s/ro"
+      if [ "$ro" = 0 ] && [ -n "$UFS_RW" ]; then
+        if [ ! -e "/run/ufs-ro/$name" ]; then
+          : > "/run/ufs-ro/$name"
+          ufs_ro_log "/dev/$name: whole-disk node removed (partitions guarded individually)"
+        fi
+        rm -f "/dev/$name"
+        continue
+      fi
+      # No allowlisted partition can be writable on this disk (closed or
+      # empty allowlist), or the disk is already read-only: make the whole
+      # disk read-only before removing its node.
+      if [ "$ro" != 1 ]; then
+        blockdev --setro "/dev/$name"
+        read -r ro < "$s/ro"
+      fi
+      if [ "$ro" = 1 ]; then
+        if [ ! -e "/run/ufs-ro/$name.ro" ]; then
+          : > "/run/ufs-ro/$name.ro"
+          [ -n "$UFS_RW" ] || ufs_ro_log "/dev/$name set read-only (no allowlisted partitions)"
+        fi
+        if [ ! -e "/run/ufs-ro/$name" ]; then
+          : > "/run/ufs-ro/$name"
+          ufs_ro_log "/dev/$name: whole-disk node removed (partitions guarded individually)"
+        fi
+        rm -f "/dev/$name"
+      elif [ ! -e "/run/ufs-ro/$name.failed" ]; then
+        : > "/run/ufs-ro/$name.failed"
+        ufs_ro_log "FAILED to set /dev/$name read-only"
+        echo "omamobile: WARNING: /dev/$name is NOT read-only" > /dev/tty0 2>/dev/null
+      fi
       continue
     fi
-    part=$(ufs_partname "$s")
-    if [ -n "$part" ] && ufs_rw_disk "${name%%[0-9]*}" && \
-       case " $UFS_RW " in *" $part "*) true ;; *) false ;; esac; then
+    [ -e "/run/ufs-ro/$name" ] && continue
+    blockdev --setro "/dev/$name"
+    read -r ro < "$s/ro"
+    if [ "$ro" = 1 ]; then
       : > "/run/ufs-ro/$name"
-      ufs_ro_log "/dev/$name ($part) left writable (allowlist)"
+      ufs_ro_log "/dev/$name set read-only"
+    elif [ ! -e "/run/ufs-ro/$name.failed" ]; then
+      : > "/run/ufs-ro/$name.failed"
+      ufs_ro_log "FAILED to set /dev/$name read-only"
+      echo "omamobile: WARNING: /dev/$name is NOT read-only" > /dev/tty0 2>/dev/null
+    fi
+  done
+  # Partitions: leave only the allowlist writable, and re-check every pass
+  # so an allowlisted partition is revoked if the main LUN becomes ambiguous
+  # or moves. Never blockdev --setrw.
+  for s in /sys/block/sd*/sd*; do
+    [ -r "$s/ro" ] || continue
+    name=${s##*/}
+    disk=${name%%[0-9]*}
+    [ "${s%/*}" = "/sys/block/$disk" ] || continue
+    [ -e "/dev/$name" ] || continue
+    ufs_partname "$s"; part=$ufs_part
+    read -r ro < "$s/ro"
+    had=0; [ -e "/run/ufs-ro/$name" ] && had=1
+    wasrw=0; [ -e "/run/ufs-ro/$name.rw" ] && wasrw=1
+    disk_ro=1; read -r disk_ro 2>/dev/null < "/sys/block/$disk/ro"
+    allowed=0
+    if ufs_partition_allowed "$name" "$part" && [ "$disk_ro" = 0 ]; then allowed=1; fi
+    if [ "$allowed" = 1 ]; then
+      if [ "$ro" = 0 ]; then
+        if [ "$wasrw" = 0 ]; then
+          rm -f "/run/ufs-ro/$name.failed"
+          : > "/run/ufs-ro/$name.rw"
+          : > "/run/ufs-ro/$name"
+          ufs_ro_log "/dev/$name ($part) left writable (allowlist)"
+        fi
+        continue
+      fi
+      # Allowlisted but already read-only: stay fail closed, never setrw.
+      rm -f "/run/ufs-ro/$name.rw"
+      if [ "$had" = 0 ]; then
+        : > "/run/ufs-ro/$name"
+        ufs_ro_log "/dev/$name${part:+ ($part)} read-only; leaving it read-only"
+      fi
+      continue
+    fi
+    if [ "$ro" = 1 ]; then
+      rm -f "/run/ufs-ro/$name.rw" "/run/ufs-ro/$name.failed"
+      if [ "$wasrw" = 1 ]; then
+        ufs_ro_log "/dev/$name${part:+ ($part)} no longer allowlisted: set read-only"
+      elif [ "$had" = 0 ]; then
+        ufs_ro_log "/dev/$name${part:+ ($part)} set read-only"
+      fi
+      : > "/run/ufs-ro/$name"
       continue
     fi
     blockdev --setro "/dev/$name"
     read -r ro < "$s/ro"
     if [ "$ro" = 1 ]; then
+      rm -f "/run/ufs-ro/$name.rw" "/run/ufs-ro/$name.failed"
+      if [ "$wasrw" = 1 ]; then
+        ufs_ro_log "/dev/$name${part:+ ($part)} no longer allowlisted: set read-only"
+      elif [ "$had" = 0 ]; then
+        ufs_ro_log "/dev/$name${part:+ ($part)} set read-only"
+      fi
       : > "/run/ufs-ro/$name"
-      ufs_ro_log "/dev/$name${part:+ ($part)} set read-only"
     elif [ ! -e "/run/ufs-ro/$name.failed" ]; then
-      : > "/run/ufs-ro/$name.failed"  # keep retrying, but log once
+      : > "/run/ufs-ro/$name.failed"
       ufs_ro_log "FAILED to set /dev/$name read-only"
       echo "omamobile: WARNING: /dev/$name is NOT read-only" > /dev/tty0 2>/dev/null
     fi
   done
 }
 # Prints every disk or partition that is writable but not on the allowlist
-# (sda itself excepted: its node is removed). Empty means the guard holds.
+# (the main/listed disk itself excepted only when UFS_RW can use it and its
+# whole-disk node is gone). Empty means the guard holds.
 ufs_unguarded() {
-  local s name part ro
-  for s in /sys/block/sd* /sys/block/sd*/sd*; do
+  local s ro name disk part disk_ro
+  ufs_main_refresh
+  for s in /sys/block/sd*; do
     [ -r "$s/ro" ] || continue
     name=${s##*/}
-    ufs_rw_disk "$name" && [ ! -s /etc/omamobile-nfsroot ] && continue
+    case "$name" in sd[a-z]*) ;; *) continue ;; esac
     read -r ro < "$s/ro"
     [ "$ro" = 0 ] || continue
-    part=$(ufs_partname "$s")
-    if [ -n "$part" ] && ufs_rw_disk "${name%%[0-9]*}"; then
-      case " $UFS_RW " in *" $part "*) continue ;; esac
+    if ufs_rw_disk "$name" && [ ! -s /etc/omamobile-nfsroot ] && \
+       [ -n "$UFS_RW" ] && [ ! -e "/dev/$name" ]; then
+      continue
+    fi
+    echo "$name"
+  done
+  for s in /sys/block/sd*/sd*; do
+    [ -r "$s/ro" ] || continue
+    name=${s##*/}
+    disk=${name%%[0-9]*}
+    [ "${s%/*}" = "/sys/block/$disk" ] || continue
+    read -r ro < "$s/ro"
+    [ "$ro" = 0 ] || continue
+    ufs_partname "$s"; part=$ufs_part
+    if [ -n "$part" ] && ufs_partition_allowed "$name" "$part"; then
+      disk_ro=1; read -r disk_ro 2>/dev/null < "/sys/block/$disk/ro"
+      [ "$disk_ro" = 0 ] && continue
     fi
     echo "$name${part:+ ($part)}"
   done
 }
+# True when every allowlisted name is visible as a PARTNAME on the main LUN
+# or on a descriptor-listed UFS_RW_LUNS disk.
+ufs_allowlist_visible() {
+  local p d s disk found
+  for p in $UFS_RW; do
+    found=0
+    for d in /sys/block/sd*; do
+      [ -d "$d" ] || continue
+      disk=${d##*/}
+      case "$disk" in sd[a-z]*) ;; *) continue ;; esac
+      if [ "$disk" != "$UFS_MAIN" ]; then
+        case " $UFS_RW_LUNS " in *" $disk "*) ;; *) continue ;; esac
+      fi
+      for s in "$d"/sd*; do
+        [ -r "$s/uevent" ] || continue
+        ufs_partname "$s"; [ "$ufs_part" = "$p" ] && { found=1; break; }
+      done
+      [ "$found" = 1 ] && break
+    done
+    [ "$found" = 1 ] || return 1
+  done
+  return 0
+}
+# True when the main LUN shows userdata, which every valid allowlist
+# includes. A descriptor can list a partition on another LUN without
+# UFS_RW_LUNS (OnePlus 6/13: boot_b on sde): main leaves that partition
+# read-only and still keeps the main LUN's userdata writable. Requiring
+# userdata on the main LUN stops the wait from settling on a boot-marker-
+# only disk (sde's boot_b) before the real main disk's userdata appears,
+# and avoids closing the whole allowlist after the 12s timeout on those
+# phones.
+ufs_main_allowed_visible() {
+  local s
+  [ -n "$UFS_MAIN" ] && [ "$UFS_MAIN_USERDATA" = 1 ] || return 1
+  for s in "/sys/block/$UFS_MAIN"/sd*; do
+    [ -r "$s/uevent" ] || continue
+    ufs_partname "$s"; [ "$ufs_part" = userdata ] && return 0
+  done
+  return 1
+}
+# Every sd disk and its partition PARTNAMEs (plus the current main choice):
+# an async probe still adding disks or partitions changes the snapshot.
+ufs_probe_snapshot() {
+  local d s name snap=" main=${UFS_MAIN:-none} ambig=${UFS_MAIN_AMBIG:-none}"
+  for d in /sys/block/sd*; do
+    [ -d "$d" ] || continue
+    name=${d##*/}
+    case "$name" in sd[a-z]*) ;; *) continue ;; esac
+    snap="$snap | $name:"
+    for s in "$d"/sd*; do
+      [ -r "$s/uevent" ] || continue
+      ufs_partname "$s"; snap="$snap ${s##*/}=$ufs_part"
+    done
+  done
+  printf '%s\n' "$snap"
+}
+# Before the first pass, an active allowlist waits (bounded to 120 polls:
+# about 12s with sleep 0.1, up to 120s if sleep falls back to 1s) for the
+# async UFS/SCSI probe to finish: a unique main LUN showing userdata (a
+# boot-marker-only disk is not enough), its allowlisted partitions visible
+# (either all allowlisted names on the main/listed LUNs, or userdata on the
+# main LUN so an allowlist name living on an unlisted LUN cannot stall
+# boot), and two unchanged sysfs snapshots. No disk or partition is marked
+# read-only during this wait (NFS or a closed allowlist skips it and passes
+# at once); the first ufs_ro_pass runs when it returns, before anything else
+# in this init. An early pass would set the main disk (then its allowlisted
+# partitions) read-only before PARTNAMEs exist, and the guard never calls
+# blockdev --setrw (live oulu race at t=2.1 s, main LUN found at t=2.9 s).
+# Ambiguity or timeout closes the allowlist for this boot (fail closed); the
+# watcher still revokes on later ambiguity or late devices.
+ufs_guard_wait() {
+  local i=0 prev="" snap
+  [ -n "$UFS_RW" ] || return 0
+  while [ "$i" -lt 120 ]; do
+    ufs_main_refresh
+    if [ -n "$UFS_MAIN_AMBIG" ]; then
+      UFS_WAIT_FAILED=1
+      ufs_ro_log "ambiguous main LUN while waiting for UFS probe: refusing the allowlist"
+      return 0
+    fi
+    if [ -n "$UFS_MAIN" ] && [ "$UFS_MAIN_USERDATA" = 1 ] && \
+       { ufs_allowlist_visible || ufs_main_allowed_visible; }; then
+      snap=$(ufs_probe_snapshot)
+      if [ -n "$prev" ] && [ "$snap" = "$prev" ]; then
+        ufs_ro_log "UFS probe settled: main LUN /dev/$UFS_MAIN"
+        return 0
+      fi
+      prev=$snap
+    else
+      prev=""
+    fi
+    sleep 0.1 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  UFS_WAIT_FAILED=1
+  ufs_ro_log "UFS probe did not settle within 12s: refusing the allowlist; every disk and partition read-only"
+  return 0
+}
 ufs_ro_start() {
+  # Re-run the pass every 0.2s (1s fallback) so later disks and partitions
+  # are caught; the first pass above already ran.
   ( while true; do ufs_ro_pass; sleep 0.2 2>/dev/null || sleep 1; done ) &
   ufs_guard_pid=$!
   ufs_ro_log "guard running (pid $ufs_guard_pid)"
 }
+ufs_guard_wait
 ufs_ro_pass
 ufs_ro_start
 
@@ -554,12 +891,23 @@ boot_nfs() {
 # missing we stay here in the initramfs shell.
 boot_arch() {
   grep -q omamobile.initramfs /proc/cmdline && return 1
-  local dev="" s info label check
-  for s in /sys/block/sda/sda*; do
-    grep -qx PARTNAME=userdata "$s/uevent" 2>/dev/null && dev=/dev/${s##*/}
+  local dev="" s disk userdev="" users=0 info label check
+  # Find userdata by PARTNAME on any sd disk: never assume sda (oulu's main
+  # GPT is LU2 and can enumerate as any sdX). More than one userdata
+  # partition is ambiguous and refused, like the guard does.
+  for s in /sys/block/sd*/sd*; do
+    [ -r "$s/uevent" ] || continue
+    grep -qx PARTNAME=userdata "$s/uevent" 2>/dev/null || continue
+    disk=${s#/sys/block/}; disk=${disk%%/*}
+    case "$disk" in sd[a-z]*) ;; *) continue ;; esac
+    [ "${s%/*}" = "/sys/block/$disk" ] || continue
+    users=$((users + 1))
+    userdev=$s
+    dev=/dev/${s##*/}
   done
+  [ "$users" -le 1 ] || { say "arch: more than one userdata partition; staying in the initramfs"; return 1; }
   [ -n "$dev" ] || { say "arch: no userdata partition"; return 1; }
-  [ "$(cat /sys/block/sda/${dev#/dev/}/ro)" = 0 ] || { say "arch: userdata is read-only"; return 1; }
+  [ "$(cat "$userdev/ro" 2>/dev/null)" = 0 ] || { say "arch: userdata is read-only"; return 1; }
   # Strict identification is opt-in: old hand-installed roots may be unlabelled.
   # The descriptor packs this file only when it requests the root protection.
   if [ -e /etc/omamobile-root-label ]; then
