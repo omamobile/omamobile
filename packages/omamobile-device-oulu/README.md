@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # omamobile-device-oulu
 
-**Status: 0.2.4-7 — base, camera, modem and fingerprint userspace package
-for the Moto Edge 2025 (`oulu`, XT2519V, MediaTek `MT6878`).** Services are
-installed **not enabled** except the read-only first-boot Wi-Fi NVRAM
-extraction oneshot
+**Status: 0.2.4-8 — userspace package for the Moto Edge 2025 (`oulu`,
+XT2519V, MediaTek `MT6878`), with base, camera, modem, fingerprint and NPU
+components.** Services are installed **not enabled** except the read-only
+first-boot Wi-Fi NVRAM extraction oneshot
 (`omamobile-oulu-wifi-nvram.service`): no boot files, storage writer, slot
 marker, vendor blob or calibration data is in the package. The bring-up
 modprobe blacklists stay a template under `/usr/share/omamobile/device-oulu/`;
@@ -40,9 +40,7 @@ them and they are not pulled into the rootfs by default.
 | `camera/` | `/usr/bin/omamobile-oulu-camera-{start,probe,validate,i2c-probe}`, `/usr/lib/udev/rules.d/70-omamobile-oulu-dma-heap.rules`, `/usr/lib/modprobe.d/omamobile-oulu-camera.conf`, `/usr/lib/systemd/system/omamobile-oulu-camera.{service,timer}`, `/etc/libcamera/configuration.yaml`, `/etc/libcamera/ipa/simple/imx896.yaml`, `/usr/share/libcamera/ipa/simple/{s5kjns,s5kjns-uw,s5kjn1s,s5kjn1s_uw,s5k3k1}.yaml`, `/usr/share/wireplumber/wireplumber.conf.d/50-omamobile-oulu-cameras.conf`, `/usr/share/omamobile/device-oulu/omacam-lenses.toml`, `/etc/skel/.config/omacam/lenses.toml`, `/usr/share/omamobile/device-oulu/camera-tools/*.py`, docs | Camera probe/start/validation helpers, uncalibrated tuning YAMLs, WirePlumber rules and lens table. Camera configs/udev/modprobe are active at install; the camera service/timer are installed not enabled. `imx896.yaml` is an `/etc` override (backup file) for libcamera's `/usr/share/libcamera/ipa/simple/imx896.yaml` so there is no pacman file conflict. Executable camera tools are installed 0755 (`test_tools.py` is 0644 and run with `python3`). The companion libcamera package PR carries patches `0059`–`0062` (requires `libcamera`/`libcamera-ipa` 0.7.2-4.25 or newer); base libcamera `0058` supplies the IMX896 helper/base properties and `0060` adds its oulu unit-cell/test-pattern properties. |
 | `modem/` | `/usr/bin/{oulu-modemd,oulu-probe,oulu-rild}`, `/usr/lib/oulu-modem/*.py`, `/usr/share/omamobile-modem/mipc-ids.tsv`, `/usr/lib/systemd/system/omamobile-oulu-modemd.service`, `/etc/omamobile/oulu-modem.conf` (`backup=`), `/usr/lib/tmpfiles.d/omamobile-oulu-modem.conf`, `/usr/lib/udev/rules.d/77-omamobile-oulu-mm-ignore.rules`, docs | Installed not enabled; service gated on `/etc/omamobile/oulu-modem-enable`; RAM-only overlay, no NV/block-device access. The Python tools are GPL-2.0-or-later (GPL mainline/toolkit protocol references); docs and packaging are MIT. `mipc-ids.tsv` lists only the 14 IDs the tools use, described in our own words. |
 | `fingerprint/` | `/usr/lib/omamobile-fingerprint-oulu/*` (incl. `omamobile-foulu-enable`, `omamobile-foulu-validate`, `omamobile-foulu-init`), `/usr/share/omamobile/device-oulu/fingerprint-tools/{chroot_closure_check,tee_args_gen,mclf_inspect}.py`, `/usr/lib/udev/rules.d/90-omamobile-fingerprint-oulu.rules`, `/usr/lib/systemd/system/omamobile-fp-oulu.service`, `/usr/lib/systemd/system/fprintd.service.d/omamobile-oulu-fprintd.conf`, `/usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume`, `/etc/pam.d/omarchy-lock-fingerprint` (`backup=`), docs | Installed not enabled; service gated on `/etc/omamobile/fp-oulu-enable`, owner-staged `/usr/lib/omamobile-fingerprint-oulu/root`, `$STATE/tee-args`, private mcRegistry copy and `/dev/mobicore*`. `omamobile-foulu-enable` never creates the marker/never starts the stack. The package conflicts with `omamobile-fingerprint` so the Pixel and oulu PAM file/fprintd drop-in/socket owners cannot be co-installed. |
-
-NPU userspace (helpers, firmware tools, protocol tools and docs) is split
-into a separate follow-up pull request and is not installed by this package.
+| `npu/` | `/usr/bin/{omamobile-npu-chroot,omamobile-npu-exec,omamobile-npu-stack,apu-mdw-client,mdw-proto-tool,npu-file}`, `/usr/lib/omamobile-npu/{firmware-tools,runtime,user-tools}/...`, `/usr/lib/sysusers.d/omamobile-npu.conf`, `/usr/lib/tmpfiles.d/omamobile-npu.conf`, `/usr/share/doc/omamobile-device-oulu/npu/...` | Clean-room NPU client/proto tools and static `npu-file` helper compiled in `build()`; no opt-in unit installed; scripts require `/etc/omamobile/npu-enable` and `/dev/apusys`; owner-extracted vendor runtime stays outside the repo and is staged at `/var/lib/omamobile-npu/chroot`. `systemd-sysusers` creates the unprivileged `omamobile-npu` account. Native C ABI/builder files are GPL-2.0-or-later (GPL-2.0 kernel headers), with the GPL text installed; Python/docs are MIT. |
 
 ## Deliberately absent
 
@@ -78,18 +76,21 @@ into a separate follow-up pull request and is not installed by this package.
 
 ## Tests
 
-`./install DESTDIR` stages the base, camera, modem and fingerprint userspace with the mapping above and
-`test/all` validates syntax, staging, modes, the single enabled oneshot
-symlink, inert gated udev rules, no blobs, backups, package metadata,
-synthetic nvram extraction fixtures (`test/wifi-nvram`), helper safety tests
-(`test/helpers`), firmware-map staging (`test/firmware-stage`), Hyprland
-helper behavior (`test/hypr-helpers.py`), the camera owner tools
+`./build BUILDDIR` compiles the clean-room NPU tools (default cache path
+`${XDG_CACHE_HOME:-$HOME/.cache}/omamobile-device-oulu/build`) and
+`./install DESTDIR BUILDDIR` stages the base, camera, modem, fingerprint and
+NPU userspace with the mapping above; `test/all` validates syntax, staging,
+modes, the single enabled oneshot symlink, inert gated udev rules, no blobs,
+backups, package metadata, synthetic nvram extraction fixtures
+(`test/wifi-nvram`), helper safety tests (`test/helpers`), firmware-map
+staging (`test/firmware-stage`), Hyprland helper behavior
+(`test/hypr-helpers.py`), the camera owner tools
 (`camera/tools/test_tools.py`), modem self-tests/offline regression tests
-(`modem/src/* --self-test`, `test/modem`) and the fingerprint userspace
-offline suite (`fingerprint/userspace/validate.sh`, run from `test/all`).
-Package build:
+(`modem/src/* --self-test`, `test/modem`), the fingerprint userspace offline
+suite (`fingerprint/userspace/validate.sh`, run from `test/all`) and the NPU
+tools/installed selftests. Package build:
 `tools/build-packages --local oulu packages/omamobile-device-oulu`.
 
-Licence: MIT, except the modem Python tools which are GPL-2.0-or-later
-(`LICENSE` and `LICENSE.GPL-2.0-or-later` are installed under
-`/usr/share/licenses/omamobile-device-oulu/`).
+Licence: MIT, except the modem Python tools and the NPU native C ABI/builder
+files which are GPL-2.0-or-later. The package ships `LICENSE` and
+`LICENSE.GPL-2.0-or-later` under `/usr/share/licenses/omamobile-device-oulu/`.

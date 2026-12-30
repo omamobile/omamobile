@@ -8,12 +8,15 @@
 # and the camera module autoload blacklist/configs/udev rules are active at
 # install. The gated Bluetooth-address and charge-limit udev rules are staged
 # commented out (inert) until TG-6/TG-7. No vendor firmware/blob, no boot
-# file, slot/GPT/devinfo writer or other service enablement. NPU userspace
-# lives in a separate follow-up package/PR.
-#   ./install DESTDIR
+# file, slot/GPT/devinfo writer or other service enablement. Camera, modem,
+# fingerprint and NPU features live in separate staged areas of this package
+# and are gated individually.
+#   ./install DESTDIR [BUILDDIR]   (BUILDDIR holds the compiled NPU tools)
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-destination=${1:?Usage: ./install DESTDIR}
+destination=${1:?Usage: ./install DESTDIR [BUILDDIR]}
+default_build=${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/omamobile-device-oulu/build
+build=${2:-$default_build}
 [[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
 stage() { install -Dm"$1" "$2" "$destination/$3"; }
 
@@ -167,5 +170,52 @@ stage 644 fingerprint/USERSPACE-PLAN.md \
   usr/share/doc/omamobile-device-oulu/fingerprint/USERSPACE-PLAN.md
 stage 644 fingerprint/VALIDATION-RUNBOOK.md \
   usr/share/doc/omamobile-device-oulu/fingerprint/VALIDATION-RUNBOOK.md
+
+# --- NPU runtime/tools (gated on /etc/omamobile/npu-enable) -----------------
+for tool in omamobile-npu-chroot omamobile-npu-exec omamobile-npu-stack; do
+  stage 755 "npu/runtime/$tool" "usr/bin/$tool"
+done
+stage 755 "$build/apu-mdw-client" usr/bin/apu-mdw-client
+stage 755 "$build/mdw-proto-tool" usr/bin/mdw-proto-tool
+stage 755 "$build/npu-file" usr/bin/npu-file
+stage 644 npu/runtime/omamobile-npu.sysusers.conf usr/lib/sysusers.d/omamobile-npu.conf
+stage 644 npu/runtime/omamobile-npu.tmpfiles.conf usr/lib/tmpfiles.d/omamobile-npu.conf
+stage 755 npu/runtime/extract-npu-runtime.py usr/lib/omamobile-npu/runtime/extract-npu-runtime.py
+stage 644 npu/runtime/oulu-npu-files.list usr/lib/omamobile-npu/runtime/oulu-npu-files.list
+stage 755 npu/runtime/build.sh usr/lib/omamobile-npu/runtime/build.sh
+for f in npu/runtime/bionic/*; do
+  [ -f "$f" ] || continue
+  case $f in
+    *.sh) stage 755 "$f" "usr/lib/omamobile-npu/runtime/bionic/${f##*/}" ;;
+    *)    stage 644 "$f" "usr/lib/omamobile-npu/runtime/bionic/${f##*/}" ;;
+  esac
+done
+for f in npu/runtime/native/*; do
+  [ -f "$f" ] || continue
+  case $f in
+    *.sh) stage 755 "$f" "usr/lib/omamobile-npu/runtime/native/${f##*/}" ;;
+    *)    stage 644 "$f" "usr/lib/omamobile-npu/runtime/native/${f##*/}" ;;
+  esac
+done
+for f in npu/runtime/tests/*; do
+  [ -f "$f" ] || continue
+  case $f in
+    *.sh) stage 755 "$f" "usr/lib/omamobile-npu/runtime/tests/${f##*/}" ;;
+    *)    stage 644 "$f" "usr/lib/omamobile-npu/runtime/tests/${f##*/}" ;;
+  esac
+done
+for f in npu/firmware-tools/*.py; do
+  stage 755 "$f" "usr/lib/omamobile-npu/firmware-tools/${f##*/}"
+done
+stage 644 npu/user-tools/apu-mdw-abi.h usr/lib/omamobile-npu/user-tools/apu-mdw-abi.h
+for f in npu/user-tools/*.py; do
+  stage 755 "$f" "usr/lib/omamobile-npu/user-tools/${f##*/}"
+done
+stage 644 npu/runtime/README.md usr/share/doc/omamobile-device-oulu/npu/runtime/README.md
+stage 644 npu/firmware-tools/README.md usr/share/doc/omamobile-device-oulu/npu/firmware-tools/README.md
+stage 644 npu/user-tools/README.md usr/share/doc/omamobile-device-oulu/npu/user-tools/README.md
+stage 644 npu/BRINGUP-READY.md usr/share/doc/omamobile-device-oulu/npu/BRINGUP-READY.md
+stage 644 npu/USERSPACE-RE.md usr/share/doc/omamobile-device-oulu/npu/USERSPACE-RE.md
+stage 644 npu/HARDWARE-BRINGUP.md usr/share/doc/omamobile-device-oulu/npu/HARDWARE-BRINGUP.md
 
 echo "staged omamobile-device-oulu in $destination"

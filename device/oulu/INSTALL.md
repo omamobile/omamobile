@@ -12,11 +12,13 @@ aarch64 package/root image builds), `adb`, `fastboot` **34.0.5**, `e2fsprogs`,
 `erofs-utils`, an SSH key (`~/.ssh/id_ed25519.pub`; create one with
 `ssh-keygen -t ed25519` if you have none) and about 40 GB free.
 
-**Scope:** this guide builds the base `oulu-device-base` stage
-(`omamobile-device-oulu` 0.2.4-4). Camera, modem, fingerprint and NPU
-userspace are stacked follow-up PRs on top of this branch; building the full
-stack means checking out/merging those stages and expecting their higher
-package versions (not 0.2.4-4).
+**Scope:** this guide builds the final stacked `oulu-npu` branch, carrying
+#1758 (MTK LK v4 images) and the #1761 base, #1762 camera, #1763 modem,
+#1764 fingerprint and #1765 NPU userspace stages
+(`omamobile-device-oulu` 0.2.4-8). The #1761 base stage alone
+(`oulu-device-base`) is `omamobile-device-oulu` 0.2.4-4 and is expanded by
+the stacked #1762–#1765 follow-up PRs; the commands below merge the
+independent #1757/#1759/#1760 dependency roots on top.
 
 **Safety:** only slot B's `boot_b`, `init_boot_b`, `vendor_boot_b` and
 `userdata` are written. Never flash `preloader`, `lk*`, `vbmeta*`, `dtbo*`,
@@ -34,10 +36,12 @@ factory-reset `userdata` to go back to Android. Use fastboot 34.0.5 only.
 ```sh
 git clone https://github.com/robertzas/omarchy-mobile.git omarchy-mobile
 cd omarchy-mobile
-git checkout oulu-device-base
+git checkout oulu-npu
 
-# This branch carries #1758 (MTK LK v4 images). A bootable oulu userspace
-# also needs the other dependency PR branches from the same fork on top:
+# oulu-npu is the final stacked branch: it carries #1758 (MTK LK v4 images)
+# and the #1761 base, #1762 camera, #1763 modem, #1764 fingerprint and #1765
+# NPU userspace stages. A bootable oulu userspace also needs the independent
+# dependency PR branches from the same fork on top:
 #   #1757 oulu-storage-guard  (PARTNAME main-LUN discovery + storage guard)
 #   #1759 oulu-mesa-g615      (Mesa 26.2.4-1.7 Mali-G615 model row)
 #   #1760 oulu-libcamera      (libcamera 0.7.2-4.25 CAMSV/oulu sensors)
@@ -81,6 +85,8 @@ grep -qx 'pkgrel=4.25' packages/libcamera/PKGBUILD || {
   echo 'libcamera dependency (#1760) did not merge (pkgrel is not 4.25)' >&2; exit 1; }
 grep -qx 'pkgrel=1.7' packages/mesa/PKGBUILD || {
   echo 'Mesa dependency (#1759) did not merge (pkgrel is not 1.7)' >&2; exit 1; }
+grep -qx 'pkgrel=8' packages/omamobile-device-oulu/PKGBUILD || {
+  echo 'device userspace stack (#1761-#1765) did not apply (pkgrel is not 8)' >&2; exit 1; }
 # without those dependency PRs the local trees stay at 0.7.2-4.24 /
 # 26.2.4-1.5 and the oulu GPU/camera patches are absent.
 
@@ -202,7 +208,8 @@ pinned Omarchy release and Hyprland) from pkgs.omamobile.org with
 `tools/fetch-published`, then build the two changed slow packages on top
 (libcamera 0.7.2-4.25, Mesa 26.2.4-1.7, from the dependency PR branches
 merged in step 1), then the rest of the local packages (including
-`omamobile-device-oulu` 0.2.4-4):
+`omamobile-device-oulu` 0.2.4-8, with base, camera, modem, fingerprint and
+NPU userspace):
 
 ```sh
 tools/local-key-init oulu
@@ -456,11 +463,12 @@ calibration/NV partitions.
 - Wi-Fi NVRAM is extracted read-only on the phone on first boot (see §4);
   other per-phone calibration and vendor firmware are not in the stock zip,
   and the vendor firmware overlay is owner-local and must not be committed.
-- Both PR branches must be published before a fresh clone can fetch them:
-  this branch as `oulu-device-base` on the `robertzas/omarchy-mobile` fork,
-  the dependency branches `oulu-storage-guard`, `oulu-mesa-g615` and
-  `oulu-libcamera` on the same fork (merged in step 1; #1758 is carried in
-  this branch), and the kernel tag/branch on `robertzas/linux-omamobile`
+- The PR branches must be published before a fresh clone can fetch them:
+  the final stacked branch as `oulu-npu` on the `robertzas/omarchy-mobile`
+  fork (carrying #1758 and #1761–#1765), the independent dependency branches
+  `oulu-storage-guard`, `oulu-mesa-g615` and `oulu-libcamera` on the same
+  fork (merged in step 1), and the kernel tag/branch on
+  `robertzas/linux-omamobile`
   (the complete default is tag `oulu-fresh-install-20261221` / branch
   `oulu-fresh-install`, commit `b2cdada4…`, all core + follow-up groups).
   The local kernel clone is shallow: run `git fetch --unshallow origin`

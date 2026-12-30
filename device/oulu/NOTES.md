@@ -16,10 +16,9 @@ support, install helpers and firmware tools.
 ## Install
 
 The fresh-clone source-build install is in [INSTALL.md](INSTALL.md). The
-base device package is `packages/omamobile-device-oulu` 0.2.4-4, carrying the
-boot, display, touch, Wi-Fi, Bluetooth, audio and other base userspace
-configs/helpers; camera, modem, fingerprint and NPU userspace are split into
-separate pull requests.
+device package is `packages/omamobile-device-oulu` 0.2.4-8, carrying the
+base userspace plus the camera, modem, fingerprint and NPU userspace from
+the stacked PR stack (#1762–#1765).
 
 ## Verified on the phone
 
@@ -96,9 +95,9 @@ they are not claims about untested hardware:
 - `oulu-install`, `oulu-install-stream`, `verify-device.sh` — host install
   and identity-gate helpers.
 - `firstboot/` — answers-file generator and laptop USB-network helper.
-- `packages/omamobile-device-oulu/` — base device userspace package
-  (0.2.4-4, including `omamobile-oulu-wifi-nvram` and its enabled first-boot
-  oneshot).
+- `packages/omamobile-device-oulu/` — device userspace package (0.2.4-8:
+  base + camera + modem + fingerprint + NPU userspace, including
+  `omamobile-oulu-wifi-nvram` and its enabled first-boot oneshot).
 - `tools/extract-oulu-firmware`, `tools/build-oulu-firmware-overlay`,
   `tools/install-oulu-firmware-overlay` — owner-side firmware staging from
   the user's own stock firmware (never committed/distributed).

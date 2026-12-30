@@ -1,9 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Tests for omamobile-device-oulu 0.2.4-7 base, camera, modem and fingerprint userspace package
+# Tests for omamobile-device-oulu 0.2.4-8 userspace package
 # (offline; no phone or hardware). Verifies the staged artifacts are
-# installed with the expected mapping/modes and only the read-only Wi-Fi
-# NVRAM extraction oneshot is enabled; runs helper/firmware/Hyprland fixtures.
+# NVRAM extraction oneshot is enabled; runs helper/firmware/Hyprland/camera/modem/fingerprint/NPU checks.
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -12,7 +11,7 @@ pass() { printf 'ok - %s\n' "$1"; }
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/omamobile-device-oulu.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 
 # --- scripts parse ---------------------------------------------------------
-for s in install omamobile-device-oulu.install; do
+for s in build install omamobile-device-oulu.install; do
   bash -n "$s" || fail "$s parses"
 done
 while IFS= read -r -d '' f; do
@@ -23,7 +22,7 @@ while IFS= read -r -d '' f; do
     python3 -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f" \
       || fail "python syntax: $f"
   fi
-done < <(find userspace camera modem fingerprint -type f -print0)
+done < <(find userspace camera modem fingerprint npu -type f -not -path '*/__pycache__/*' -print0)
 pass "scripts parse"
 
 grep -q '\.\./\.\.' install && fail "install reaches outside the package directory"
@@ -31,8 +30,35 @@ pass "install stays inside the package directory"
 ! grep -q 'OMAMOBILE_BOOT_FILES' install PKGBUILD || fail "package must not ship boot files"
 pass "package has no boot-files hook"
 
+# --- build -----------------------------------------------------------------
+./build "$tmp/build" || fail "build runs"
+for t in apu-mdw-client mdw-proto-tool npu-file; do
+  [[ -x $tmp/build/$t ]] || fail "build produced $t"
+done
+"$tmp/build/apu-mdw-client" selftest >"$tmp/selftest.json"
+python3 - "$tmp/selftest.json" <<'PYCHECK'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True and d.get("failed") == 0, d
+PYCHECK
+"$tmp/build/mdw-proto-tool" ipi-basic --out "$tmp/ipi.bin" >/dev/null 2>&1
+[[ $(stat -c %s "$tmp/ipi.bin") == 72 ]] || fail "mdw-proto-tool ipi-basic size"
+mkdir -p "$tmp/npu-file-src"
+"$tmp/build/npu-file" mkdir "$tmp/npu-file-src/a/b/c" || fail "npu-file recursive mkdir"
+[[ -d $tmp/npu-file-src/a/b/c ]] || fail "npu-file recursive mkdir created tree"
+printf 'hello' > "$tmp/npu-file-src/a/b/c/x"
+[[ $("$tmp/build/npu-file" cat "$tmp/npu-file-src/a/b/c/x") == hello ]] || fail "npu-file cat"
+[[ $("$tmp/build/npu-file" ls "$tmp/npu-file-src/a/b/c") == x ]] || fail "npu-file ls"
+pass "NPU clean-room tools build and self-test"
+# default build/install paths must not collide with the build script file
+HOME="$tmp/default-home" XDG_CACHE_HOME="$tmp/default-cache" ./build   >"$tmp/default-build.log" 2>&1 || fail "./build default path works"
+[[ -x $tmp/default-cache/omamobile-device-oulu/build/apu-mdw-client ]] || fail "./build default output"
+HOME="$tmp/default-home" XDG_CACHE_HOME="$tmp/default-cache" ./install "$tmp/root-default"   >"$tmp/default-install.log" 2>&1 || fail "./install DESTDIR default build path works"
+[[ -x $tmp/root-default/usr/bin/apu-mdw-client ]] || fail "./install default staged client"
+pass "default ./build and ./install DESTDIR paths do not collide"
+
 # --- install staging -------------------------------------------------------
-./install "$tmp/root" || fail "install stages"
+./install "$tmp/root" "$tmp/build" || fail "install stages"
 for f in usr/share/omamobile/device.conf \
          usr/share/omamobile/device-oulu/version \
          usr/share/licenses/omamobile-device-oulu/LICENSE \
@@ -180,15 +206,44 @@ for p in \
   usr/share/omamobile/device-oulu/fingerprint-tools/chroot_closure_check.py \
   usr/share/omamobile/device-oulu/fingerprint-tools/tee_args_gen.py \
   usr/share/omamobile/device-oulu/fingerprint-tools/mclf_inspect.py \
+  usr/share/doc/omamobile-device-oulu/fingerprint/userspace/README.md \
+  usr/share/doc/omamobile-device-oulu/fingerprint/userspace/HAL-PROTOCOL.md \
+  usr/share/doc/omamobile-device-oulu/fingerprint/USERSPACE-PLAN.md \
+  usr/share/doc/omamobile-device-oulu/fingerprint/VALIDATION-RUNBOOK.md \
   usr/share/doc/omamobile-device-oulu/fingerprint/CHROOT-HAL-CLOSURE.md \
   usr/lib/udev/rules.d/90-omamobile-fingerprint-oulu.rules \
   usr/lib/systemd/system/omamobile-fp-oulu.service \
   usr/lib/systemd/system/fprintd.service.d/omamobile-oulu-fprintd.conf \
   usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume \
-  etc/pam.d/omarchy-lock-fingerprint; do
+  etc/pam.d/omarchy-lock-fingerprint \
+  usr/bin/omamobile-npu-chroot usr/bin/omamobile-npu-exec \
+  usr/bin/omamobile-npu-stack usr/bin/apu-mdw-client \
+  usr/bin/mdw-proto-tool usr/bin/npu-file \
+  usr/lib/sysusers.d/omamobile-npu.conf \
+  usr/lib/tmpfiles.d/omamobile-npu.conf \
+  usr/lib/omamobile-npu/runtime/oulu-npu-files.list \
+  usr/lib/omamobile-npu/runtime/extract-npu-runtime.py \
+  usr/lib/omamobile-npu/runtime/build.sh \
+  usr/lib/omamobile-npu/runtime/bionic/Makefile \
+  usr/lib/omamobile-npu/runtime/bionic/npu-probe.c \
+  usr/lib/omamobile-npu/runtime/native/npu-file.c \
+  usr/lib/omamobile-npu/runtime/tests/on-device-validate.sh \
+  usr/lib/omamobile-npu/runtime/tests/npu-model-tiny.sh \
+  usr/lib/omamobile-npu/runtime/tests/npu-stream-validate.sh \
+  usr/lib/omamobile-npu/runtime/tests/test-stream-validate.sh \
+  usr/lib/omamobile-npu/runtime/tests/test-all.sh \
+  usr/lib/omamobile-npu/firmware-tools/load_apusys_segments.py \
+  usr/lib/omamobile-npu/user-tools/apu-mdw-abi.h \
+  usr/lib/omamobile-npu/user-tools/elf-inventory.py \
+  usr/share/doc/omamobile-device-oulu/npu/runtime/README.md \
+  usr/share/doc/omamobile-device-oulu/npu/firmware-tools/README.md \
+  usr/share/doc/omamobile-device-oulu/npu/user-tools/README.md \
+  usr/share/doc/omamobile-device-oulu/npu/BRINGUP-READY.md \
+  usr/share/doc/omamobile-device-oulu/npu/USERSPACE-RE.md \
+  usr/share/doc/omamobile-device-oulu/npu/HARDWARE-BRINGUP.md; do
   [[ -e $tmp/root/$p ]] || fail "install missing $p"
 done
-pass "install stages the base, camera, modem and fingerprint userspace artifacts"
+pass "install stages the base, camera, modem, fingerprint and NPU userspace artifacts"
 [[ $(sha256sum "$tmp/root/usr/share/omamobile/hypr/device.lua" | cut -d' ' -f1) == 6e472891c8787ebe6f568916897759eef9d93d3d8f32b545c6672476e4c34013 ]] \
   || fail "oulu Hyprland device.lua scale fix hash"
 pass "oulu Hyprland device.lua has the scale fix (debug.disable_scale_checks)"
@@ -222,8 +277,6 @@ fi
 [[ ! -e $tmp/root/etc/modprobe.d/omamobile-oulu-bringup.conf ]] \
   || fail "bring-up modprobe template installed as an active blacklist"
 [[ ! -e $tmp/root/etc/systemd ]] || fail "install created /etc/systemd enable links or masks"
-[[ ! -e $tmp/root/usr/bin/apu-mdw-client ]] \
-  || fail "NPU tool leaked into base package"
 want_link=usr/lib/systemd/system/multi-user.target.wants/omamobile-oulu-wifi-nvram.service
 [[ $(find "$tmp/root" -type l -printf '%P -> %l\n') == "$want_link -> ../omamobile-oulu-wifi-nvram.service" ]] \
   || fail "install symlinks are not exactly the Wi-Fi NVRAM extraction oneshot"
@@ -239,7 +292,13 @@ for f in usr/bin/omamobile-oulu-bt-addr usr/bin/omamobile-oulu-wifi-nvram \
          usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-enable \
          usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-validate \
          usr/share/omamobile/device-oulu/fingerprint-tools/chroot_closure_check.py \
-         usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume; do
+         usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume \
+         usr/bin/omamobile-npu-stack usr/bin/apu-mdw-client usr/bin/npu-file \
+         usr/lib/omamobile-npu/runtime/build.sh \
+         usr/lib/omamobile-npu/runtime/tests/npu-model-tiny.sh \
+         usr/lib/omamobile-npu/runtime/tests/npu-stream-validate.sh \
+         usr/lib/omamobile-npu/runtime/tests/test-stream-validate.sh \
+         usr/lib/omamobile-npu/user-tools/elf-inventory.py; do
   [[ $(stat -c %a "$tmp/root/$f") == 755 ]] || fail "mode 755 expected: $f"
 done
 pass "executables are staged 0755"
@@ -395,6 +454,346 @@ pass "modem offline regression tests pass (FS/RPC parsers, RIL, gates, DRDI)"
 echo "# fingerprint userspace"
 bash fingerprint/userspace/validate.sh || fail "fingerprint userspace validate.sh"
 pass "fingerprint userspace offline validation suite passes"
+
+# --- NPU firmware loader selftest ------------------------------------------
+python3 npu/firmware-tools/load_apusys_segments.py --selftest >"$tmp/npu-fw.json" || fail "NPU firmware loader selftest"
+python3 - "$tmp/npu-fw.json" <<'PYFW'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True and d.get("checks") == 31, d
+PYFW
+# --check must reject output writes and malformed short inputs must be clean
+set +e
+python3 npu/firmware-tools/load_apusys_segments.py --selftest >/dev/null 2>&1
+python3 - "$tmp" <<'PYSHORT'
+import importlib.util, json, os, subprocess, sys
+tmp = sys.argv[1]
+spec = importlib.util.spec_from_file_location("las", "npu/firmware-tools/load_apusys_segments.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+bad = os.path.join(tmp, "short.img")
+open(bad, "wb").write(b"\0" * 4)
+r = subprocess.run(["python3", "npu/firmware-tools/load_apusys_segments.py", bad, "--check"], capture_output=True, text=True)
+assert r.returncode == 1 and json.loads(r.stdout).get("ok") is False, (r.returncode, r.stdout, r.stderr)
+# --check + --out must be rejected without creating the directory
+out = os.path.join(tmp, "check-out")
+r = subprocess.run(["python3", "npu/firmware-tools/load_apusys_segments.py", bad, "--check", "--out", out], capture_output=True, text=True)
+assert r.returncode != 0 and not os.path.exists(out), (r.returncode, r.stdout, r.stderr)
+# kernel-staged mode must reject outer part_hdr wrapper and >8 segments
+import struct
+MAGIC_TINY = 0x58901690
+MAGIC_PART = 0x58881688
+MAGIC_CE = 0xcec0de88
+MAGIC_CE_REC = 0xcec0de00
+def make_ce():
+    body = b"\x11\x22\x33\x44" * 4
+    rec = struct.pack("<4I", MAGIC_CE_REC, 0x30, len(body), 1)
+    rec += b"RCX_MDLA".ljust(8, b"\0")
+    rec += struct.pack("<6I", 0x190a4400, 0x190a0050, 0x10, 0xffff, 0x1100, 0)
+    rec += body
+    return struct.pack("<4I", MAGIC_CE, 0x10, 0x10 + len(rec), 1) + rec
+def make_inner(extra=()):
+    defs = [(0, b"\x13\0\0\0" * 16, 0),
+            (1, b"\xaa" * 16 + b"codebook = [\n]\n\0", 16),
+            (2, b"\x37\x01\0\0" * 16, 0),
+            (3, b"\xef\0\0\0" * 64, 0),
+            (9, make_ce(), 0)] + list(extra)
+    payload = bytearray()
+    for sid, body, f5 in defs:
+        hl = 0x20 if sid in (0, 2, 3, 9) else 0x18
+        hdr = struct.pack("<6I", MAGIC_TINY, hl, len(body), 0x10, sid, f5)
+        hdr += b"\0" * (hl - 24)
+        payload += hdr + body
+    return bytes(payload)
+def make_outer(payload):
+    ph = struct.pack("<2I", MAGIC_PART, len(payload)) + b"tinysys-apusys-RV33_A".ljust(32, b"\0")
+    tr = struct.pack("<2I", MAGIC_PART, 0x20) + b"cert1".ljust(32, b"\0")
+    return ph.ljust(0x200, b"\0") + payload + tr.ljust(0x200, b"\0")
+inner = make_inner()
+p_inner = os.path.join(tmp, "inner.img")
+p_outer = os.path.join(tmp, "outer.img")
+p_nine = os.path.join(tmp, "nine.img")
+open(p_inner, "wb").write(inner)
+open(p_outer, "wb").write(make_outer(inner))
+open(p_nine, "wb").write(make_inner([(11, b"\x01" * 8, 0), (12, b"\x02" * 8, 0),
+                                     (13, b"\x03" * 8, 0), (14, b"\x04" * 8, 0)]))
+r = subprocess.run(["python3", "npu/firmware-tools/load_apusys_segments.py", p_inner, "--check", "--kernel-staged"], capture_output=True, text=True)
+assert r.returncode == 0 and json.loads(r.stdout).get("ok") is True, (r.returncode, r.stdout, r.stderr)
+r = subprocess.run(["python3", "npu/firmware-tools/load_apusys_segments.py", p_outer, "--check"], capture_output=True, text=True)
+assert r.returncode == 0 and json.loads(r.stdout).get("ok") is True, (r.returncode, r.stdout, r.stderr)
+r = subprocess.run(["python3", "npu/firmware-tools/load_apusys_segments.py", p_outer, "--check", "--kernel-staged"], capture_output=True, text=True)
+assert r.returncode != 0 and "0x58901690" in r.stdout, (r.returncode, r.stdout, r.stderr)
+r = subprocess.run(["python3", "npu/firmware-tools/load_apusys_segments.py", p_nine, "--check", "--kernel-staged"], capture_output=True, text=True)
+assert r.returncode != 0 and "too many segments" in r.stdout, (r.returncode, r.stdout, r.stderr)
+PYSHORT
+rc=$?
+set -e
+[ "$rc" -eq 0 ] || fail "firmware loader CHECK/short-input/kernel-staged guards"
+pass "NPU firmware loader selftest passes"
+
+# --- standalone firmware parsers: malformed input fails cleanly (no traceback)
+set +e
+python3 - "$tmp" <<'PYPARSERS'
+import os, struct, subprocess, sys
+tmp = sys.argv[1]
+tools = "npu/firmware-tools"
+MAGIC_TINY = 0x58901690
+def seg(sid, body, f5=0):
+    hdr = struct.pack("<6I", MAGIC_TINY, 24, len(body), 0x10, sid, f5)
+    return hdr + body
+ce_hdr = struct.pack("<4I", 0xcec0de88, 16, 0, 1)
+rec = struct.pack("<4I", 0xcec0de00, 0x30, 5, 1) + b"RCX".ljust(8, b"\0") + b"\0" * 24
+ce_bad = os.path.join(tmp, "ce-bad.img")
+open(ce_bad, "wb").write(seg(9, ce_hdr + rec + b"12345"))
+cb_bad = os.path.join(tmp, "cb-bad.img")
+open(cb_bad, "wb").write(seg(1, b"abc", 3))
+raw_bad = os.path.join(tmp, "raw-bad.img")
+open(raw_bad, "wb").write(b"\0" * 8)
+empty_h = os.path.join(tmp, "empty.h")
+open(empty_h, "w").write("")
+cases = [
+    ("parse_cebin.py", [ce_bad], "not a multiple of 4"),
+    ("parse_codebook.py", [cb_bad], "empty codebook suffix"),
+    ("parse_apusys.py", [raw_bad, "--no-extract"], "no 0x58901690 container"),
+    ("compare_mdla_cfg.py", [raw_bad, empty_h], "segment not found"),
+    ("parse_rpmsg_table.py", [raw_bad], "segment not found"),
+    ("disasm_rv32.py", [raw_bad, "--seg", "0"], None),
+]
+for script, args, needle in cases:
+    r = subprocess.run(["python3", os.path.join(tools, script)] + args,
+                       capture_output=True, text=True)
+    assert r.returncode != 0, (script, r.returncode, r.stdout, r.stderr)
+    assert "Traceback" not in r.stderr and "Traceback" not in r.stdout, \
+        (script, r.stderr)
+    if needle:
+        assert needle in r.stderr, (script, r.stderr)
+PYPARSERS
+rc=$?
+set -e
+[ "$rc" -eq 0 ] || fail "standalone firmware parsers clean malformed-input errors"
+pass "NPU standalone firmware parsers reject malformed input cleanly"
+
+# --- extractor --work safety, cleanup on fatal errors, debugfs path quoting --
+python3 - "$tmp" <<'PYEXTRACT'
+import importlib.util, os, shutil, subprocess, sys, zipfile
+tmp = sys.argv[1]
+base = os.path.join(tmp, "extract-tests")
+os.makedirs(base)
+fakebin = os.path.join(base, "bin")
+os.makedirs(fakebin)
+fake_fsck = os.path.join(fakebin, "fsck.erofs")
+with open(fake_fsck, "w") as f:
+    f.write("""#!/bin/sh
+out=
+for a in "$@"; do
+  case "$a" in --extract=*) out=${a#--extract=} ;; esac
+done
+[ -n "$out" ] || exit 2
+mkdir -p "$(dirname "$out")"
+printf 'x' > "$out"
+exit 0
+""")
+os.chmod(fake_fsck, 0o755)
+fake_debugfs = os.path.join(fakebin, "debugfs")
+with open(fake_debugfs, "w") as f:
+    f.write("""#!/usr/bin/env python3
+import os, shlex, sys
+args = sys.argv[1:]
+if len(args) < 2 or args[0] != "-R":
+    sys.exit(2)
+parts = shlex.split(args[1])
+if len(parts) != 3 or parts[0] != "dump":
+    sys.exit("unquoted debugfs dump command: %r" % args[1])
+src, dst = parts[1], parts[2]
+os.makedirs(os.path.dirname(dst), exist_ok=True)
+with open(dst, "wb") as out:
+    out.write(b"payload:" + src.encode())
+""")
+os.chmod(fake_debugfs, 0o755)
+dummy = os.path.join(base, "dummy.img")
+open(dummy, "wb").write(b"dummy")
+list_tsv = os.path.join(base, "list.tsv")
+open(list_tsv, "w").write("partition\tsource\tdest\tgroups\tsha256\tbytes\n"
+                          "vendor_a\t/foo\tfoo.bin\tvendor-extra\t00\t1\n")
+extractor = "npu/runtime/extract-npu-runtime.py"
+env = dict(os.environ)
+env["PATH"] = fakebin + ":" + env.get("PATH", "")
+def run_extract(args, extra_env=None):
+    e = dict(env)
+    if extra_env:
+        e.update(extra_env)
+    return subprocess.run([sys.executable, extractor] + args,
+                          capture_output=True, text=True, env=e)
+common = ["--vendor-image", dummy, "--groups", "vendor-extra",
+          "--list-file", list_tsv, "--no-verify-hash"]
+# 1. --work cleanup removes only the dedicated run subdir, preserving existing files
+work = os.path.join(base, "work-keep")
+os.makedirs(work)
+sentinel = os.path.join(work, "keepme.txt")
+open(sentinel, "w").write("keep")
+out = os.path.join(base, "out-ok")
+r = run_extract(common + ["--out", out, "--work", work])
+assert r.returncode == 0, (r.stdout, r.stderr)
+assert open(sentinel).read() == "keep", "pre-existing --work file deleted"
+assert os.path.isfile(os.path.join(out, "root", "foo.bin"))
+assert not [n for n in os.listdir(work) if n.startswith("oulu-npu-runtime-")], \
+    os.listdir(work)
+# 2. --keep-work keeps the dedicated run subdir under --work
+work_keep = os.path.join(base, "work-keepflag")
+os.makedirs(work_keep)
+out_keep = os.path.join(base, "out-keep")
+r = run_extract(common + ["--out", out_keep, "--work", work_keep, "--keep-work"])
+assert r.returncode == 0, (r.stdout, r.stderr)
+kept = [n for n in os.listdir(work_keep) if n.startswith("oulu-npu-runtime-")]
+assert len(kept) == 1, os.listdir(work_keep)
+# 3. --work / and --work containing --out are refused
+r = run_extract(common + ["--out", os.path.join(base, "out-bad1"), "--work", "/"])
+assert r.returncode != 0 and "--work resolves to /" in r.stderr, r.stderr
+r = run_extract(common + ["--out", os.path.join(work, "out"),
+                          "--work", work])
+assert r.returncode != 0 and "contain --out" in r.stderr, r.stderr
+# 4. fatal carving die cleans the temp workdir (default TMPDIR and --work)
+badzip = os.path.join(base, "bad.zip")
+with zipfile.ZipFile(badzip, "w") as z:
+    z.writestr("super.img_sparsechunk.0", b"\0" * 16)
+scratch = os.path.join(base, "tmpscratch")
+os.makedirs(scratch)
+r = run_extract(["--from-zip", badzip, "--groups", "vendor-extra",
+                 "--list-file", list_tsv, "--no-verify-hash",
+                 "--out", os.path.join(base, "out-badzip")],
+                extra_env={"TMPDIR": scratch})
+assert r.returncode != 0 and "short sparse header" in r.stderr, \
+    (r.returncode, r.stdout, r.stderr)
+assert not [n for n in os.listdir(scratch) if n.startswith("oulu-npu-runtime-")], \
+    os.listdir(scratch)
+work_bad = os.path.join(base, "work-badzip")
+os.makedirs(work_bad)
+sentinel_bad = os.path.join(work_bad, "keepme.txt")
+open(sentinel_bad, "w").write("keep")
+r = run_extract(["--from-zip", badzip, "--groups", "vendor-extra",
+                 "--list-file", list_tsv, "--no-verify-hash",
+                 "--out", os.path.join(base, "out-badzip2"),
+                 "--work", work_bad])
+assert r.returncode != 0 and "short sparse header" in r.stderr, \
+    (r.returncode, r.stdout, r.stderr)
+assert open(sentinel_bad).read() == "keep"
+assert not [n for n in os.listdir(work_bad) if n.startswith("oulu-npu-runtime-")], \
+    os.listdir(work_bad)
+# 5. apex_runtime quotes paths with spaces for the debugfs dump parser
+spec = importlib.util.spec_from_file_location("extract_npu", extractor)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+part = object.__new__(mod.Partitions)
+part.apex_payload = os.path.join(base, "runtime_payload.img")
+open(part.apex_payload, "wb").write(b"fake")
+dst = os.path.join(base, "dir with space", "a b.bin")
+old_path = os.environ["PATH"]
+os.environ["PATH"] = env["PATH"]
+try:
+    ok, err = part.apex_runtime([("/bin/linker64", dst)])
+finally:
+    os.environ["PATH"] = old_path
+assert ok and err is None, (ok, err)
+assert open(dst, "rb").read() == b"payload:/bin/linker64"
+PYEXTRACT
+rc=$?
+set -e
+[ "$rc" -eq 0 ] || fail "extractor work-dir/cleanup/debugfs quoting tests"
+pass "NPU extractor cleans only its own work dir, cleans on fatal errors, and quotes debugfs paths"
+
+python3 "$tmp/root/usr/lib/omamobile-npu/firmware-tools/load_apusys_segments.py" --selftest   >"$tmp/inst-npu-fw.json" || fail "installed firmware loader selftest"
+python3 - "$tmp/inst-npu-fw.json" <<'PYFW2'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("ok") is True and d.get("checks") == 31, d
+PYFW2
+OUT="$tmp/inst-build" "$tmp/root/usr/lib/omamobile-npu/runtime/build.sh"   >"$tmp/inst-build.log" 2>&1 || fail "installed NPU build.sh selftest"
+OUT="$tmp/inst-build" "$tmp/root/usr/lib/omamobile-npu/runtime/tests/check-kernel-abi.sh" --selftest   >"$tmp/inst-abi-selftest.log" 2>&1 || fail "installed kernel ABI selftest"
+python3 "$tmp/root/usr/lib/omamobile-npu/runtime/tests/npu-bench.py" selftest >/dev/null   || fail "installed npu-bench selftest"
+python3 "$tmp/root/usr/lib/omamobile-npu/runtime/extract-npu-runtime.py" --list >/dev/null   || fail "installed extract-npu-runtime --list"
+# installed extractor still refuses writes inside a git checkout (repo guard)
+mkdir -p "$tmp/fakegit/.git" "$tmp/fakegit/out"
+truncate -s 4096 "$tmp/dummy.img"
+set +e
+python3 "$tmp/root/usr/lib/omamobile-npu/runtime/extract-npu-runtime.py"   --vendor-image "$tmp/dummy.img" --groups vendor-extra --out "$tmp/fakegit/out"   >"$tmp/inst-extract-repo.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] && grep -q 'outside the repository' "$tmp/inst-extract-repo.log"   || fail "installed extractor repo guard"
+# installed runtime fake-root tests
+OUT="$tmp/inst-build" NPU_CLIENT="$tmp/inst-build/apu-mdw-client"   "$tmp/root/usr/lib/omamobile-npu/runtime/tests/test-validate-script.sh"   >"$tmp/inst-validate-test.log" 2>&1 || fail "installed test-validate-script.sh"
+"$tmp/root/usr/lib/omamobile-npu/runtime/tests/test-stream-validate.sh"   >"$tmp/inst-stream-test.log" 2>&1 || fail "installed test-stream-validate.sh"
+# stale hang marker refusal must be a non-zero exit
+printf 'stale\n' > "$tmp/npu-hang-marker"
+set +e
+OMAMOBILE_NPU_MARKER="$tmp/npu-hang-marker" "$tmp/root/usr/bin/omamobile-npu-stack" start   >"$tmp/npu-stack-hang.log" 2>&1
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "omamobile-npu-stack start refuses stale marker with exit 0"
+grep -q 'refusing this boot' "$tmp/npu-stack-hang.log" || fail "stale marker refusal message missing"
+pass "installed NPU selftests and repo guards pass (incl. stale-marker nonzero exit)"
+
+# --- NPU docs/license/link/pattern checks ----------------------------------
+grep -q 'GNU GENERAL PUBLIC LICENSE' "$tmp/root/usr/share/licenses/omamobile-device-oulu/LICENSE.GPL-2.0-or-later"   || fail "installed GPL-2.0-or-later text"
+grep -q '^u omamobile-npu ' "$tmp/root/usr/lib/sysusers.d/omamobile-npu.conf"   || fail "sysusers omamobile-npu user"
+grep -q '^d /var/lib/omamobile-npu ' "$tmp/root/usr/lib/tmpfiles.d/omamobile-npu.conf"   || fail "tmpfiles omamobile-npu dir"
+! grep -rnE 'the (firmware|APU kernel bring-up|NPU model|public-source|NPU runtime) notes|/path/to/|wt-oulu-|omamobile-oulu-apu|overlay/usr|out/oulu-|omamobile-tpu'   npu README.md install PKGBUILD --exclude-dir=__pycache__   || fail "NPU docs/sources contain stale/out-of-tree references"
+python3 - "$tmp/root" <<'PYLINKS'
+import json, os, re, sys
+staged_root = sys.argv[1]
+bad = []
+def check_links(root, confine=False):
+    root_abs = os.path.abspath(root)
+    for dirpath, _dirs, files in os.walk(root):
+        for name in files:
+            if not name.endswith(".md"):
+                continue
+            path = os.path.join(dirpath, name)
+            text = open(path, encoding="utf-8").read()
+            for target in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", text):
+                target = target.strip()
+                if not target or "://" in target or target.startswith("mailto:"):
+                    continue
+                if target.startswith("/"):
+                    bad.append((path, target))
+                    continue
+                resolved = os.path.normpath(os.path.join(dirpath, target))
+                if confine:
+                    ra = os.path.abspath(resolved)
+                    if not (ra == root_abs or ra.startswith(root_abs + os.sep)):
+                        bad.append((path, target))
+                        continue
+                if not os.path.exists(resolved):
+                    bad.append((path, target))
+check_links("npu")
+check_links("fingerprint")
+check_links(os.path.join(staged_root, "usr/share/doc/omamobile-device-oulu"),
+            confine=True)
+for dirpath, _dirs, files in os.walk("npu"):
+    for name in files:
+        if not name.endswith((".md", ".json")):
+            continue
+        path = os.path.join(dirpath, name)
+        text = open(path, encoding="utf-8").read()
+        if re.search(r"T0[–-]T4", text):
+            bad.append((path, "T0-T4 stale stage range"))
+        for ref in set(re.findall(r"(?<![\w/])(?:\.\./)*[\w./-]+\.md\b", text)):
+            if "://" in ref:
+                continue
+            cands = [os.path.normpath(os.path.join(dirpath, ref)),
+                     os.path.normpath(os.path.join("npu", ref)),
+                     os.path.normpath(ref)]
+            if not any(os.path.exists(c) for c in cands):
+                bad.append((path, ref))
+for rel in ("usr/lib/omamobile-npu/firmware-tools/README.md",
+            "usr/lib/omamobile-npu/user-tools/README.md"):
+    if os.path.exists(os.path.join(staged_root, rel)):
+        bad.append((rel, "duplicate README outside doc tree"))
+m = json.load(open("npu/runtime/tests/model-matrix.json", encoding="utf-8"))
+needs = m["tests"][0]["needs"]
+if "npu/HARDWARE-BRINGUP.md T4/T5" not in needs:
+    bad.append(("model-matrix.json", needs))
+assert not bad, bad
+PYLINKS
+pass "NPU/fingerprint docs links, staged doc tree, JSON/prose refs, license and pattern checks verified"
 
 # --- package metadata ------------------------------------------------------
 for f in README.md LICENSE LICENSE.GPL-2.0-or-later PKGBUILD device.conf version; do
