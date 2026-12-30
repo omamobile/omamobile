@@ -1,10 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Tests for omamobile-device-oulu 0.2.4-6 base, camera and modem userspace package
+# Tests for omamobile-device-oulu 0.2.4-7 base, camera, modem and fingerprint userspace package
 # (offline; no phone or hardware). Verifies the staged artifacts are
 # installed with the expected mapping/modes and only the read-only Wi-Fi
 # NVRAM extraction oneshot is enabled; runs helper/firmware/Hyprland fixtures.
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$1"; }
@@ -22,7 +23,7 @@ while IFS= read -r -d '' f; do
     python3 -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f" \
       || fail "python syntax: $f"
   fi
-done < <(find userspace camera modem -type f -print0)
+done < <(find userspace camera modem fingerprint -type f -print0)
 pass "scripts parse"
 
 grep -q '\.\./\.\.' install && fail "install reaches outside the package directory"
@@ -167,10 +168,27 @@ for p in \
   usr/share/doc/omamobile-device-oulu/modem-RUNBOOK.md \
   usr/share/doc/omamobile-device-oulu/modem/ccci-uapi.md \
   usr/share/doc/omamobile-device-oulu/modem/mipc-protocol.md \
-  usr/share/doc/omamobile-device-oulu/modem/ril-ims-emergency.md; do
+  usr/share/doc/omamobile-device-oulu/modem/ril-ims-emergency.md \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-chroot \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-init \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-bridge \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-ctl \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-pam \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-discover \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-enable \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-validate \
+  usr/share/omamobile/device-oulu/fingerprint-tools/chroot_closure_check.py \
+  usr/share/omamobile/device-oulu/fingerprint-tools/tee_args_gen.py \
+  usr/share/omamobile/device-oulu/fingerprint-tools/mclf_inspect.py \
+  usr/share/doc/omamobile-device-oulu/fingerprint/CHROOT-HAL-CLOSURE.md \
+  usr/lib/udev/rules.d/90-omamobile-fingerprint-oulu.rules \
+  usr/lib/systemd/system/omamobile-fp-oulu.service \
+  usr/lib/systemd/system/fprintd.service.d/omamobile-oulu-fprintd.conf \
+  usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume \
+  etc/pam.d/omarchy-lock-fingerprint; do
   [[ -e $tmp/root/$p ]] || fail "install missing $p"
 done
-pass "install stages the base userspace artifacts"
+pass "install stages the base, camera, modem and fingerprint userspace artifacts"
 [[ $(sha256sum "$tmp/root/usr/share/omamobile/hypr/device.lua" | cut -d' ' -f1) == 6e472891c8787ebe6f568916897759eef9d93d3d8f32b545c6672476e4c34013 ]] \
   || fail "oulu Hyprland device.lua scale fix hash"
 pass "oulu Hyprland device.lua has the scale fix (debug.disable_scale_checks)"
@@ -204,8 +222,6 @@ fi
 [[ ! -e $tmp/root/etc/modprobe.d/omamobile-oulu-bringup.conf ]] \
   || fail "bring-up modprobe template installed as an active blacklist"
 [[ ! -e $tmp/root/etc/systemd ]] || fail "install created /etc/systemd enable links or masks"
-[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-fp-oulu.service ]] \
-  || fail "fingerprint unit leaked into base package"
 [[ ! -e $tmp/root/usr/bin/apu-mdw-client ]] \
   || fail "NPU tool leaked into base package"
 want_link=usr/lib/systemd/system/multi-user.target.wants/omamobile-oulu-wifi-nvram.service
@@ -217,7 +233,13 @@ pass "only the read-only Wi-Fi NVRAM extraction oneshot is enabled; no active br
 for f in usr/bin/omamobile-oulu-bt-addr usr/bin/omamobile-oulu-wifi-nvram \
          usr/bin/omamobile-oulu-autorotate usr/bin/omamobile-oulu-charge \
          usr/bin/omamobile-oulu-camera-start \
-         usr/bin/oulu-modemd usr/bin/oulu-probe usr/bin/oulu-rild; do
+         usr/bin/oulu-modemd usr/bin/oulu-probe usr/bin/oulu-rild \
+         usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-chroot \
+         usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-init \
+         usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-enable \
+         usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-validate \
+         usr/share/omamobile/device-oulu/fingerprint-tools/chroot_closure_check.py \
+         usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume; do
   [[ $(stat -c %a "$tmp/root/$f") == 755 ]] || fail "mode 755 expected: $f"
 done
 pass "executables are staged 0755"
@@ -241,7 +263,8 @@ for b in etc/pacman.d/omamobile-mirrorlist \
          etc/geoclue/conf.d/95-omamobile-oulu.conf etc/sysconfig/gpsd \
          etc/libcamera/configuration.yaml \
          etc/libcamera/ipa/simple/imx896.yaml \
-         etc/omamobile/oulu-modem.conf; do
+         etc/omamobile/oulu-modem.conf \
+         etc/pam.d/omarchy-lock-fingerprint; do
   [[ -f $tmp/root/$b ]] || fail "backup file missing: $b"
   grep -qF "$b" PKGBUILD || fail "backup= missing: $b"
 done
@@ -368,13 +391,19 @@ pass "modem offline self-tests pass and mipc-ids.tsv lists exactly the used IDs 
 python3 test/modem || fail "modem offline regression tests"
 pass "modem offline regression tests pass (FS/RPC parsers, RIL, gates, DRDI)"
 
+# --- fingerprint userspace offline suite -----------------------------------
+echo "# fingerprint userspace"
+bash fingerprint/userspace/validate.sh || fail "fingerprint userspace validate.sh"
+pass "fingerprint userspace offline validation suite passes"
+
 # --- package metadata ------------------------------------------------------
 for f in README.md LICENSE LICENSE.GPL-2.0-or-later PKGBUILD device.conf version; do
   [[ -f $f ]] || fail "package file $f is missing"
 done
 grep -q '^license=(MIT GPL-2.0-or-later)$' PKGBUILD || fail "PKGBUILD declares MIT and GPL-2.0-or-later"
 grep -q '^provides=(omamobile-device)$' PKGBUILD || fail "provides omamobile-device"
-grep -q '^conflicts=(omamobile-device omamobile-sensors)$' PKGBUILD || fail "conflicts omamobile-device/omamobile-sensors"
+grep -qF 'conflicts=(omamobile-device omamobile-sensors omamobile-fingerprint)' PKGBUILD ||
+  fail "conflicts omamobile-device, omamobile-sensors and the Pixel omamobile-fingerprint stack"
 depends_block=$(sed -n '/^depends=(/,/)/p' PKGBUILD)
 grep -qF "'libcamera>=0.7.2-4.25'" <<<"$depends_block" \
   || fail "PKGBUILD requires versioned libcamera (companion 0059/0060)"

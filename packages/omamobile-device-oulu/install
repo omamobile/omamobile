@@ -8,8 +8,8 @@
 # and the camera module autoload blacklist/configs/udev rules are active at
 # install. The gated Bluetooth-address and charge-limit udev rules are staged
 # commented out (inert) until TG-6/TG-7. No vendor firmware/blob, no boot
-# file, slot/GPT/devinfo writer or other service enablement. Fingerprint
-# and NPU userspace live in separate follow-up packages/PRs.
+# file, slot/GPT/devinfo writer or other service enablement. NPU userspace
+# lives in a separate follow-up package/PR.
 #   ./install DESTDIR
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
@@ -137,5 +137,35 @@ stage 644 modem/RUNBOOK.md usr/share/doc/omamobile-device-oulu/modem-RUNBOOK.md
 for f in modem/specs/*.md; do
   stage 644 "$f" "usr/share/doc/omamobile-device-oulu/modem/${f##*/}"
 done
+
+# --- fingerprint userspace (gated on the fingerprint enable marker) --------
+for f in fingerprint/userspace/bin/*; do
+  stage 755 "$f" "usr/lib/omamobile-fingerprint-oulu/${f##*/}"
+done
+stage 755 fingerprint/on-device-validate.sh \
+  usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-validate
+for f in fingerprint/tools/*.py; do
+  stage 755 "$f" "usr/share/omamobile/device-oulu/fingerprint-tools/${f##*/}"
+done
+stage 644 fingerprint/CHROOT-HAL-CLOSURE.md \
+  usr/share/doc/omamobile-device-oulu/fingerprint/CHROOT-HAL-CLOSURE.md
+stage 644 fingerprint/userspace/vendor/udev/rules.d/90-omamobile-fingerprint-oulu.rules \
+  usr/lib/udev/rules.d/90-omamobile-fingerprint-oulu.rules
+stage 644 fingerprint/userspace/vendor/systemd/system/omamobile-fp-oulu.service \
+  usr/lib/systemd/system/omamobile-fp-oulu.service
+stage 644 fingerprint/userspace/vendor/systemd/system/fprintd.service.d/omamobile-oulu-fprintd.conf \
+  usr/lib/systemd/system/fprintd.service.d/omamobile-oulu-fprintd.conf
+stage 755 fingerprint/userspace/vendor/systemd/system-sleep/omamobile-oulu-fprintd-resume \
+  usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume
+stage 644 fingerprint/userspace/vendor/pam.d/omarchy-lock-fingerprint \
+  etc/pam.d/omarchy-lock-fingerprint
+stage 644 fingerprint/userspace/README.md \
+  usr/share/doc/omamobile-device-oulu/fingerprint/userspace/README.md
+stage 644 fingerprint/userspace/HAL-PROTOCOL.md \
+  usr/share/doc/omamobile-device-oulu/fingerprint/userspace/HAL-PROTOCOL.md
+stage 644 fingerprint/USERSPACE-PLAN.md \
+  usr/share/doc/omamobile-device-oulu/fingerprint/USERSPACE-PLAN.md
+stage 644 fingerprint/VALIDATION-RUNBOOK.md \
+  usr/share/doc/omamobile-device-oulu/fingerprint/VALIDATION-RUNBOOK.md
 
 echo "staged omamobile-device-oulu in $destination"

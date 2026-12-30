@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 # omamobile-device-oulu
 
-**Status: 0.2.4-6 — base, camera and modem userspace package for the Moto
-Edge 2025 (`oulu`, XT2519V, MediaTek `MT6878`).** Services are installed **not
-enabled** except the read-only first-boot Wi-Fi NVRAM extraction oneshot
+**Status: 0.2.4-7 — base, camera, modem and fingerprint userspace package
+for the Moto Edge 2025 (`oulu`, XT2519V, MediaTek `MT6878`).** Services are
+installed **not enabled** except the read-only first-boot Wi-Fi NVRAM
+extraction oneshot
 (`omamobile-oulu-wifi-nvram.service`): no boot files, storage writer, slot
 marker, vendor blob or calibration data is in the package. The bring-up
 modprobe blacklists stay a template under `/usr/share/omamobile/device-oulu/`;
@@ -38,10 +39,10 @@ them and they are not pulled into the rootfs by default.
 | `userspace/` | `/usr/bin/omamobile-oulu-*`, `/usr/lib/udev/rules.d/*`, `/usr/lib/systemd/{system,user,network,*.conf.d}`, `/usr/lib/NetworkManager/conf.d/*`, `/etc/ssh/sshd_config.d/05-omamobile-oulu.conf`, `/etc/geoclue/conf.d/95-omamobile-oulu.conf`, `/etc/sysconfig/gpsd` (read by `gpsd.service` after the gpsd package's `/etc/default/gpsd`), `/usr/lib/UPower/UPower.conf.d/50-omamobile-critical.conf`, `/usr/share/alsa/ucm2/...`, `/usr/share/wireplumber/wireplumber.conf.d/{50-omamobile-oulu-audio,51-omamobile-oulu-defaults}.conf`, `/usr/share/pipewire/pipewire.conf.d/60-omamobile-oulu-loudness.conf`, `/usr/share/uwsm/env.d/20-omamobile-oulu-graphics`, `/usr/share/omamobile/hypr/device.lua`, `/usr/share/omamobile/device-oulu/{firmware.map,bringup-modprobe.conf}`, `/usr/bin/omamobile-oulu-wifi-nvram`, `/usr/lib/systemd/system/omamobile-oulu-wifi-nvram.service` (enabled oneshot: read-only first-boot Wi-Fi NVRAM extraction), `/usr/share/doc/omamobile-device-oulu/waydroid-NOTES.md` | Boot/display/touch, Wi-Fi/Bluetooth, audio/UCM/WirePlumber/PipeWire, autorotate/SAR, charge policy, storage guard desktop rule, graphics environment, firmware staging map and Waydroid notes. The bring-up modprobe blacklists stay a template under `/usr/share/omamobile/device-oulu/`. |
 | `camera/` | `/usr/bin/omamobile-oulu-camera-{start,probe,validate,i2c-probe}`, `/usr/lib/udev/rules.d/70-omamobile-oulu-dma-heap.rules`, `/usr/lib/modprobe.d/omamobile-oulu-camera.conf`, `/usr/lib/systemd/system/omamobile-oulu-camera.{service,timer}`, `/etc/libcamera/configuration.yaml`, `/etc/libcamera/ipa/simple/imx896.yaml`, `/usr/share/libcamera/ipa/simple/{s5kjns,s5kjns-uw,s5kjn1s,s5kjn1s_uw,s5k3k1}.yaml`, `/usr/share/wireplumber/wireplumber.conf.d/50-omamobile-oulu-cameras.conf`, `/usr/share/omamobile/device-oulu/omacam-lenses.toml`, `/etc/skel/.config/omacam/lenses.toml`, `/usr/share/omamobile/device-oulu/camera-tools/*.py`, docs | Camera probe/start/validation helpers, uncalibrated tuning YAMLs, WirePlumber rules and lens table. Camera configs/udev/modprobe are active at install; the camera service/timer are installed not enabled. `imx896.yaml` is an `/etc` override (backup file) for libcamera's `/usr/share/libcamera/ipa/simple/imx896.yaml` so there is no pacman file conflict. Executable camera tools are installed 0755 (`test_tools.py` is 0644 and run with `python3`). The companion libcamera package PR carries patches `0059`–`0062` (requires `libcamera`/`libcamera-ipa` 0.7.2-4.25 or newer); base libcamera `0058` supplies the IMX896 helper/base properties and `0060` adds its oulu unit-cell/test-pattern properties. |
 | `modem/` | `/usr/bin/{oulu-modemd,oulu-probe,oulu-rild}`, `/usr/lib/oulu-modem/*.py`, `/usr/share/omamobile-modem/mipc-ids.tsv`, `/usr/lib/systemd/system/omamobile-oulu-modemd.service`, `/etc/omamobile/oulu-modem.conf` (`backup=`), `/usr/lib/tmpfiles.d/omamobile-oulu-modem.conf`, `/usr/lib/udev/rules.d/77-omamobile-oulu-mm-ignore.rules`, docs | Installed not enabled; service gated on `/etc/omamobile/oulu-modem-enable`; RAM-only overlay, no NV/block-device access. The Python tools are GPL-2.0-or-later (GPL mainline/toolkit protocol references); docs and packaging are MIT. `mipc-ids.tsv` lists only the 14 IDs the tools use, described in our own words. |
+| `fingerprint/` | `/usr/lib/omamobile-fingerprint-oulu/*` (incl. `omamobile-foulu-enable`, `omamobile-foulu-validate`, `omamobile-foulu-init`), `/usr/share/omamobile/device-oulu/fingerprint-tools/{chroot_closure_check,tee_args_gen,mclf_inspect}.py`, `/usr/lib/udev/rules.d/90-omamobile-fingerprint-oulu.rules`, `/usr/lib/systemd/system/omamobile-fp-oulu.service`, `/usr/lib/systemd/system/fprintd.service.d/omamobile-oulu-fprintd.conf`, `/usr/lib/systemd/system-sleep/omamobile-oulu-fprintd-resume`, `/etc/pam.d/omarchy-lock-fingerprint` (`backup=`), docs | Installed not enabled; service gated on `/etc/omamobile/fp-oulu-enable`, owner-staged `/usr/lib/omamobile-fingerprint-oulu/root`, `$STATE/tee-args`, private mcRegistry copy and `/dev/mobicore*`. `omamobile-foulu-enable` never creates the marker/never starts the stack. The package conflicts with `omamobile-fingerprint` so the Pixel and oulu PAM file/fprintd drop-in/socket owners cannot be co-installed. |
 
-Fingerprint and NPU userspace (helpers, tuning files, protocol tools and
-docs) are split into separate follow-up pull requests and are not installed
-by this package.
+NPU userspace (helpers, firmware tools, protocol tools and docs) is split
+into a separate follow-up pull request and is not installed by this package.
 
 ## Deliberately absent
 
@@ -65,24 +66,28 @@ by this package.
   `omamobile-telephony-tegu`, `omamobile-speaker-tuning`) are not
   dependencies and are not in `device.conf`'s `ROOTFS_PACKAGES` (empty).
   Device packages that provide `omamobile-device` conflict with this
-  package, and `omamobile-sensors` is also conflicted because it owns the
-  same `omamobile-autorotate.service` user-unit path (oulu ships its own
-  rotator under that name for the shell's rotation-lock tile).
-  `omamobile-device-cheetah` and `omamobile-device-raven` declare only the
+  package, `omamobile-sensors` is also conflicted because it owns the same
+  `omamobile-autorotate.service` user-unit path (oulu ships its own rotator
+  under that name for the shell's rotation-lock tile), and
+  `omamobile-fingerprint` is conflicted because it owns the Pixel fingerprint
+  PAM file, fprintd drop-in and PAM/socket stack. `omamobile-device-cheetah`
+  and `omamobile-device-raven` declare only the
   `omamobile-modem-policy`/`omamobile-sitd-policy` provides, so pacman has
-  no declared `omamobile-device` conflict with them; install only one
-  device package per system (they share the mirrorlist file).
+  no declared `omamobile-device` conflict with them; install only one device
+  package per system (they share the mirrorlist file).
 
 ## Tests
 
-`./install DESTDIR` stages the base, camera and modem userspace with the mapping above and
+`./install DESTDIR` stages the base, camera, modem and fingerprint userspace with the mapping above and
 `test/all` validates syntax, staging, modes, the single enabled oneshot
 symlink, inert gated udev rules, no blobs, backups, package metadata,
 synthetic nvram extraction fixtures (`test/wifi-nvram`), helper safety tests
 (`test/helpers`), firmware-map staging (`test/firmware-stage`), Hyprland
 helper behavior (`test/hypr-helpers.py`), the camera owner tools
-(`camera/tools/test_tools.py`) and modem self-tests/offline regression tests
-(`modem/src/* --self-test`, `test/modem`). Package build:
+(`camera/tools/test_tools.py`), modem self-tests/offline regression tests
+(`modem/src/* --self-test`, `test/modem`) and the fingerprint userspace
+offline suite (`fingerprint/userspace/validate.sh`, run from `test/all`).
+Package build:
 `tools/build-packages --local oulu packages/omamobile-device-oulu`.
 
 Licence: MIT, except the modem Python tools which are GPL-2.0-or-later
