@@ -161,6 +161,26 @@ first=$(first_at)
 ((second - (first + 600) >= 5 && second - (first + 600) <= 8)) || fail "the second sleep comes 5 s after the resume (resumed at $((first + 600)), slept at $second)"
 grep -c 'resumed, woken by IRQ 145: 3 0 s2mpg12-pmic 0 Edge rtc-alarm0' "$t/out" >/dev/null || fail "the wake IRQ is logged by name"
 grep -c 'sleeping (dark resume, 5 s grace)' "$t/out" >/dev/null || fail "the second sleep is logged as a dark resume"
+# A wake by the Wi-Fi (the Saga's PCIe PME): back to sleep after the network grace (30 s), not 5 s.
+reset; printf ' 216:          1          0  GICv3 181 Level     PCIe PME, aerdrv, PCIe bwctrl\n' >>"$t/proc/interrupts"
+echo 216 >"$t/wake_irq"; watch 700
+[[ $(suspends) -ge 2 ]] || fail "a network wake sleeps again"
+second=$(sed -n 's/^systemctl suspend at //p' "$t/log" | sed -n 2p)
+first=$(first_at)
+((second - (first + 600) >= 30 && second - (first + 600) <= 33)) || fail "the sleep after a network wake comes 30 s after the resume (resumed at $((first + 600)), slept at $second)"
+grep -c 'sleeping (network wake, 30 s grace)' "$t/out" >/dev/null || fail "the sleep after a network wake is logged with its grace"
+grep -c '^omamobile-keys' "$t/log" >/dev/null && fail "a network wake doesn't light the screen"
+reset; printf ' 216:          1          0  GICv3 181 Level     PCIe PME, aerdrv, PCIe bwctrl\n' >>"$t/proc/interrupts"
+echo 216 >"$t/wake_irq"; watch 700 OMAMOBILE_SLEEP_NET_GRACE=12
+second=$(sed -n 's/^systemctl suspend at //p' "$t/log" | sed -n 2p)
+first=$(first_at)
+((second - (first + 600) >= 12 && second - (first + 600) <= 15)) || fail "OMAMOBILE_SLEEP_NET_GRACE sets the network grace (slept at $second)"
+# Bluetooth's wake line on the Pixels is called host_wake (hci_bcm): not Wi-Fi, the short grace.
+reset; printf ' 217:          1          0  gpa6   6 Edge      host_wake\n' >>"$t/proc/interrupts"
+echo 217 >"$t/wake_irq"; watch 700
+second=$(sed -n 's/^systemctl suspend at //p' "$t/log" | sed -n 2p)
+first=$(first_at)
+((second - (first + 600) >= 5 && second - (first + 600) <= 8)) || fail "a Bluetooth wake keeps the 5 s grace (resumed at $((first + 600)), slept at $second)"
 # A power-key wake lights the screen: no sleep after it.
 reset; printf 'echo 0 >"%s"; echo true >"%s"\n' "$t/sys/class/backlight/panel/bl_power" "$t/dpms" >"$t/on_resume"; watch 700
 [[ $(suspends) == 1 ]] || fail "a wake that lit the screen stays awake"
@@ -205,7 +225,7 @@ watch 100
 grep -c 'the suspend failed (last failed device: 0000:01:00.0)' "$t/out" >/dev/null || fail "a failed suspend is logged with its device"
 mapfile -t ats < <(sed -n 's/^systemctl suspend at //p' "$t/log")
 ((${#ats[@]} >= 2 && ats[1] - ats[0] >= 30)) || fail "a failed request is retried after 30 s, not at every poll (${ats[*]})"
-echo "ok - sleepd: dark resumes sleep again after the grace, power-key wakes stay awake, failures are retried slowly"
+echo "ok - sleepd: dark resumes sleep again after the grace (longer after a network wake), power-key wakes stay awake, failures are retried slowly"
 
 # The power key: "now" ends the 30 s wait 2 s after the request.
 fake systemctl 'echo "systemctl $* at $(cat "$T/clock")" >>"$T/log"

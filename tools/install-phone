@@ -1102,7 +1102,7 @@ for p in $BOOT_IMAGES; do
 done
 
 # --- The owner's answers -----------------------------------------------------
-RESERVED='^(root|alarm|omamobile|omandroid|omarchy|bin|daemon|mail|ftp|http|nobody|dbus|systemd-.*|tss|uuidd|alpm|git|avahi|cups|cups-browsed|lp|_talkd|polkitd|rtkit|qemu|brltty|gluster|rpc|libvirt-qemu|pcscd|nvidia-persistenced|sddm|builder|admin)$'
+RESERVED='^(root|alarm|omamobile|omandroid|omarchy|bin|daemon|mail|ftp|http|nobody|dbus|systemd-.*|tss|uuidd|alpm|git|avahi|cups|cups-browsed|lp|_talkd|polkitd|rtkit|qemu|brltty|gluster|rpc|libvirt-qemu|pcscd|nvidia-persistenced|sddm|builder|admin|adm|audio|clock|disk|docker|empower|feedbackd|floppy|games|i2c|input|kmem|kvm|locate|lock|log|mem|network|optical|power|proc|render|rfkill|scanner|seat|sgx|smmsp|storage|sys|tty|users|utmp|uucp|video|wheel)$'
 USERNAME_RE='^[a-z_][a-z0-9_-]{0,31}$'
 HOSTNAME_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
 SSHKEY_RE='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( [ -~]*)?$'

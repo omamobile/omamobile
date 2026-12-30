@@ -134,8 +134,8 @@ make_vendor() {
     return
   fi
   if [[ $dev == lynx ]]; then
-    # The haptics and Wi-Fi files, beside the mmWave model's board data, a
-    # modem Wi-Fi file and a sensor registry the tool must not take
+    # The haptics, Wi-Fi and sensor files, beside the mmWave model's board
+    # data and a modem Wi-Fi file the tool must not take
     printf '\177ELF QC_IMAGE_VERSION_STRING=WLAN.HSP.2.0-%s\n' "$g" > "$v/firmware/amss20.bin"
     printf '\177ELF m3 %s\n' "$g" > "$v/firmware/m3.bin"
     echo "regdb $g" > "$v/firmware/regdb.bin"
@@ -160,6 +160,22 @@ make_vendor() {
     echo "fictional 4390a0-roml" > "$v/firmware/fw_bcmdhd.bin"
     echo "NVRAMRev=generic" > "$v/firmware/bcmdhd.cal_4390_b1"
     echo "G6BB_V25_KM4" > "$v/firmware/brcm/BCM.hcd"
+    return
+  fi
+  if [[ $dev == rango ]]; then
+    # The Bluetooth patch, the AoC's firmware, the chip revision's Wi-Fi files
+    # and the module's NVRAM, beside an unsuffixed firmware, the fallback
+    # NVRAM, a second Bluetooth file and a sensor registry the tool must not take
+    printf 'fictional 4390b1-roml Version=1.0.2 (%s)\n' "$g" > "$v/firmware/fw_bcmdhd.bin_4390_b1"
+    printf 'NVRAMRev=%s\n' "$g" > "$v/firmware/bcmdhd.cal_USI_G7BB_7311_V11"
+    echo "clm $g" > "$v/firmware/bcmdhd_clm.blob_4390_b1"
+    echo "txcap $g" > "$v/firmware/bcmdhd_txcap.blob_4390_b1"
+    echo "unused 4390b1-roml $g" > "$v/firmware/fw_bcmdhd.bin"
+    printf 'NVRAMRev=fallback-%s\n' "$g" > "$v/firmware/bcmdhd.cal_4390_b1"
+    echo "BCM4390B1 fictional $g" > "$v/firmware/brcm/BCM.hcd"
+    echo "unused btfw BCM4390B1 $g" > "$v/firmware/brcm/BTFW_B.hcd"
+    echo "aoc-rango $g" > "$v/firmware/aoc.bin"
+    echo "rango $g" > "$v/etc/sensors/registry/fictional.reg"
     return
   fi
   if [[ $dev == kodiak ]]; then
@@ -211,6 +227,7 @@ make_vendor "$t/v2" cheetah gen2
 make_vendor "$t/husky" husky gen3
 make_vendor "$t/akita" akita gen5
 make_vendor "$t/kodiak" kodiak gen6
+make_vendor "$t/rango" rango gen9
 make_vendor "$t/komodo" komodo gen8
 make_vendor "$t/lynx" lynx gen7
 make_vendor "$t/panther" panther gen4
@@ -623,6 +640,62 @@ else
   pass_since "$n" "akita: another device's vendor image is refused"
 fi
 
+# rango with -r: Bluetooth, the AoC and the four Wi-Fi files over a cheetah
+# generation, from both file systems; then without -r into the same directory:
+# Bluetooth and the AoC only, no Wi-Fi file stays
+rango=(-d rango -r G7BB_7311_V11)
+for fs in ext4 erofs; do
+  o=$t/rango-$fs n=$failed
+  seed "$o"
+  if run "$t/rango" "$t/$fs.img" "${rango[@]}" -o "$o"; then
+    base=brcm/brcmfmac4390b1-pcie.google,lga-rango
+    [[ ! -e $o/usr/share/omamobile/sensors ]] || fail "rango $fs: no sensor registry"
+    bt=brcm/BCM.google,lga-rango.hcd aoc=google/aoc-rango.bin
+    [[ $(listed "$o" | tr '\n' ' ') == "$bt $base.bin $base.clm_blob $base.txcap_blob $base.txt $aoc " ]] ||
+      fail "rango $fs: the checksum list names the Fold's six files only"
+    [[ $(find "$o/$FW" -type f | wc -l) == 6 ]] || fail "rango $fs: no cheetah firmware stays"
+    (cd "$o/$FW" && sha256sum --quiet -c "$o/vendor-firmware.sha256") || fail "rango $fs: the checksums match"
+    k=$t/rango/firmware
+    cmp "$k/fw_bcmdhd.bin_4390_b1" "$o/$FW/$base.bin" && cmp "$k/bcmdhd.cal_USI_G7BB_7311_V11" "$o/$FW/$base.txt" &&
+      cmp "$k/bcmdhd_clm.blob_4390_b1" "$o/$FW/$base.clm_blob" &&
+      cmp "$k/bcmdhd_txcap.blob_4390_b1" "$o/$FW/$base.txcap_blob" ||
+        fail "rango $fs: the module's files under brcmfmac's names"
+    cmp "$k/brcm/BCM.hcd" "$o/$FW/$bt" && cmp "$k/aoc.bin" "$o/$FW/$aoc" ||
+      fail "rango $fs: the Bluetooth patch and the AoC's firmware under the kernel's names"
+    grep -qF 'Wi-Fi firmware: Version=1.0.2 (gen9)' "$t/log" || fail "rango $fs: the Wi-Fi version is reported"
+    grep -qF 'Bluetooth patch: BCM4390B1 fictional gen9' "$t/log" || fail "rango $fs: the Bluetooth patch is reported"
+    grep -qF 'AoC firmware: google/aoc-rango.bin (15 bytes)' "$t/log" || fail "rango $fs: the AoC firmware is reported"
+    pass_since "$n" "rango: only the Fold's Bluetooth, AoC and Wi-Fi files, from $fs"
+  else
+    cat "$t/log"; fail "rango: a run over a cheetah generation succeeds ($fs)"
+  fi
+  n=$failed
+  if run "$t/rango" "$t/$fs.img" -d rango -o "$o"; then
+    [[ $(listed "$o" | tr '\n' ' ') == "$bt $aoc " && $(find "$o/$FW" -type f | wc -l) == 2 ]] &&
+      cmp "$k/brcm/BCM.hcd" "$o/$FW/$bt" && cmp "$k/aoc.bin" "$o/$FW/$aoc" ||
+        fail "rango $fs: without -r only Bluetooth and the AoC"
+    [[ ! -e $o/usr/share/omamobile/sensors ]] || fail "rango $fs: without -r no sensor registry"
+    grep -qF 'Wi-Fi skipped (no -r radio selection)' "$t/log" || fail "rango $fs: says that Wi-Fi is skipped"
+    grep -qF 'Bluetooth patch: BCM4390B1 fictional gen9' "$t/log" || fail "rango $fs: without -r the Bluetooth patch is reported"
+    pass_since "$n" "rango: without -r only Bluetooth and the AoC, from $fs"
+  else
+    cat "$t/log"; fail "rango: a run without -r succeeds ($fs)"
+  fi
+done
+refuses "rango: another device's vendor image" "vendor partition is for 'kodiak', not rango" "$t/kodiak" "$t/erofs.img" "${rango[@]}"
+rm -rf "$t/rango-badwifi"; cp -r "$t/rango" "$t/rango-badwifi"; echo "fictional 4398d0-roml" > "$t/rango-badwifi/firmware/fw_bcmdhd.bin_4390_b1"
+refuses "rango: another chip's Wi-Fi firmware, with -f" "fw_bcmdhd.bin is not a 4390b1 PCIe firmware" "$t/rango-badwifi" "$t/erofs.img" "${rango[@]}" -f
+rm -rf "$t/rango-nocal"; cp -r "$t/rango" "$t/rango-nocal"; rm "$t/rango-nocal/firmware/bcmdhd.cal_USI_G7BB_7311_V11"
+refuses "rango: a missing NVRAM" "/vendor/firmware/bcmdhd.cal_USI_G7BB_7311_V11 is missing" "$t/rango-nocal" "$t/erofs.img" "${rango[@]}"
+rm -rf "$t/rango-badcal"; cp -r "$t/rango" "$t/rango-badcal"; echo "no text" > "$t/rango-badcal/firmware/bcmdhd.cal_USI_G7BB_7311_V11"
+refuses "rango: an NVRAM that isn't one" "does not look like a Broadcom text NVRAM" "$t/rango-badcal" "$t/ext4.img" "${rango[@]}"
+rm -rf "$t/rango-badbt"; cp -r "$t/rango" "$t/rango-badbt"; echo "fictional BCM4383A3 REL" > "$t/rango-badbt/firmware/brcm/BCM.hcd"
+refuses "rango: another chip's Bluetooth patch, with -f" "BCM.hcd is not a BCM4390B1 Bluetooth patch" "$t/rango-badbt" "$t/ext4.img" -d rango -f
+refuses "rango: another chip's Bluetooth patch beside good Wi-Fi" "BCM.hcd is not a BCM4390B1 Bluetooth patch" "$t/rango-badbt" "$t/ext4.img" "${rango[@]}"
+rm -rf "$t/rango-noaoc"; cp -r "$t/rango" "$t/rango-noaoc"; rm "$t/rango-noaoc/firmware/aoc.bin"
+refuses "rango: missing AoC firmware" "/vendor/firmware/aoc.bin is missing" "$t/rango-noaoc" "$t/erofs.img" -d rango
+refuses "rango: another radio module" "unsupported Rango radio" "$t/rango" "$t/ext4.img" -d rango -r G7BB_7321_V21
+
 o=$t/kodiak-reuse n=$failed
 seed "$o"
 if run "$t/kodiak" "$t/erofs.img" -d kodiak -o "$o"; then
@@ -678,7 +751,7 @@ else
 fi
 refuses "komodo: wrong board" "not komodo" "$t/kodiak" "$t/ext4.img" "${radio[@]}"
 refuses "komodo: unverified radio" "unsupported Komodo radio" "$t/komodo" "$t/ext4.img" -d komodo -r G6BB_V25_KM4
-refuses "komodo: radio selection elsewhere" "-r is for komodo only" "$t/kodiak" "$t/ext4.img" -d kodiak -r G6BB_V27_KM4
+refuses "komodo: radio selection elsewhere" "-r is for komodo and rango only" "$t/kodiak" "$t/ext4.img" -d kodiak -r G6BB_V27_KM4
 cp -r "$t/komodo" "$t/bad-komodo"
 bad=$t/bad-komodo/firmware
 echo "BCM4390B1 G6BB_V25_KM4" > "$bad/brcm/BCM_200.hcd"
@@ -699,7 +772,8 @@ refuses "komodo: no buzz generator" "no buzz generator" "$t/bad-komodo" "$t/ext4
 o=$t/lynx-reuse n=$failed
 seed "$o"
 if run "$t/lynx" "$t/ext4.img" -d lynx -o "$o"; then
-  [[ ! -e $o/usr/share/omamobile/sensors ]] || fail "lynx: no sensor registry (untested)"
+  [[ $(ls "$o/$REG") == fictional_accel.json ]] && cmp -s "$t/lynx/etc/sensors/registry/fictional_accel.json" "$o/$REG/fictional_accel.json" ||
+    fail "lynx: its own sensor registry replaces cheetah's"
   w=ath11k/WCN6855/hw2.1
   [[ $(listed "$o" | tr '\n' ' ') == "aoc.bin $w/amss.bin $w/board-2.bin $w/m3.bin $w/regdb.bin cs40l26-calib.wmfw cs40l26-dvl.bin cs40l26-svc.bin cs40l26.bin cs40l26.wmfw " ]] ||
     fail "lynx: the checksum list names the five haptics files, aoc.bin and the four Wi-Fi files only"

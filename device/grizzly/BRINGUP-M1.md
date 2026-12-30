@@ -5,33 +5,17 @@
 
 ## Where it stands
 
-**[v98](TRIALS-M1.md#attended-v98-idle-closes-and-crtc-fence) matched
-the output-0 fence after three isolated idle closes.** Two direct
-vblank START writes bracketed a CRTC 0 vblank wait timeout. The
-overflow sample was zero. Which shadow update latched remains open.
-Stock A passed postflight after one B attempt.
+[v104 and v105](TRIALS-M1.md#panel-and-suspend-results) closed the
+reset wait and suspend checks. Defer the first TE dependency on reset
+until the panel has initialized and woken. Preserve enabled handoff.
+Stock accepted zero layer readings during suspend. Mainline still
+needs proof that fetches stop and outstanding reads finish.
 
-**The [second v96 retry](TRIALS-M1.md#attended-v96-second-retry)
-reached Composer publication and client creation.** The CRTC 0 vblank
-wait timed out. Both logs reported `frame unavailable`. START, overflow
-and the matching fence remain unresolved. Stock A passed postflight.
-
-**[v96](TRIALS-M1.md#attended-v96-ufs-lane-timeout) and its
-[unchanged retry](TRIALS-M1.md#attended-v96-retry) stopped at UFS lane setup.**
-Both backups verified. Both fixtures timed out setting `0x1560=2`
-before payload transfer. Both vblank START paths, overflow and the
-matching fence remain unmeasured on v96. Stock A recovered.
-
-**[v94](TRIALS-M1.md#attended-v94-composer-frame-start-and-fence) and
-[v95](TRIALS-M1.md#attended-v95-trigger-and-fence-result) each recorded
-the first captured frame-start and its matching fence on stock D1.**
-Of the two traced callers, only commit triggered in the window. Shadow
-re-enable, trigger-side clear and software start preceded the first
-bit-0 sample. IRQ 387 acknowledged it and signaled the matching
-output-0 fence. The vblank warning recurred 122 ms before the signal.
-Hardware latch identity, panel contents and mainline scanout remain
-unverified. Stock A recovered after one B attempt.
-Dedicated UFS sessions remain closed.
+[The DSI0 power traces through v115](TRIALS-M1.md#dsi0-shutdown-and-reacquisition)
+showed a new ON request before reset after PHY power-off. A second
+enable reused a supplier without a new ON request. Check ownership
+before each backend acquisition on both paths. Keep the mainline
+driver unbound until shutdown and resource lifetimes are proven.
 
 **Keep holding Volume Down through a black screen until Fastboot
 is visible. If only one B try remains, select and verify stock A
@@ -39,19 +23,13 @@ immediately.** See [return risks](#return-risks) before staging.
 
 ## Next steps
 
-1. **Separate the panel wait from shadow attribution.** The
-   [v98 replay](TRIALS-M1.md#offline-v98-start-ordering-and-panel-wait)
-   places the warning before READY. The [passive trace plan](TRIALS-M1.md#offline-d1-panel-wait-and-te-delivery)
-   separates both successful gets from a stalled count. The
-   [v99 collector](TRIALS-M1.md#offline-v99-panel-wait-and-te-tracing)
-   passed offline replay. After separate approval and fresh backup,
-   compare panel wait boundaries with BE and outside status reads,
-   TE dispatch and DRM count updates. Verify the return to stock A.
-   Neither the fence nor zero overflow identifies the latched update.
+1. **Keep live scanout gated.** No repeat is planned. Qualify transfer
+   timing, latch identity and safe shutdown offline. Keep buffers mapped and power
+   available until all readers have stopped and responses have drained.
    Keep the [flip model](TRIALS-M1.md#offline-single-frame-interrupt-and-fence-handling)
-   fail-closed with unknown latch ID zero while that evidence is missing.
-   Qualify the BE interrupt bank separately before access.
-   Keep mainline frame-start masked and DSI0 host and PHY TX reads disabled.
+   fail-closed on unknown latch identity. Qualify the BE interrupt bank
+   separately before access. Keep mainline frame-start masked and DSI0
+   host and PHY TX reads disabled.
 2. **Observe startup failures during necessary backups if feasible.**
    The return-check and v93 rescues stopped at lane setup and the v82
    rescue at NOP OUT. None reached the fixture. The [rescue tracing study](TRIALS-M1.md#offline-rescue-tracing-after-v92)

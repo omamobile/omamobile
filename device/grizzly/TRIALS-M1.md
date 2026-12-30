@@ -3,6 +3,79 @@
 
 [Current plan and safety gates](BRINGUP-M1.md) · [Hardware and recovery trials](TRIALS-M1-HARDWARE.md)
 
+## What the series established for mainline
+
+Stock D1 reached Composer client creation. In [v103](#attended-v103-frame-start-send-and-later-software-delivery)
+the output-0 CRTC fence signaled inside the frame-start handler.
+Software can also signal fences. Neither a fence nor a START write
+identifies which shadow update latched or proves visible scanout.
+Keep mainline frame-start masked until the interrupt bank and update
+identity are independently established.
+
+Panel handoff and reset need separate tests. In ten pre-v104 boots the
+two that reported an enabled panel at boot woke during the vblank
+wait. The other eight timed out. Only v102 and v103 traced preparation.
+On the stock reset path the wait precedes normal TE enablement and
+sleep exit. Mainline should avoid depending on a tearing-effect (TE)
+signal from a reset panel before it is ready to generate one.
+
+Intermittent UFS startup failures can stop the fixture before Composer.
+Dedicated UFS trials ended without establishing a common cause.
+Keep the storage guard and timeouts unchanged.
+
+## Panel and suspend results
+
+**v104.** After correcting the [software fence classifier](https://github.com/adrienlacombe/omarchy-mobile/commit/e355f8ae21295abcc6533a729f0d76f7a4185d11)
+and [replaying saved traces](https://github.com/adrienlacombe/omarchy-mobile/commit/a2f635173ccc21d1c7e8ebcaffbaa237decdcff2),
+the [single reset attempt](https://github.com/adrienlacombe/omarchy-mobile/commit/3c36d316ceb4f65167083a2223bc9ac1e3e4eaec)
+timed out waiting for vblank after about 102 ms. The host then
+reported success for TE enable and sleep exit, followed by the
+120 ms wake delay. Panel receipt remains unproven. This ends the
+panel series. On reset, finish initialization and wake before
+waiting for TE. Preserve the already-enabled handoff path.
+
+**v105.** A [separate suspend check](https://github.com/adrienlacombe/omarchy-mobile/commit/88ae22febdb98711c598dc98969d52f536f34c9a)
+found five sweeps in which stock accepted all-zero samples across
+all twelve layers. The first sweep after fence disable began 250 µs
+after its return. Neither those samples nor the [layer interrupts](https://github.com/adrienlacombe/omarchy-mobile/commit/42b612b2546c71832532df8bcf0858a6b8bead6f)
+establish safe buffer reuse. Require independent evidence for
+stopping new reads and draining outstanding ones.
+
+Each trial had separate approval, a fresh verified nine-partition
+backup and one B boot. Both returned to verified stock A. Keep
+[the remaining work](BRINGUP-M1.md#next-steps) offline.
+
+## DSI0 shutdown and reacquisition
+
+**v106–v109.** The [postclose reset](https://github.com/adrienlacombe/omarchy-mobile/commit/174feb9e8a0816c89b26fdbd968fd390702aa60c)
+followed PHY power-off. The [last lane sample](https://github.com/adrienlacombe/omarchy-mobile/commit/6f1736264da66ea2b6c93902a52d2c1529474b67)
+in v107 was already about 351 ms old at power-off. Neither confirms
+physical lane shutdown. The first v108 rescue stopped before backup.
+The retry overflowed the power trace. In [v109](https://github.com/adrienlacombe/omarchy-mobile/commit/f9e94f3f3ca8fc2d91935b00163ddd3c4634dc78)
+DSI0 acknowledged OFF after PHY power-off, then ON again 1.031 ms
+before reset. Do not release resources on the first OFF reply.
+
+**v110–v115.** Tracing runtime resume linked the ON requests to
+backend acquisition during both reset and enable. In [v115](https://github.com/adrienlacombe/omarchy-mobile/commit/79b3ab595fba074b53a245eda91337a8838648d3)
+all four acquisitions traversed the DSI0 supplier path. The second
+enable reused an active interval, so counting ON requests missed
+one acquisition. SELinux denied access to the runtime link flags.
+The trace establishes the path taken during that run. Persistent
+supplier identity and physical isolation remain unproven.
+
+The trial records list each attempt as separately approved. Each
+fixture boot followed a fresh verified nine-partition backup. All
+attempts returned to stock A.
+
+**Mainline.** Check ownership before each acquisition, including
+reuse, and balance each reference independently. During rollback,
+block new work and wait for workers, list readers and
+[callers that retain a driver pointer](https://github.com/adrienlacombe/omarchy-mobile/commit/fbca34ac6671fcddf080ed0eae8a6b05e84081e4)
+before releasing private storage. Offline replays leave actual kernel
+lifetimes and safe waiting contexts open. Keep frame-start masked.
+
+## Trial index
+
 These records use the stock RAM fixture version numbers. A build entry
 describes offline checks. Only attended entries report phone results.
 

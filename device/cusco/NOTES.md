@@ -47,7 +47,7 @@ After each session the phone went back to stock Android on slot A. Plans:
 | GNSS | a position after 81 s from a cold start near open sky, 4 to 10 m of estimated error. Not connected to the desktop yet |
 | NFC | detects a card |
 | Modem | testing: starts and answers with the radio off. No calls, SMS or data yet |
-| Cameras | not started |
+| Cameras | testing: photos with the three, autofocus on the rear ones and 1080p video on the main one, in the camera app ([plan](CAMERA-PLAN.md)) |
 | Omamobile | the desktop runs from RAM, drawn by the GPU |
 
 - [V] The panel is the Tianma one, `tm_vtdr6115`.
@@ -82,7 +82,7 @@ After each session the phone went back to stock Android on slot A. Plans:
 - [V] The modem reads its radio configuration from `fsg_a` through `tqftpserv`, on a path
   that server does not know yet ([plan](MODEM-PLAN.md)).
 
-The kernel work is in twelve stacked branches of dev-jackson/linux-omamobile:
+The kernel work is in thirteen stacked branches of dev-jackson/linux-omamobile:
 [board](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/01-board),
 [GPU](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/02-gpu),
 [display](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/03-display),
@@ -93,8 +93,9 @@ The kernel work is in twelve stacked branches of dev-jackson/linux-omamobile:
 [suspend](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/08-suspend),
 [sensors](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/09-sensors),
 [audio](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/10-audio),
-[NFC](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/11-nfc) and
-[modem](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/12-modem).
+[NFC](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/11-nfc),
+[modem](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/12-modem) and
+[cameras](https://github.com/dev-jackson/linux-omamobile/tree/cusco-pr/13-camera).
 The board branch is signed off and has its own pull request,
 [linux-omamobile#483](https://github.com/omamobile/linux-omamobile/pull/483), with no
 `dtbs_check` warning. The others are for reading and testing until it lands.
@@ -248,8 +249,8 @@ Following CONTRIBUTING.md §5:
    ([plan](THERMAL-PLAN.md)), CPU idle and UFS power ([plan](POWER-PLAN.md)), USB-C and
    5 V charging ([plan](USB-C-PLAN.md)), s2idle ([plan](SUSPEND-PLAN.md)), sensors
    ([plan](SENSORS-PLAN.md)), audio ([plan](AUDIO-PLAN.md)), NFC ([plan](NFC-PLAN.md)) and
-   GNSS through the modem ([plan](MODEM-PLAN.md)) too. Next: cameras, then the
-   fingerprint reader.
+   GNSS through the modem ([plan](MODEM-PLAN.md)) and the cameras
+   ([plan](CAMERA-PLAN.md)) too. Next: the fingerprint reader.
 5. Done: a read-only copy of every partition except `userdata` and `ramdump`,
    checked against checksums taken on the phone. Restoring it is not tested.
    Still to do before any write: the storage guard for `sde` and `sdf`.

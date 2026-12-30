@@ -3,6 +3,21 @@
 
 Findings from real hardware, newest first. Tracking issue: #36.
 
+## 2026-12-25: the AoC and its sensors at boot (overlay `aoc-core-test`)
+
+One boot on `7.3.0-rc6-omamobile-push1-g803b30935455`: the `omamobile` branch at
+`36d35cac8` plus linux-omamobile#429's USB tuning, with only the overlays `torch`
+and `aoc-core-test`. Stock `CP4A.261205.008.B2`, the owner's `aoc.bin` and sensor
+registry from that build.
+
+- `omamobile-aoc.service` brings the AoC up with 82 services. No oops, no `WARNING:`.
+- `omamobile-sensors` 0.2.6 loads the `lynx_*.reg` registry and finds the
+  accelerometer, gyroscope, light, proximity and compass. Read over D-Bus with the
+  phone lying on a table: tilt `face-up`, 97 lux, nothing near.
+- After one 15 s s2idle sleep, woken by the RTC, the AoC still had its 82 services
+  and the sensors answered.
+- There is no sound card yet: the amplifiers aren't in `gs201-lynx.dts`.
+
 ## 2026-12-17: modem stages M2.0 and M2.1 (overlays `modem-link-test`, `modem-lines`)
 
 Tested on `7.3.0-rc6-omamobile-push1-gf5f293f59a1e`, `omamobile-device-lynx`

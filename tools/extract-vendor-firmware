@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # extract-vendor-firmware: stage device-specific firmware from the owner's
 # own image. Pixel factory images support cheetah, panther, lynx, raven,
-# tegu, komodo, husky, akita and kodiak. Dipper takes vendor, modem and Bluetooth
+# tegu, komodo, husky, akita, rango and kodiak. Dipper takes vendor, modem and Bluetooth
 # partition roots, and enchilada images of those partitions (-d).
 #
 # Proprietary firmware is not ours to redistribute, so Omamobile never
@@ -38,9 +38,10 @@
 #
 # The Pixel 7a (-d lynx; <board> is "google,gs201-lynx") takes the haptics
 # files, the same five as cheetah's, the AoC's firmware (the Wi-Fi chip needs
-# the AoC running) and its Wi-Fi's (ath11k):
+# the AoC running) and sensor list, and its Wi-Fi's (ath11k):
 #
 #   vendor/firmware/aoc.bin           -> aoc.bin
+#   vendor/etc/sensors/registry/      -> /usr/share/omamobile/sensors/registry/
 #   vendor/firmware/amss20.bin        -> ath11k/WCN6855/hw2.1/amss.bin
 #   vendor/firmware/m3.bin            -> ath11k/WCN6855/hw2.1/m3.bin
 #   vendor/firmware/regdb.bin         -> ath11k/WCN6855/hw2.1/regdb.bin
@@ -52,7 +53,7 @@
 # into ath11k's container under the board's name (qcom,calibration-variant).
 # bdwlan.elf_MMW (the mmWave model's) and bdwlang.elf are not taken. The
 # chip's Bluetooth firmware comes from linux-firmware, so there is no Broadcom
-# check. Its sensor registry is untested and stays out.
+# check.
 #
 # The Pixel 7 (-d panther; <board> is "google,gs201-panther") takes the same
 # files as cheetah under its own names, and also the video codec's:
@@ -224,6 +225,31 @@
 # not copied, as on husky). The other files wait for drivers.
 # An OTA's vendor.img (from its payload.bin) works as SOURCE.
 #
+# The Pixel 10 Pro Fold (-d rango; <board> is "google,lga-rango"):
+#
+#   vendor/firmware/brcm/BCM.hcd                   -> brcm/BCM.<board>.hcd                         (btbcm)
+#   vendor/firmware/aoc.bin                        -> google/aoc-rango.bin   (the AoC DSP, which Bluetooth runs over)
+#
+# and with -r G7BB_7311_V11 its Wi-Fi too:
+#
+#   vendor/firmware/fw_bcmdhd.bin_4390_b1          -> brcm/brcmfmac4390b1-pcie.<board>.bin         (brcmfmac)
+#   vendor/firmware/bcmdhd.cal_USI_G7BB_7311_V11   -> brcm/brcmfmac4390b1-pcie.<board>.txt         (NVRAM)
+#   vendor/firmware/bcmdhd_clm.blob_4390_b1        -> brcm/brcmfmac4390b1-pcie.<board>.clm_blob    (regulatory)
+#   vendor/firmware/bcmdhd_txcap.blob_4390_b1      -> brcm/brcmfmac4390b1-pcie.<board>.txcap_blob  (TX capabilities)
+#
+# The names are those in LineageOS's list of the Fold's vendor files
+# (android_device_google_rango, rango/proprietary-files-vendor.txt). Google's
+# bcmdhd reads the radio module's ID from the chip and takes the module's
+# NVRAM (dhd_custom_cis.c: 11 73 is USI_G7BB_7311_V11); bcmdhd.cal_4390_b1 is
+# only its fallback. The image can't tell which module a phone has, and the
+# wrong NVRAM can mean the wrong transmit power, so Wi-Fi needs -r. On stock
+# Android the driver shows the ID as "VID 7311" in its info_string parameter
+# (/sys/module/*/parameters/info_string). The list has one Bluetooth patch
+# besides BTFW_B.hcd, which is not copied, as on kodiak. aoc-rango.bin is the
+# firmware-name in device/rango/overlays/aoc.dtso. Checked with
+# CP4A.261105.040.A1; the staged files haven't been tried on a phone. The
+# GPU's and the haptics' files and the sensor registry wait for their drivers.
+#
 # The Pixel 11 Pro XL (-d kodiak; <board> is "google,malibu-kodiak"):
 # Names follow the planned google,malibu-kodiak board compatible; update when the first kodiak DTS lands.
 #
@@ -317,10 +343,13 @@ Usage: extract-vendor-firmware [-d DEV] [-o OUTDIR] [-w WORKDIR] [-f] SOURCE
   -o DIR   staging root to write into (default: ./out/vendor-firmware); a
            successful run replaces this script's earlier outputs there
   -w DIR   scratch directory for the ~1 GB vendor.img (default: a temp dir in \$TMPDIR)
-  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada
+  -d DEV   cheetah (default), panther, lynx, raven, tegu, komodo, husky, akita, rango, kodiak, dipper or enchilada
   -r RADIO komodo: add Wi-Fi and Bluetooth for G6BB_V27_KM4 (BCM4390 B1)
            only if you have identified this module on your phone. Without -r
            only cs40l26.wmfw is staged, replacing any earlier output
+           rango: add Wi-Fi for G7BB_7311_V11, only if you have identified
+           this module on your phone (the header says how). Without -r only
+           Bluetooth and the AoC are staged, replacing any earlier output
   -s SKU   husky: the hardware SKU (androidboot.hardware.sku), which picks the NVRAM
   -f       skip the device checks (android-info.txt board=$DEVICE, the vendor build.prop;
            enchilada's modem image build); dipper always requires vendor/build.prop
@@ -506,6 +535,29 @@ case $DEVICE_OPT in
       "firmware/cs40l26-dvl.bin|cs40l26-dvl.bin"
       "firmware/cs40l26-calib.wmfw|cs40l26-calib.wmfw"
     ) ;;
+  rango)
+    # Pixel 10 Pro Fold: the Bluetooth patch of its BCM4390 B1 and the AoC's
+    # firmware; with -r also the four Wi-Fi files, with the NVRAM of the
+    # module the owner has identified (the header)
+    BOARD="google,lga-rango"
+    DEVICE="rango"
+    WIFI_CHIP=""
+    BT_CHIP="BCM4390B1"
+    MAP=(
+      "firmware/brcm/BCM.hcd|brcm/BCM.$BOARD.hcd"
+      "firmware/aoc.bin|google/aoc-rango.bin"
+    )
+    if [[ -n $RADIO ]]; then
+      [[ $RADIO == G7BB_7311_V11 ]] || die "unsupported Rango radio (expected G7BB_7311_V11)"
+      FW_BASE="brcmfmac4390b1-pcie"
+      WIFI_CHIP="4390b1"
+      MAP+=(
+        "firmware/fw_bcmdhd.bin_4390_b1|brcm/$FW_BASE.$BOARD.bin"
+        "firmware/bcmdhd.cal_USI_G7BB_7311_V11|brcm/$FW_BASE.$BOARD.txt"
+        "firmware/bcmdhd_clm.blob_4390_b1|brcm/$FW_BASE.$BOARD.clm_blob"
+        "firmware/bcmdhd_txcap.blob_4390_b1|brcm/$FW_BASE.$BOARD.txcap_blob"
+      )
+    fi ;;
   kodiak)
     # Pixel 11 Pro XL: Wi-Fi (BCM4390 B1), Bluetooth (BCM4390B1), AoC under
     # kodiak's own name, CS40L26-compatible haptics files for CS40L27B, and
@@ -556,9 +608,9 @@ case $DEVICE_OPT in
       "bluetooth/image/crnv21.bin|qca/OnePlus/enchilada/crnv21.bin"
       "bluetooth/image/crbtfw21.tlv|qca/crbtfw21.tlv"
     ) ;;
-  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, kodiak, dipper or enchilada)" ;;
+  *) die "unknown device $DEVICE_OPT (cheetah, panther, lynx, raven, tegu, komodo, husky, akita, rango, kodiak, dipper or enchilada)" ;;
 esac
-[[ $DEVICE == komodo || -z $RADIO ]] || die "-r is for komodo only"
+[[ $DEVICE == komodo || $DEVICE == rango || -z $RADIO ]] || die "-r is for komodo and rango only"
 [[ $DEVICE == husky || -z $SKU ]] || die "-s is for husky only"
 # The camera data flow (tools/extract-camera-data) exists for cheetah only
 [[ $DEVICE == cheetah || -z $CAMERA_APEX ]] || die "-c is cheetah's (no camera support for $DEVICE yet)"
@@ -856,8 +908,8 @@ done
 
 # The AoC's sensor registry (which sensors this board has, their buses and
 # settings), read by omamobile-sensor-proxy; without it only virtual sensors.
-# No AoC staged for akita, komodo, dipper or enchilada, and no registry for lynx.
-if [[ $DEVICE != akita && $DEVICE != lynx && $DEVICE != komodo && -z $OWN_PARTS ]]; then
+# No AoC staged for akita, komodo, dipper or enchilada, and no registry for rango.
+if [[ $DEVICE != akita && $DEVICE != rango && $DEVICE != komodo && -z $OWN_PARTS ]]; then
   reg="$new/usr/share/omamobile/sensors"
   get_dir etc/sensors/registry "$reg" ||
     die "/vendor/etc/sensors/registry is missing from this image or could not be copied"
@@ -875,11 +927,13 @@ fi
 
 # Sanity checks: right chip, text NVRAM, Cirrus file formats.
 brcm="$dest/brcm"
+if [[ -z $OWN_PARTS && -n $BT_CHIP ]]; then
+  grep -aq "$BT_CHIP" "$brcm/BCM.$BOARD.hcd" ||
+    die "BCM.hcd is not a ${BT_NAME:-$BT_CHIP} Bluetooth patch"
+fi
 if [[ -z $OWN_PARTS && -n $WIFI_CHIP ]]; then
   grep -aq "$WIFI_CHIP-roml" "$brcm/$FW_BASE.$BOARD.bin" ||
     die "fw_bcmdhd.bin is not a $WIFI_CHIP PCIe firmware"
-  [[ -z $BT_CHIP ]] || grep -aq "$BT_CHIP" "$brcm/BCM.$BOARD.hcd" ||
-    die "BCM.hcd is not a ${BT_NAME:-$BT_CHIP} Bluetooth patch"
   grep -aq '^NVRAMRev=' "$brcm/$FW_BASE.$BOARD.txt" ||
     die "bcmdhd.cal does not look like a Broadcom text NVRAM"
   if [[ $DEVICE == komodo ]]; then
@@ -1041,11 +1095,11 @@ fi
 ver= bt=""
 if [[ -z $OWN_PARTS && -n $WIFI_CHIP ]]; then
   ver=$(grep -ao 'Version=[0-9.]* ([^)]*)' "$brcm/$FW_BASE.$BOARD.bin" | sed -n 1p)
-  if [[ $DEVICE == komodo ]]; then
-    bt="$BT_CHIP $RADIO"
-  else
-    [[ -z $BT_CHIP ]] || bt=$(grep -ao "$BT_CHIP[^[]*" "$brcm/BCM.$BOARD.hcd" | sed -n 1p)
-  fi
+fi
+if [[ $DEVICE == komodo && -n $RADIO ]]; then
+  bt="$BT_CHIP $RADIO"
+elif [[ -z $OWN_PARTS && -n $BT_CHIP ]]; then
+  bt=$(grep -ao "$BT_CHIP[^[]*" "$brcm/BCM.$BOARD.hcd" | sed -n 1p)
 fi
 (cd "$dest" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum -- > "$new/vendor-firmware.sha256")
 # The checksum list names exactly the mapped files
@@ -1057,6 +1111,8 @@ if [[ $DEVICE == dipper ]]; then
   say "Mapped Dipper firmware and split Qualcomm modem segments"
 elif [[ $DEVICE == komodo && -z $RADIO ]]; then
   say "Wi-Fi and Bluetooth skipped (no -r radio selection)"
+elif [[ $DEVICE == rango && -z $RADIO ]]; then
+  say "Wi-Fi skipped (no -r radio selection)"
 elif [[ $DEVICE == lynx ]]; then
   say "Wi-Fi firmware: $wlan_ver (Qualcomm WCN6855); Bluetooth's comes from linux-firmware"
 elif [[ $DEVICE == enchilada ]]; then
@@ -1076,6 +1132,8 @@ fi
   say "Video codec firmware: s5p-mfc-v15.fw (version 0x$mfc_ver)"
 [[ $DEVICE == tegu || $DEVICE == kodiak ]] &&
   say "AoC firmware: aoc-$DEVICE.bin ($(stat -c %s "$dest/aoc-$DEVICE.bin") bytes)"
+[[ $DEVICE == rango ]] &&
+  say "AoC firmware: google/aoc-rango.bin ($(stat -c %s "$dest/google/aoc-rango.bin") bytes)"
 [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == raven ]] &&
   say "Speaker protection: cs35l41-dsp1-spk-prot-$DEVICE.wmfw and the top and bottom tunings"
 # Publish: move the previous outputs aside, then the new ones into place, all

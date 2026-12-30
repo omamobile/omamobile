@@ -502,6 +502,8 @@ pass "the speaker calibration: hang marker, reload of a DSP that already ran, th
 
 test/display-start || fail "test/display-start"
 pass "the display start loads gs_decon after allowing DSI commands for google-hk3 only"
+test/start-stop || fail "test/start-stop"
+pass "a stop during the AoC or display start removes the hang marker, a timeout or a SIGKILL keeps it"
 
 # USB is the last gateway: its route outlives an unplug, so ahead of Wi-Fi
 # it sent IPv4 into a dead cable (seen on raven, 2026-10-28).

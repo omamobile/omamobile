@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel 8 Pro modem: what works and what doesn't (husky, Samsung S5300)
 
-Last updated 2026-12-25. Everything here is from runs up to 2026-12-20.
+Last updated 2026-12-27. Everything here is from runs up to 2026-12-20.
 
 **These are test builds.** None of this ran on the published kernel and packages, and the published kernel has no modem nodes for husky. All of it is from my one phone, on my own kernel and my own modem packages, and every call and text was between my own two lines. Don't rely on it for calls, and never for emergency calls.
 
@@ -142,18 +142,7 @@ State on 2026-12-25, 20:14 UTC.
 | eSIM page | [#1428](https://github.com/omamobile/omamobile/pull/1428), [#1429](https://github.com/omamobile/omamobile/pull/1429) | drafts |
 | 5G (NSA) | [#1190](https://github.com/omamobile/omamobile/pull/1190) | open, changes requested |
 
-I also have fixes open for the shared modem packages. I tested them in a container only, not on a phone:
-
-| Fix | PR | State |
-| --- | --- | --- |
-| A call its app gave up on isn't placed later | [#1619](https://github.com/omamobile/omamobile/pull/1619) | open |
-| A refused text acknowledgement doesn't end the service | [#1620](https://github.com/omamobile/omamobile/pull/1620) | open |
-| Ending one of two calls doesn't cut the other | [#1621](https://github.com/omamobile/omamobile/pull/1621) | open |
-| Carrier aggregation counts as LTE at start-up | [#1622](https://github.com/omamobile/omamobile/pull/1622) | open |
-| Mobile data switched off stays off | [#1623](https://github.com/omamobile/omamobile/pull/1623) | open |
-| No endless probing when nothing answers | [#1627](https://github.com/omamobile/omamobile/pull/1627) | open |
-| A text delivered twice shows once | [#1631](https://github.com/omamobile/omamobile/pull/1631) | open |
-| A held modem's message asks for a reboot | [#1641](https://github.com/omamobile/omamobile/pull/1641) | open |
+My fixes for the shared modem packages, merged on 2026-12-28, are listed in [#1271](https://github.com/omamobile/omamobile/issues/1271#issuecomment-8120414969), so that this page doesn't go out of date with each merge.
 
 ## Next
 

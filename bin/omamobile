@@ -337,6 +337,9 @@ in_container() {
     kernel=(-v "$KERNEL_BASE:$KERNEL_BASE")
   ((HOST_ARM64)) || [[ -z $CLANG_DIR || ! -d $CLANG_DIR ]] || clang=(-v "$CLANG_DIR:$CONTAINER_CLANG:ro")
   reproducible_env
+  # Docker would create a missing work folder as root's, and the initramfs
+  # step couldn't write its downloads there
+  mkdir -p "$WORK"
   docker run --rm "${tty[@]}" \
     --hostname omamobile-build \
     -v "$WORK:$WORK" -v "$ROOT:$ROOT" "${kernel[@]}" "${clang[@]}" "${REPRO_ENV[@]}" \

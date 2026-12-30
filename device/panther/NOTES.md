@@ -5,6 +5,51 @@ Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the
 
 The board file (`gs201-panther.dts`) was merged as [linux-omamobile#108](https://github.com/omamobile/linux-omamobile/pull/108), and the FT3658 driver as [#109](https://github.com/omamobile/linux-omamobile/pull/109); the test kernels below add one local commit each on top.
 
+## 2026-12-27: NFC, bring-up overlay (overlays/nfc-test.dtso)
+
+A third Pixel 7 (MP1.0), stock `CP4A.261205.008.B2` on both slots. Kernel:
+`omamobile` at `7ac3b99b3` plus the NFC node, built with the host's clang
+23.1.5 (`7.3.0-rc6-omamobile-push1-g7ac3b99b38a0-dirty`), with device.conf's
+default overlays and `nfc-test`. The runbook is stage N2 and N3 of the
+Pixel 7 Pro's [RADIOS-CAMERA-PLAN](../cheetah/RADIOS-CAMERA-PLAN.md) section
+3, with `st_nci_i2c` blacklisted by hand and loaded after the boot.
+
+- **Same wiring as the Pixel 7 Pro.** Google's panther and cheetah device
+  trees both include `gs201-cloudripper-nfc.dtsi`, and stock's
+  `libnfc-hal-st.conf` on the Pixel 7 names `st54j_fw.bin`.
+- **Bind and power:** `nfc0` on I2C 8. `nfctool -d nfc0 -1` returned 0 and
+  listed Felica, MIFARE, Jewel, ISO-DEP, NFC-DEP and ISO-15693.
+  `nfctool -d nfc0 -0` returned 0, and CLKOUT1's enable count went back to 0.
+- **rfkill:** with NFC blocked, power-up is refused.
+- **Polling:** five activations out of five of an ISO-DEP target over NFC-A.
+  What was held to the phone wasn't recorded.
+- **Suspend (2026-12-28):** one s2idle sleep each way, both under 30 s, with
+  the same card before and after. With NFC on during the sleep, the first
+  poll after the wake found the card without a power cycle, and so did three
+  more after one. With NFC off, it powered up again and found the card three
+  times out of three. The second sleep ran on
+  `7.3.0-rc6-omamobile-push1-g0e507ff6061b`, which adds
+  [linux-omamobile#482](https://github.com/omamobile/linux-omamobile/pull/482)
+  and turns `pmic-2` on, so that the RTC alarm could wake the phone.
+- **NDEF through neard (2026-12-28):** on the same kernel as the second
+  sleep, with neard 0.20 started by hand and a Pixel 9 emulating a Type 4
+  tag. neard read its text record 11 times. One write went through, and
+  after a neard restart the new text was read back; the Pixel 9's log shows
+  the same exchange. The kernel logged two
+  `exynos5-hsi2c 10970000.i2c: rx timeout` lines during the write test,
+  cause unknown.
+- **NTAG215 sticker, Type 2 (2026-12-30):** on
+  `7.3.0-rc6-omamobile-push1-g9f5f1d90e468`, a local kernel with the display
+  work. The sticker's raw memory read the same three times out of three.
+  Writes stopped after the first 4-byte block, 25 out of 25: the ST54J
+  reports the tag's 4-bit ACK with status 0x14, which the kernel's `nci`
+  took for an error. With
+  [linux-omamobile#514](https://github.com/omamobile/linux-omamobile/pull/514),
+  neard wrote a text record and read it back five times out of five.
+  `rx timeout` was logged in these runs too.
+- **Not tested:** other physical tags, long sleeps, and loading the driver
+  at boot.
+
 ## 2026-12-20: AoC, speakers, microphones, sensors and auto-sleep on a second Pixel 7
 
 A second Pixel 7, after its first `omarchy update` from the published

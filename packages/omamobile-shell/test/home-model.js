@@ -620,6 +620,7 @@ test("landscape swaps the grid and turns every item with it", () => {
   const l = layoutOf([widget("w1", "clock", 0, 0, 4, 2), app("a1", 1, 5), app("a2", 3, 5)])
   const before = M.serialize(l)
   const t = M.transposeLayout(l, {})
+  t.pages.forEach((page, p) => assert.strictEqual(M.cellKeys(page.items), M.cellKeys(l.pages[p] && l.pages[p].items), "the cells are the same ones, turned"))
   assert.deepStrictEqual(t.grid, { columns: 6, rows: 4 })
   tidy(t, l)
   const at = byId(t)

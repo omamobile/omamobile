@@ -65,6 +65,28 @@ reset; keys volume-up; keys volume-up; keys volume-up
 
 echo true >"$t/locked"
 reset; keys volume-up; [[ $(cat "$log") == "volume raise" ]] || fail "a locked phone changes the volume, never takes a photo"
+# Fast path for non-camera windows: neither python3 nor jq is spawned.
+mkdir -p "$t/no-parser"
+for p in python3 jq; do
+  printf '#!/bin/bash\necho "unexpected %s" >>"%s"\nexit 1\n' "$p" "$log" >"$t/no-parser/$p"
+done
+chmod +x "$t/no-parser"/*
+echo foot >"$t/class"; echo false >"$t/locked"
+reset; PATH="$t/no-parser:$PATH" keys volume-up
+[[ $(cat "$log") == "volume raise" ]] || fail "non-camera window skips python3 and jq"
+# A match in another JSON field ("title": "omacam") is still rejected by jq,
+# and empty/non-object/invalid JSON falls back to volume.
+cp "$t/bin/hyprctl" "$t/hyprctl.class"
+cat >"$t/bin/hyprctl" <<STUB
+#!/bin/bash
+cat "$t/payload"
+STUB
+chmod +x "$t/bin/hyprctl"
+for payload in '{"class":"foot","title":"omacam"}' '{}' '[]' 'null' 'not-json' ''; do
+  printf '%s\n' "$payload" >"$t/payload"
+  reset; keys volume-up; [[ $(cat "$log") == "volume raise" ]] || fail "non-omacam payload ($payload) raises volume"
+done
+mv "$t/hyprctl.class" "$t/bin/hyprctl"
 echo "ok - volume keys: camera shutter in front, volume otherwise"
 
 # The power key's short press, by lock state and screen state. hyprctl answers
@@ -109,6 +131,7 @@ press() { reset; keys power-down; keys power-up; sleep 0.5; }
 before() { awk -v a="$1" -v b="$2" '{ sub(/ +$/, "") } $0 == a && !x { x = NR } $0 == b && !y { y = NR } END { exit !(x && y && x < y) }' "$log"; }
 echo false >"$t/locked"; echo true >"$t/dpms"
 press; grep -q "omarchy-system-lock" "$log" || fail "unlocked and lit: a press locks"
+grep -q "omarchy-shell shell call omamobile.voice lock" "$log" || fail "a press that locks ends a dictation"
 # OMAMOBILE_POWER_KEY_ANDROID=1 (device-panther): Android's fade to black
 # first, the shell's screenOff, then the panel off before the lock. Off, as
 # before: no fade, the lock first.
@@ -215,6 +238,7 @@ echo true >"$t/locked"; echo true >"$t/dpms"
 press; grep -q "omarchy-brightness-display off" "$log" || fail "locked and lit: a press turns the screen off"
 before "omarchy-shell lock dark" "omarchy-brightness-display off" || fail "locked and lit: the lock hears it goes dark, before the panel goes off"
 grep -q "omarchy-system-lock" "$log" && fail "locked and lit: a press does not lock again"
+grep -q "omamobile.voice lock" "$log" && fail "locked already: the voice bar is not called"
 echo true >"$t/locked"; echo false >"$t/dpms"
 press; grep -q "omarchy-shell lock wake" "$log" || fail "locked and dark: a press wakes the lock screen"
 grep -q "omarchy-brightness-display on" "$log" || fail "locked and dark: a press lights the screen"
@@ -257,6 +281,7 @@ echo "ok - double tap: wakes a dark screen, locked or not, and leaves a lit one 
 darku() { reset; keys dark-unlocked; }
 echo false >"$t/locked"; echo false >"$t/dpms"
 darku; before "omarchy-system-lock" "omarchy-shell lock dark" || fail "dark and unlocked: locks, then the lock hears it is dark"
+logged "omarchy-shell shell call omamobile.voice lock " || fail "dark and unlocked: the lock ends a dictation"
 grep -qE "brightness-display|omamobile-sleepd" "$log" && fail "dark and unlocked: the panel is left as it is"
 echo false >"$t/locked"; echo true >"$t/dpms"
 darku; [[ ! -s $log ]] || fail "lit and unlocked: dark-unlocked does nothing"
@@ -352,8 +377,8 @@ release
 grep -cE "omarchy-system-lock|omarchy-brightness-display" "$log" >/dev/null && fail "the chord's power release locks nothing"
 
 # Volume up first, then power: the same chord. The Camera app isn't installed
-# for this one: hyprctl answers foot, so it changes nothing, but its python3
-# check alone can outlast the 500 ms window under qemu-user (arm64 builds).
+# for this one: hyprctl answers foot, so it changes nothing, and skipping the
+# extra hyprctl fork keeps the pair inside the 500 ms window under qemu-user.
 mv "$t/bin/omacam" "$t/omacam"
 reset; keys volume-up; keys power-down; sleep 0.3
 mv "$t/omacam" "$t/bin/omacam"
@@ -414,3 +439,23 @@ keys power-down; keys volume-down; sleep 0.7
 grep -q "screenshot" "$log" && fail "screenshot chord skips while panel is going off"
 
 echo "ok - screenshot chord: captures when lit, skips when dpms off, bl_power off, or going-off"
+
+# Power + Volume Up with push-to-talk off: Hyprland drops power's release
+# after the second key, so power-up never comes. No system menu, and the next
+# volume down is a plain one.
+cat >"$t/bin/omarchy-menu" <<STUB
+#!/bin/bash
+echo "omarchy-menu \$*" >>"$log"
+STUB
+chmod +x "$t/bin/omarchy-menu"
+rm -f "$t/config/omamobile/voice.json"
+echo true >"$t/dpms"
+echo foot >"$t/class"
+reset; keys power-down; keys volume-up; keys volume-up-release; sleep 0.8
+grep -c "volume raise" "$log" >/dev/null || fail "power + volume up raises the volume"
+grep -q "omarchy-menu" "$log" && fail "power + volume up, let go: no system menu"
+keys volume-down; sleep "$shot_wait"
+grep -q "screenshot" "$log" && fail "the next volume down takes no screenshot"
+grep -c "volume lower" "$log" >/dev/null || fail "the next volume down lowers the volume"
+
+echo "ok - power + volume up without push-to-talk leaves no power press behind"

@@ -161,6 +161,16 @@ grep -c 'onPatchChanged: sheets.settingsUnsaved = HomeModel.settingsChanged(patc
 grep -c 'MouseArea { anchors.fill: parent; onClicked: sheets.requestClose() }' "$hs" >/dev/null || fail "a tap outside a sheet asks about unsaved settings"
 grep -c 'if (which === "settings" && settingsUnsaved) askDiscard()' "$hs" >/dev/null || fail "leaving unsaved settings asks first"
 grep -c 'label: "Discard changes"' "$hs" >/dev/null || fail "unsaved settings are dropped only by Discard changes"
+rc=0
+out=$(python3 -B test/home-unsaved.py 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "unsaved widget settings # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^PASS' >&2
+  fail "unsaved widget settings (test/home-unsaved.py)"
+else
+  pass "what is typed into a widget's settings survives Home, a turn and a new layout"
+fi
 grep -c 'Keys.onEscapePressed: root.backOneLevel()' plugins/omamobile.home/Home.qml >/dev/null || fail "the home screen's Escape goes one level, as Back"
 bash -n bin/omamobile-home || fail "omamobile-home parses"
 # Home pill: a 44 px strip and a pill with an outline.
@@ -503,6 +513,17 @@ elif [[ $rc != 0 ]]; then
   printf '%s\n' "$out" | grep -vE '^PASS' >&2; fail "the Bluetooth panel's pairing window (test/bluetooth-pairable.py)"
 else
   pass "the Bluetooth panel: pairing on only while visible or pairing, off at the window's end, at close and when the helper exits"
+fi
+# A lock closes the pages that scan.
+rc=0
+out=$(python3 -B test/quicksettings-lock.py 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "the Wi-Fi and Bluetooth pages close on a lock # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^PASS' >&2
+  fail "the Wi-Fi and Bluetooth pages close on a lock (test/quicksettings-lock.py)"
+else
+  pass "a lock closes the Wi-Fi and Bluetooth pages"
 fi
 
 # The fingerprint enrollment helper likewise (fprintd over D-Bus).
@@ -1001,6 +1022,18 @@ else
   pass "notification viewport stays stable while sliding and follows expansion"
 fi
 
+# The voice bar reads a transcript once per recording and Cancel stops it.
+rc=0
+out=$(python3 -B test/voice-read.py plugins/omamobile.voice/Voice.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "voice transcript reads # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "voice transcript reads (test/voice-read.py)"
+else
+  pass "the voice bar gives up on an empty transcript, and Cancel stops a read"
+fi
+
 # Open-time backend reads settle and spread out without delaying actions.
 rc=0
 out=$(python3 -B test/quicksettings-refresh.py \
@@ -1118,6 +1151,18 @@ for line in bad:
     print("  " + line)
 sys.exit(1 if bad else 0)
 PY
+# A wrong PIN the update sheet showed isn't shown again at its next open.
+rc=0
+out=$(python3 -B test/update-pin.py plugins/omamobile.update/Update.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "update sheet's wrong PIN # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "update sheet's wrong PIN (test/update-pin.py)"
+else
+  pass "the update sheet marks a wrong PIN as seen only when it showed it"
+fi
+
 # On its side (TOUCH-PLAN 2.4) the sheet fits as it is: the card fills the
 # screen, the overview and the result scroll, the PIN sits above the
 # keyboard. test/update-render draws every page in the OWL container.
@@ -1125,6 +1170,17 @@ if [[ -n ${OMAMOBILE_UPDATE_RENDER:-} ]]; then
   bash test/update-render "$OMAMOBILE_UPDATE_RENDER" >/dev/null || fail "update sheet render"
 fi
 pass "update sheet"
+# Its progress page ends when the run it follows was killed.
+rc=0
+out=$(python3 -B test/update-progress.py plugins/omamobile.update/Update.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "update sheet's dead run # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "update sheet's dead run (test/update-progress.py)"
+else
+  pass "the update sheet's progress page ends when the run has died"
+fi
 
 # Voice input (omamobile.voice, docs/VOICE-PLAN.md): one voice bar.
 # Enabled for new and existing users; every way in opens the same bar (a
@@ -1213,6 +1269,16 @@ if [[ -n ${OMAMOBILE_VOICE_RENDER:-} ]]; then
   bash test/voice-render "$OMAMOBILE_VOICE_RENDER" >/dev/null || fail "voice bar render"
 fi
 pass "voice input: one voice bar, a hold on the pill, delivered where the chip says"
+rc=0
+out=$(python3 -B test/voice-model-switch.py plugins/omamobile.voice/Voice.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "voice model switch # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "voice model switch (test/voice-model-switch.py)"
+else
+  pass "a new speech model waits for the recording under way"
+fi
 
 # The permission sheet: the portal Access backend (its pure parts, then the
 # D-Bus service on a private bus against a fake omarchy-shell), the sheet's
@@ -1233,6 +1299,17 @@ fi
 # wiring, and (in the OWL container) offscreen shots.
 if command -v node >/dev/null; then
   node test/call-model.js >/dev/null || { node test/call-model.js; fail "call card model"; }
+fi
+# The list of replies closes with the call it was opened for.
+rc=0
+out=$(python3 -B test/call-replies.py plugins/omamobile.call/Call.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "call replies # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "call replies (test/call-replies.py)"
+else
+  pass "the call card's replies close when the ringing call changes or ends"
 fi
 python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-call-watch || fail "omamobile-call-watch parses"
 if command -v dbus-run-session >/dev/null; then
@@ -1391,6 +1468,14 @@ elif [[ $rc != 0 ]]; then
   printf '%s\n' "$out" | grep -v '^ok' >&2; fail "widget crash guard (test/widget-guard)"
 else
   pass "widget crash guard: same-boot death held back, one retry after a system going down, clean run and quit clear"
+fi
+rc=0; out=$(python3 test/home-guard-card.py 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "a built-in widget held back runs again on a tap # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2; fail "a built-in widget held back, the Pages bin (test/home-guard-card.py)"
+else
+  pass "a built-in widget held back runs again on a tap or when its package changes; the Pages bin's confirm stays with its page"
 fi
 bash test/osk-guard.sh || fail "omamobile-osk-guard"
 bash -n bin/omamobile-osk || fail "omamobile-osk parses"
@@ -1561,6 +1646,16 @@ pass "install stages the package"
 
 env -u OMAMOBILE_POWER_KEY_ANDROID test/keys.sh || fail "omamobile-keys volume keys"
 OMAMOBILE_POWER_KEY_ANDROID=1 test/keys.sh || fail "omamobile-keys, with the power key as Android's"
+rc=0
+out=$(python3 -B test/voice-lock.py plugins/omamobile.voice/Voice.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "voice lock # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "voice lock (test/voice-lock.py)"
+else
+  pass "the power key's lock ends the voice bar's own recording"
+fi
 test/home-command.sh || fail "omamobile-home"
 test/reboot-command.sh || fail "omamobile-reboot"
 bash test/dnd-state.sh || fail "the Do Not Disturb read on Omarchy 4.5 and 4.0"
