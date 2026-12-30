@@ -122,3 +122,11 @@ tests/husky-deadman-blocked
 
 echo "# tests/mtk-lk-images"
 tests/mtk-lk-images
+echo "# tests/extract-oulu-firmware"
+tests/extract-oulu-firmware
+echo "# tests/oulu-install-plan"
+tests/oulu-install-plan
+echo "# tests/oulu-install-stream"
+tests/oulu-install-stream
+echo "# tests/oulu-device-helpers"
+tests/oulu-device-helpers
