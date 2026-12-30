@@ -48,15 +48,40 @@ keep_local_channel() {
   echo "    sudo omamobile-update channel stable   (or development)"
 }
 
+# Seed the oulu lens table into an existing user's ~/.config/omacam on
+# install/upgrade (new users get it from /etc/skel); never replace an
+# existing table. The firstboot user name is arbitrary, so check all human
+# accounts with a real home directory.
+install_lens_table() {
+  local src=/usr/share/omamobile/device-oulu/omacam-lenses.toml
+  [[ -f $src ]] || return 0
+  local _user _pass uid gid _gecos home _shell dst
+  while IFS=: read -r _user _pass uid gid _gecos home _shell; do
+    [[ $uid =~ ^[0-9]+$ && $uid -ge 1000 && $uid -lt 60000 ]] || continue
+    [[ -n $home && $home != / && -d $home ]] || continue
+    dst=$home/.config/omacam/lenses.toml
+    [[ -e $dst ]] && continue
+    if [[ ! -d $home/.config ]]; then
+      install -d -o "$uid" -g "$gid" -m 755 "$home/.config" 2>/dev/null || continue
+    fi
+    if [[ ! -d $home/.config/omacam ]]; then
+      install -d -o "$uid" -g "$gid" -m 755 "$home/.config/omacam" 2>/dev/null || continue
+    fi
+    install -o "$uid" -g "$gid" -m 644 "$src" "$dst" 2>/dev/null || true
+  done < /etc/passwd
+}
+
 pre_upgrade() {
   remember_local_channel
 }
 
 post_install() {
   add_repository
+  install_lens_table
 }
 
 post_upgrade() {
   add_repository
   keep_local_channel
+  install_lens_table
 }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Tests for omamobile-device-oulu 0.2.4-4 base userspace package (offline; no
-# phone or hardware). Verifies the staged base userspace artifacts are
+# Tests for omamobile-device-oulu 0.2.4-5 base and camera userspace package
+# (offline; no phone or hardware). Verifies the staged artifacts are
 # installed with the expected mapping/modes and only the read-only Wi-Fi
 # NVRAM extraction oneshot is enabled; runs helper/firmware/Hyprland fixtures.
 set -euo pipefail
@@ -22,7 +22,7 @@ while IFS= read -r -d '' f; do
     python3 -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f" \
       || fail "python syntax: $f"
   fi
-done < <(find userspace -type f -print0)
+done < <(find userspace camera -type f -print0)
 pass "scripts parse"
 
 grep -q '\.\./\.\.' install && fail "install reaches outside the package directory"
@@ -131,21 +131,61 @@ for p in \
   usr/share/wireplumber/wireplumber.conf.d/51-omamobile-oulu-defaults.conf \
   usr/share/pipewire/pipewire.conf.d/60-omamobile-oulu-loudness.conf \
   usr/share/uwsm/env.d/20-omamobile-oulu-graphics \
-  usr/share/omamobile/hypr/device.lua; do
+  usr/share/omamobile/hypr/device.lua \
+  usr/bin/omamobile-oulu-camera-start usr/bin/omamobile-oulu-camera-probe \
+  usr/bin/omamobile-oulu-camera-validate usr/bin/omamobile-oulu-camera-i2c-probe \
+  usr/lib/udev/rules.d/70-omamobile-oulu-dma-heap.rules \
+  usr/lib/modprobe.d/omamobile-oulu-camera.conf \
+  usr/lib/systemd/system/omamobile-oulu-camera.service \
+  usr/lib/systemd/system/omamobile-oulu-camera.timer \
+  etc/libcamera/configuration.yaml \
+  etc/libcamera/ipa/simple/imx896.yaml \
+  usr/share/libcamera/ipa/simple/s5kjns.yaml \
+  usr/share/libcamera/ipa/simple/s5kjns-uw.yaml \
+  usr/share/libcamera/ipa/simple/s5kjn1s.yaml \
+  usr/share/libcamera/ipa/simple/s5kjn1s_uw.yaml \
+  usr/share/libcamera/ipa/simple/s5k3k1.yaml \
+  usr/share/omamobile/device-oulu/omacam-lenses.toml \
+  etc/skel/.config/omacam/lenses.toml \
+  usr/share/omamobile/device-oulu/camera-tools/gen_tuning_yaml.py \
+  usr/share/omamobile/device-oulu/camera-tools/test_tools.py \
+  usr/share/wireplumber/wireplumber.conf.d/50-omamobile-oulu-cameras.conf; do
   [[ -e $tmp/root/$p ]] || fail "install missing $p"
 done
 pass "install stages the base userspace artifacts"
 [[ $(sha256sum "$tmp/root/usr/share/omamobile/hypr/device.lua" | cut -d' ' -f1) == 6e472891c8787ebe6f568916897759eef9d93d3d8f32b545c6672476e4c34013 ]] \
   || fail "oulu Hyprland device.lua scale fix hash"
 pass "oulu Hyprland device.lua has the scale fix (debug.disable_scale_checks)"
+[[ $(sha256sum "$tmp/root/usr/bin/omamobile-oulu-camera-start" | cut -d' ' -f1) == e671cc2b68a18d6ac23b790f734e8fb7bed430c55cf9a20ca510528593bf7439 ]] \
+  || fail "camera start hash"
+[[ $(sha256sum "$tmp/root/usr/lib/modprobe.d/omamobile-oulu-camera.conf" | cut -d' ' -f1) == 48ab23f21a46a6cf734b60ade7aeb9ae49669665d3c57d7f09cdc97770bf53f3 ]] \
+  || fail "camera modprobe conf hash"
+[[ $(sha256sum "$tmp/root/etc/libcamera/ipa/simple/imx896.yaml" | cut -d' ' -f1) == e55563bcd6e282998d460a1d9bed9dead34a852a94a4d196133f9fa9610a5c5c ]] \
+  || fail "camera tuning imx896 hash"
+[[ $(sha256sum "$tmp/root/etc/skel/.config/omacam/lenses.toml" | cut -d' ' -f1) == 9993d9ce5c6d6eb34ded2de689e9500fdc67d6641ec15ff927684d3b1b9cdccb ]] \
+  || fail "omacam lenses.toml hash"
+[[ $(sha256sum "$tmp/root/usr/share/omamobile/device-oulu/omacam-lenses.toml" | cut -d' ' -f1) == 9993d9ce5c6d6eb34ded2de689e9500fdc67d6641ec15ff927684d3b1b9cdccb ]] \
+  || fail "omacam canonical lenses.toml hash"
+pass "oulu camera tuning/start/conf and omacam lens tables match pinned hashes"
+[[ ! -e $tmp/root/usr/share/libcamera/ipa/simple/imx896.yaml ]] \
+  || fail "imx896.yaml staged under /usr/share/libcamera (owned by libcamera 0058)"
+if [[ -d ../../packages/libcamera ]]; then
+  libcamera_yamls=$({ grep -hE '^\+\+\+ b/src/ipa/simple/data/.*\.yaml$' ../../packages/libcamera/*.patch || true; } \
+    | sed 's|.*/||' | sort -u)
+  for f in "$tmp/root"/usr/share/libcamera/ipa/simple/*.yaml; do
+    [[ -e $f ]] || continue
+    if grep -qxF "${f##*/}" <<<"$libcamera_yamls"; then
+      fail "staged /usr/share/libcamera/ipa/simple/${f##*/} collides with packages/libcamera"
+    fi
+  done
+  pass "staged /usr/share libcamera tuning files do not collide with packages/libcamera"
+fi
 
 [[ ! -e $tmp/root/etc/udev/rules.d/77-omamobile-mm-ignore.rules ]] \
   || fail "modem udev rule installed under /etc/udev"
 [[ ! -e $tmp/root/etc/modprobe.d/omamobile-oulu-bringup.conf ]] \
   || fail "bring-up modprobe template installed as an active blacklist"
 [[ ! -e $tmp/root/etc/systemd ]] || fail "install created /etc/systemd enable links or masks"
-[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-oulu-camera.service ]] \
-  || fail "camera unit leaked into base package"
 [[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-fp-oulu.service ]] \
   || fail "fingerprint unit leaked into base package"
 [[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-oulu-modemd.service ]] \
@@ -159,14 +199,31 @@ pass "only the read-only Wi-Fi NVRAM extraction oneshot is enabled; no active br
 
 # --- modes, backups, no blobs ----------------------------------------------
 for f in usr/bin/omamobile-oulu-bt-addr usr/bin/omamobile-oulu-wifi-nvram \
-         usr/bin/omamobile-oulu-autorotate usr/bin/omamobile-oulu-charge; do
+         usr/bin/omamobile-oulu-autorotate usr/bin/omamobile-oulu-charge \
+         usr/bin/omamobile-oulu-camera-start; do
   [[ $(stat -c %a "$tmp/root/$f") == 755 ]] || fail "mode 755 expected: $f"
 done
 pass "executables are staged 0755"
 
+for f in camera/tools/*.py; do
+  installed=$tmp/root/usr/share/omamobile/device-oulu/camera-tools/${f##*/}
+  [[ -f $installed ]] || fail "install missing camera tool ${f##*/}"
+  [[ $(stat -c %a "$installed") == $(stat -c %a "$f") ]] \
+    || fail "camera tool mode differs from source: ${f##*/}"
+done
+for f in decode_eeprom.py gen_tuning_yaml.py; do
+  [[ $(stat -c %a "$tmp/root/usr/share/omamobile/device-oulu/camera-tools/$f") == 755 ]] \
+    || fail "executable camera tool not staged 0755: $f"
+done
+[[ $(stat -c %a "$tmp/root/usr/share/omamobile/device-oulu/camera-tools/test_tools.py") == 644 ]] \
+  || fail "test_tools.py must stay 0644"
+pass "camera tools are staged with their source modes (executables 0755)"
+
 for b in etc/pacman.d/omamobile-mirrorlist \
          etc/ssh/sshd_config.d/05-omamobile-oulu.conf \
-         etc/geoclue/conf.d/95-omamobile-oulu.conf etc/sysconfig/gpsd; do
+         etc/geoclue/conf.d/95-omamobile-oulu.conf etc/sysconfig/gpsd \
+         etc/libcamera/configuration.yaml \
+         etc/libcamera/ipa/simple/imx896.yaml; do
   [[ -f $tmp/root/$b ]] || fail "backup file missing: $b"
   grep -qF "$b" PKGBUILD || fail "backup= missing: $b"
 done
@@ -192,6 +249,62 @@ if grep -R -nE '^[[:space:]]*[^#].*(SYSTEMD_WANTS|TAG\+="systemd")' \
 fi
 pass "systemd units parse, only the Wi-Fi NVRAM oneshot is enabled, gated udev rules are inert"
 
+# --- camera helper --help text ----------------------------------------------
+for h in omamobile-oulu-camera-probe omamobile-oulu-camera-validate; do
+  out=$("$tmp/root/usr/bin/$h" --help)
+  [[ $out != *'set -uo pipefail'* ]] || fail "$h --help leaks shell code"
+  [[ $out == *"$h"* ]] || fail "$h --help identifies itself"
+done
+pass "camera helper --help output is clean"
+
+# --- camera-start marker/modprobe failure handling (fake environment) -------
+fakebin=$tmp/fakebin; mkdir -p "$fakebin"
+cat > "$fakebin/modprobe" <<'SH'
+#!/bin/sh
+echo "$*" >> "$FAKE_MODPROBE_CALLS"
+exit "${FAKE_MODPROBE_RC:-0}"
+SH
+cat > "$fakebin/udevadm" <<'SH'
+#!/bin/sh
+exit 0
+SH
+chmod 755 "$fakebin/modprobe" "$fakebin/udevadm"
+cam_camsv=$tmp/camsv; mkdir -p "$cam_camsv"
+calls=$tmp/modprobe.calls; : > "$calls"
+printf 'not a directory\n' > "$tmp/state-file"
+if PATH="$fakebin:$PATH" FAKE_MODPROBE_CALLS="$calls" \
+   OMAMOBILE_STATE_DIR="$tmp/state-file" OMAMOBILE_CAMSV_SYSFS="$cam_camsv" \
+   "$tmp/root/usr/bin/omamobile-oulu-camera-start" >/dev/null 2>&1; then
+  fail "camera-start succeeds when the marker cannot be created"
+fi
+[[ ! -s $calls ]] || fail "camera-start loads modules after marker failure"
+pass "camera-start does not load modules when the marker cannot be written"
+: > "$calls"
+if PATH="$fakebin:$PATH" FAKE_MODPROBE_CALLS="$calls" FAKE_MODPROBE_RC=1 \
+   OMAMOBILE_STATE_DIR="$tmp/cam-state" OMAMOBILE_CAMSV_SYSFS="$cam_camsv" \
+   "$tmp/root/usr/bin/omamobile-oulu-camera-start" >/dev/null 2>&1; then
+  fail "camera-start succeeds when modprobe fails"
+fi
+[[ -s $calls ]] || fail "camera-start did not invoke modprobe"
+[[ ! -e $tmp/cam-state/oulu-camera-start-started ]] \
+  || fail "camera-start leaves marker after completed failed load"
+pass "camera-start fails when modprobe fails and clears the marker"
+rm -rf "$tmp/cam-state"
+PATH="$fakebin:$PATH" FAKE_MODPROBE_CALLS="$calls" \
+  OMAMOBILE_STATE_DIR="$tmp/cam-state" OMAMOBILE_CAMSV_SYSFS="$cam_camsv" \
+  "$tmp/root/usr/bin/omamobile-oulu-camera-start" >/dev/null 2>&1 \
+  || fail "camera-start fails with successful modprobe"
+[[ ! -e $tmp/cam-state/oulu-camera-start-started ]] \
+  || fail "camera-start leaves marker after success"
+pass "camera-start succeeds and clears the marker when modprobe works"
+
+# --- lens-table install hook -----------------------------------------------
+grep -q 'install_lens_table' omamobile-device-oulu.install \
+  || fail "install hook does not seed existing users' lens table"
+grep -q '/usr/share/omamobile/device-oulu/omacam-lenses.toml' omamobile-device-oulu.install \
+  || fail "install hook does not use the staged lens table"
+pass "install hook seeds existing users' omacam lens table"
+
 # --- read-only Wi-Fi NVRAM extraction from synthetic nvram fixtures ---------
 echo "# wifi-nvram"
 python3 test/wifi-nvram || fail "wifi-nvram fixture tests"
@@ -204,6 +317,10 @@ bash test/firmware-stage || fail "firmware-stage fixture tests"
 echo "# hypr-helpers"
 python3 test/hypr-helpers.py || fail "Hyprland helper tests"
 
+# --- camera owner tools ------------------------------------------------------
+echo "# camera tools"
+PYTHONDONTWRITEBYTECODE=1 python3 camera/tools/test_tools.py || fail "camera tool tests"
+
 # --- package metadata ------------------------------------------------------
 for f in README.md LICENSE PKGBUILD device.conf version; do
   [[ -f $f ]] || fail "package file $f is missing"
@@ -211,5 +328,21 @@ done
 grep -q '^license=(MIT)$' PKGBUILD || fail "PKGBUILD declares MIT"
 grep -q '^provides=(omamobile-device)$' PKGBUILD || fail "provides omamobile-device"
 grep -q '^conflicts=(omamobile-device omamobile-sensors)$' PKGBUILD || fail "conflicts omamobile-device/omamobile-sensors"
+depends_block=$(sed -n '/^depends=(/,/)/p' PKGBUILD)
+grep -qF "'libcamera>=0.7.2-4.25'" <<<"$depends_block" \
+  || fail "PKGBUILD requires versioned libcamera (companion 0059/0060)"
+grep -qF "'libcamera-ipa>=0.7.2-4.25'" <<<"$depends_block" \
+  || fail "PKGBUILD requires versioned libcamera-ipa (companion 0059/0060)"
+if grep -qE "(^|[[:space:]'])libcamera(-ipa)?([[:space:])]|$)" <<<"$depends_block"; then
+  fail "PKGBUILD has an unversioned libcamera/libcamera-ipa dependency"
+fi
+if grep -qF 'libcamera-tools' <<<"$depends_block"; then
+  fail "libcamera-tools must be an optdepend, not a hard dependency"
+fi
+opt_block=$(sed -n '/^optdepends=(/,/)/p' PKGBUILD)
+grep -qF 'libcamera-tools: cam for on-device probe/enumeration' <<<"$opt_block" \
+  || fail "optdepends lists libcamera-tools (cam)"
+grep -qF 'v4l-utils: v4l2-ctl and media-ctl for on-device probe/validation' <<<"$opt_block" \
+  || fail "optdepends lists v4l-utils"
 ! grep -q 'omamobile-tpu' README.md || fail "README names nonexistent omamobile-tpu"
 pass "package metadata is complete"

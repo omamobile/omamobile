@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: CC0-1.0
+# Compatibility alias: older oulu notes and helper names called the front
+# S5KJNS "s5kjn1s".  The kernel driver exposes the front subdev as "s5kjns"
+# (s5kjns.yaml) and the ultra-wide as "s5kjns-uw" (s5kjns-uw.yaml); this file
+# keeps the older name covered if a kernel build names the front subdev
+# s5kjn1s.  Uncalibrated first path; owner calibration for the front camera
+# goes in /etc/libcamera/ipa/simple/s5kjns.yaml (or s5kjn1s.yaml on such a
+# kernel build).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 5000
+          ccm: [ 1, 0, 0,
+                 0, 1, 0,
+                 0, 0, 1 ]
+  - Adjust:
+      contrast: 1.2
+      saturation: 1.1
+  - Detail:
+      sharpen: 0.6
+      denoise: 0.015
+      chromaDenoise: 0.03
+  - Agc:
+  - Af:
+      coarseSteps: 8
+      fineSteps: 32
+...
