@@ -60,9 +60,15 @@ All with the panel on, showing the console, nothing else running, and the batter
   desktop up and idle, 76 % on average.
 - [V] The desktop, touch and USB kept working with the idle states on.
 
+- [V] The group state was never entered at first: the CPUs had no timer that keeps running
+  in it. With the memory-mapped timer in the device tree, the group slept 15 of 25 s at
+  rest, with the cable in and the desktop up. That patch is not published yet, and its
+  saving was not measured.
+
 ## Open questions
 
-- [V] The group state was never entered, not even with the cable out. Why is not
-  known.
+- [V] The whole chip never reached its own low-power state: its counters stay at zero,
+  also during a sleep. [I] The bandwidth that the bootloader asked for is never dropped,
+  because nothing manages it yet.
 - Not tested: the deeper group state, UFS with the desktop, the drain with the
   screen off, and the drain of stock Android to compare.

@@ -48,7 +48,7 @@ Goal: feedbackd buzzes and the torch tile lights the rear LEDs.
 ## Open questions
 
 - The tile needs a udev rule that lets the `video` group write the brightness, as
-  the r8q package has. The test added it by hand; a device package must ship it.
+  the r8q package has. The first test added it by hand; `omamobile-device-cusco` ships it.
 - The torch was on for a few seconds at a time. Its temperature over minutes, and the
   brightness against stock, are not measured.
 - Whether each of the two channels has an LED of its own.

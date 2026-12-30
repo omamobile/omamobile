@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# Serve the ADSP the owner's own sensor files, read only. It asks for them once,
+# seconds after it starts, so udev starts this when its node appears.
+# hexagonrpc's own unit is not used: it stops when the phone sleeps.
+[Unit]
+Description=Sensor files for the ADSP (cusco)
+ConditionPathExists=/usr/share/qcom/sm6450/motorola/cusco/sensors/sns_reg.conf
+
+[Service]
+ExecStart=/usr/bin/hexagonrpcd -f /dev/fastrpc-adsp-secure -d adsp -s -R /usr/share/qcom/sm6450/motorola/cusco
+Restart=on-failure
+RestartSec=3
+User=fastrpc
+Group=fastrpc
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

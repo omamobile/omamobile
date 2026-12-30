@@ -70,6 +70,9 @@ A 1 kHz tone at -30 dB, as the level each microphone recorded:
 ## Open questions
 
 - Speaker protection, and with it a normal loudness.
-- Not tested: wired headphones, which the device tree does not describe, calls, and sound
+- Wired headphones: the phone has no 3.5 mm socket. The stock device tree sends the
+  codec's headphone output to the USB-C port through an FSA4480 switch at `0x42` on the
+  amplifiers' I2C bus. Ours does not describe it; testing it needs an adapter.
+- Not tested: calls, and sound
   after a sleep.
 - `SWR bus clsh detected` was logged once by the SoundWire bus. The cause is not known.

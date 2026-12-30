@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Factory Wi-Fi address for %i
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-cusco-address wifi %i
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

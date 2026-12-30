@@ -1,0 +1,60 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Give Wi-Fi or Bluetooth the phone's own factory address, as Android does.
+# Linux finds none: Wi-Fi gets a random one at every boot, and the Bluetooth
+# controller stays unconfigured. Motorola keeps both in the utags partition,
+# which is only read here. No address is ever printed.
+#   omamobile-cusco-address wifi wlan0
+#   omamobile-cusco-address bluetooth hci0
+set -euo pipefail
+
+UTAGS=${OMAMOBILE_UTAGS:-/dev/disk/by-partlabel/utags}
+say() { echo "omamobile-cusco-address: $*" >&2; }
+usage() { echo "usage: omamobile-cusco-address wifi|bluetooth DEVICE" >&2; exit 2; }
+
+# An entry is its name in 32 bytes, three 32-bit numbers and the value. The
+# Wi-Fi value holds two addresses: the first one is the one Android uses.
+read_address() { # NAME
+  local at address
+  at=$(LC_ALL=C grep -abo -m1 -- "$1:str" "$UTAGS" 2>/dev/null | head -n 1 | cut -d: -f1) || true
+  [[ $at =~ ^[0-9]+$ ]] || return 1
+  address=$(dd if="$UTAGS" iflag=skip_bytes,count_bytes skip=$((at + 44)) count=17 status=none | tr -d '\0' | tr a-f A-F)
+  [[ $address =~ ^[0-9A-F]{2}(:[0-9A-F]{2}){5}$ ]] || return 1
+  # Unicast, and assigned by a manufacturer: anything else is not a factory address
+  (( (16#${address:0:2} & 3) == 0 )) && [[ $address != 00:00:00:00:00:00 ]] || return 1
+  printf '%s\n' "$address"
+}
+
+[[ $# == 2 ]] || usage
+kind=$1 device=$2
+case $kind in
+  wifi) name=wifi_mac; [[ $device =~ ^wlan[0-9]+$ ]] || usage ;;
+  bluetooth) name=bt_mac; [[ $device =~ ^hci[0-9]+$ ]] || usage ;;
+  *) usage ;;
+esac
+# No partition is a normal case: a system in RAM without storage drivers
+[[ -r $UTAGS ]] || { say "no utags partition; $device keeps what it has"; exit 0; }
+address=$(read_address "$name") || { say "utags has no usable $name; $device keeps what it has"; exit 0; }
+
+if [[ $kind == wifi ]]; then
+  ip link set dev "$device" down
+  ip link set dev "$device" address "$address"
+  say "$device has its factory address"
+  exit 0
+fi
+
+index=${device#hci}
+# udev starts this when the controller appears, maybe before its firmware is in
+for _ in {1..60}; do
+  config=$(btmgmt --index "$index" config </dev/null 2>/dev/null || true)
+  if [[ $config == *"missing options: public-address"* ]]; then
+    btmgmt --index "$index" public-addr "$address" </dev/null >/dev/null
+    say "$device has its factory address"
+    exit 0
+  fi
+  info=$(btmgmt --index "$index" info </dev/null 2>/dev/null || true)
+  [[ $info != *"current settings:"* ]] || { say "$device already had an address"; exit 0; }
+  sleep 0.5
+done
+say "$device did not finish its setup"
+exit 1

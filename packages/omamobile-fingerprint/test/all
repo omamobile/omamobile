@@ -5,7 +5,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { echo "FAIL: $*" >&2; exit 1; }
-for f in lib/omamobile-fp-chroot lib/omamobile-fp-chroot-r8q install; do bash -n "$f" || fail "syntax: $f"; done
+for f in lib/omamobile-fp-chroot lib/omamobile-fp-chroot-r8q lib/omamobile-fp-chroot-cusco install; do bash -n "$f" || fail "syntax: $f"; done
 # The copy checks: a missing or failing cmp stops the start with its own
 # reason, never a false "differs"; only cmp's 1 means different.
 grep -c 'diffutils' PKGBUILD >/dev/null || fail "depends lacks diffutils (cmp)"
@@ -22,6 +22,11 @@ mkdir "$c/badcmp"; printf '#!/bin/sh\nexit 2\n' >"$c/badcmp/cmp"; chmod +x "$c/b
 out=$(PATH=$c/badcmp:$PATH bash -c "$fn"'; same_file "$1" "$2"; echo reached' _ "$c/a" "$c/b" 2>&1 || true)
 [[ $out == *"cmp failed"* && $out != *reached* ]] || fail "same_file on a cmp error: $out"
 rm -rf "$c"
+# cusco has its own runner, which never uses qseecomd or an RPMB device
+grep -c '\*motorola,cusco\*) echo cusco' lib/omamobile-fp-chroot >/dev/null || fail "cusco not detected"
+! grep -vE '^ *#' lib/omamobile-fp-chroot-cusco | grep -E 'bin/qseecomd|/dev/sg|scsi_generic|librpmb' >/dev/null ||
+  fail "cusco's runner must not reach RPMB"
+test/preflight-cusco
 # Each phone: its trusted app, its KeyMint HAL and its bootloader properties.
 grep -c 'TA=g7.app' lib/omamobile-fp-chroot >/dev/null || fail "cheetah loads g7.app"
 grep -c 'TA=g7a.app' lib/omamobile-fp-chroot >/dev/null || fail "tegu loads g7a.app"
@@ -217,6 +222,7 @@ fi
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 ./install "$stage"
 for f in usr/lib/omamobile-fp/omamobile-fp-chroot usr/lib/omamobile-fp/omamobile-fp-chroot-r8q \
+         usr/lib/omamobile-fp/omamobile-fp-chroot-cusco \
          usr/lib/omamobile-fp/omamobile-tipc-probe \
          usr/lib/omamobile-fp/omamobile-fp-ctl \
          usr/lib/omamobile-fp/props.conf \

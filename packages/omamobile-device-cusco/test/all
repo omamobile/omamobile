@@ -1,0 +1,80 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fail() { echo "not ok - $*" >&2; exit 1; }
+root=$tmp/root
+./build "$tmp/build"
+./install "$root" "$tmp/build"
+
+for file in usr/bin/reboot-to usr/bin/omamobile-setup-system usr/bin/omamobile-cusco-address usr/bin/omamobile-cusco-sensor-proxy; do
+  [[ -x $root/$file ]] || fail "$file"
+done
+[[ -f $(readlink -f "$root/usr/share/alsa/ucm2/conf.d/sm6450/Motorola-cusco.conf") ]] || fail "the sound card's link has a target"
+grep -qx MemorySleepMode=s2idle "$root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" || fail "suspend to idle"
+! grep -rq "^BusName=net.hadess.SensorProxy" "$root/usr/lib/systemd/system" || fail "the shared unit owns the bus name"
+[[ -z $(find "$root" -name '*.wants') ]] || fail "nothing is enabled at boot"
+grep -qx BOOT_METHOD=ram-only "$root/usr/share/omamobile/device.conf" || fail "the descriptor is RAM only"
+echo "ok - staging"
+
+if [[ -d ../../device/cusco ]]; then
+  cmp device.conf ../../device/cusco/device.conf || fail "device.conf drifted"
+  cmp omacam-lenses.toml ../../device/cusco/omacam-lenses.toml || fail "the lens table drifted"
+  cmp vendor/wireplumber/60-cusco-speaker-volume.conf ../../device/cusco/audio/wireplumber/60-cusco-speaker-volume.conf || fail "the volume drifted"
+  diff -r ucm2 ../../device/cusco/audio/ucm2 || fail "the sound use cases drifted"
+  echo "ok - the copies match device/cusco"
+fi
+
+rules=$root/usr/lib/udev/rules.d/10-omamobile-storage.rules
+grep -c 'ENV{DEVTYPE}=="disk".*MODE="0000"' "$rules" >/dev/null || fail "whole disks have no permissions"
+grep -c 'ENV{ID_PART_ENTRY_NAME}!="userdata".*UDISKS_IGNORE' "$rules" >/dev/null || fail "only userdata is shown"
+echo "ok - storage guard"
+
+# The address reader, on a made-up partition and stand-in tools. The
+# addresses below are examples and belong to nobody.
+mkdir "$tmp/bin"
+printf '#!/bin/bash\necho "ip $*" >> "%s/calls"\n' "$tmp" > "$tmp/bin/ip"
+printf '#!/bin/bash\necho "bt $*" >> "%s/calls"\n[[ $3 != config ]] || cat "%s/config"\n[[ $3 != info ]] || cat "%s/info"\n' "$tmp" "$tmp" "$tmp" > "$tmp/bin/btmgmt"
+printf '#!/bin/bash\n:\n' > "$tmp/bin/sleep"
+chmod +x "$tmp"/bin/*
+entry() { # NAME VALUE
+  printf '%s:str' "$1"; head -c $((32 - ${#1} - 4)) /dev/zero; head -c 12 /dev/zero; printf '%s' "$2"; head -c 7 /dev/zero
+}
+utags() { # WIFI BLUETOOTH
+  { printf '__UTAG_HEAD__'; head -c 51 /dev/zero; entry bt_mac "$2"; entry wifi_mac "$1,$1"; } > "$tmp/utags"
+  : > "$tmp/calls"; : > "$tmp/config"; : > "$tmp/info"
+}
+address() { PATH="$tmp/bin:$PATH" OMAMOBILE_UTAGS=${UTAGS:-$tmp/utags} "$root/usr/bin/omamobile-cusco-address" "$@" > "$tmp/out" 2>&1; }
+
+a=(00 00 5e 00 53 01) b=(00 00 5e 00 53 02)
+wifi=$(IFS=:; echo "${a[*]}") bluetooth=$(IFS=:; echo "${b[*]}")
+utags "$wifi" "$bluetooth"; before=$(sha256sum < "$tmp/utags")
+address wifi wlan0 || fail "Wi-Fi"
+grep -qx "ip link set dev wlan0 address ${wifi^^}" "$tmp/calls" || fail "Wi-Fi gets its own address"
+! grep -qi "$wifi" "$tmp/out" || fail "the address is not printed"
+echo "  missing options: public-address" > "$tmp/config"
+address bluetooth hci0 || fail "Bluetooth"
+grep -qx "bt --index 0 public-addr ${bluetooth^^}" "$tmp/calls" || fail "Bluetooth gets its own address"
+! grep -qi "$bluetooth" "$tmp/out" || fail "the address is not printed"
+[[ $(sha256sum < "$tmp/utags") == "$before" ]] || fail "utags is only read"
+echo "ok - each radio gets its address, which is not printed"
+
+changes() { grep -cE 'link set|public-addr ' "$tmp/calls" || true; }
+utags "$wifi" "$bluetooth"; echo "  current settings: powered" > "$tmp/info"
+address bluetooth hci0 && [[ $(changes) == 0 ]] || fail "a configured controller is left alone"
+c=(02 00 5e 00 53 01) d=(01 00 5e 00 53 01) z=(00 00 00 00 00 00)
+for bad in "$(IFS=:; echo "${c[*]}")" "$(IFS=:; echo "${d[*]}")" "$(IFS=:; echo "${z[*]}")" "not an address..."; do
+  utags "$bad" "$bad"
+  address wifi wlan0 && address bluetooth hci0 && [[ $(changes) == 0 ]] || fail "a bad value changes nothing"
+done
+: > "$tmp/utags"; address wifi wlan0 && [[ $(changes) == 0 ]] || fail "an empty partition changes nothing"
+UTAGS=$tmp/none address wifi wlan0 && [[ $(changes) == 0 ]] || fail "no partition changes nothing"
+for arguments in "" "wifi" "wifi eth0" "wifi wlan0/../x" "bluetooth wlan0" "other wlan0"; do
+  # shellcheck disable=SC2086
+  if address $arguments; then fail "refused: '$arguments'"; fi
+done
+echo "ok - anything unexpected leaves the radio as it is"
+test/sensors.sh
+echo "omamobile-device-cusco: ok"

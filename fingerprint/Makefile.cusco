@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MIT
+# Builds cusco's bionic (aarch64) fingerprint bridge, file server and stand-in
+# Android libraries with an Android clang + lld, against the libc.so / libdl.so of the owner's
+# own extracted image.
+# fingerprint/test/cusco builds the same source for the computer and runs it
+# against a simulated vendor library.
+
+CLANG    ?= $(HOME)/.cache/omamobile/toolchain/clang-r596125/bin/clang
+CHROOT   ?= ../out/fingerprint-vendor-cusco/root
+OUT      ?= ../out/fingerprint-cusco
+CFLAGS   ?= -O2
+WARN     := -Wall -Wextra -Werror
+LIBS     ?= $(CHROOT)/system/lib64
+
+CC       := $(CLANG) --target=aarch64-linux-android34 -fuse-ld=lld -mno-outline-atomics \
+	    -nostdinc -isystem $(shell $(CLANG) -print-resource-dir)/include
+
+STUBS    := liblog libcutils libion libdmabufheap libutils libc++ libdiag libxml2
+
+all: $(OUT)/omamobile-fp-bridge-cusco $(OUT)/omamobile-fp-files-cusco $(STUBS:%=$(OUT)/cusco-lib64/%.so)
+
+# The programs export their symbols: the file server answers for two of the
+# functions libdrmfs.so calls.
+$(OUT)/omamobile-fp-%-cusco: bridge/omamobile-fp-%-cusco.c bionic-min.h
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(WARN) -fPIE -pie -nostdlib -fno-stack-protector \
+		-Wl,--dynamic-linker=/system/bin/linker64 -Wl,-z,now \
+		-Wl,-z,relro -Wl,--hash-style=gnu -Wl,--no-undefined \
+		-Wl,--export-dynamic \
+		-o $@ $< $(LIBS)/libc.so $(LIBS)/libdl.so
+
+# The vendor's libraries name eight Android libraries. Each gets the same code
+# under its own name, so the linker finds every function whichever loads first.
+$(OUT)/cusco-lib64/%.so: cusco-android-stubs.c bionic-min.h
+	@mkdir -p $(OUT)/cusco-lib64
+	$(CC) $(CFLAGS) $(WARN) -fPIC -shared -nostdlib -fno-stack-protector \
+		-Wl,--no-undefined -Wl,-soname,$*.so -o $@ $< $(LIBS)/libc.so
+
+clean:
+	rm -rf $(OUT)
+
+.PHONY: all clean

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# The ADSP's sensors on D-Bus (net.hadess.SensorProxy). omamobile-sensors' own
+# unit needs the Pixel's omamobile-aoc.service, which a drop-in cannot take back,
+# so that one never starts here. It still holds BusName=: a second unit with the
+# same name does not load.
+[Unit]
+Description=Sensor proxy for the ADSP's sensors (net.hadess.SensorProxy)
+After=dbus.service
+ConditionPathExists=/usr/bin/ssccli
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/omamobile-cusco-sensor-proxy
+Restart=on-failure
+RestartSec=5

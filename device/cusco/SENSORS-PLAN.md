@@ -39,10 +39,14 @@ Goal: services online, auto-rotate.
 
 - [V] Accelerometer, gyroscope, compass, light and proximity all give readings.
 - [V] The screen follows the phone, and touch stays right while it is sideways.
+- [V] The sensors still answer after a sleep, without the file server running: the ADSP
+  only asks for its files when it starts.
 
 ## Open questions
 
-- Not tested: automatic brightness, the screen going off near the ear, the calibration of
-  the compass, and the sensors after a sleep.
-- Nothing is packaged: an installed phone still needs services for these steps, and a
-  read-only way to reach the registry in `persist`.
+- Not tested: automatic brightness, the screen going off near the ear, and the calibration of
+  the compass.
+- `omamobile-device-cusco` has the services, and `tools/extract-sensor-data-cusco`
+  collects the files. [V] On the phone both units started by themselves with the ADSP,
+  the four sensors answered before and after a sleep, and the shared rotator turned
+  the screen with the phone.

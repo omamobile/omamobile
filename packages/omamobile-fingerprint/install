@@ -14,6 +14,7 @@ d=${1:?Usage: ./install DESTDIR}
 l=$d/usr/lib/omamobile-fp
 install -Dm755 lib/omamobile-fp-chroot "$l/omamobile-fp-chroot"
 install -Dm755 lib/omamobile-fp-chroot-r8q "$l/omamobile-fp-chroot-r8q"
+install -Dm755 lib/omamobile-fp-chroot-cusco "$l/omamobile-fp-chroot-cusco"
 install -Dm755 lib/omamobile-tipc-probe "$l/omamobile-tipc-probe"
 install -Dm755 lib/omamobile-fp-ctl "$l/omamobile-fp-ctl"
 install -Dm644 lib/props.conf "$l/props.conf"
@@ -34,6 +35,13 @@ if [[ -f prebuilt/omamobile-fp-shim-r8q.so ]]; then
 fi
 if [[ -f prebuilt/omamobile-fp-bridge-r8q ]]; then
   install -Dm755 prebuilt/omamobile-fp-bridge-r8q "$l/omamobile-fp-bridge-r8q"
+fi
+# cusco (Motorola Edge 50 Fusion): the same, via fingerprint/Makefile.cusco.
+for f in omamobile-fp-bridge-cusco omamobile-fp-files-cusco; do
+  if [[ -f prebuilt/$f ]]; then install -Dm755 "prebuilt/$f" "$l/$f"; fi
+done
+if [[ -d prebuilt/cusco-lib64 ]]; then
+  for f in prebuilt/cusco-lib64/*.so; do install -Dm644 "$f" "$l/cusco-lib64/${f##*/}"; done
 fi
 install -Dm644 vendor/systemd/system/omamobile-fp.service "$d/usr/lib/systemd/system/omamobile-fp.service"
 # Enabled by a vendor wants link: fingerprint starts by default, and only

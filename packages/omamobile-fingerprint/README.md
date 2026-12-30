@@ -20,3 +20,15 @@ Because `qseecomd` binds the UFS RPMB device inside the chroot,
 `omamobile-fp-chroot-r8q` refuses to start unless `/etc/omamobile/fp-qsee-enable`
 exists. Create that file explicitly once the phone is provisioned and you want
 to opt in to QSEE fingerprint authentication.
+
+## Motorola Edge 50 Fusion (`cusco`)
+
+`tools/extract-fingerprint-vendor-cusco` takes Motorola's files from the owner's
+own firmware or phone copy and checks their SHA-256. `prebuilt/omamobile-fp-*-cusco`
+and `prebuilt/cusco-lib64` are optional and built by the owner
+(`fingerprint/Makefile.cusco`). The calibration is copied on the phone, from
+`persist`, which is only read.
+`omamobile-fp-chroot-cusco` doesn't use `qseecomd` and refuses to start if
+trusted apps could write to RPMB. It also creates `/run/faillock/USER`, which
+makes the password's limit on the lock screen apply, shared with `sudo` and
+logins: see `device/cusco/FINGERPRINT-PLAN.md`.

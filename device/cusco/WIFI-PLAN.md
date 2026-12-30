@@ -77,8 +77,8 @@ Goal: a WLAN interface that scans, then one that connects and carries traffic.
 
 ## Open questions
 
-- The driver finds no MAC address and picks a random one. The installed system
-  has to read it from `utags`, read-only.
+- The driver finds no MAC address and picks a random one. `omamobile-device-cusco`
+  reads it from `utags`; that was tested on a copy, not on the phone.
 - The log repeats `chan info: invalid frequency 0 (idx 41 out of bounds)`.
 - The regulatory domain is the default, US.
 - What GPIO 34, the antenna switch, changes.

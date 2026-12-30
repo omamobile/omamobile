@@ -15,7 +15,8 @@ power manager is Qualcomm's RPMh.
 - [V] The regulators of the PMICs are voted through RPMh, since the touch stage.
 - [V] The SoC has two TSENS blocks. The device tree describes 18 thermal zones.
 - [V] Stock slows the GPU down from 95 C and has a reset trip at 115 C. Our device
-  tree is stricter: it slows down from 85 C and shuts down at 95 C.
+  tree is stricter: it slows down from 85 C, or 90 C for the memory sensor, and shuts
+  down at 110 C. The first images shut down at 95 C.
 
 ## The mistake to avoid
 
@@ -50,6 +51,8 @@ GPU, CPU and display load tests came before and had it. Check it on every image:
 
 ## Open questions
 
-- Not tested: the shutdown at 95 C, a long load on the CPU and the GPU together,
+- [V] With the 110 C limit and all eight CPUs busy for 45 s, the hottest sensor read 87.9 C
+  and the memory 67 C.
+- Not tested: the shutdown, a long load on the CPU and the GPU together,
   and the temperature of the case.
 - The temperature alarms of the PMICs are not described yet.

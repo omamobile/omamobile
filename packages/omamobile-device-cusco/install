@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+destination=${1:?Usage: ./install DESTDIR [BUILDDIR]}
+build=${2:-build}
+[[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+put() { install -Dm644 "$1" "$destination/$2"; }
+
+for file in bin/*; do install -Dm755 "$file" "$destination/usr/bin/${file##*/}"; done
+install -Dm755 "$build/reboot-to" "$destination/usr/bin/reboot-to"
+for file in vendor/udev/rules.d/*; do put "$file" "usr/lib/udev/rules.d/${file##*/}"; done
+# Nothing is enabled here: udev starts the units when their hardware appears
+for file in vendor/systemd/system/*.service; do put "$file" "usr/lib/systemd/system/${file##*/}"; done
+put vendor/systemd/sleep.conf.d/10-omamobile.conf usr/lib/systemd/sleep.conf.d/10-omamobile.conf
+put vendor/systemd/logind.conf.d/10-omamobile-power-key.conf usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf
+put vendor/systemd/network/20-usb-gadget.network usr/lib/systemd/network/20-usb-gadget.network
+put vendor/NetworkManager/conf.d/10-omamobile-usb.conf usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf
+# Sound: the card's use cases, and a first volume that can be heard
+put ucm2/Motorola/cusco/HiFi.conf usr/share/alsa/ucm2/Motorola/cusco/HiFi.conf
+put ucm2/Motorola/cusco/Motorola-cusco.conf usr/share/alsa/ucm2/Motorola/cusco/Motorola-cusco.conf
+install -d "$destination/usr/share/alsa/ucm2/conf.d/sm6450"
+ln -sfn ../../Motorola/cusco/Motorola-cusco.conf "$destination/usr/share/alsa/ucm2/conf.d/sm6450/Motorola-cusco.conf"
+put vendor/wireplumber/60-cusco-speaker-volume.conf usr/share/wireplumber/wireplumber.conf.d/60-cusco-speaker-volume.conf
+# Cameras: the lens table, also for each new user
+put omacam-lenses.toml usr/share/omamobile/device/cusco/omacam-lenses.toml
+put omacam-lenses.toml etc/skel/.config/omacam/lenses.toml
+put device.conf usr/share/omamobile/device.conf
+put etc/omamobile-mirrorlist etc/pacman.d/omamobile-mirrorlist
+put LICENSE usr/share/licenses/omamobile-device-cusco/LICENSE
+put version usr/share/omamobile/device-cusco/version

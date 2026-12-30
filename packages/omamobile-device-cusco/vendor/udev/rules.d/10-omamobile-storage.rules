@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Omamobile storage guard, continued in Arch. The initramfs sets every UFS
+# partition read-only except userdata. The rules below keep desktop tools away from
+# Android's partitions: no whole-disk node on any LUN, no RPMB, and only
+# userdata may be shown.
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", DEVPATH=="*/1d84000.ufshc/*", MODE="0000", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", DEVPATH=="*/1d84000.ufshc/*", ENV{ID_PART_ENTRY_NAME}!="userdata", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="scsi_generic", DEVPATH=="*/1d84000.ufshc/*", MODE="0000"
+SUBSYSTEM=="bsg", DEVPATH=="*/1d84000.ufshc/*", MODE="0000"

@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""iio-sensor-proxy's D-Bus service (net.hadess.SensorProxy) for the Edge 50 Fusion.
+
+omamobile-sensors serves that API from the Pixel's sensor DSP, and its rotator
+and other clients use it. This reuses its D-Bus side (Proxy) with a backend that
+reads this phone's sensors, which belong to the ADSP, through libssc's ssccli.
+One ssccli runs per sensor, and only while a client holds a claim:
+
+  accelerometer  icm4x6xx  -> orientation, tilt; stopped while the screen is off
+  light          stk3acx   -> lux
+  proximity      stk3acx   -> near, far
+  compass        qmc630x   -> heading
+
+The gyroscope is not served: ssccli gives no timestamps.
+
+  omamobile-cusco-sensor-proxy            the service
+  omamobile-cusco-sensor-proxy --session  on the session bus, for tests
+"""
+import glob
+import os
+import re
+import signal
+import subprocess
+import sys
+
+sys.path.insert(0, os.environ.get('OMAMOBILE_SENSORS_LIB', '/usr/lib/omamobile-sensors'))
+import gi  # noqa: E402
+gi.require_version('Gio', '2.0')
+gi.require_version('GLibUnix', '2.0')
+from gi.repository import Gio, GLib, GLibUnix  # noqa: E402
+import sensor_proxy  # noqa: E402
+
+BACKLIGHT = os.environ.get('OMAMOBILE_BACKLIGHT', '/sys/class/backlight')
+SENSORS = {'accel': 'accelerometer', 'light': 'light', 'proximity': 'proximity', 'compass': 'compass'}
+PERIOD_MS = {'accel': 200, 'light': 1000, 'proximity': 0, 'compass': 200}
+RETRY_MS = 5000
+SCREEN_MS = 2000
+NUMBER = r'(-?\d+(?:\.\d+)?)'
+ACCEL = re.compile(rf'^Accelerometer sensor measurement: X={NUMBER} Y={NUMBER} Z={NUMBER}')
+LIGHT = re.compile(rf'^Light sensor measurement: {NUMBER} Lux')
+PROXIMITY = re.compile(r'^Proximity sensor measurement: (NEAR|FAR)')
+COMPASS = re.compile(rf'^Compass sensor measurement: {NUMBER}')
+
+
+def parse(kind, line):
+    """The reading in one line of ssccli's output, or None."""
+    if kind == 'accel':
+        # The ADSP's axes are already Android's: upright reads +y, face up +z.
+        m = ACCEL.match(line)
+        return tuple(float(v) for v in m.groups()) if m else None
+    if kind == 'light':
+        m = LIGHT.match(line)
+        # two significant digits: no D-Bus signal for every flicker
+        return float(f'{float(m[1]):.2g}') if m else None
+    if kind == 'proximity':
+        m = PROXIMITY.match(line)
+        return m[1] == 'NEAR' if m else None
+    m = COMPASS.match(line)
+    return float(m[1]) % 360 if m else None
+
+
+def screen_off():
+    for path in glob.glob(BACKLIGHT + '/*/bl_power'):
+        try:
+            with open(path) as f:
+                return f.read().strip() != '0'
+        except OSError:
+            pass
+    return False
+
+
+class SscBackend:
+    has = {'accel': True, 'light': True, 'proximity': True, 'compass': True, 'gyro': False}
+
+    def __init__(self, report):
+        self.report = report
+        self.wanted = set()
+        self.readers = {}     # kind -> [process, watch, unfinished line, last report in us]
+        self.retries = {}     # kind -> timer
+        self.screen_timer = 0
+
+    def start(self, kind):
+        self.wanted.add(kind)
+        if kind == 'accel' and not self.screen_timer:
+            self.screen_timer = GLib.timeout_add(SCREEN_MS, self._screen)
+        self._open(kind)
+
+    def stop(self, kind):
+        self.wanted.discard(kind)
+        if kind == 'accel' and self.screen_timer:
+            GLib.source_remove(self.screen_timer)
+            self.screen_timer = 0
+        self._close(kind)
+
+    def _screen(self):
+        off = screen_off()
+        if off and 'accel' in self.readers:
+            self._close('accel')
+        elif not off:
+            self._open('accel')
+        return True
+
+    def _open(self, kind):
+        if kind in self.readers or kind in self.retries or (kind == 'accel' and screen_off()):
+            return
+        try:
+            process = subprocess.Popen(['ssccli', '--sensor', SENSORS[kind], '--timeout', '86400'],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL)
+        except OSError as e:
+            print(f'{kind}: {e}', file=sys.stderr, flush=True)
+            self._retry(kind)
+            return
+        os.set_blocking(process.stdout.fileno(), False)
+        watch = GLib.io_add_watch(process.stdout.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
+                                  self._read, kind)
+        self.readers[kind] = [process, watch, b'', None]
+
+    def _close(self, kind, remove=True):
+        if kind in self.retries:
+            GLib.source_remove(self.retries.pop(kind))
+        reader = self.readers.pop(kind, None)
+        if reader is None:
+            return
+        process, watch = reader[:2]
+        if remove:
+            GLib.source_remove(watch)
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+
+    def _retry(self, kind):
+        def again():
+            del self.retries[kind]
+            if kind in self.wanted:
+                self._open(kind)
+            return False
+        self.retries[kind] = GLib.timeout_add(RETRY_MS, again)
+
+    def _read(self, fd, _condition, kind):
+        reader = self.readers[kind]
+        try:
+            data = os.read(fd, 65536)
+        except BlockingIOError:
+            return True
+        except OSError:
+            data = b''
+        if not data:    # the ADSP is not ready, or it went away
+            self._close(kind, remove=False)
+            self._retry(kind)
+            return False
+        *lines, reader[2] = (reader[2] + data).split(b'\n')
+        value = None
+        for line in lines:
+            reading = parse(kind, line.decode('ascii', 'replace'))
+            value = value if reading is None else reading
+        now = GLib.get_monotonic_time()
+        if value is not None and (reader[3] is None or now - reader[3] >= PERIOD_MS[kind] * 1000):
+            reader[3] = now
+            self.report(kind, value)
+        return True
+
+    def close(self):
+        for kind in list(self.wanted):
+            self.stop(kind)
+
+    def stream_range(self, kind):
+        return 0.0, 0.0
+
+    def start_stream(self, kind, period_ns):
+        pass
+
+    def stop_stream(self, kind):
+        pass
+
+
+def main():
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION if '--session' in sys.argv else Gio.BusType.SYSTEM, None)
+    proxy = None
+    backend = SscBackend(lambda kind, value: proxy.report(kind, value))
+    proxy = sensor_proxy.Proxy(bus, backend)
+    loop = GLib.MainLoop()
+
+    def lost(conn, name):
+        print(f'{sensor_proxy.NAME} is owned by another process', file=sys.stderr)
+        loop.quit()
+
+    Gio.bus_own_name_on_connection(bus, sensor_proxy.NAME, Gio.BusNameOwnerFlags.NONE, None, lost)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
+    loop.run()
+    backend.close()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Factory addresses, read from the utags partition when each radio appears
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan[0-9]*", DRIVERS=="ath10k_snoc", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-cusco-address-wifi@%k.service"
+ACTION=="add", SUBSYSTEM=="bluetooth", ENV{DEVTYPE}=="host", KERNEL=="hci[0-9]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-cusco-address-bluetooth@%k.service"

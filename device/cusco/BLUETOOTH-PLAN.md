@@ -67,8 +67,8 @@ Goal: `hci0` with its firmware, a scan, then pairing and A2DP audio.
 
 ## Open questions
 
-- The driver finds no address and leaves the controller unconfigured. The
-  installed system has to read it from `utags`, read-only, as for Wi-Fi.
+- The driver finds no address and leaves the controller unconfigured.
+  `omamobile-device-cusco` reads it from `utags`, as for Wi-Fi. Not tested on the phone.
 - Something has to start the WPSS before `hci_uart` loads.
 - The radio settings of the linux-firmware file are not the phone's own, so range
   and transmit power may differ from stock.

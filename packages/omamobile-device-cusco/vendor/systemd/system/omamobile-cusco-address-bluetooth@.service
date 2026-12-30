@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Factory Bluetooth address for %i
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-cusco-address bluetooth %i
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
