@@ -1,15 +1,15 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Stage omamobile-device-oulu into DESTDIR. Installs the descriptor,
-# mirrorlist, licence, version and the base oulu userspace artifacts
+# mirrorlist, licences, version and the base oulu userspace artifacts
 # (configs, udev rules, systemd units, helpers, firmware map). Services are
 # installed NOT enabled except the read-only Wi-Fi NVRAM extraction oneshot
 # (multi-user.target.wants); the bring-up modprobe blacklists stay a template
 # and the camera module autoload blacklist/configs/udev rules are active at
 # install. The gated Bluetooth-address and charge-limit udev rules are staged
 # commented out (inert) until TG-6/TG-7. No vendor firmware/blob, no boot
-# file, slot/GPT/devinfo writer or other service enablement. Modem,
-# fingerprint and NPU userspace live in separate follow-up packages/PRs.
+# file, slot/GPT/devinfo writer or other service enablement. Fingerprint
+# and NPU userspace live in separate follow-up packages/PRs.
 #   ./install DESTDIR
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
@@ -17,10 +17,12 @@ destination=${1:?Usage: ./install DESTDIR}
 [[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
 stage() { install -Dm"$1" "$2" "$destination/$3"; }
 
-# --- descriptor, mirrorlist, licence, version ------------------------------
+# --- descriptor, mirrorlist, licences, version -----------------------------
 install -Dm644 device.conf "$destination/usr/share/omamobile/device.conf"
 install -Dm644 etc/omamobile-mirrorlist "$destination/etc/pacman.d/omamobile-mirrorlist"
 install -Dm644 LICENSE "$destination/usr/share/licenses/omamobile-device-oulu/LICENSE"
+install -Dm644 LICENSE.GPL-2.0-or-later \
+  "$destination/usr/share/licenses/omamobile-device-oulu/LICENSE.GPL-2.0-or-later"
 install -Dm644 version "$destination/usr/share/omamobile/device-oulu/version"
 
 # --- staged oulu base userspace --------------------------------------------
@@ -116,5 +118,24 @@ stage 644 camera/userspace/SENSOR-PROBE-CHECKLIST.md \
   usr/share/doc/omamobile-device-oulu/camera-SENSOR-PROBE-CHECKLIST.md
 stage 644 camera/userspace/libcamera/README.md \
   usr/share/doc/omamobile-device-oulu/camera-libcamera-README.md
+
+# --- modem userspace (gated on the modem enable marker) --------------------
+for tool in oulu-modemd oulu-probe oulu-rild; do
+  stage 755 "modem/src/$tool" "usr/bin/$tool"
+done
+for f in modem/src/*.py; do stage 644 "$f" "usr/lib/oulu-modem/${f##*/}"; done
+stage 644 modem/omamobile-oulu-modemd.service \
+  usr/lib/systemd/system/omamobile-oulu-modemd.service
+stage 644 modem/oulu-modem.conf etc/omamobile/oulu-modem.conf
+stage 644 modem/omamobile-oulu-modem.conf usr/lib/tmpfiles.d/omamobile-oulu-modem.conf
+stage 644 modem/77-omamobile-oulu-mm-ignore.rules \
+  usr/lib/udev/rules.d/77-omamobile-oulu-mm-ignore.rules
+stage 644 modem/specs/mipc-ids.tsv usr/share/omamobile-modem/mipc-ids.tsv
+stage 644 modem/README.md usr/share/doc/omamobile-device-oulu/modem-README.md
+stage 644 modem/TOOLS-README.md usr/share/doc/omamobile-device-oulu/modem-TOOLS-README.md
+stage 644 modem/RUNBOOK.md usr/share/doc/omamobile-device-oulu/modem-RUNBOOK.md
+for f in modem/specs/*.md; do
+  stage 644 "$f" "usr/share/doc/omamobile-device-oulu/modem/${f##*/}"
+done
 
 echo "staged omamobile-device-oulu in $destination"

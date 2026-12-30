@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Tests for omamobile-device-oulu 0.2.4-5 base and camera userspace package
+# Tests for omamobile-device-oulu 0.2.4-6 base, camera and modem userspace package
 # (offline; no phone or hardware). Verifies the staged artifacts are
 # installed with the expected mapping/modes and only the read-only Wi-Fi
 # NVRAM extraction oneshot is enabled; runs helper/firmware/Hyprland fixtures.
@@ -22,7 +22,7 @@ while IFS= read -r -d '' f; do
     python3 -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f" \
       || fail "python syntax: $f"
   fi
-done < <(find userspace camera -type f -print0)
+done < <(find userspace camera modem -type f -print0)
 pass "scripts parse"
 
 grep -q '\.\./\.\.' install && fail "install reaches outside the package directory"
@@ -35,10 +35,14 @@ pass "package has no boot-files hook"
 for f in usr/share/omamobile/device.conf \
          usr/share/omamobile/device-oulu/version \
          usr/share/licenses/omamobile-device-oulu/LICENSE \
+         usr/share/licenses/omamobile-device-oulu/LICENSE.GPL-2.0-or-later \
          etc/pacman.d/omamobile-mirrorlist; do
   [[ -f $tmp/root/$f ]] || fail "install stages $f"
 done
-pass "install stages descriptor, version, licence and mirrorlist"
+grep -q 'GNU GENERAL PUBLIC LICENSE' \
+  "$tmp/root/usr/share/licenses/omamobile-device-oulu/LICENSE.GPL-2.0-or-later" \
+  || fail "GPL-2.0-or-later license text is staged"
+pass "install stages descriptor, version, licences and mirrorlist"
 
 conf=$tmp/root/usr/share/omamobile/device.conf
 grep -qx 'PACKAGE=omamobile-device-oulu' "$conf" || fail "installed descriptor is oulu"
@@ -149,7 +153,21 @@ for p in \
   etc/skel/.config/omacam/lenses.toml \
   usr/share/omamobile/device-oulu/camera-tools/gen_tuning_yaml.py \
   usr/share/omamobile/device-oulu/camera-tools/test_tools.py \
-  usr/share/wireplumber/wireplumber.conf.d/50-omamobile-oulu-cameras.conf; do
+  usr/share/wireplumber/wireplumber.conf.d/50-omamobile-oulu-cameras.conf \
+  usr/bin/oulu-modemd usr/bin/oulu-probe usr/bin/oulu-rild \
+  usr/lib/oulu-modem/oulu_mipc.py usr/lib/oulu-modem/oulu_ccci.py \
+  usr/lib/oulu-modem/oulu_telephony.py usr/lib/oulu-modem/oulu_rild.py \
+  usr/share/omamobile-modem/mipc-ids.tsv \
+  usr/lib/systemd/system/omamobile-oulu-modemd.service \
+  etc/omamobile/oulu-modem.conf \
+  usr/lib/tmpfiles.d/omamobile-oulu-modem.conf \
+  usr/lib/udev/rules.d/77-omamobile-oulu-mm-ignore.rules \
+  usr/share/doc/omamobile-device-oulu/modem-README.md \
+  usr/share/doc/omamobile-device-oulu/modem-TOOLS-README.md \
+  usr/share/doc/omamobile-device-oulu/modem-RUNBOOK.md \
+  usr/share/doc/omamobile-device-oulu/modem/ccci-uapi.md \
+  usr/share/doc/omamobile-device-oulu/modem/mipc-protocol.md \
+  usr/share/doc/omamobile-device-oulu/modem/ril-ims-emergency.md; do
   [[ -e $tmp/root/$p ]] || fail "install missing $p"
 done
 pass "install stages the base userspace artifacts"
@@ -188,8 +206,6 @@ fi
 [[ ! -e $tmp/root/etc/systemd ]] || fail "install created /etc/systemd enable links or masks"
 [[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-fp-oulu.service ]] \
   || fail "fingerprint unit leaked into base package"
-[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-oulu-modemd.service ]] \
-  || fail "modem unit leaked into base package"
 [[ ! -e $tmp/root/usr/bin/apu-mdw-client ]] \
   || fail "NPU tool leaked into base package"
 want_link=usr/lib/systemd/system/multi-user.target.wants/omamobile-oulu-wifi-nvram.service
@@ -200,7 +216,8 @@ pass "only the read-only Wi-Fi NVRAM extraction oneshot is enabled; no active br
 # --- modes, backups, no blobs ----------------------------------------------
 for f in usr/bin/omamobile-oulu-bt-addr usr/bin/omamobile-oulu-wifi-nvram \
          usr/bin/omamobile-oulu-autorotate usr/bin/omamobile-oulu-charge \
-         usr/bin/omamobile-oulu-camera-start; do
+         usr/bin/omamobile-oulu-camera-start \
+         usr/bin/oulu-modemd usr/bin/oulu-probe usr/bin/oulu-rild; do
   [[ $(stat -c %a "$tmp/root/$f") == 755 ]] || fail "mode 755 expected: $f"
 done
 pass "executables are staged 0755"
@@ -223,7 +240,8 @@ for b in etc/pacman.d/omamobile-mirrorlist \
          etc/ssh/sshd_config.d/05-omamobile-oulu.conf \
          etc/geoclue/conf.d/95-omamobile-oulu.conf etc/sysconfig/gpsd \
          etc/libcamera/configuration.yaml \
-         etc/libcamera/ipa/simple/imx896.yaml; do
+         etc/libcamera/ipa/simple/imx896.yaml \
+         etc/omamobile/oulu-modem.conf; do
   [[ -f $tmp/root/$b ]] || fail "backup file missing: $b"
   grep -qF "$b" PKGBUILD || fail "backup= missing: $b"
 done
@@ -247,6 +265,16 @@ if grep -R -nE '^[[:space:]]*[^#].*(SYSTEMD_WANTS|TAG\+="systemd")' \
     "$tmp/root/usr/lib/udev/rules.d" >/dev/null 2>&1; then
   fail "installed udev rule auto-starts a gated service"
 fi
+modem_unit=$tmp/root/usr/lib/systemd/system/omamobile-oulu-modemd.service
+! grep -q '^ProtectKernelTunables=yes$' "$modem_unit" \
+  || fail "modem unit blocks /sys writes for state=start"
+! grep -q '^RuntimeDirectory=omamobile-modem$' "$modem_unit" \
+  || fail "modem unit owns/removes /run/omamobile-modem instead of tmpfiles"
+grep -q '^Documentation=file:/usr/share/doc/omamobile-device-oulu/modem-README.md$' "$modem_unit" \
+  || fail "modem unit Documentation path does not match installed README"
+[[ -f $tmp/root/usr/share/doc/omamobile-device-oulu/modem-README.md ]] \
+  || fail "modem unit Documentation target missing"
+! grep -q 'omamobile-modem-oulu' "$modem_unit" || fail "stale Documentation path"
 pass "systemd units parse, only the Wi-Fi NVRAM oneshot is enabled, gated udev rules are inert"
 
 # --- camera helper --help text ----------------------------------------------
@@ -321,11 +349,30 @@ python3 test/hypr-helpers.py || fail "Hyprland helper tests"
 echo "# camera tools"
 PYTHONDONTWRITEBYTECODE=1 python3 camera/tools/test_tools.py || fail "camera tool tests"
 
+# --- modem offline self-tests and used-ID table ----------------------------
+python3 modem/src/oulu-probe --mock all --json >"$tmp/mod-probe.json" || fail "oulu-probe --mock"
+python3 modem/src/oulu-rild --self-test >/dev/null || fail "oulu-rild --self-test"
+python3 modem/src/oulu-modemd --self-test >/dev/null || fail "oulu-modemd --self-test"
+python3 - <<'PY2'
+import pathlib, re
+ids = pathlib.Path("modem/specs/mipc-ids.tsv").read_text().splitlines()
+rows = [l.split("\t") for l in ids if l and not l.startswith("#")]
+assert len(rows) == 14, len(rows)
+assert all(len(r) == 3 and r[0].startswith("0x") and r[1] and r[2] for r in rows)
+src = pathlib.Path("modem/src/oulu_mipc.py").read_text()
+used = {int(v, 16): k[4:] for k, v in re.findall(r'^(MSG_\w+) = (0x[0-9A-Fa-f]+)$', src, re.M)}
+listed = {int(r[0], 16): r[1] for r in rows}
+assert listed == used, (sorted(listed.items()), sorted(used.items()))
+PY2
+pass "modem offline self-tests pass and mipc-ids.tsv lists exactly the used IDs with descriptions"
+python3 test/modem || fail "modem offline regression tests"
+pass "modem offline regression tests pass (FS/RPC parsers, RIL, gates, DRDI)"
+
 # --- package metadata ------------------------------------------------------
-for f in README.md LICENSE PKGBUILD device.conf version; do
+for f in README.md LICENSE LICENSE.GPL-2.0-or-later PKGBUILD device.conf version; do
   [[ -f $f ]] || fail "package file $f is missing"
 done
-grep -q '^license=(MIT)$' PKGBUILD || fail "PKGBUILD declares MIT"
+grep -q '^license=(MIT GPL-2.0-or-later)$' PKGBUILD || fail "PKGBUILD declares MIT and GPL-2.0-or-later"
 grep -q '^provides=(omamobile-device)$' PKGBUILD || fail "provides omamobile-device"
 grep -q '^conflicts=(omamobile-device omamobile-sensors)$' PKGBUILD || fail "conflicts omamobile-device/omamobile-sensors"
 depends_block=$(sed -n '/^depends=(/,/)/p' PKGBUILD)
@@ -346,3 +393,4 @@ grep -qF 'v4l-utils: v4l2-ctl and media-ctl for on-device probe/validation' <<<"
   || fail "optdepends lists v4l-utils"
 ! grep -q 'omamobile-tpu' README.md || fail "README names nonexistent omamobile-tpu"
 pass "package metadata is complete"
+echo "all offline user-tools tests passed"

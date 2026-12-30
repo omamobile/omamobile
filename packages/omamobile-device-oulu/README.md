@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 # omamobile-device-oulu
 
-**Status: 0.2.4-5 — base and camera userspace package for the Moto Edge
-2025 (`oulu`, XT2519V, MediaTek `MT6878`).** Services are installed **not
+**Status: 0.2.4-6 — base, camera and modem userspace package for the Moto
+Edge 2025 (`oulu`, XT2519V, MediaTek `MT6878`).** Services are installed **not
 enabled** except the read-only first-boot Wi-Fi NVRAM extraction oneshot
 (`omamobile-oulu-wifi-nvram.service`): no boot files, storage writer, slot
 marker, vendor blob or calibration data is in the package. The bring-up
@@ -34,13 +34,14 @@ them and they are not pulled into the rootfs by default.
 
 | Source tree in package | Installed paths | Notes |
 | --- | --- | --- |
-| `device.conf`, `etc/omamobile-mirrorlist`, `LICENSE`, `version` | `/usr/share/omamobile/device.conf`, `/etc/pacman.d/omamobile-mirrorlist`, `/usr/share/licenses/omamobile-device-oulu/LICENSE`, `/usr/share/omamobile/device-oulu/version` | Descriptor (`mtk-lk`, approved `UFS_RW="boot_b init_boot_b vendor_boot_b userdata"`, `INITRAMFS_ROOT_LABEL=omamobile-root`), `[omamobile]` channel, MIT licence, 0.2.4 |
+| `device.conf`, `etc/omamobile-mirrorlist`, `LICENSE`, `LICENSE.GPL-2.0-or-later`, `version` | `/usr/share/omamobile/device.conf`, `/etc/pacman.d/omamobile-mirrorlist`, `/usr/share/licenses/omamobile-device-oulu/LICENSE`, `/usr/share/licenses/omamobile-device-oulu/LICENSE.GPL-2.0-or-later`, `/usr/share/omamobile/device-oulu/version` | Descriptor (`mtk-lk`, approved `UFS_RW="boot_b init_boot_b vendor_boot_b userdata"`, `INITRAMFS_ROOT_LABEL=omamobile-root`), `[omamobile]` channel, MIT and GPL-2.0-or-later licence texts, 0.2.4 |
 | `userspace/` | `/usr/bin/omamobile-oulu-*`, `/usr/lib/udev/rules.d/*`, `/usr/lib/systemd/{system,user,network,*.conf.d}`, `/usr/lib/NetworkManager/conf.d/*`, `/etc/ssh/sshd_config.d/05-omamobile-oulu.conf`, `/etc/geoclue/conf.d/95-omamobile-oulu.conf`, `/etc/sysconfig/gpsd` (read by `gpsd.service` after the gpsd package's `/etc/default/gpsd`), `/usr/lib/UPower/UPower.conf.d/50-omamobile-critical.conf`, `/usr/share/alsa/ucm2/...`, `/usr/share/wireplumber/wireplumber.conf.d/{50-omamobile-oulu-audio,51-omamobile-oulu-defaults}.conf`, `/usr/share/pipewire/pipewire.conf.d/60-omamobile-oulu-loudness.conf`, `/usr/share/uwsm/env.d/20-omamobile-oulu-graphics`, `/usr/share/omamobile/hypr/device.lua`, `/usr/share/omamobile/device-oulu/{firmware.map,bringup-modprobe.conf}`, `/usr/bin/omamobile-oulu-wifi-nvram`, `/usr/lib/systemd/system/omamobile-oulu-wifi-nvram.service` (enabled oneshot: read-only first-boot Wi-Fi NVRAM extraction), `/usr/share/doc/omamobile-device-oulu/waydroid-NOTES.md` | Boot/display/touch, Wi-Fi/Bluetooth, audio/UCM/WirePlumber/PipeWire, autorotate/SAR, charge policy, storage guard desktop rule, graphics environment, firmware staging map and Waydroid notes. The bring-up modprobe blacklists stay a template under `/usr/share/omamobile/device-oulu/`. |
 | `camera/` | `/usr/bin/omamobile-oulu-camera-{start,probe,validate,i2c-probe}`, `/usr/lib/udev/rules.d/70-omamobile-oulu-dma-heap.rules`, `/usr/lib/modprobe.d/omamobile-oulu-camera.conf`, `/usr/lib/systemd/system/omamobile-oulu-camera.{service,timer}`, `/etc/libcamera/configuration.yaml`, `/etc/libcamera/ipa/simple/imx896.yaml`, `/usr/share/libcamera/ipa/simple/{s5kjns,s5kjns-uw,s5kjn1s,s5kjn1s_uw,s5k3k1}.yaml`, `/usr/share/wireplumber/wireplumber.conf.d/50-omamobile-oulu-cameras.conf`, `/usr/share/omamobile/device-oulu/omacam-lenses.toml`, `/etc/skel/.config/omacam/lenses.toml`, `/usr/share/omamobile/device-oulu/camera-tools/*.py`, docs | Camera probe/start/validation helpers, uncalibrated tuning YAMLs, WirePlumber rules and lens table. Camera configs/udev/modprobe are active at install; the camera service/timer are installed not enabled. `imx896.yaml` is an `/etc` override (backup file) for libcamera's `/usr/share/libcamera/ipa/simple/imx896.yaml` so there is no pacman file conflict. Executable camera tools are installed 0755 (`test_tools.py` is 0644 and run with `python3`). The companion libcamera package PR carries patches `0059`–`0062` (requires `libcamera`/`libcamera-ipa` 0.7.2-4.25 or newer); base libcamera `0058` supplies the IMX896 helper/base properties and `0060` adds its oulu unit-cell/test-pattern properties. |
+| `modem/` | `/usr/bin/{oulu-modemd,oulu-probe,oulu-rild}`, `/usr/lib/oulu-modem/*.py`, `/usr/share/omamobile-modem/mipc-ids.tsv`, `/usr/lib/systemd/system/omamobile-oulu-modemd.service`, `/etc/omamobile/oulu-modem.conf` (`backup=`), `/usr/lib/tmpfiles.d/omamobile-oulu-modem.conf`, `/usr/lib/udev/rules.d/77-omamobile-oulu-mm-ignore.rules`, docs | Installed not enabled; service gated on `/etc/omamobile/oulu-modem-enable`; RAM-only overlay, no NV/block-device access. The Python tools are GPL-2.0-or-later (GPL mainline/toolkit protocol references); docs and packaging are MIT. `mipc-ids.tsv` lists only the 14 IDs the tools use, described in our own words. |
 
-Modem, fingerprint and NPU userspace (helpers, tuning files, protocol tools
-and docs) are split into separate follow-up pull requests and are not
-installed by this package.
+Fingerprint and NPU userspace (helpers, tuning files, protocol tools and
+docs) are split into separate follow-up pull requests and are not installed
+by this package.
 
 ## Deliberately absent
 
@@ -74,13 +75,16 @@ installed by this package.
 
 ## Tests
 
-`./install DESTDIR` stages the base and camera userspace with the mapping above and
+`./install DESTDIR` stages the base, camera and modem userspace with the mapping above and
 `test/all` validates syntax, staging, modes, the single enabled oneshot
 symlink, inert gated udev rules, no blobs, backups, package metadata,
 synthetic nvram extraction fixtures (`test/wifi-nvram`), helper safety tests
 (`test/helpers`), firmware-map staging (`test/firmware-stage`), Hyprland
-helper behavior (`test/hypr-helpers.py`) and the camera owner tools
-(`camera/tools/test_tools.py`). Package build:
+helper behavior (`test/hypr-helpers.py`), the camera owner tools
+(`camera/tools/test_tools.py`) and modem self-tests/offline regression tests
+(`modem/src/* --self-test`, `test/modem`). Package build:
 `tools/build-packages --local oulu packages/omamobile-device-oulu`.
 
-Licence: MIT.
+Licence: MIT, except the modem Python tools which are GPL-2.0-or-later
+(`LICENSE` and `LICENSE.GPL-2.0-or-later` are installed under
+`/usr/share/licenses/omamobile-device-oulu/`).

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+# Message IDs used by the oulu modem userspace tools, with short descriptions
+# in this project's own words. Protocol facts only; no data copied from any
+# vendor binary. The names match the MSG_* constants in ../src/oulu_mipc.py.
+# id_hex<TAB>name<TAB>description
+0x0003	SYS_AT_REQ	Wrap an AT command request (TLV 0x8100 carries the NUL-terminated command string)
+0x0004	SYS_AT_CNF	Response to SYS_AT_REQ
+0x0301	INTERNAL_OPEN_REQ	Open a MIPC channel for a client
+0x0302	INTERNAL_OPEN_CNF	Response to INTERNAL_OPEN_REQ
+0x0403	NW_SET_RADIO_STATE_REQ	Request a change of radio power state (requires the explicit write gate)
+0x0404	NW_SET_RADIO_STATE_CNF	Response to NW_SET_RADIO_STATE_REQ
+0x0409	NW_GET_PLMN_LIST_REQ	Read the visible network operator list
+0x040a	NW_GET_PLMN_LIST_CNF	Response carrying the operator list
+0x0411	NW_GET_SIGNAL_REQ	Read current signal-strength measurements
+0x0412	NW_GET_SIGNAL_CNF	Response carrying signal-strength measurements
+0x050f	SIM_STATUS_REQ	Read SIM slot and card status
+0x0510	SIM_STATUS_CNF	Response carrying SIM slot and card status
+0x8901	CALL_APPROVE_INCOMING_CMD	Incoming-call approval request (validation only; emergency calls are refused)
+0x8902	CALL_APPROVE_INCOMING_RSP	Response to CALL_APPROVE_INCOMING_CMD
