@@ -3,8 +3,9 @@
  * Bring-up only (device/cheetah/RADIOS-CAMERA-PLAN.md section 3): turn on the
  * HSI1 pin controller (the NFC reset line is gph1-5) and the ST54J's NFC
  * controller node at 0x08 on I2C 8, so st-nci can bind. The eSE side of the
- * chip is not described and is never touched. Applied with fdtoverlay; paths,
- * not labels.
+ * chip is not described and is never touched. Nothing blacklists st_nci_i2c:
+ * with this overlay it loads at boot unless you blacklist it by hand. Applied
+ * with fdtoverlay; paths, not labels.
  */
 /dts-v1/;
 /plugin/;
