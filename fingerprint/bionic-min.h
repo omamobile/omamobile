@@ -111,10 +111,13 @@ struct stat {
 	unsigned int __unused5;
 };
 
+#define S_ISREG(m)	(((m) & 0170000) == 0100000)
+
 int stat(const char *path, struct stat *buf);
 int fstat(int fd, struct stat *buf);
 int chmod(const char *path, mode_t mode);
 int mkdir(const char *path, mode_t mode);
+mode_t umask(mode_t mask);
 
 /* dirent (arm64 bionic) */
 typedef struct DIR DIR;
@@ -173,8 +176,15 @@ int accept4(int sockfd, struct sockaddr *addr, socklen_t *addrlen, int flags);
 int pipe2(int pipefd[2], int flags);
 
 /* signals */
+#define SIGHUP		1
 #define SIGINT		2
+#define SIGILL		4
+#define SIGABRT		6
+#define SIGBUS		7
+#define SIGFPE		8
+#define SIGSEGV		11
 #define SIGPIPE		13
+#define SIGALRM		14
 #define SIGTERM		15
 #define SIG_IGN		((void (*)(int))1)
 
@@ -199,6 +209,7 @@ struct input_absinfo {
 #define EV_SYN			0x00
 #define EV_ABS			0x03
 #define SYN_REPORT		0
+#define SYN_DROPPED		3
 #define ABS_MT_SLOT		0x2f
 #define ABS_MT_POSITION_X	0x35
 #define ABS_MT_POSITION_Y	0x36
@@ -210,6 +221,7 @@ int open(const char *pathname, int flags, ...);
 ssize_t read(int fd, void *buf, size_t count);
 ssize_t write(int fd, const void *buf, size_t count);
 int close(int fd);
+int fsync(int fd);
 int access(const char *pathname, int mode);
 int unlink(const char *pathname);
 int rename(const char *oldpath, const char *newpath);
@@ -217,6 +229,7 @@ int ioctl(int fd, int request, ...);
 pid_t getpid(void);
 pid_t gettid(void);
 int pause(void);
+unsigned int alarm(unsigned int seconds);
 void abort(void) __attribute__((noreturn));
 void _exit(int status) __attribute__((noreturn));
 
@@ -235,6 +248,7 @@ size_t strlen(const char *s);
 int strcmp(const char *s1, const char *s2);
 int strncmp(const char *s1, const char *s2, size_t n);
 char *strchr(const char *s, int c);
+char *strcpy(char *dest, const char *src);
 char *strstr(const char *haystack, const char *needle);
 char *strdup(const char *s);
 

@@ -1,0 +1,143 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# extract-fingerprint-vendor-cusco: collect Motorola's fingerprint files for the
+# Edge 50 Fusion (cusco, XT2429-1) from the owner's own copy, on the computer.
+# It only reads its sources, and checks every file against a known SHA-256.
+#
+# Never ships or commits vendor files: writes to ./out/fingerprint-vendor-cusco
+# (gitignored). It takes no calibration: that is unique to each phone, and
+# omamobile-fp-chroot-cusco copies it on the phone, from the read-only persist.
+#
+# Usage, one of:
+#   tools/extract-fingerprint-vendor-cusco --firmware ZIP [-o OUTDIR]
+#       Motorola's stock firmware for the phone (needs about 14 GB in TMPDIR)
+#   tools/extract-fingerprint-vendor-cusco --super-img IMG --modem-img IMG [-o OUTDIR]
+#       images read from the phone's own super and modem partitions
+#
+# Then build this project's programs and stand-ins against it:
+#   make -C fingerprint -f Makefile.cusco CLANG=...
+set -euo pipefail
+
+FIRMWARE="" SUPER_IMG="" MODEM_IMG=""
+OUT=./out/fingerprint-vendor-cusco
+
+# SHA-256, then the file's place in the chroot. From U2UU34.40-108-3.
+FILES="
+ebfddfe37f58168d8964ea8bdc501aae669f550ab903c3292d778f44112ea636  vendor/firmware_mnt/image/ancapp64.b00
+b86c1821cc1b11fb28798944ce0695a85dfac33e0e80a3176141613c7b01080e  vendor/firmware_mnt/image/ancapp64.b01
+68606ef4d48d356fcf550088f5fb748c1f75eebf32cc42ed0fc9908381e6e944  vendor/firmware_mnt/image/ancapp64.b02
+026ec344a04972b7a423d4d81d7224392ff8b430d92c546ac597e07c1020058d  vendor/firmware_mnt/image/ancapp64.b03
+9868fe589b88b9bf815dbb985951111c0be9acedc79662c6ec0e2a51163bcd93  vendor/firmware_mnt/image/ancapp64.b04
+12ecc9d281dcef21e53577c3c0f7772fabd6ff68ba0fef121bc193c9e69cf0ce  vendor/firmware_mnt/image/ancapp64.b05
+553ea029d753c74e62891778ac8aebfd60a734e28c648b09a4a8d28e23b81bc0  vendor/firmware_mnt/image/ancapp64.b06
+5444993d19803f70538d054fceca97df75538bcddfbaa70f4470c87a7699b6ff  vendor/firmware_mnt/image/ancapp64.b07
+52d99c60b194eb0eeb575c9e5ef8263901b25eae057791e22c7b40df6702cbff  vendor/firmware_mnt/image/ancapp64.mdt
+a86ef2b3e2a684fcebafbedf45a472b4bcbcd53eec4978b901bb063e2c6dae15  vendor/lib64/libQSEEComAPI.so
+9e1d95203ca868f03bbc026f89be630076e13c92b7162baf31400f53a2e12ad0  vendor/lib64/hw/anc.hal.so
+8c1f6d868f9ff65f04742e2eea6c2a9d30cfc1ca4742c8a35ebe2ab6a0392504  system/bin/linker64
+5012268cdc87aaccc76c99b30518b2244b53c3c90cf9e5b399499059d5f389e1  system/lib64/libc.so
+ceaeb97e5a63551cdd3ea6b0c530ce6e08f4178a5a1c6abac656cb19124e922f  system/lib64/libm.so
+38238a7e49cbe33d033f6e718ea7f0e688c8f671c8e4bc7c780f70a3592c424d  system/lib64/libdl_android.so
+7cf6df72bedc97b5de6e546dfeeaacebd4de53b97a279b11b7e8a1691571109e  system/lib64/libdl.so
+4122e41dcf99439c017ac66a4232f90ba343f47ab16f0796c88f50de77964879  vendor/lib64/libdrmfs.so
+"
+
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null || die "$1 not found (install $2)"; }
+
+while (($#)); do
+  case $1 in
+    -h|--help) awk 'NR > 2 && !/^#/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --firmware|--super-img|--modem-img|-o|--out) (($# >= 2)) || die "$1 needs a value" ;;
+    *) die "unknown option: $1" ;;
+  esac
+  case $1 in
+    --firmware) FIRMWARE=$2 ;;
+    --super-img) SUPER_IMG=$2 ;;
+    --modem-img) MODEM_IMG=$2 ;;
+    *) OUT=$2 ;;
+  esac
+  shift 2
+done
+
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/lib/out-dir.sh" || exit 1
+resolve_out_dir OUT "$OUT" "refusing -o / (would overwrite root)" || exit 1
+
+if [[ -n $FIRMWARE ]]; then
+  [[ -z $SUPER_IMG$MODEM_IMG ]] || die "use --firmware alone, or --super-img with --modem-img"
+  [[ -f $FIRMWARE ]] || die "no such file: $FIRMWARE"
+else
+  [[ -n $SUPER_IMG && -n $MODEM_IMG ]] || die "give --firmware, or --super-img and --modem-img (see --help)"
+  for f in "$SUPER_IMG" "$MODEM_IMG"; do [[ -f $f ]] || die "no such file: $f"; done
+fi
+need lpunpack android-tools
+need simg2img android-tools
+need debugfs e2fsprogs
+need dump.erofs erofs-utils
+need unzip unzip
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/xfp-cusco.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+if [[ -n $FIRMWARE ]]; then
+  say "Unpacking super and the modem partition from the firmware"
+  unzip -q "$FIRMWARE" 'super.img_sparsechunk.*' NON-HLOS.bin -d "$WORK" ||
+    die "$FIRMWARE has no super.img_sparsechunk.* and NON-HLOS.bin"
+  mapfile -t chunks < <(printf '%s\n' "$WORK"/super.img_sparsechunk.* | sort -V)
+  simg2img "${chunks[@]}" "$WORK/super.img"
+  rm -f "${chunks[@]}"
+  SUPER_IMG=$WORK/super.img MODEM_IMG=$WORK/NON-HLOS.bin
+fi
+
+magic() { od -An -tx"$3" -j "$2" -N "$3" "$1" | tr -d ' '; }
+if [[ $(magic "$MODEM_IMG" 0 4) == ed26ff3a ]]; then
+  simg2img "$MODEM_IMG" "$WORK/modem.img"
+  MODEM_IMG=$WORK/modem.img
+fi
+
+say "Unpacking the system and vendor partitions"
+for p in system vendor; do
+  lpunpack -p "${p}_a" "$SUPER_IMG" "$WORK" >/dev/null || die "no ${p}_a in the super image"
+done
+[[ -z $FIRMWARE ]] || rm -f "$SUPER_IMG"
+
+# read_file IMAGE PATH OUTPUT: from an ext4 or EROFS image
+read_file() {
+  if [[ $(magic "$1" 1024 4) == e0f5e1e2 ]]; then
+    dump.erofs --cat --path="$2" "$1" > "$3" 2>/dev/null || true
+  elif [[ $(magic "$1" 1080 2) == ef53 ]]; then
+    debugfs -R "cat $2" "$1" > "$3" 2>/dev/null || true
+  else
+    die "$1 is neither ext4 nor EROFS"
+  fi
+  [[ -s $3 ]] || die "not in ${1##*/}: $2"
+}
+
+read_file "$WORK/system_a.img" /system/apex/com.android.runtime.apex "$WORK/runtime.apex"
+unzip -p "$WORK/runtime.apex" apex_payload.img > "$WORK/runtime.img" ||
+  die "com.android.runtime.apex has no apex_payload.img"
+
+# A new directory, so a run that fails leaves nothing that looks complete
+NEW=$WORK/root
+while read -r sum path; do
+  [[ -n $sum ]] || continue
+  mkdir -p "$NEW/${path%/*}"
+  case $path in
+    vendor/firmware_mnt/*) read_file "$MODEM_IMG" "/image/${path##*/}" "$NEW/$path" ;;
+    vendor/*) read_file "$WORK/vendor_a.img" "/${path#vendor/}" "$NEW/$path" ;;
+    system/bin/linker64) read_file "$WORK/runtime.img" /bin/linker64 "$NEW/$path" ;;
+    *) read_file "$WORK/runtime.img" "/lib64/bionic/${path##*/}" "$NEW/$path" ;;
+  esac
+  got=$(sha256sum < "$NEW/$path")
+  [[ ${got%% *} == "$sum" ]] ||
+    die "$path is not the known one (SHA-256 ${got%% *}, expected $sum). This firmware was not tested; nothing was written"
+done <<< "$FILES"
+
+chmod -R go-w "$NEW"
+chmod 0755 "$NEW/system/bin/linker64"
+mkdir -p "$OUT"
+rm -rf "$OUT/root"
+mv "$NEW" "$OUT/root"
+(cd "$OUT/root" && find . -type f -printf '%P\n' | sort | xargs sha256sum) > "$OUT/MANIFEST"
+say "Done: $(wc -l < "$OUT/MANIFEST") files checked, in $OUT/root"

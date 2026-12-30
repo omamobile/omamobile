@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Build the cusco bridge for this computer and run it against a simulated
+# vendor library (Linux, any architecture; needs a C compiler and python3).
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+export TMPDIR=$out
+${CC:-cc} -DOMAMOBILE_FP_HOST -O1 -g -Wall -Wextra -Werror ${SANITIZE-} \
+  -o "$out/bridge" bridge/omamobile-fp-bridge-cusco.c -ldl
+${CC:-cc} -O1 -Wall -Wextra -Werror -shared -fPIC -o "$out/fake.so" test/fake-anc-hal.c
+python3 test/cusco.py "$out/bridge" "$out/fake.so"

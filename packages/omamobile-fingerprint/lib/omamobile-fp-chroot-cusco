@@ -1,0 +1,262 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-fp-chroot-cusco: run Motorola's JIIOV fingerprint library on the
+# Edge 50 Fusion (cusco, SM6450) in its own mount namespace.
+#
+#   omamobile-fp-chroot-cusco check          read-only precondition check
+#   omamobile-fp-chroot-cusco start [bridge] file server + bridge (default)
+#
+# What it keeps to:
+#   - RPMB is never reachable: qseecomd is not used (omamobile-fp-files-cusco
+#     serves files only), no RPMB device enters the chroot, and it refuses to
+#     start if the kernel would let a trusted app write there.
+#   - persist is read once, with debugfs, while it is read-only. The trusted
+#     app works on that copy, in $STATE.
+#   - The trusted app can't leave fingerprint images: the places it would
+#     write them to are empty files, not directories.
+#   - The password doesn't depend on any of this: if it fails, fprintd has no
+#     device and the lock asks for the password.
+set -euo pipefail
+
+IMAGE=${OMAMOBILE_FP_IMAGE:-/usr/lib/omamobile-fp/root}
+FILES=${OMAMOBILE_FP_FILES:-/usr/lib/omamobile-fp/omamobile-fp-files-cusco}
+BRIDGE=${OMAMOBILE_FP_BRIDGE:-/usr/lib/omamobile-fp/omamobile-fp-bridge-cusco}
+STUBS=${OMAMOBILE_FP_STUBS:-/usr/lib/omamobile-fp/cusco-lib64}
+STATE=/var/lib/omamobile-fp
+RUN=/run/omamobile-fp
+UIDIR=/run/omamobile-fp-ui
+SYS=/sys
+DEVDIR=/dev
+MOUNTS=/proc/mounts
+TALLY=/run/faillock
+if [[ ${OMAMOBILE_FP_TEST:-} == 1 ]]; then
+  STATE=${OMAMOBILE_FP_STATE:-$STATE}
+  RUN=${OMAMOBILE_FP_RUN:-$RUN}
+  UIDIR=${OMAMOBILE_FP_UIDIR:-$UIDIR}
+  SYS=${OMAMOBILE_FP_SYS:-$SYS}
+  DEVDIR=${OMAMOBILE_FP_DEVDIR:-$DEVDIR}
+  MOUNTS=${OMAMOBILE_FP_MOUNTS:-$MOUNTS}
+  TALLY=${OMAMOBILE_FP_TALLY:-$TALLY}
+fi
+CHROOT_BIN=$(command -v chroot || true)
+SOCKDIR=$RUN/sock
+ROOT=$RUN/root
+TOUCH_NAME="Goodix Berlin Capacitive TouchScreen"
+CALIBRATION=(jv_normalized_calibration.bin jv_opt_data.bin debase_context)
+IMAGE_DIRS=(image_raw image_pre image_bkg image_bin image_tmp image_apk)
+
+say() { printf 'omamobile-fp-cusco: %s\n' "$*" >&2; }
+die() { say "error: $*"; exit 1; }
+
+touch_event() {
+  local d
+  for d in "$SYS"/class/input/event*; do
+    [[ $(cat "$d/device/name" 2>/dev/null) == "$TOUCH_NAME" ]] && { basename "$d"; return; }
+  done
+  return 1
+}
+
+dpms_file() {
+  local f
+  for f in "$SYS"/class/drm/card*-DSI-1/dpms; do
+    [[ -r $f ]] && { printf '%s\n' "${f#"$SYS"}"; return; }
+  done
+  return 1
+}
+
+persist_dev() {
+  local f
+  for f in "$SYS"/class/block/*/uevent; do
+    grep -qx "PARTNAME=persist" "$f" 2>/dev/null && { basename "$(dirname "$f")"; return; }
+  done
+  return 1
+}
+
+have_calibration() {
+  local f
+  for f in "${CALIBRATION[@]}"; do [[ -s $STATE/persist/jiiov/$f ]] || return 1; done
+}
+
+# The bridge to the secure world takes only this trusted app and the two file
+# listeners; everything else, RPMB first, stays refused
+load_modules() {
+  [[ -d $SYS/module/jiiov_fp ]] || modprobe jiiov-fp || say "modprobe jiiov-fp failed"
+  [[ -d $SYS/module/qcom_qseecom_compat ]] ||
+    modprobe qcom_qseecom_compat app_allowlist=ancapp64 app_signed_names=ancapp64:fingerprint \
+      listener_allowlist=10,0x7000 || say "modprobe qcom_qseecom_compat failed"
+}
+
+check() {
+  local ok=1 f
+  need() { say "missing: $1"; ok=0; }
+  [[ $EUID -eq 0 || ${OMAMOBILE_FP_TEST:-} == 1 ]] || die "run as root"
+  f=$SYS/module/qcom_qseecom_compat/parameters/allow_rpmb
+  [[ -r $f ]] || need "the qcom_qseecom_compat module"
+  [[ ! -r $f || $(<"$f") == N ]] || die "the kernel lets trusted apps write to RPMB (allow_rpmb); refusing to start"
+  for f in system/bin/linker64 vendor/lib64/hw/anc.hal.so vendor/lib64/libdrmfs.so \
+           vendor/firmware_mnt/image/ancapp64.mdt; do
+    [[ -f $IMAGE/$f ]] || need "$IMAGE/$f"
+  done
+  [[ -x $CHROOT_BIN ]] || need "chroot"
+  for f in "$BRIDGE" "$FILES"; do [[ -x $f ]] || need "$f"; done
+  [[ -f $STUBS/libcutils.so ]] || need "$STUBS/libcutils.so"
+  for f in qseecom jiiov_fp cusco-lhbm; do [[ -e $DEVDIR/$f ]] || need "$DEVDIR/$f"; done
+  touch_event >/dev/null || need "the touchscreen ($TOUCH_NAME)"
+  dpms_file >/dev/null || need "the panel's state (dpms)"
+  ((ok)) || exit 1
+  say "preconditions met"
+}
+
+# The trusted app rewrites part of its calibration, so it gets its own copy
+provision() {
+  local d f
+  install -d -m 0700 "$STATE" "$STATE/persist/jiiov" "$STATE/data/vendor_de/0/fpdata" \
+    "$STATE/data/vendor/.fps" "$STATE/data/vendor/jiiov/info" "$STATE/data/vendor/fingerprint"
+  have_calibration && return
+  d=$(persist_dev) || die "no calibration copy, and no persist partition to read it from"
+  [[ $(cat "$SYS/class/block/$d/ro" 2>/dev/null) == 1 ]] ||
+    die "persist (/dev/$d) is not read-only; refusing to read it"
+  ! awk -v dev="/dev/$d" '$1 == dev {f=1} END {exit !f}' "$MOUNTS" ||
+    die "persist (/dev/$d) is mounted; refusing to read it"
+  command -v debugfs >/dev/null || die "debugfs (e2fsprogs) is needed to read the calibration"
+  for f in "${CALIBRATION[@]}"; do
+    debugfs -R "dump /jiiov/$f $STATE/persist/jiiov/$f.new" "$DEVDIR/$d" >/dev/null 2>&1 || true
+    [[ -s $STATE/persist/jiiov/$f.new ]] || die "persist has no jiiov/$f"
+    mv "$STATE/persist/jiiov/$f.new" "$STATE/persist/jiiov/$f"
+  done
+  say "calibration copied from persist, which was only read"
+}
+
+# After too many failures the bridge waits for the password, which it sees in
+# pam_faillock's tally file (/run/faillock/USER). The lock runs as the user,
+# who can't create that file, so it is made here, as pam_faillock itself makes
+# it. One that exists is left alone: it may hold failed passwords.
+# With the file there, wrong passwords on the lock count too, together with
+# those of sudo and logins (device/cusco/FINGERPRINT-PLAN.md).
+make_tallies() {
+  local user uid shell f
+  [[ -d $TALLY ]] || install -d -m 0755 "$TALLY"
+  while IFS=: read -r user _ uid _ _ _ shell; do
+    ((uid >= 1000 && uid < 60000)) || continue
+    [[ $shell != */nologin && $shell != */false ]] || continue
+    f=$TALLY/$user
+    [[ ! -e $f && ! -L $f ]] || continue
+    if (umask 077; set -o noclobber; : > "$f") 2>/dev/null; then
+      chown "$uid:0" "$f" && chmod 0660 "$f" || say "warning: $f has the wrong owner or mode"
+    else
+      say "warning: no $f: after a lockout, fingerprint stays off until RESETLOCKOUT"
+    fi
+  done < <(getent passwd)
+}
+
+block_images() {
+  local d f
+  for d in "$STATE/data/vendor/fingerprint" "$STATE/data/vendor/jiiov"; do
+    for f in "${IMAGE_DIRS[@]}"; do
+      [[ ! -d $d/$f ]] || die "$d/$f is a directory; it may hold fingerprint images"
+      : > "$d/$f"
+      chmod 000 "$d/$f"
+    done
+  done
+}
+
+bind() { # SOURCE TARGET [ro]: a file or a directory
+  if [[ -d $1 ]]; then mkdir -p "$2"; else mkdir -p "$(dirname "$2")"; : > "$2"; fi
+  mount --bind "$1" "$2"
+  [[ ${3:-} != ro ]] || mount -o remount,ro,bind "$2"
+}
+
+setup_root() {
+  local d
+  mkdir -p "$ROOT" "$SOCKDIR" "$UIDIR" "$UIDIR/inhibit" "$TALLY"
+  rm -f "$SOCKDIR/bridge.sock" "$UIDIR/state.json" "$UIDIR/state.json.new"
+  chmod 0700 "$SOCKDIR"
+  chmod 0755 "$UIDIR"
+  chmod 1777 "$UIDIR/inhibit"
+
+  mount -t tmpfs -o mode=0755,size=4M tmpfs "$ROOT"
+  mkdir -p "$ROOT"/{proc,dev,linkerconfig,run}
+  bind "$IMAGE/system" "$ROOT/system" ro
+  bind "$IMAGE/vendor" "$ROOT/vendor" ro
+  bind "$BRIDGE" "$ROOT/run/bridge" ro
+  bind "$FILES" "$ROOT/run/files" ro
+  bind "$STUBS" "$ROOT/run/lib64" ro
+  mount -t proc proc "$ROOT/proc"
+  mkdir -p "$ROOT/sys"
+  mount --bind "$SYS" "$ROOT/sys"
+  mount -o remount,ro,bind "$ROOT/sys"
+  for d in null urandom qseecom jiiov_fp cusco-lhbm; do bind "$DEVDIR/$d" "$ROOT/dev/$d"; done
+  bind "$DEVDIR/input/$(touch_event)" "$ROOT/dev/input/touchscreen"
+  bind "$STATE/data" "$ROOT/data"
+  bind "$STATE/persist" "$ROOT/mnt/vendor/persist"
+  bind "$SOCKDIR" "$ROOT/dev/socket/omamobile-fp"
+  bind "$UIDIR" "$ROOT/dev/socket/omamobile-fp-ui"
+  bind "$TALLY" "$ROOT/run/faillock" ro
+}
+
+in_chroot() {
+  exec env -i PATH=/system/bin LD_LIBRARY_PATH=/vendor/lib64/hw:/vendor/lib64:/system/lib64:/run/lib64 \
+    "$CHROOT_BIN" "$ROOT" "$@"
+}
+
+FILES_PID="" BRIDGE_PID=""
+# The bridge goes first: it turns the circle off and closes the trusted app,
+# which needs the file server until then
+cleanup() {
+  local p
+  trap - EXIT TERM INT
+  for p in "$BRIDGE_PID" "$FILES_PID"; do
+    [[ -n $p ]] || continue
+    kill -TERM "$p" 2>/dev/null || true
+    wait "$p" 2>/dev/null || true
+  done
+  rm -f "$SOCKDIR/bridge.sock" "$UIDIR/state.json" "$UIDIR/state.json.new"
+}
+
+run_stack() {
+  local i
+  trap cleanup EXIT
+  trap 'exit 0' TERM INT
+  setup_root
+  (in_chroot /run/files /run/ready) &
+  FILES_PID=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ -e $ROOT/run/ready ]] && break
+    kill -0 "$FILES_PID" 2>/dev/null || die "the file server ended early"
+    sleep 0.1
+  done
+  [[ -e $ROOT/run/ready ]] || die "the file server is not ready after 10 s"
+  (in_chroot /run/bridge \
+    --socket /dev/socket/omamobile-fp/bridge.sock \
+    --dpms "/sys$(dpms_file)" \
+    --password-seen /run/faillock \
+    --ui-state /dev/socket/omamobile-fp-ui/state.json \
+    --inhibit /dev/socket/omamobile-fp-ui/inhibit) &
+  BRIDGE_PID=$!
+  wait -n "$FILES_PID" "$BRIDGE_PID" || true
+  die "a part of the stack ended; the password still unlocks"
+}
+
+CMD=${1:-check}
+case $CMD in
+  check) check ;;
+  start)
+    [[ ${2:-bridge} == bridge ]] || die "unknown stage: $2"
+    if [[ ${OMAMOBILE_FP_IN_NS:-} == 1 ]]; then
+      run_stack
+    fi
+    load_modules
+    check
+    provision
+    block_images
+    make_tallies
+    install -d -m 0700 "$RUN"
+    # The trusted app and its listeners stay in the secure world until a reboot
+    (set -o noclobber; echo "pid $$" > "$RUN/started") 2>/dev/null ||
+      die "already started this boot: a new start needs a reboot"
+    # No PID namespace: unshare --fork would keep the service's TERM from
+    # reaching this script, which has to turn the circle off
+    OMAMOBILE_FP_IN_NS=1 exec unshare --mount "$0" "$@"
+    ;;
+  *) die "usage: $0 check|start [bridge]" ;;
+esac

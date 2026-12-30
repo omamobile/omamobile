@@ -27,8 +27,8 @@ ConditionPathExists=|/dev/qseecom
 # here. Loading before the regulator core's cleanup of unused rails (about
 # 30 s after boot) is harmless: the sensor rail stays off until the driver
 # switches it on (FINGERPRINT-PLAN F6).
-ExecStartPre=/usr/bin/modprobe sec_acpm
-ExecStartPre=/usr/bin/modprobe goodix_fp
+# Not on the Edge 50 Fusion, which has neither (its runner loads its own).
+ExecStartPre=/bin/sh -c "grep -qs motorola,cusco /proc/device-tree/compatible || { modprobe sec_acpm && modprobe goodix_fp; }"
 ExecStart=/usr/lib/omamobile-fp/omamobile-fp-chroot start bridge
 # TERM to the runner only: it stops the bridge and the HALs first and the
 # storage proxy last; whatever is left after the timeout gets KILL.

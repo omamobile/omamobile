@@ -82,16 +82,17 @@ fp_device() {
     *google,zumapro-stallion*) echo stallion ;;
     *google,gs201-panther*) echo panther ;;
     *samsung,r8q*) echo r8q ;;
+    *motorola,cusco*) echo cusco ;;
     *) echo cheetah ;;
   esac
 }
 # From the board's compatible string; only test/preflight may override it
 DEVICE=$(fp_device)
 [[ ${OMAMOBILE_FP_TEST:-} == 1 ]] && DEVICE=${OMAMOBILE_FP_DEVICE:-$DEVICE}
-# r8q (Samsung Galaxy S20 FE) uses its own QSEE-based runner; everything
-# else is the Pixel stack below.
-if [[ $DEVICE == r8q ]]; then
-  exec "$(dirname -- "${BASH_SOURCE[0]}")/omamobile-fp-chroot-r8q" "$@"
+# r8q (Samsung Galaxy S20 FE) and cusco (Motorola Edge 50 Fusion) use their
+# own QSEE-based runners; everything else is the Pixel stack below.
+if [[ $DEVICE == r8q || $DEVICE == cusco ]]; then
+  exec "$(dirname -- "${BASH_SOURCE[0]}")/omamobile-fp-chroot-$DEVICE" "$@"
 fi
 # Our touchscreen driver's input device name (synaptics_tcm); panther's
 # case replaces it.

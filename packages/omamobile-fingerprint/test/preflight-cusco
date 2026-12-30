@@ -1,0 +1,85 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# What cusco's runner refuses, against a fake tree: no phone, no vendor files.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+RUNNER=$PWD/lib/omamobile-fp-chroot-cusco
+t=$(mktemp -d)
+trap 'chmod -R u+rwX "$t"; rm -rf "$t"' EXIT
+fail() { cat "$t/out" >&2; echo "not ok - $*" >&2; exit 1; }
+
+phone() {
+  chmod -R u+rwX "$t" 2>/dev/null || true
+  rm -rf "${t:?}"/*
+  local s=$t/sys i=$t/image f
+  mkdir -p "$s/module/qcom_qseecom_compat/parameters" "$s/class/input/event3/device" "$s/class/drm/card1-DSI-1" \
+    "$s/class/block/sda5" "$t/dev" "$t/bin" "$i/system/bin" "$i/vendor/lib64/hw" "$i/vendor/firmware_mnt/image"
+  echo N > "$s/module/qcom_qseecom_compat/parameters/allow_rpmb"
+  echo "Goodix Berlin Capacitive TouchScreen" > "$s/class/input/event3/device/name"
+  echo On > "$s/class/drm/card1-DSI-1/dpms"
+  printf 'DEVNAME=sda5\nPARTNAME=persist\n' > "$s/class/block/sda5/uevent"
+  echo 1 > "$s/class/block/sda5/ro"
+  : > "$t/mounts"
+  for f in system/bin/linker64 vendor/lib64/hw/anc.hal.so vendor/lib64/libdrmfs.so vendor/firmware_mnt/image/ancapp64.mdt; do
+    : > "$i/$f"
+  done
+  mkdir "$t/stubs"; : > "$t/stubs/libcutils.so"
+  for f in qseecom jiiov_fp cusco-lhbm sda5; do : > "$t/dev/$f"; done
+  printf '#!/bin/bash\nexit 0\n' > "$t/bin/program"
+  printf '#!/bin/bash\necho "unshare $*" > "%s/started"\n' "$t" > "$t/bin/unshare"
+  printf '#!/bin/bash\necho "root:x:0:0::/root:/bin/bash"\necho "owner:x:%s:1000::/home/owner:/bin/bash"\necho "daemon:x:1001:1::/:/usr/bin/nologin"\n' 1000 > "$t/bin/getent"
+  printf '#!/bin/bash\necho "$*" >> "%s/modules"\n' "$t" > "$t/bin/modprobe"
+  # debugfs -R "dump SRC DST" DEV
+  printf '#!/bin/bash\nread -r _ src dst <<<"$2"; [[ -e "%s/no$src" ]] || echo "$src" > "$dst"\n' "$t" > "$t/bin/debugfs"
+  # Only root can give a file away: any other user records what was asked
+  [[ $EUID == 0 ]] || printf '#!/bin/bash\necho "$*" >> "%s/chown"\n' "$t" > "$t/bin/chown"
+  chmod +x "$t"/bin/*
+}
+run() {
+  env PATH="$t/bin:$PATH" OMAMOBILE_FP_TEST=1 OMAMOBILE_FP_STATE="$t/state" OMAMOBILE_FP_RUN="$t/run" \
+    OMAMOBILE_FP_UIDIR="$t/ui" OMAMOBILE_FP_SYS="$t/sys" OMAMOBILE_FP_DEVDIR="$t/dev" OMAMOBILE_FP_MOUNTS="$t/mounts" \
+    OMAMOBILE_FP_TALLY="$t/tally" \
+    OMAMOBILE_FP_IMAGE="$t/image" OMAMOBILE_FP_STUBS="$t/stubs" OMAMOBILE_FP_FILES="$t/bin/program" OMAMOBILE_FP_BRIDGE="$t/bin/program" \
+    "$RUNNER" "$@" > "$t/out" 2>&1
+}
+# Root writes the mode 000 image files again; any other user needs them writable
+reopen() { [[ $EUID == 0 ]] || find "$t/state/data/vendor" -name 'image_*' -type f -exec chmod u+w {} +; }
+refused() { # WHY TEXT
+  if run start bridge; then fail "$1: refused"; fi
+  grep -c -- "$2" "$t/out" >/dev/null || fail "$1: says why"
+  [[ ! -e $t/started ]] || fail "$1: nothing starts"
+  echo "ok - refused: $1"
+}
+
+phone; run start bridge || fail "a first start"
+[[ $(<"$t/started") == "unshare --mount "* ]] || fail "it starts in its own mount namespace"
+[[ $(<"$t/state/persist/jiiov/debase_context") == /jiiov/debase_context ]] || fail "the calibration is copied"
+[[ $(find "$t/state/data/vendor" -name 'image_*' -type f -size 0 | wc -l) == 12 ]] || fail "the image places are empty files"
+echo "ok - a first start copies the calibration and blocks the image places"
+[[ $(ls "$t/tally") == owner && ! -s $t/tally/owner && $(stat -c %a "$t/tally/owner") == 660 ]] || fail "the owner's tally file"
+if [[ $EUID == 0 ]]; then owner=$(stat -c %u:%g "$t/tally/owner"); else owner=$(<"$t/chown"); fi
+[[ $owner == 1000:0* ]] || fail "the tally file belongs to its user"
+echo "ok - pam_faillock's tally file is made for the owner only"
+echo failures > "$t/tally/owner"; chmod 600 "$t/tally/owner"; before=$(stat -c '%i %y %s %a' "$t/tally/owner")
+rm "$t/started"; reopen; refused "a second start in the same boot" "needs a reboot"
+rm -r "$t/run"; reopen; echo 0 > "$t/sys/class/block/sda5/ro"
+run start bridge || fail "the next boot has its copy and doesn't need persist"
+echo "ok - persist is read once"
+[[ $(stat -c '%i %y %s %a' "$t/tally/owner") == "$before" ]] || fail "an existing tally file is left alone"
+echo "ok - an existing tally file is left alone"
+
+phone; rm -r "$t/sys/module"; run start bridge && fail "no module: refused"
+grep -cx "qcom_qseecom_compat app_allowlist=ancapp64 app_signed_names=ancapp64:fingerprint listener_allowlist=10,0x7000" "$t/modules" >/dev/null ||
+  fail "the module takes only this app and the file listeners"
+echo "ok - the qseecom module is loaded for this app and the file listeners only"
+phone; echo Y > "$t/sys/module/qcom_qseecom_compat/parameters/allow_rpmb"; refused "RPMB allowed" "RPMB"
+phone; rm -r "$t/sys/module"; refused "no qseecom module" "qcom_qseecom_compat"
+phone; echo 0 > "$t/sys/class/block/sda5/ro"; refused "a writable persist" "not read-only"
+phone; echo "/dev/sda5 /persist ext4 ro 0 0" > "$t/mounts"; refused "a mounted persist" "is mounted"
+phone; mkdir -p "$t/no/jiiov"; : > "$t/no/jiiov/debase_context"; refused "no calibration" "persist has no"
+phone; mkdir -p "$t/state/data/vendor/jiiov/image_raw"; refused "a directory for images" "may hold fingerprint images"
+phone; rm "$t/dev/cusco-lhbm"; refused "no circle" "cusco-lhbm"
+phone; rm "$t/image/vendor/lib64/hw/anc.hal.so"; refused "no vendor library" "anc.hal.so"
+phone; rm -r "$t/stubs"; refused "no stand-in libraries" "libcutils.so"
+phone; echo other > "$t/sys/class/input/event3/device/name"; refused "no touchscreen" "touchscreen"
+echo "omamobile-fingerprint preflight-cusco: ok"
