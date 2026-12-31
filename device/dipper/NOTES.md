@@ -35,6 +35,7 @@ check is not a full-partition readback hash. No serial value is published.
 | 2026-12-03 (exact time not retained) | `boot`: post-interruption write after re-entering fastboot and rechecking product, unlock state and capacity | Exact input image hash not retained | The record says the matching image was written after the guarded recheck; whether this used a second full writer run or a single command is not retained. Writer commit at execution not retained | Recheck reported; a separate dry-run receipt and pinned serial for this specific command are not retained | Full padded 64 MiB image matched rescue readback; numerical hash not retained in the public record |
 | 2026-12-03 (exact time not retained) | `boot`: later GPIO I²C audio image | Exact input image hash not retained | Command and checked-out commit not retained | Dry run and serial pinning for this specific write not retained | Full padded 64 MiB image matched rescue readback; numerical hash not retained in the public record |
 | 2026-12-04 (exact time not retained) | `userdata`: rescue edited the pending marker and restored `omamobile-dipper-ssh-ready.service` after the package update stranded the next boot in rescue | No whole-partition image; edited-file hashes not retained | Rescue shell and local development service; command and commit not retained | Not an installer run; serial pinning and dry run not retained | No full-partition hash; following normal boot reached the installed root |
+| 2026-12-27 (exact time not retained) | `boot`: local kernel used for the `rmtfs` 1.3 retry below | Exact flashed image hash not retained | Notes say it was flashed; exact command and checked-out kernel commit not retained | Dry run and serial pinning not retained | No full-partition readback hash retained |
 
 The exact boot command after the interrupted `userdata` run still needs
 corroboration from an original execution log. These gaps must not be filled
@@ -72,6 +73,25 @@ asked for until the right 1.3 flags are known; the package keeps `rmtfs` 1.2's
 behaviour for now via the drop-in. **Update 2026-12-27: resolved — see below.
 The same `rmtfs` 1.3 now boots clean; the 12-12 hang was the kernel's modem
 bring-up, not the 1.3 flags.**
+
+Follow-up evidence captured 2026-12-23 for the review's `boot -2` and package
+questions:
+
+- The retained `journalctl -b -2 -o short-monotonic | tail -n 80` and
+  `journalctl -b -2 _PID=1 | tail -n 40` outputs show systemd reaching system
+  shutdown, stopping services and swaps, syncing, and stopping journald. The
+  boot ID was not retained, so these tails cannot establish that `boot -2` was
+  the 12-12 stalled boot and do not show why the modem stayed offline.
+- The installed local `rmtfs` 1.2 package listing included
+  `/usr/lib/systemd/system/rmtfs-dir.service` and
+  `/usr/lib/udev/rules.d/65-rmtfs.rules`, in addition to the binary and main
+  unit. The 1.3 package file's listing contains only `/usr/bin/rmtfs` and
+  `/usr/lib/systemd/system/rmtfs.service`.
+- The retained 1.3 package metadata says `rmtfs 1.3-1`, `aarch64`,
+  `BSD-3-Clause`, with `glibc`, `qrtr`, and `systemd-libs` dependencies. It is
+  the 2026-12-09 local build used for the later 12-27 boot. That boot succeeded
+  on a different local kernel, so the package file difference alone does not
+  explain the 12-12 result.
 
 ## 2026-12-27 — rmtfs 1.3 boots clean on the new kernel
 
