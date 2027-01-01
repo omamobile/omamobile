@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Stage omamobile-device-felix into DESTDIR. Nothing is enabled that would
-# mark a slot successful or start the radio, the charger, or a camera.
+# mark a slot successful or start the radio or a camera.
 #   ./install DESTDIR [BUILDDIR]
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
@@ -21,6 +21,10 @@ install -Dm644 vendor/NetworkManager/conf.d/10-omamobile-usb.conf \
   "$destination/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
 install -Dm644 vendor/modprobe.d/omamobile-cover-touch.conf \
   "$destination/usr/lib/modprobe.d/omamobile-cover-touch.conf"
+install -Dm644 vendor/modprobe.d/omamobile-max77759.conf \
+  "$destination/usr/lib/modprobe.d/omamobile-max77759.conf"
+install -Dm644 vendor/modprobe.d/omamobile-charger.conf \
+  "$destination/usr/lib/modprobe.d/omamobile-charger.conf"
 install -Dm644 device.conf \
   "$destination/usr/share/omamobile/device.conf"
 install -Dm644 etc/omamobile-mirrorlist \

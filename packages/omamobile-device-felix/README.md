@@ -1,6 +1,6 @@
 # omamobile-device-felix
 
-Omamobile's first userspace package for the Google Pixel Fold (codename felix, Tensor G2 / gs201). It hides the Android partitions from desktop tools, holds the USB address, and gives pacman the same `[omamobile]` repository as the Pixel 7 Pro. It does not drive the radio, the charger, or a camera, and it does not mark a boot slot successful.
+Omamobile's first userspace package for the Google Pixel Fold (codename felix, Tensor G2 / gs201). It hides the Android partitions from desktop tools, holds the USB address, and gives pacman the same `[omamobile]` repository as the Pixel 7 Pro. It sets the charger's policy. It does not drive the radio or a camera, and it does not mark a boot slot successful.
 
 | Path | Installs to | What it does |
 | --- | --- | --- |
@@ -9,6 +9,8 @@ Omamobile's first userspace package for the Google Pixel Fold (codename felix, T
 | `vendor/systemd/logind.conf.d/10-omamobile-lid.conf` | `/usr/lib/systemd/logind.conf.d` | A closed fold does not suspend. The hall switch stays shut, and logind's default would suspend and retry 30s after every resume, which drops the USB gadget |
 | `vendor/systemd/logind.conf.d/10-omamobile-power-key.conf` | `/usr/lib/systemd/logind.conf.d` | A short power press does not power the phone off. Same drop-in as the Pixel 7 Pro. The long press stays the PMIC reset |
 | `vendor/NetworkManager/conf.d/10-omamobile-usb.conf` | `/usr/lib/NetworkManager/conf.d` | Keeps NetworkManager off that link |
+| `vendor/modprobe.d/omamobile-max77759.conf` | `/usr/lib/modprobe.d` | Keeps `tcpci_maxim` (it would take over the USB-C port used for SSH) and `gpio_max77759` from loading; both cells' gauges, the MFD core, the charger and `nvmem_max77759` (the reboot reason) load at boot. Without the board file's `pmic@66` node nothing of the PMIC binds |
+| `vendor/modprobe.d/omamobile-charger.conf` | `/usr/lib/modprobe.d` | The charger's policy: a 500 mA input without a Type-C source (`default_ilim_ua`; without it the upstream driver turns charging off at probe) and stock felix's temperature bands from both cells' gauges (`temp_guard`, `guard_psy2`); the gauges load first ([BATTERY-PLAN](../../device/felix/BATTERY-PLAN.md)) |
 | `etc/omamobile-mirrorlist` | `/etc/pacman.d/omamobile-mirrorlist` | Where pacman finds the `[omamobile]` repository. Same file as the Pixel 7 Pro package |
 | `omamobile-device-felix.install` | pacman hook | Adds `[omamobile]` to `pacman.conf` before `[omarchy]`, once. Same script as the Pixel 7 Pro package |
 | `src/reboot-to.c` | `/usr/bin/reboot-to` | Reboot with a reason the bootloader understands. Same bytes as the Pixel 7 Pro package; the test checks |
@@ -16,4 +18,4 @@ Omamobile's first userspace package for the Google Pixel Fold (codename felix, T
 
 `./build [DIR]` compiles `reboot-to` from this directory, `./install DESTDIR [DIR]` stages the files, and `test/all` checks the two copies when it is run from the repository.
 
-Not in this package: the boot-success marker, Wi-Fi, the charger, cameras, and the slot-B image hook. Those stay out until each one has its own runbook.
+Not in this package: the boot-success marker, Wi-Fi, cameras, and the slot-B image hook. Those stay out until each one has its own runbook.

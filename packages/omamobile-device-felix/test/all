@@ -64,6 +64,8 @@ for f in usr/bin/reboot-to \
          usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf \
          usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf \
          usr/lib/modprobe.d/omamobile-cover-touch.conf \
+         usr/lib/modprobe.d/omamobile-max77759.conf \
+         usr/lib/modprobe.d/omamobile-charger.conf \
          usr/share/omamobile/device.conf \
          usr/share/omamobile/device-felix/version \
          usr/share/licenses/omamobile-device-felix/LICENSE \
@@ -95,6 +97,18 @@ grep -q '^HandlePowerKeyLongPress=ignore$' "$power" \
 grep -q '^blacklist salixp$' \
   "$tmp/root/usr/lib/modprobe.d/omamobile-cover-touch.conf" \
   || fail "the cover touch reader must stay blacklisted from autoload"
+max="$tmp/root/usr/lib/modprobe.d/omamobile-max77759.conf"
+grep -q '^blacklist tcpci_maxim$' "$max" \
+  || fail "the Type-C port controller must not take over the USB link"
+grep -q '^blacklist gpio_max77759$' "$max" \
+  || fail "the MAX77759 GPIO cell stays out"
+grep -q 'blacklist max77759_charger' "$max" \
+  && fail "the charger loads at boot with its policy"
+chg="$tmp/root/usr/lib/modprobe.d/omamobile-charger.conf"
+grep -q '^options max77759_charger default_ilim_ua=500000 temp_guard=1 guard_psy2=max1720x$' "$chg" \
+  || fail "the charger keeps charging at 500 mA with the temperature guard on both cells"
+grep -q '^softdep max77759_charger pre: max17042_battery max1720x_battery$' "$chg" \
+  || fail "both gauges load before the charger"
 grep -q '^PACKAGE=omamobile-device-felix$' "$tmp/root/usr/share/omamobile/device.conf" \
   || fail "the installed descriptor is felix"
 for absent in usr/bin/omamobile-boot-success usr/bin/omamobile-bootctl \
