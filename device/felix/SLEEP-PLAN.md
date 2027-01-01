@@ -25,7 +25,7 @@ The Fold is a gs201 like the Pixel 7 Pro, so [cheetah's SUSPEND-PLAN](../cheetah
 |---|---|---|---|
 | **S0** | Three RTC-woken 30 s sleeps through `systemctl suspend`, on the cable: NFC idle; neard polling; polling with the hook and the s2idle drop-in | low | passed, with one fix: [NOTES](NOTES.md) 2027-01-01 "NFC, and the first sleeps" |
 | **S1** | The keys and the hinge wake it: a sleep with a 120 s alarm, woken by Power; again by unfolding; again by folding | low | passed: Power, unfolding and folding each wake it. After the unfold wake Hyprland died once (below) |
-| **S2** | The shell's auto-sleep end to end: toggle on, a secure lock, the screen off; it sleeps after 30 s, Power wakes to the PIN pad, and a dark wake (the alarm) sleeps again after 5 s | low | |
+| **S2** | The shell's auto-sleep end to end: toggle on, a secure lock, the screen off; it sleeps after 30 s, Power wakes to the PIN pad, and a dark wake (the alarm) sleeps again after 5 s | low | **failed, folded:** every Power wake went back to sleep 5 s later (below). Auto-sleep stays off on felix |
 | **S3** | A loop: 20 RTC cycles of 20 s, detached, logged to UFS, stopping at the first UFS error, oops or missed wake | low-medium | |
 | **S4** | The cable out: one sleep unplugged, woken by Power; USB must come back on replug (the MAX77759 opens its data switch on unplug: `omamobile-usb-rescue`) | medium | |
 | **S5** | Standby draw: a sleep of at least 30 min unplugged, the battery's charge before and after | low | |
@@ -46,4 +46,11 @@ The journal stamps a kernel line when journald reads it. The kernel's clock stop
 - **Then Hyprland died**, at 18:29:04.86, a second after that wake, with no core dump, no crash report and its log already stopped. Every restart then failed to allocate its display buffers (`DRM_IOCTL_MODE_CREATE_DUMB failed: Cannot allocate memory`) and fell to safe mode: the inherited render-node descriptors of [NOTES](NOTES.md) 2027-01-01 "both touchscreens". Power lit nothing; a reboot brought the session back. An unfold switches the inner panel on in Hyprland, as in the earlier abort in `onTouchMove`, so the unfold more than the sleep is the suspect. Hyprland is left to #1459.
 - **Folding, awake, a few times after the reboot:** Hyprland survived every one. Each time the screen that had just switched on showed Hyprland's "lock screen missing" picture (`lockdead.png`) for a moment, then the lock screen: the shell makes that screen's lock surface about 0.5 s after the switch, its first frame comes later, and Hyprland shows the picture after `misc:lockdead_screen_delay` (1000 ms). A larger delay would likely hide it (Hyprland's and the shell's side, #1459).
 - **Folding:** an 11.2 s sleep, woken by `SW_LID` (irq 106 this boot). No UFS error; Hyprland kept running (same PID, no core dump).
+
+## S2 results (2027-01-01, same kernel, folded, on the cable)
+
+- **It slept by itself:** with the toggle on, the phone locked and folded, `omamobile-sleepd` slept 30 s after my last SSH session closed ("screen off and locked for 30 s").
+- **Every Power wake went back to sleep.** Four presses, each logged "a power-key wake: lighting the lock screen", then "sleeping (dark resume, 5 s grace)" 5 s later. `screen_off()` in `omamobile-sleepd` (and `omamobile-keys`, whose check it copies) takes a backlight whose `bl_power` isn't 0 as a dark screen before it asks Hyprland. The only backlight is the inner panel's, at `bl_power` 4 while folded, and the lit cover is on simpledrm with none. #1475's multi-panel check keeps that backlight test first, so it doesn't change this. The fix: a backlight that reads off counts as dark only when Hyprland has no other enabled monitor with DPMS on.
+- **The cover's lock screen showed no keyboard** for the PIN once the owner did get it lit: not looked at yet.
+- **Hyprland died again 1.4 s after the next unfold** (18:43:31.8), after those sleeps: no core dump, no crash report, its log stopping at 18:43:20, then the restart loop of S1; a reboot brought it back. Twice now, each time an unfold following sleeps; awake with no sleep before it, folding was fine several times.
 
