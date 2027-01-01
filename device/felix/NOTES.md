@@ -3,9 +3,12 @@
 
 Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the first-light record.
 
-## 2027-01-01: the inner touch, and a reset that darkens the panel
+## 2027-01-01: both touchscreens, and a reset that darkens the panel
 
 - **The inner touch works at boot.** `st-fst2` drives the ST FST2 on USI0's SPI (chip id `36 52`), enabled in the board file, with `omamobile-device-felix` 0.1.15 and no overlay; tested on `7.3.0-rc6-omamobile-push1-ga4ae4f87d254`. [INNER-TOUCH-PLAN](INNER-TOUCH-PLAN.md) has T1-T3.
+- **The cover touch reports by interrupt, and both touchscreens come up at boot.** `salixp` requests its attention line after the scan echo; 0 interrupts untouched ([COVER-TOUCH-REPORTS-PLAN](COVER-TOUCH-REPORTS-PLAN.md) step 9). `omamobile-device-felix` 0.1.16 blacklists neither driver.
+- **Double tap wakes only from the inner panel.** `omamobile-doubletap` watches the first direct touchscreen it finds (`event1`, the FST2), so a double tap on the cover of a dark, folded phone does nothing. Power wakes it.
+- **A Hyprland crash took the session down for good.** Hyprland aborted once in `CInputManager::onTouchMove` while cover touches arrived during a modeset of both outputs. Every restart then failed to allocate DSI-1's buffers: the helpers the first Hyprland started (`herdr`, the shell's `inotifywait`, `omamobile-osk-watch`) had inherited its `renderD128` descriptors without close-on-exec, so its GPU context and its imports of three of gs-decon's five 16 MiB buffers stayed alive. Stopping those processes let Hyprland start, but in safe mode after the crash loop; a reboot restored the session.
 - **Don't reset the touch controller at a panel wake.** Google's driver does. Here, touching during quick power presses then left the inner panel dark at every wake until a reboot, although the display driver had it awake and sending frames. A reset during the boot takeover left the controller silent instead. The driver now starts the controller once, a second after the panel is enabled.
 
 ## 2027-01-01: the inner panel under gs-decon, and a fallback that cost nothing

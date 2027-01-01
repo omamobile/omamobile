@@ -63,7 +63,6 @@ for f in usr/bin/reboot-to \
          usr/lib/systemd/logind.conf.d/10-omamobile-lid.conf \
          usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf \
          usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf \
-         usr/lib/modprobe.d/omamobile-cover-touch.conf \
          usr/lib/modprobe.d/omamobile-max77759.conf \
          usr/lib/modprobe.d/omamobile-charger.conf \
          usr/lib/modprobe.d/omamobile-display.conf \
@@ -95,11 +94,8 @@ grep -q '^HandlePowerKey=ignore$' "$power" \
   || fail "a short press must not power the phone off"
 grep -q '^HandlePowerKeyLongPress=ignore$' "$power" \
   || fail "the long press stays the PMIC reset"
-grep -q '^blacklist salixp$' \
-  "$tmp/root/usr/lib/modprobe.d/omamobile-cover-touch.conf" \
-  || fail "the cover touch reader must stay blacklisted from autoload"
-grep -rq 'st_fst2\|st-fst2' "$tmp/root/usr/lib/modprobe.d" \
-  && fail "the inner touch driver must load at boot"
+grep -rq 'salixp\|st_fst2\|st-fst2' "$tmp/root/usr/lib/modprobe.d" \
+  && fail "both touch drivers must load at boot"
 max="$tmp/root/usr/lib/modprobe.d/omamobile-max77759.conf"
 grep -q '^blacklist tcpci_maxim$' "$max" \
   || fail "the Type-C port controller must not take over the USB link"
