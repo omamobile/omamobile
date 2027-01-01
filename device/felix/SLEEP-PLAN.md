@@ -24,7 +24,7 @@ The Fold is a gs201 like the Pixel 7 Pro, so [cheetah's SUSPEND-PLAN](../cheetah
 | Stage | What | Risk | Result |
 |---|---|---|---|
 | **S0** | Three RTC-woken 30 s sleeps through `systemctl suspend`, on the cable: NFC idle; neard polling; polling with the hook and the s2idle drop-in | low | passed, with one fix: [NOTES](NOTES.md) 2027-01-01 "NFC, and the first sleeps" |
-| **S1** | The keys and the hinge wake it: a sleep with a 120 s alarm, woken by Power; again by unfolding; again by folding | low | Power and unfolding wake it; folding not yet run. After the unfold wake Hyprland died (below) |
+| **S1** | The keys and the hinge wake it: a sleep with a 120 s alarm, woken by Power; again by unfolding; again by folding | low | passed: Power, unfolding and folding each wake it. After the unfold wake Hyprland died once (below) |
 | **S2** | The shell's auto-sleep end to end: toggle on, a secure lock, the screen off; it sleeps after 30 s, Power wakes to the PIN pad, and a dark wake (the alarm) sleeps again after 5 s | low | |
 | **S3** | A loop: 20 RTC cycles of 20 s, detached, logged to UFS, stopping at the first UFS error, oops or missed wake | low-medium | |
 | **S4** | The cable out: one sleep unplugged, woken by Power; USB must come back on replug (the MAX77759 opens its data switch on unplug: `omamobile-usb-rescue`) | medium | |
@@ -44,4 +44,6 @@ The journal stamps a kernel line when journald reads it. The kernel's clock stop
 - **Power:** an 8 s sleep, woken by `KEY_POWER` (gpa10-0, `/sys/power/pm_wakeup_irq` 104). The screen lit. No UFS error.
 - **Unfolding:** a 7.2 s sleep, woken by `SW_LID` (gpa2-3, irq 105). No UFS error.
 - **Then Hyprland died**, at 18:29:04.86, a second after that wake, with no core dump, no crash report and its log already stopped. Every restart then failed to allocate its display buffers (`DRM_IOCTL_MODE_CREATE_DUMB failed: Cannot allocate memory`) and fell to safe mode: the inherited render-node descriptors of [NOTES](NOTES.md) 2027-01-01 "both touchscreens". Power lit nothing; a reboot brought the session back. An unfold switches the inner panel on in Hyprland, as in the earlier abort in `onTouchMove`, so the unfold more than the sleep is the suspect. Hyprland is left to #1459.
+- **Folding, awake, a few times after the reboot:** Hyprland survived every one. Each time the screen that had just switched on showed Hyprland's "lock screen missing" picture (`lockdead.png`) for a moment, then the lock screen: the shell makes that screen's lock surface about 0.5 s after the switch, its first frame comes later, and Hyprland shows the picture after `misc:lockdead_screen_delay` (1000 ms). A larger delay would likely hide it (Hyprland's and the shell's side, #1459).
+- **Folding:** an 11.2 s sleep, woken by `SW_LID` (irq 106 this boot). No UFS error; Hyprland kept running (same PID, no core dump).
 
