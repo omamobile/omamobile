@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Offline regression tests for the oulu modem userspace (no phone devices)."""
+from __future__ import annotations
+
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+
+PKG = pathlib.Path(__file__).resolve().parent.parent
+SRC = PKG / "modem" / "src"
+sys.path.insert(0, str(SRC))
+
+import oulu_ccci as ccci  # noqa: E402
+import oulu_mipc as mipc  # noqa: E402
+import oulu_rild as rild  # noqa: E402
+import oulu_telephony as tel  # noqa: E402
+
+FAILED = 0
+
+
+def check(cond, msg):
+    global FAILED
+    if not cond:
+        FAILED += 1
+        print(f"not ok - {msg}", file=sys.stderr)
+    else:
+        print(f"ok - {msg}")
+
+
+def load_script(name: str, path: pathlib.Path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def test_parse_params():
+    good = ccci.build_params(0x1001, [b"abc", b"defg"])
+    op, args = ccci.parse_params(good)
+    check(op == 0x1001 and args == [b"abc", b"defg"], "parse_params valid round-trip")
+    for name, raw in (
+        ("short header", b"\x00" * 7),
+        ("huge count", ccci.u32p(0x1001) + ccci.u32p(0xFFFFFFFF)),
+        ("huge length", ccci.u32p(0x1001) + ccci.u32p(1) + ccci.u32p(0xFFFFFFFF)),
+        ("truncated value", ccci.u32p(0x1001) + ccci.u32p(1) + ccci.u32p(10) + b"abc"),
+        ("missing padding", ccci.u32p(0x1001) + ccci.u32p(1) + ccci.u32p(1) + b"a" + b"\x00" * 2),
+    ):
+        try:
+            ccci.parse_params(raw)
+            ok = False
+        except ccci.CcciError:
+            ok = True
+        check(ok, f"parse_params rejects {name}")
+
+
+def test_channel_bounds():
+    with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as ov:
+        os.makedirs(os.path.join(base, "nvdata", "md"), exist_ok=True)
+        srv = ccci.FsServer(base, ov)
+        ch = ccci.FsChannel(srv)
+        # Malformed/truncated request is discarded, not raised.
+        bad = ccci.u32p(0x1001) + ccci.u32p(1) + ccci.u32p(0xFFFFFFFF)
+        pkt = ccci.CcciHeader(data0=0, len=16 + len(bad), slot=1).pack() + bad
+        check(ch.handle_packet(pkt) == [], "FS channel discards truncated request")
+        # Unbounded fragment reassembly is rejected and dropped.
+        big = b"\x00" * (ccci.FS_PARTIAL_MAX_BYTES + 8)
+        hdr = ccci.CcciHeader(data0=ccci.FS_MORE, len=16 + len(big), slot=7)
+        check(ch.handle_packet(hdr.pack() + big) == [], "FS channel rejects oversized fragment")
+        check(7 not in ch.partial, "FS channel drops oversized partial")
+        # Slot-count bound.
+        for slot in range(ccci.FS_PARTIAL_MAX_SLOTS):
+            body = ccci.u32p(0x1001) + b"x"
+            h = ccci.CcciHeader(data0=ccci.FS_MORE, len=16 + len(body), slot=100 + slot)
+            ch.handle_packet(h.pack() + body)
+        check(len(ch.partial) == ccci.FS_PARTIAL_MAX_SLOTS, "FS partial slot count reaches bound")
+        body = ccci.u32p(0x1001) + b"y"
+        h = ccci.CcciHeader(data0=ccci.FS_MORE, len=16 + len(body), slot=9999)
+        check(ch.handle_packet(h.pack() + body) == [], "FS channel rejects extra fragment slot")
+        check(len(ch.partial) == ccci.FS_PARTIAL_MAX_SLOTS and 9999 not in ch.partial,
+              "FS channel keeps partial slot table bounded")
+        # Continuation accumulation bound.
+        ch2 = ccci.FsChannel(ccci.FsServer(base, ov))
+        first = ccci.u32p(0x1001) + b"A" * 100
+        h1 = ccci.CcciHeader(data0=ccci.FS_MORE, len=16 + len(first), slot=5)
+        ch2.handle_packet(h1.pack() + first)
+        chunk = ccci.u32p(0x1001) + b"B" * 4000
+        readded = False
+        while 5 in ch2.partial:
+            hc = ccci.CcciHeader(data0=ccci.FS_MORE, len=16 + len(chunk), slot=5)
+            if ch2.handle_packet(hc.pack() + chunk) == [] and 5 not in ch2.partial:
+                readded = True
+                break
+        check(readded, "FS channel enforces per-slot reassembly byte limit")
+        # Stale partial expiry.
+        ch3 = ccci.FsChannel(ccci.FsServer(base, ov))
+        body = ccci.u32p(0x1001) + b"z"
+        h = ccci.CcciHeader(data0=ccci.FS_MORE, len=16 + len(body), slot=3)
+        ch3.handle_packet(h.pack() + body)
+        ch3._partial_ts[3] = time.monotonic() - ccci.FS_PARTIAL_TTL - 1
+        ch3._expire_partials(time.monotonic())
+        check(3 not in ch3.partial, "FS channel expires stale partial")
+        # RPC channel rejects malformed params.
+        rpc = ccci.RpcChannel(ccci.RpcServer())
+        rpkt = ccci.CcciHeader(data0=0, len=16 + len(bad), slot=1).pack() + bad
+        check(rpc.handle_packet(rpkt) is None, "RPC channel discards truncated request")
+
+
+def test_open_hint_leak():
+    with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as ov:
+        os.makedirs(os.path.join(base, "nvdata", "md"), exist_ok=True)
+        with open(os.path.join(base, "nvdata", "md", "F"), "wb") as f:
+            f.write(b"data")
+        srv = ccci.FsServer(base, ov)
+        path = "Z:\\F".encode("utf-16le") + b"\x00\x00"
+        for _ in range(3):
+            res = srv.handle(0x1011, [path, ccci.u32p(0x100)])
+            check(struct.unpack_from("<i", res[0])[0] == ccci.FS_PARAM_ERROR,
+                  "0x1011 missing hint returns FS_PARAM_ERROR")
+        check(len(srv.handles) == 0, "0x1011 missing hint does not leak handles")
+        res = srv.handle(0x1011, [path, ccci.u32p(0x100), b"\x01\x02"])
+        h = struct.unpack_from("<i", res[0])[0]
+        check(h > 0 and res[1] == b"\x01\x02" + b"\x00" * 6, "0x1011 valid request returns handle/hint")
+        srv._close_all()
+
+
+def _move_raw(letter: str, name: str) -> bytes:
+    return f"{letter}:\\{name}".encode("utf-16le") + b"\x00\x00"
+
+
+def test_move():
+    with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as ov:
+        bdir = os.path.join(base, "nvdata", "md")
+        odir = os.path.join(ov, "nvdata", "md")
+        os.makedirs(bdir, exist_ok=True)
+        os.makedirs(odir, exist_ok=True)
+        with open(os.path.join(bdir, "BASEFILE"), "wb") as f:
+            f.write(b"base")
+        srv = ccci.FsServer(base, ov)
+        # COPY only
+        with open(os.path.join(odir, "SRC1"), "wb") as f:
+            f.write(b"one")
+        os.chmod(os.path.join(odir, "SRC1"), 0o660)
+        ret = srv._move(_move_raw("Z", "SRC1"), _move_raw("Z", "DST1"), ccci.FS_MOVE_COPY)
+        check(ret == 0 and open(os.path.join(odir, "DST1"), "rb").read() == b"one"
+              and os.path.exists(os.path.join(odir, "SRC1")), "move COPY copies and keeps source")
+        # COPY|KILL|OVERWRITE
+        with open(os.path.join(odir, "SRC2"), "wb") as f:
+            f.write(b"two")
+        with open(os.path.join(odir, "DST2"), "wb") as f:
+            f.write(b"old")
+        os.chmod(os.path.join(odir, "SRC2"), 0o660)
+        ret = srv._move(_move_raw("Z", "SRC2"), _move_raw("Z", "DST2"),
+                        ccci.FS_MOVE_COPY | ccci.FS_MOVE_KILL | ccci.FS_MOVE_OVERWRITE)
+        check(ret == 0 and open(os.path.join(odir, "DST2"), "rb").read() == b"two"
+              and not os.path.exists(os.path.join(odir, "SRC2")),
+              "move COPY|KILL|OVERWRITE moves and removes source")
+        # KILL|OVERWRITE without COPY is still a move, not a delete.
+        with open(os.path.join(odir, "SRC3"), "wb") as f:
+            f.write(b"three")
+        with open(os.path.join(odir, "DST3"), "wb") as f:
+            f.write(b"old3")
+        os.chmod(os.path.join(odir, "SRC3"), 0o660)
+        ret = srv._move(_move_raw("Z", "SRC3"), _move_raw("Z", "DST3"),
+                        ccci.FS_MOVE_KILL | ccci.FS_MOVE_OVERWRITE)
+        check(ret == 0 and open(os.path.join(odir, "DST3"), "rb").read() == b"three"
+              and not os.path.exists(os.path.join(odir, "SRC3")),
+              "move KILL|OVERWRITE moves source to destination")
+        # KILL|OVERWRITE without dest still moves
+        with open(os.path.join(odir, "SRC4"), "wb") as f:
+            f.write(b"four")
+        os.chmod(os.path.join(odir, "SRC4"), 0o660)
+        ret = srv._move(_move_raw("Z", "SRC4"), _move_raw("Z", "DST4"),
+                        ccci.FS_MOVE_KILL | ccci.FS_MOVE_OVERWRITE)
+        check(ret == 0 and open(os.path.join(odir, "DST4"), "rb").read() == b"four"
+              and not os.path.exists(os.path.join(odir, "SRC4")),
+              "move KILL moves when destination absent")
+        # No overwrite into existing destination leaves both untouched.
+        with open(os.path.join(odir, "SRC5"), "wb") as f:
+            f.write(b"five")
+        with open(os.path.join(odir, "DST5"), "wb") as f:
+            f.write(b"keep")
+        os.chmod(os.path.join(odir, "SRC5"), 0o660)
+        ret = srv._move(_move_raw("Z", "SRC5"), _move_raw("Z", "DST5"),
+                        ccci.FS_MOVE_KILL | ccci.FS_MOVE_COPY)
+        check(ret == ccci.FS_ACCESS_DENIED
+              and open(os.path.join(odir, "DST5"), "rb").read() == b"keep"
+              and open(os.path.join(odir, "SRC5"), "rb").read() == b"five",
+              "move refuses overwrite without FS_MOVE_OVERWRITE")
+        # KILL of base-only source refused; base remains intact.
+        ret = srv._move(_move_raw("Z", "BASEFILE"), _move_raw("Z", "DSTBASE"),
+                        ccci.FS_MOVE_KILL)
+        check(ret == ccci.FS_READ_ONLY
+              and open(os.path.join(bdir, "BASEFILE"), "rb").read() == b"base",
+              "move KILL of base-only source refused")
+        # Invalid flag combinations.
+        check(srv._move(_move_raw("Z", "SRC5"), _move_raw("Z", "DSTX"), 0) == ccci.FS_PARAM_ERROR,
+              "move rejects zero flags")
+        check(srv._move(_move_raw("Z", "SRC5"), _move_raw("Z", "DSTX"), 0x4) == ccci.FS_PARAM_ERROR,
+              "move rejects unknown flags")
+        check(srv._move(_move_raw("Z", "SRC5"), _move_raw("Z", "SRC5"), ccci.FS_MOVE_COPY)
+              == ccci.FS_PARAM_ERROR, "move rejects same source/destination")
+        # Alias spellings ("." and doubled separators) are the same entry;
+        # a KILL move must reject them instead of deleting the destination.
+        for tag, prefix in (("dot", ".\\"), ("dblslash", "\\")):
+            fname = f"ALIAS_{tag}"
+            with open(os.path.join(odir, fname), "wb") as f:
+                f.write(b"alias")
+            os.chmod(os.path.join(odir, fname), 0o660)
+            ret = srv._move(_move_raw("Z", fname), _move_raw("Z", prefix + fname),
+                            ccci.FS_MOVE_COPY | ccci.FS_MOVE_KILL | ccci.FS_MOVE_OVERWRITE)
+            check(ret == ccci.FS_PARAM_ERROR
+                  and open(os.path.join(odir, fname), "rb").read() == b"alias",
+                  f"move rejects same-path alias {prefix + fname!r}")
+        # Base tree untouched: only BASEFILE exists and content unchanged.
+        check(sorted(os.listdir(bdir)) == ["BASEFILE"], "move never writes base tree")
+
+
+def test_rpc_and_config():
+    rpc = ccci.RpcServer()
+    req = bytearray(4 + 10 * 38 + 33 + 8)
+    struct.pack_into("<HH", req, 0, 0x3, (1 << 1) | (1 << 4))
+    name1 = b"GPIO_FDD_Band_Support_Detection_1"
+    name2 = b"GPIO_FDD_Band_Support_Detection_2"
+    off1 = 4 + 1 * 38
+    off4 = 4 + 4 * 38
+    req[off1:off1 + len(name1)] = name1
+    req[off4:off4 + len(name2)] = name2
+    params = rpc.handle(ccci.RPC_GPIO_ADC, [bytes(req)])
+    check(struct.unpack_from("<I", params[0])[0] == 0, "RPC GPIO_ADC accepts 38-byte block layout")
+    out = params[1]
+    nums = struct.unpack_from("<10I", out, 0)
+    vals = struct.unpack_from("<10I", out, 40)
+    check(nums[1] == 114 and nums[4] == 9 and nums[0] == ccci.RPC_UNSET
+          and vals[1] == 0 and vals[4] == 0, "RPC GPIO_ADC reads entry stride correctly")
+
+    mod = load_script("oulu_modemd_cli", SRC / "oulu-modemd")
+    with tempfile.TemporaryDirectory() as tmp:
+        nv = os.path.join(tmp, "nv")
+        ov = os.path.join(tmp, "ov")
+        os.makedirs(nv)
+        os.makedirs(ov)
+        problems = mod.validate({
+            "NV_ROOTS": nv, "OVERLAY": nv,
+            "ALLOW_DEVICES": "/dev/ccci_fs /dev/ccci_rpc",
+        })
+        check(any("equal or be nested" in p for p in problems), "validate rejects NV_ROOTS==OVERLAY")
+        nested = os.path.join(nv, "overlay")
+        os.makedirs(nested)
+        problems = mod.validate({
+            "NV_ROOTS": nv, "OVERLAY": nested,
+            "ALLOW_DEVICES": "/dev/ccci_fs /dev/ccci_rpc",
+        })
+        check(any("equal or be nested" in p for p in problems), "validate rejects nested NV_ROOTS/OVERLAY")
+        problems = mod.validate({
+            "NV_ROOTS": "/", "OVERLAY": nv,
+            "ALLOW_DEVICES": "/dev/ccci_fs /dev/ccci_rpc",
+        })
+        check(any("equal or be nested" in p for p in problems),
+              "validate rejects root NV_ROOTS containing OVERLAY")
+        problems = mod.validate({
+            "NV_ROOTS": nv, "OVERLAY": "/",
+            "ALLOW_DEVICES": "/dev/ccci_fs /dev/ccci_rpc",
+        })
+        check(any("equal or be nested" in p for p in problems),
+              "validate rejects root OVERLAY containing NV_ROOTS")
+        problems = mod.validate({
+            "NV_ROOTS": "/run/omamobile-modem/ro",
+            "OVERLAY": "/run/omamobile-modem/rw",
+            "ALLOW_DEVICES": "/dev/ccci_fs /dev/ccci_rpc",
+            "STATE_PATH": "/tmp/not-sys-state",
+        })
+        check(any("STATE_PATH" in p for p in problems), "validate rejects STATE_PATH outside /sys")
+        problems = mod.validate({
+            "NV_ROOTS": "/run/omamobile-modem/ro",
+            "OVERLAY": "/run/omamobile-modem/rw",
+            "ALLOW_DEVICES": "/dev/ccci_fs /dev/ccci_rpc",
+            "STATE_PATH": "/sys/kernel/ccci/state",
+        })
+        check(not any("STATE_PATH" in p for p in problems), "validate accepts known /sys ccci state path")
+        problems = mod.validate({
+            "NV_ROOTS": "/run/omamobile-modem/ro",
+            "OVERLAY": "/run/omamobile-modem/rw",
+            "ALLOW_DEVICES": "/dev/ccci_fs /dev/ccci_rpc",
+            "STATE_PATH": "/sys/foo/state",
+        })
+        check(any("STATE_PATH" in p for p in problems), "validate rejects non-ccci /sys state path")
+        try:
+            ccci.FsServer(nv, nv)
+            ok = False
+        except ValueError:
+            ok = True
+        check(ok, "FsServer rejects overlapping root and overlay")
+        for root, ov_path, label in (("/", nv, "root FS root"), (nv, "/", "root overlay")):
+            try:
+                ccci.FsServer(root, ov_path)
+                ok = False
+            except ValueError:
+                ok = True
+            check(ok, f"FsServer rejects overlapping {label}")
+    try:
+        cfg = mod.parse_config(str(PKG / "modem" / "oulu-modem.conf"))
+        check(mod.validate(cfg) == [], "shipped oulu-modem.conf validates cleanly")
+    except Exception as e:
+        check(False, f"shipped config validation raised {e}")
+
+
+def test_dos_datetime():
+    ts = 1700000000
+    tm = time.localtime(ts)
+    dt = ccci._dos_datetime(ts)
+    year = 1980 + ((dt >> 25) & 0x7F)
+    month = (dt >> 21) & 0x0F
+    day = (dt >> 16) & 0x1F
+    hour = (dt >> 11) & 0x1F
+    minute = (dt >> 5) & 0x3F
+    sec = (dt & 0x1F) * 2
+    check((year, month, day, hour, minute) ==
+          (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min)
+          and abs(sec - tm.tm_sec) < 2, "DOS datetime field encoding")
+
+
+def test_mipc():
+    msg = mipc.MipcMessage(1)
+    try:
+        mipc.add_tlv(msg, 0x0100, b"")
+        ok = False
+    except mipc.MipcError:
+        ok = True
+    check(ok, "add_tlv rejects empty non-array value")
+    try:
+        mipc.Tlv(0x0100, b"").serialize()
+        ok = False
+    except mipc.MipcError:
+        ok = True
+    check(ok, "Tlv.serialize rejects empty non-array value")
+    msg = mipc.MipcMessage(1, txid=9)
+    mipc.add_tlv(msg, 0x0100, b"\x01\x02")
+    mipc.add_array(msg, 0x0200, 0x0300, 2)
+    raw = msg.serialize()
+    parsed = mipc.parse(raw)
+    check(parsed.get(0x0100) == b"\x01\x02"
+          and parsed.get_array(0x0200) == (0x0300, 2)
+          and parsed.serialize() == raw, "MIPC value/array TLV round-trip")
+    # A zero-length 8-byte "empty TLV" followed by a real TLV must not be
+    # mistaken for a 16-byte array header; the parser must reach the
+    # array-header reserved-field check, not fail earlier as truncated.
+    header = struct.pack("<IIBBHHH", mipc.MIPC_MAGIC, 0, 0xFF, 0,
+                         1, 1, 8 + 8)
+    crafted = header + struct.pack("<HH", 0x0100, 0) + b"\x00" * 4
+    crafted += struct.pack("<HH", 0x0101, 1) + b"x" + b"\x00" * 3
+    try:
+        mipc.parse(crafted)
+        ok = False
+        err = ""
+    except mipc.MipcError as e:
+        err = str(e)
+        ok = "invalid array TLV header" in err
+    check(ok, "MIPC parse rejects ambiguous zero-length non-array TLV")
+    bad_reserved = struct.pack("<IIBBHHH", mipc.MIPC_MAGIC, 0, 0xFF, 0,
+                               1, 1, 16)
+    bad_reserved += struct.pack("<HH", 0x0200, 0) + struct.pack("<II", 1, 0)
+    bad_reserved += struct.pack("<HH", 0x0300, 2)
+    try:
+        mipc.parse(bad_reserved)
+        ok = False
+        err = ""
+    except mipc.MipcError as e:
+        err = str(e)
+        ok = "invalid array TLV header" in err
+    check(ok, "MIPC parse rejects array TLV with non-zero reserved words")
+
+
+def test_marker_and_emergency():
+    class FakeBackend:
+        name = "fake"
+
+        def __init__(self):
+            self.touched = False
+
+        def at(self, cmd):
+            self.touched = True
+            raise AssertionError("fake backend AT touched")
+
+        def mipc_request(self, *a, **k):
+            self.touched = True
+            raise AssertionError("fake backend MIPC touched")
+
+        def close(self):
+            pass
+
+    fb = FakeBackend()
+    session = tel.ProbeSession(fb)
+    try:
+        session.emergency_call()
+        ok = False
+    except tel.EmergencyCallUnsupported:
+        ok = True
+    check(ok and not fb.touched, "ProbeSession emergency refusal touches no backend")
+    core = rild.RilCore(session)
+    em = core.handle_request({"id": 1, "method": "ril.emergencyDial",
+                              "params": {"number": "112"}})
+    check(em["error"]["code"] == -32002 and not fb.touched,
+          "RilCore emergency refusal touches no backend")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        marker = os.path.join(tmp, "missing-marker")
+        orig_identity = tel.check_oulu_identity
+        called = []
+        tel.check_oulu_identity = lambda *a, **k: called.append(1)
+        try:
+            try:
+                tel.DeviceBackend(enable_marker=marker)
+                ok = False
+            except tel.GateRefused:
+                ok = True
+            check(ok and not called,
+                  "DeviceBackend refuses missing enable marker before identity/device open")
+        finally:
+            tel.check_oulu_identity = orig_identity
+
+    # CLI emergency short-circuits before constructing any backend.
+    probe_mod = load_script("oulu_probe_cli", SRC / "oulu-probe")
+    rild_cli = load_script("oulu_rild_cli", SRC / "oulu-rild")
+    orig_backend = tel.DeviceBackend
+    constructed = []
+
+    def boom(*a, **k):
+        constructed.append(1)
+        raise AssertionError("DeviceBackend must not be constructed for emergency")
+
+    tel.DeviceBackend = boom
+    try:
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = probe_mod.main(["emergency"])
+        check(rc == 2 and "emergency calls are not supported" in err.getvalue()
+              and not constructed, "oulu-probe emergency refuses without opening devices")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = probe_mod.main(["--json", "emergency"])
+        payload = json.loads(out.getvalue())
+        check(rc == 2 and payload.get("error") == "unsupported-no-emergency-call"
+              and not constructed, "oulu-probe --json emergency refuses without devices")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = rild_cli.main(["--once", "ril.emergencyDial", "--params", '{"number":"112"}'])
+        resp = json.loads(out.getvalue())
+        check(rc == 1 and resp.get("error", {}).get("code") == -32002 and not constructed,
+              "oulu-rild --once emergencyDial refuses without opening devices")
+    finally:
+        tel.DeviceBackend = orig_backend
+
+    # Missing enable marker in oulu-modemd exits non-zero.
+    mod = load_script("oulu_modemd_cli2", SRC / "oulu-modemd")
+    with tempfile.TemporaryDirectory() as tmp:
+        mod.ENABLE_MARKER = os.path.join(tmp, "missing-enable-marker")
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = mod.main(["--config", str(PKG / "modem" / "oulu-modem.conf")])
+        check(rc != 0, "oulu-modemd missing enable marker exits non-zero")
+
+
+def test_rild_limits_and_concurrency():
+    core = rild.RilCore(tel.ProbeSession(tel.MockBackend()))
+    # Oversized completed line with newline is rejected.
+    a, b = socket.socketpair()
+    res = []
+
+    def server_fn():
+        res.append(rild.RildServer.serve_connection(b, core, timeout=2.0, max_seconds=5.0))
+
+    t = threading.Thread(target=server_fn, daemon=True)
+    t.start()
+    try:
+        a.sendall(b"x" * (rild.MAX_LINE + 100) + b"\n")
+    except OSError:
+        pass
+    a.settimeout(2.0)
+    data = b""
+    try:
+        while not data.endswith(b"\n"):
+            chunk = a.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        pass
+    t.join(3.0)
+    a.close()
+    b.close()
+    check(b"line too long" in data and not t.is_alive(),
+          "rild rejects newline-terminated line over MAX_LINE")
+
+    # Total connection byte cap.
+    a, b = socket.socketpair()
+    t = threading.Thread(target=rild.RildServer.serve_connection,
+                         args=(b, core), kwargs={"timeout": 1.0, "max_total_bytes": 64,
+                                                 "max_seconds": 2.0}, daemon=True)
+    t.start()
+    try:
+        a.sendall(b"{" + b"x" * 80)
+    except OSError:
+        pass
+    a.settimeout(2.0)
+    data = b""
+    try:
+        while not data.endswith(b"\n"):
+            chunk = a.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        pass
+    t.join(3.0)
+    a.close()
+    b.close()
+    check(b"connection too large" in data and not t.is_alive(),
+          "rild enforces total connection byte cap")
+
+    # A stalled client must not block a second client.
+    with tempfile.TemporaryDirectory() as tmp:
+        sock_path = os.path.join(tmp, "rild.sock")
+        server = rild.RildServer(sock_path, core)
+        server.bind()
+        st = threading.Thread(target=server.serve_forever, daemon=True)
+        st.start()
+        slow = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        slow.settimeout(2.0)
+        slow.connect(sock_path)
+        slow.sendall(b'{"id":0,')  # partial line, held open
+        fast = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        fast.settimeout(2.0)
+        fast.connect(sock_path)
+        fast.sendall((json.dumps({"id": 1, "method": "ril.emergencyDial",
+                                  "params": {"number": "112"}}) + "\n").encode())
+        resp = b""
+        try:
+            while not resp.endswith(b"\n"):
+                chunk = fast.recv(4096)
+                if not chunk:
+                    break
+                resp += chunk
+        except OSError:
+            pass
+        ok = False
+        try:
+            err = json.loads(resp.decode())["error"]
+            ok = err["code"] == -32002
+        except Exception:
+            pass
+        check(ok, "rild serves a second client while another connection stalls")
+        fast.close()
+        slow.close()
+        server.stop()
+        st.join(3.0)
+        server.close()
+
+
+def test_drdi():
+    payload = bytes(range(0x80))
+    hdr = struct.pack("<II", 0x58881688, len(payload)) + b"md1drdi".ljust(0x20, b"\x00")
+    image = hdr.ljust(0x200, b"\x00") + payload
+    found = ccci.find_md_subimage(image, b"md1drdi")
+    check(found == (0x200, len(payload)), "DRDI container search finds md1drdi")
+    drdi = ccci.DrdiSource(image_bytes=image)
+    init = bytearray(0xBC)
+    init[0] = drdi.DRDI_INIT
+    init[1] = 1
+    init[4] = drdi.DRDI_VERSION
+    init[5] = 1
+    struct.pack_into("<II", init, 8, 0, len(payload))
+    ret, out = drdi.handle(bytes(init))
+    check(ret == 0 and out[4] == drdi.DRDI_VERSION, "DRDI INIT accepts valid set")
+    copy = bytearray(0xBC)
+    copy[0] = drdi.DRDI_COPY
+    copy[1] = 2
+    copy[4] = 1
+    struct.pack_into("<III", copy, 8, 0, 0x100, 0x40)
+    ret, out = drdi.handle(bytes(copy))
+    check(ret == 0 and drdi.read_out(0x100, 0x40) == payload[:0x40],
+          "DRDI COPY copies slice into output buffer")
+    ret, _ = drdi.handle(bytes(0x10))
+    check(ret == -1, "DRDI rejects wrong request length")
+
+
+def main() -> int:
+    test_parse_params()
+    test_channel_bounds()
+    test_open_hint_leak()
+    test_move()
+    test_rpc_and_config()
+    test_dos_datetime()
+    test_mipc()
+    test_marker_and_emergency()
+    test_rild_limits_and_concurrency()
+    test_drdi()
+    if FAILED:
+        print(f"modem regression tests: {FAILED} failed", file=sys.stderr)
+        return 1
+    print("modem regression tests passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

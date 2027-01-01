@@ -1,0 +1,542 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-foulu-chroot: run the vendor Trustonic Kinibi + JiiOV (or Goodix
+# GF9578) fingerprint stack for the Moto Edge 2025 (oulu) in a private
+# mount and PID namespace chroot, and supervise it (packages/omamobile-device-oulu/fingerprint/
+# USERSPACE-PLAN.md).
+#
+#   omamobile-foulu-chroot check [stage]
+#                                     preconditions only; changes nothing.
+#                                     `stage` hal|bridge also requires the
+#                                     owner-built chroot HAL helper.
+#   omamobile-foulu-chroot paths      resolved paths and vendor; read-only
+#   omamobile-foulu-chroot preflight  consent + once-per-boot marker + state
+#                                     directories; refused without the opt-in
+#                                     marker /etc/omamobile/fp-oulu-enable
+#   omamobile-foulu-chroot start [tee|hal|bridge]
+#                                     start up to STAGE in the foreground
+#                                     (systemd runs it) and supervise
+#   omamobile-foulu-chroot ns CMD...  run a host command in the stack's
+#                                     namespaces
+#   omamobile-foulu-chroot run CMD... run a command in the chroot
+#
+# STAGE (each includes the earlier ones):
+#   tee     mcDriverDaemon (Trustonic Kinibi admin driver; on the private
+#           mcRegistry copy under $STATE, never the phone's persist)
+#   hal     + the vendor fingerprint HAL service and its chroot-side binder
+#           bridge helper
+#   bridge  + omamobile-foulu-bridge on the host (default; serves fprintd)
+#
+# SAFETY. The vendor stack touches Trustonic secure storage (SFS/STH2 in the
+# RPMB through Kinibi's DrRpmb TA, not through a Linux block device) and
+# loads TAs from mcRegistry. This runner therefore:
+#   - refuses to start unless /etc/omamobile/fp-oulu-enable exists (a human
+#     creates it only after checksummed off-repo backups of persist, RPMB-
+#     related partitions, modem NV and the stock slot-A state, per
+#     USERSPACE-PLAN.md);
+#   - never bind-mounts or opens the phone's /persist, /data, RPMB or any
+#     block device: only $STATE/persist/mcRegistry (an owner-made private
+#     copy) and $STATE/data (Linux-owned) are visible in the chroot;
+#   - chroots the namespace PID 1 into the private root before vendor
+#     processes start, mounts a procfs tied to that PID namespace with
+#     /proc/sys read-only and /proc/sysrq-trigger masked, enters a user
+#     namespace mapping namespace root to host uid/gid 65534, and drops all
+#     capabilities (bounding/permitted/effective/inheritable/ambient,
+#     no_new_privs, root-securebits) so vendor processes cannot see the host
+#     via /proc/1/root, cannot write host sysctls/sysrq/kmsg, and cannot
+#     mknod block devices, mount or chroot out;
+#   - starts the stack once per boot: a marker in /run carries a token, a
+#     second start refuses until reboot (TEE storage state survives until
+#     reboot; never stop/start the vendor TEE daemon in one boot);
+#   - has no automatic Restart= in its unit; a failed stack stays failed and
+#     the lock screen falls back to the PIN/password;
+#   - runs the bridge and HAL-helper first on stop, mcDriverDaemon last.
+# These are the oulu analogues of the Pixel Trusty runner's F19 guards; the
+# Trustonic storage path is still [U] until FP2 runs on hardware.
+#
+# Test overrides (OMAMOBILE_FOULU_IMAGE, _STATE, _RUN, _UIDIR, _ENABLE,
+# _VENDOR_FILE, _VENDOR, _DEVDIR, _BOOT_ID, _BRIDGE, _HAL_HELPER, _LOGLEVEL,
+# _SANDBOX_UID, _SANDBOX_GID) are honoured only with OMAMOBILE_FOULU_TEST=1,
+# which the unit never sets.
+set -euo pipefail
+
+TEST=${OMAMOBILE_FOULU_TEST:-0}
+IMAGE=/usr/lib/omamobile-fingerprint-oulu/root
+STATE=/var/lib/omamobile-fp-oulu
+RUN=/run/omamobile-fp-oulu
+UIDIR=/run/omamobile-fp-ui
+ENABLE=/etc/omamobile/fp-oulu-enable
+VENDOR_FILE=/etc/omamobile/fp-oulu-vendor
+BOOT_ID_FILE=/proc/sys/kernel/random/boot_id
+DEVDIR=/dev
+BRIDGE=/usr/lib/omamobile-fingerprint-oulu/omamobile-foulu-bridge
+HAL_HELPER=/omamobile/omamobile-foulu-hal
+SANDBOX_UID=65534
+SANDBOX_GID=65534
+VENDOR=
+LOGLEVEL=3
+if [[ $TEST == 1 ]]; then
+  IMAGE=${OMAMOBILE_FOULU_IMAGE:-$IMAGE}
+  STATE=${OMAMOBILE_FOULU_STATE:-$STATE}
+  RUN=${OMAMOBILE_FOULU_RUN:-$RUN}
+  UIDIR=${OMAMOBILE_FOULU_UIDIR:-$UIDIR}
+  ENABLE=${OMAMOBILE_FOULU_ENABLE:-$ENABLE}
+  VENDOR_FILE=${OMAMOBILE_FOULU_VENDOR_FILE:-$VENDOR_FILE}
+  DEVDIR=${OMAMOBILE_FOULU_DEVDIR:-$DEVDIR}
+  BOOT_ID_FILE=${OMAMOBILE_FOULU_BOOT_ID:-$BOOT_ID_FILE}
+  BRIDGE=${OMAMOBILE_FOULU_BRIDGE:-$BRIDGE}
+  HAL_HELPER=${OMAMOBILE_FOULU_HAL_HELPER:-$HAL_HELPER}
+  SANDBOX_UID=${OMAMOBILE_FOULU_SANDBOX_UID:-$SANDBOX_UID}
+  SANDBOX_GID=${OMAMOBILE_FOULU_SANDBOX_GID:-$SANDBOX_GID}
+  VENDOR=${OMAMOBILE_FOULU_VENDOR:-}
+  LOGLEVEL=${OMAMOBILE_FOULU_LOGLEVEL:-$LOGLEVEL}
+fi
+[[ $LOGLEVEL =~ ^[0-9]+$ ]] || LOGLEVEL=3
+[[ $SANDBOX_UID =~ ^(0|[1-9][0-9]{0,4})$ && $SANDBOX_GID =~ ^(0|[1-9][0-9]{0,4})$ ]] ||
+  { printf 'omamobile-foulu: error: bad sandbox uid/gid\n' >&2; exit 1; }
+((SANDBOX_UID <= 65534 && SANDBOX_GID <= 65534)) ||
+  { printf 'omamobile-foulu: error: bad sandbox uid/gid\n' >&2; exit 1; }
+SOCKDIR=$RUN/sock
+HALSOCKDIR=$SOCKDIR/hal
+HALSOCK=$HALSOCKDIR/hal.sock
+MARKER=$RUN/started
+PROVENANCE=$STATE/provenance
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+INIT=$SCRIPT_DIR/omamobile-foulu-init
+PYTHON=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v python3 || true)
+CHROOT_BIN=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v chroot || true)
+SETPRIV=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v setpriv || true)
+
+say() { printf 'omamobile-foulu: %s\n' "$*" >&2; }
+die() { say "error: $*"; exit 1; }
+
+[[ -n $HAL_HELPER && $HAL_HELPER == /* && $HAL_HELPER != *..* ]] ||
+  die "bad HAL helper path '$HAL_HELPER'"
+
+boot_id() {
+  local b
+  b=$(tr -d '[:space:]' < "$BOOT_ID_FILE" 2>/dev/null || true)
+  [[ -n $b ]] || b=unknown
+  printf '%s\n' "$b"
+}
+
+# The fitted vendor: JiiOV is the shipping path [I high, VINTF/HAL], Goodix
+# GF9578 the alternate SKU. Only one DT node may be enabled by the overlay;
+# this file selects the matching device node, HAL service and TA ids.
+vendor() {
+  local v=${VENDOR:-}
+  if [[ -z $v ]]; then
+    if [[ -e $VENDOR_FILE ]]; then
+      [[ -f $VENDOR_FILE && ! -L $VENDOR_FILE ]] ||
+        die "$VENDOR_FILE is not a regular file"
+      v=$(tr -d '[:space:]' < "$VENDOR_FILE")
+    else
+      v=jiiov
+    fi
+  fi
+  case $v in
+    jiiov|goodix) printf '%s\n' "$v" ;;
+    *) die "bad vendor '$v' in $VENDOR_FILE (jiiov or goodix)" ;;
+  esac
+}
+
+vendor_values() {
+  local v=$1
+  case $v in
+    jiiov)
+      NODE=jiiov_fp
+      HAL_SERVICE=fingerprint-service-jv
+      TA_ID=0302
+      DRIVER_ID=031c ;;
+    goodix)
+      NODE=goodix_fp
+      HAL_SERVICE=fingerprint-service.goodix
+      TA_ID=0506
+      DRIVER_ID=0507 ;;
+    *) die "unknown vendor $v" ;;
+  esac
+}
+
+helper_required() {
+  local stage=${1:-all}
+  [[ $stage == hal || $stage == bridge ]]
+}
+
+check() {
+  local stage=${1:-all} ok=0 v helper_src=$IMAGE$HAL_HELPER
+  [[ $TEST == 1 || $(id -u) == 0 ]] || { say "must run as root"; ok=1; }
+  v=$(vendor)
+  vendor_values "$v"
+  [[ -d $IMAGE/system && -d $IMAGE/vendor ]] || { say "no owner-staged vendor image at $IMAGE (tools/extract-oulu-firmware + chroot closure)"; ok=1; }
+  [[ -x $IMAGE/vendor/bin/mcDriverDaemon ]] || { say "no $IMAGE/vendor/bin/mcDriverDaemon"; ok=1; }
+  [[ -e $IMAGE/vendor/bin/hw/$HAL_SERVICE ]] || { say "no $IMAGE/vendor/bin/hw/$HAL_SERVICE"; ok=1; }
+  if helper_required "$stage"; then
+    [[ -x $helper_src ]] ||
+      { say "no owner-built chroot HAL bridge at $HAL_HELPER ($helper_src; bionic C, modelled on fingerprint/bridge/omamobile-fp-bridge.c); nothing committed"; ok=1; }
+  fi
+  [[ -d $STATE/persist/mcRegistry ]] && [[ -n $(ls -A "$STATE/persist/mcRegistry" 2>/dev/null) ]] ||
+    { say "no private mcRegistry copy at $STATE/persist/mcRegistry (copy it from the read-only backup, never from the live partition)"; ok=1; }
+  [[ -d $STATE/data ]] || { say "no private data dir at $STATE/data"; ok=1; }
+  [[ -s $STATE/tee-args ]] ||
+    { say "no $STATE/tee-args (generate it with packages/omamobile-device-oulu/fingerprint/tools/tee_args_gen.py from the owner-staged mcRegistry; see VALIDATION-RUNBOOK.md)"; ok=1; }
+  if [[ $TEST == 1 ]]; then
+    [[ -e $DEVDIR/mobicore ]] && [[ -e $DEVDIR/mobicore-user ]] && [[ -e $DEVDIR/$NODE ]] ||
+      { say "missing fake device nodes under $DEVDIR (mobicore, mobicore-user, $NODE)"; ok=1; }
+  else
+    [[ -c $DEVDIR/mobicore ]] && [[ -c $DEVDIR/mobicore-user ]] && [[ -c $DEVDIR/$NODE ]] ||
+      { say "missing character devices: /dev/mobicore, /dev/mobicore-user and /dev/$NODE (TEE and sensor drivers not loaded)"; ok=1; }
+  fi
+  [[ -e $ENABLE && ! -L $ENABLE ]] ||
+    { say "opt-in marker $ENABLE missing or a symlink: create it only after checksummed backups and a human go-ahead"; ok=1; }
+  [[ -x $CHROOT_BIN ]] || { say "no chroot(1) on the host (coreutils)"; ok=1; }
+  [[ -n $PYTHON && -x $PYTHON ]] || { say "no python3 on the host"; ok=1; }
+  [[ -r $INIT ]] || { say "missing inner init helper $INIT"; ok=1; }
+  pgrep -x mcDriverDaemon >/dev/null 2>&1 && { say "mcDriverDaemon is already running; refusing a second TEE storage client"; ok=1; }
+  ((ok == 0)) || return 1
+  say "check ok: vendor=$v node=/dev/$NODE hal=$HAL_SERVICE TA=$TA_ID driver=$DRIVER_ID"
+}
+
+paths() {
+  local v; v=$(vendor); vendor_values "$v"
+  printf 'image=%s\nstate=%s\nrun=%s\nuidir=%s\nenable=%s\ntee_args=%s\nvendor=%s\nnode=/dev/%s\nhal=%s\nta=%s\ndriver=%s\nhelper=%s\nsandbox_uid=%s\nsandbox_gid=%s\n' \
+    "$IMAGE" "$STATE" "$RUN" "$UIDIR" "$ENABLE" "$STATE/tee-args" "$v" "$NODE" "$HAL_SERVICE" "$TA_ID" "$DRIVER_ID" "$HAL_HELPER" "$SANDBOX_UID" "$SANDBOX_GID"
+}
+
+# One start per boot: the token proves preflight ran in this boot. The stack
+# may write Trustonic secure storage (RPMB via Kinibi), so never restart it
+# in the same boot.
+preflight() {
+  local stage=${1:-all}
+  check "$stage"
+  [[ -d $STATE && ! -L $STATE ]] || die "state directory $STATE is missing or a symlink"
+  chmod 0700 "$STATE"
+  chmod 0700 "$STATE/persist" "$STATE/persist/mcRegistry" "$STATE/data" 2>/dev/null || true
+  install -d -m 0755 "$RUN"
+  [[ ! -L $RUN ]] || die "run directory $RUN is a symlink"
+  [[ ! -e $MARKER ]] || die "already started this boot ($MARKER exists); reboot before a second start"
+  local boot token
+  boot=$(boot_id)
+  token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  [[ ${#token} == 32 ]] || die "could not make a start token"
+  (set -o noclobber; umask 077; printf 'boot %s pid %s token %s\n' "$boot" "$$" "$token" > "$MARKER") 2>/dev/null ||
+    die "another preflight created $MARKER first; reboot before a second start"
+  chmod 0600 "$MARKER"
+  printf '%s' "$token"
+}
+
+alive() {
+  local p=$1 s rest
+  [[ $p =~ ^[1-9][0-9]*$ ]] || return 1
+  s=$(cat "/proc/$p/stat" 2>/dev/null) || return 1
+  rest=${s##*) }
+  s=${rest%% *}
+  [[ -n $s && $s != Z && $s != X ]]
+}
+
+bind() {
+  local src=$1 dst=$2 mode=${3:-rw}
+  if [[ -d $src ]]; then mkdir -p "$dst"; else mkdir -p "$(dirname "$dst")"; : > "$dst"; fi
+  mount --bind "$src" "$dst"
+  [[ $mode == ro ]] && mount -o remount,bind,ro "$dst"
+  return 0
+}
+
+# Build the private chroot in the current (private) mount namespace. Only
+# the owner-staged vendor image (read-only), the private mcRegistry copy and
+# the private data dir are visible; never a block device or the phone's
+# real persist/ data. /proc is mounted by the inner PID-namespace init from
+# its own namespace, not here.
+setup() {
+  ROOT=$RUN/root
+  mkdir -p "$ROOT"
+  mount -t tmpfs -o mode=0755,nosuid omamobile-foulu "$ROOT"
+  bind "$IMAGE/system" "$ROOT/system" ro
+  bind "$IMAGE/vendor" "$ROOT/vendor" ro
+  mkdir -p "$ROOT/proc" "$ROOT/sys" "$ROOT/dev" "$ROOT/data" "$ROOT/tmp" \
+    "$ROOT/mnt/vendor/persist" "$ROOT/omamobile"
+  ln -sfn /system/bin "$ROOT/bin"
+  ln -sfn /system/etc "$ROOT/etc"
+  mount -t tmpfs -o mode=1777,nosuid,nodev tmp "$ROOT/tmp"
+  # Give the sandbox id ownership of only the private state copies (never
+  # follow symlinks that a previous confined run could have left behind).
+  chown -R -h -- "$SANDBOX_UID:$SANDBOX_GID" \
+    "$STATE/data" "$STATE/persist/mcRegistry" ||
+    die "cannot set private state ownership"
+  bind "$STATE/data" "$ROOT/data"
+  bind "$STATE/persist/mcRegistry" "$ROOT/mnt/vendor/persist/mcRegistry"
+  # /dev: host kmsg is replaced with /dev/null (never rw bind); the TEE and
+  # sensor nodes are private mknod copies owned by the sandbox id (host nodes
+  # and the host /dev are untouched).  Only fixture regular files are copied.
+  mount -t tmpfs -o mode=0755,nosuid dev "$ROOT/dev"
+  local n src dst maj min
+  for n in null zero full random urandom; do bind "/dev/$n" "$ROOT/dev/$n"; done
+  : > "$ROOT/dev/kmsg"
+  mount --bind /dev/null "$ROOT/dev/kmsg"
+  for n in mobicore mobicore-user "$NODE"; do
+    src=$DEVDIR/$n
+    dst=$ROOT/dev/$n
+    if [[ -c $src ]]; then
+      maj=$(stat -c %Hr "$src") || die "cannot stat $src"
+      min=$(stat -c %Lr "$src") || die "cannot stat $src"
+      mknod -m 0600 "$dst" c "$maj" "$min" || die "cannot create $dst"
+    else
+      cp -- "$src" "$dst" || die "cannot stage fixture $dst"
+      chmod 0600 "$dst"
+    fi
+    chown "$SANDBOX_UID:$SANDBOX_GID" "$dst" ||
+      die "cannot set ownership on $dst"
+  done
+  # Host-facing socket dir stays root-only 0700; only the helper subdir is
+  # owned by the sandbox id and bound into the chroot for hal.sock.
+  install -d -m 0700 "$SOCKDIR"
+  install -d -m 0700 "$HALSOCKDIR"
+  chown "$SANDBOX_UID:$SANDBOX_GID" "$HALSOCKDIR" ||
+    die "cannot set ownership on $HALSOCKDIR"
+  mkdir -p "$ROOT/dev/socket"
+  bind "$HALSOCKDIR" "$ROOT/dev/socket/omamobile-fp-oulu"
+  # Property store: the owner-built shim (future, like omamobile-fp-shim.so)
+  # reads one file per property from here; props content is [U].
+  mkdir -p "$ROOT/dev/__omamobile_props__"
+  chown "$SANDBOX_UID:$SANDBOX_GID" "$ROOT/dev/__omamobile_props__"
+  chmod 0700 "$ROOT/dev/__omamobile_props__"
+  # The owner-built bionic HAL bridge helper (from the extracted vendor
+  # image, never committed). Start hal/bridge requires it.
+  if [[ -x $IMAGE$HAL_HELPER ]]; then
+    bind "$IMAGE$HAL_HELPER" "$ROOT$HAL_HELPER" ro
+  fi
+}
+
+declare -A PIDS=()
+STOPPING=
+INNER_HOST_PID=
+INNER_LAUNCHER=
+BRIDGE_PID=
+SPAWN_WRAP=()
+if [[ -n $SETPRIV ]]; then
+  SPAWN_WRAP=("$SETPRIV" --pdeathsig KILL)
+fi
+
+spawn_host() { # name command...
+  local name=$1; shift
+  say "starting $name"
+  if ((${#SPAWN_WRAP[@]})); then
+    "${SPAWN_WRAP[@]}" "$@" > >(sed -u "s/^/[$name] /") 2>&1 &
+  else
+    "$@" > >(sed -u "s/^/[$name] /") 2>&1 &
+  fi
+  PIDS[$name]=$!
+}
+
+stop() {
+  local code=${1:-0}
+  [[ -n ${STOPPING:-} ]] && exit "$code"
+  STOPPING=1
+  trap '' TERM INT
+  say "stopping: bridge and HAL helper first, mcDriverDaemon last"
+  rm -f "$RUN/ns.pid" "$RUN/ns.pid.new" "$UIDIR/state.json" "$UIDIR/state.json.new"
+  local bp=${PIDS[bridge]:-}
+  local ip=${INNER_HOST_PID:-}
+  local launcher=${INNER_LAUNCHER:-}
+  [[ -n $bp ]] && kill -TERM "$bp" 2>/dev/null || true
+  if [[ -n $ip ]]; then
+    kill -TERM "$ip" 2>/dev/null || true
+  elif [[ -n $launcher ]]; then
+    kill -TERM "$launcher" 2>/dev/null || true
+  fi
+  local i bdone=0 idone=0 bkilled=0
+  [[ -z $bp ]] && bdone=1
+  [[ -z $ip && -z $launcher ]] && idone=1
+  for ((i = 0; i < 220; i++)); do
+    if ((!bdone)); then
+      if alive "$bp"; then
+        if ((i >= 100 && !bkilled)); then
+          say "still running after 10000 ms: bridge"
+          kill -KILL "$bp" 2>/dev/null || true
+          bkilled=1
+        fi
+      else
+        bdone=1
+      fi
+    fi
+    if ((!idone)); then
+      if [[ -n $ip ]]; then
+        alive "$ip" || idone=1
+      else
+        alive "$launcher" || idone=1
+      fi
+    fi
+    ((bdone && idone)) && break
+    sleep 0.1
+  done
+  if ((!bdone)); then
+    say "still running after 22000 ms: bridge"
+    kill -KILL "$bp" 2>/dev/null || true
+  fi
+  if ((!idone)); then
+    say "still running after 22000 ms: inner stack"
+    if [[ -n $ip ]]; then
+      kill -KILL "$ip" 2>/dev/null || true
+    fi
+    if [[ -n $launcher ]]; then
+      kill -KILL "$launcher" 2>/dev/null || true
+    fi
+  fi
+  [[ -n $bp ]] && wait "$bp" 2>/dev/null || true
+  [[ -n $launcher ]] && wait "$launcher" 2>/dev/null || true
+  exit "$code"
+}
+
+start() {
+  local stage=${1:-bridge} v helper_src
+  case $stage in tee|hal|bridge) ;; *) die "unknown stage $stage" ;; esac
+  [[ $TEST == 1 || $(id -u) == 0 ]] || die "must run as root"
+  v=$(vendor)
+  vendor_values "$v"
+  if helper_required "$stage"; then
+    helper_src=$IMAGE$HAL_HELPER
+    [[ -x $helper_src ]] || die "no owner-built chroot HAL bridge at $HAL_HELPER ($helper_src; bionic C, modelled on fingerprint/bridge/omamobile-fp-bridge.c); nothing committed"
+  fi
+  if [[ $stage == bridge ]]; then
+    [[ -x $BRIDGE ]] || die "no host bridge at $BRIDGE"
+  fi
+  mkdir -p "$RUN"
+  local token
+  token=$(preflight "$stage")
+  exec unshare --mount --propagation private "$0" __supervisor "$stage" "$token"
+}
+
+supervisor() {
+  local stage=${1:-} token=${2:-} v boot mb mt
+  case $stage in tee|hal|bridge) ;; *) die "bad supervisor stage" ;; esac
+  [[ $token =~ ^[0-9a-f]{32}$ ]] || die "bad start token"
+  [[ $TEST == 1 || $(id -u) == 0 ]] || die "must run as root"
+  [[ -f $MARKER && ! -L $MARKER ]] || die "missing preflight marker $MARKER"
+  boot=$(boot_id)
+  mb=$(sed -n 's/^boot \([^ ]*\) pid [0-9][0-9]* token [0-9a-f]\{32\}$/\1/p' "$MARKER")
+  mt=$(sed -n 's/^boot [^ ]* pid [0-9][0-9]* token \([0-9a-f]\{32\}\)$/\1/p' "$MARKER")
+  [[ $mt == "$token" ]] || die "stale preflight token"
+  [[ $mb == "$boot" ]] || die "preflight marker is from a different boot"
+  v=$(vendor)
+  vendor_values "$v"
+  if helper_required "$stage"; then
+    [[ -x $IMAGE$HAL_HELPER ]] || die "no owner-built chroot HAL bridge at $HAL_HELPER ($IMAGE$HAL_HELPER); nothing committed"
+  fi
+  if [[ $stage == bridge ]]; then
+    [[ -x $BRIDGE ]] || die "no host bridge at $BRIDGE"
+  fi
+  [[ -n $PYTHON && -x $PYTHON ]] || die "no python3 on the host"
+  [[ -r $INIT ]] || die "missing inner init helper $INIT"
+  rm -f "$RUN/ns.pid" "$RUN/ns.pid.new"
+  setup
+  local inner_launcher inner_pid
+  local -a init_cmd=("$PYTHON" -I "$INIT" --root "$ROOT" --state "$STATE"
+    --stage "$stage" --vendor "$v" --hal-service "$HAL_SERVICE"
+    --hal-helper "$HAL_HELPER" --ns-file "$RUN/ns.pid" --token "$token"
+    --boot "$boot" --map-uid "$SANDBOX_UID" --map-gid "$SANDBOX_GID"
+    --loglevel "$LOGLEVEL")
+  if ((${#SPAWN_WRAP[@]})); then
+    "${SPAWN_WRAP[@]}" unshare --mount --pid --fork --kill-child \
+      --propagation private "${init_cmd[@]}" &
+  else
+    unshare --mount --pid --fork --kill-child \
+      --propagation private "${init_cmd[@]}" &
+  fi
+  inner_launcher=$!
+  INNER_LAUNCHER=$inner_launcher
+  trap 'stop 0' TERM INT
+  trap 'stop $?' EXIT
+  local i
+  for ((i = 0; i < 100; i++)); do
+    [[ -s $RUN/ns.pid.new ]] && break
+    alive "$inner_launcher" || break
+    sleep 0.1
+  done
+  if [[ ! -s $RUN/ns.pid.new ]]; then
+    wait "$inner_launcher" 2>/dev/null || true
+    die "inner namespace init failed to start"
+  fi
+  mv -f "$RUN/ns.pid.new" "$RUN/ns.pid"
+  chmod 0600 "$RUN/ns.pid"
+  inner_pid=$(sed -n 's/^pid \([1-9][0-9]*\)$/\1/p' "$RUN/ns.pid" | head -n1)
+  [[ -n $inner_pid ]] || die "invalid namespace record"
+  INNER_HOST_PID=$inner_pid
+  if [[ $stage == bridge ]]; then
+    local ui_args=()
+    # UI state is off until oulu sensor placement is known (FP-UX gate);
+    # the host bridge needs explicit geometry for --ui-state.
+    spawn_host bridge "$BRIDGE" --socket "$SOCKDIR/bridge.sock" \
+      --backend hal --hal-socket "$HALSOCK" \
+      --hal-owner-uid "$SANDBOX_UID" "${ui_args[@]}"
+    BRIDGE_PID=${PIDS[bridge]}
+  fi
+  say "stage $stage running"
+  if [[ -n ${BRIDGE_PID:-} ]]; then
+    wait -n "$inner_launcher" "$BRIDGE_PID" || true
+  else
+    wait "$inner_launcher" || true
+  fi
+  [[ -n ${STOPPING:-} ]] || say "a service exited"
+  stop 1
+}
+
+ns_pid() {
+  [[ $TEST == 1 || $(id -u) == 0 ]] || die "must run as root"
+  local f=$RUN/ns.pid p= boot= token= k v mb mt current_boot
+  [[ -f $f && ! -L $f ]] || die "the stack is not running (no $RUN/ns.pid)"
+  while read -r k v; do
+    case $k in
+      pid) p=$v ;;
+      boot) boot=$v ;;
+      token) token=$v ;;
+      *) die "malformed $f" ;;
+    esac
+  done < "$f"
+  [[ $p =~ ^[1-9][0-9]*$ ]] || die "malformed PID in $f"
+  [[ $token =~ ^[0-9a-f]{32}$ ]] || die "malformed token in $f"
+  current_boot=$(boot_id)
+  [[ $boot == "$current_boot" ]] || die "stale namespace record (different boot)"
+  [[ -f $MARKER && ! -L $MARKER ]] || die "missing preflight marker"
+  mb=$(sed -n 's/^boot \([^ ]*\) pid [0-9][0-9]* token [0-9a-f]\{32\}$/\1/p' "$MARKER")
+  mt=$(sed -n 's/^boot [^ ]* pid [0-9][0-9]* token \([0-9a-f]\{32\}\)$/\1/p' "$MARKER")
+  [[ $mb == "$boot" && $mt == "$token" ]] ||
+    die "namespace record does not match the preflight token/boot"
+  [[ $TEST == 1 || $(stat -c %u "$f") == 0 ]] ||
+    die "$f is not owned by root"
+  alive "$p" || die "the stack is not running (pid $p is gone)"
+  local cmdline
+  cmdline=$(tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null || true)
+  grep -qxF -- "$INIT" <<<"$cmdline" || die "pid $p is not the stack init"
+  grep -qxF -- "$token" <<<"$cmdline" || die "pid $p does not carry the start token"
+  [[ $(stat -Lc %i "/proc/$p/ns/pid" 2>/dev/null || true) != \
+     $(stat -Lc %i /proc/self/ns/pid 2>/dev/null || true) ]] ||
+    die "pid $p is not in a private PID namespace"
+  [[ $(stat -Lc %i "/proc/$p/ns/mnt" 2>/dev/null || true) != \
+     $(stat -Lc %i /proc/self/ns/mnt 2>/dev/null || true) ]] ||
+    die "pid $p is not in a private mount namespace"
+  printf '%s\n' "$p"
+}
+
+main() {
+  local cmd=${1:-}
+  case $cmd in
+    check) shift; check "$@" ;;
+    paths) paths ;;
+    preflight) shift; preflight "$@" >/dev/null; say "preflight ok" ;;
+    start) shift; start "$@" ;;
+    __supervisor) shift; supervisor "$@" ;;
+    ns)
+      shift
+      local p; p=$(ns_pid)
+      exec nsenter --target "$p" --mount --pid -- "$@"
+      ;;
+    run)
+      shift
+      local p; p=$(ns_pid)
+      exec nsenter --target "$p" --mount --pid -- "$CHROOT_BIN" "$RUN/root" "$@"
+      ;;
+    *help|-h|--help)
+      sed -n '2,46p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+    *) die "usage: omamobile-foulu-chroot check|paths|preflight|start [tee|hal|bridge]|ns CMD...|run CMD..." ;;
+  esac
+}
+main "$@"

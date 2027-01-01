@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+# Template for the oulu Bluetooth-address helper. When the TG-6 rule in
+# 80-omamobile-oulu-bt-addr.rules is enabled (it ships commented out) udev
+# instantiates this unit for a Bluetooth host controller; the unit is not
+# enabled by the package. Only runs if the helper is installed in /usr/bin.
+[Unit]
+Description=Set a stable locally administered Bluetooth address on %i
+Before=bluetooth.service
+ConditionPathExists=/usr/bin/omamobile-oulu-bt-addr
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-oulu-bt-addr %i

@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Inner PID-namespace init for omamobile-foulu-chroot (oulu fingerprint).
+
+Implements the confined side of the runner:
+
+  1. runs as PID 1 of the stack's private PID and mount namespaces;
+  2. chroots into the private root, then mounts a fresh procfs tied to this
+     PID namespace (so /proc only exposes the chrooted stack, and /proc/1/root
+     is the private chroot, never the host root); /proc/sys is remounted
+     read-only and /proc/sysrq-trigger is masked with /dev/null;
+  3. enters a user namespace whose namespace root maps to a non-root host
+     uid/gid (65534 by default; falls back to a direct non-root uid/gid drop
+     if user namespaces are unavailable), sets no_new_privs/securebits and
+     drops all capabilities (bounding/permitted/effective/inheritable/ambient);
+     vendor processes therefore never hold global-root credentials, so procfs
+     owner-mode sysctls and host-world sysrq/kmsg are unreachable;
+  4. starts and supervises mcDriverDaemon, the vendor HAL service and the
+     owner-built HAL bridge helper as capability-less uid 0 in that
+     namespace/chroot, with an ordered stop (HAL helper, HAL, mcDriverDaemon
+     last);
+  5. writes the host PID record only after chroot/mount/namespace/capability
+     setup so the host `ns`/`run` commands can validate and enter the right
+     namespaces.
+
+No vendor blob or code is built in here; this file contains only supervisor
+logic and never touches persist, mcRegistry or block devices.
+"""
+import argparse
+import ctypes
+import errno
+import os
+import signal
+import sys
+import time
+
+PR_SET_DUMPABLE = 4
+PR_SET_SECUREBITS = 28
+PR_SET_NO_NEW_PRIVS = 38
+PR_CAPBSET_DROP = 24
+SECBIT_NOROOT = 1 << 0
+SECBIT_NOROOT_LOCKED = 1 << 1
+SECBIT_NO_SETUID_FIXUP = 1 << 2
+SECBIT_NO_SETUID_FIXUP_LOCKED = 1 << 3
+SECBIT_NO_CAP_AMBIENT_RAISE = 1 << 6
+SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED = 1 << 7
+LINUX_CAPABILITY_VERSION_3 = 0x20080522
+MS_RDONLY = 1
+MS_NOSUID = 2
+MS_NODEV = 4
+MS_NOEXEC = 8
+MS_REMOUNT = 32
+MS_BIND = 4096
+MS_REC = 16384
+CLONE_NEWUSER = 0x10000000
+
+
+class _CapHeader(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+
+
+class _CapData(ctypes.Structure):
+    _fields_ = [("effective", ctypes.c_uint32),
+                ("permitted", ctypes.c_uint32),
+                ("inheritable", ctypes.c_uint32)]
+
+
+def say(message):
+    try:
+        os.write(2, ("omamobile-foulu-init: %s\n" % message)
+                 .encode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
+def die(message):
+    say("error: %s" % message)
+    sys.exit(1)
+
+
+def host_pid():
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8",
+                  errors="replace") as f:
+            for line in f:
+                if line.startswith("NSpid:"):
+                    vals = line.split()[1:]
+                    if vals:
+                        return int(vals[0], 10)
+    except (OSError, ValueError):
+        pass
+    die("cannot determine host PID from /proc/self/status NSpid")
+    return 0
+
+
+def read_cap_last():
+    try:
+        with open("/proc/sys/kernel/cap_last_cap", "r",
+                  encoding="utf-8", errors="replace") as f:
+            return max(0, min(int(f.read().strip(), 10), 63))
+    except (OSError, ValueError):
+        return 40
+
+
+def write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        if n <= 0:
+            raise OSError(errno.EIO, "short write")
+        view = view[n:]
+
+
+def prctl_or_die(libc, option, value, what):
+    ctypes.set_errno(0)
+    if libc.prctl(option, value, 0, 0, 0) != 0:
+        die("%s failed: %s" % (what, os.strerror(ctypes.get_errno())))
+
+
+def clear_groups():
+    try:
+        os.setgroups([])
+    except PermissionError:
+        # Unprivileged user namespaces (offline test harness) deny
+        # setgroups via /proc/self/setgroups=deny; production root clears
+        # groups normally and capabilities are dropped below either way.
+        pass
+    except OSError as e:
+        die("setgroups([]) failed: %s" % e)
+
+
+def read_status_fields():
+    values = {}
+    wanted = ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb",
+              "NoNewPrivs", "Uid", "Gid")
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8",
+                  errors="replace") as f:
+            for line in f:
+                key, sep, val = line.partition(":")
+                if sep and key in wanted:
+                    values[key] = val.strip()
+    except OSError as e:
+        die("cannot read /proc/self/status: %s" % e)
+    return values
+
+
+def verify_caps_dropped():
+    values = read_status_fields()
+    for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
+        if values.get(key) != "0000000000000000":
+            die("capabilities not fully dropped: %s=%s" %
+                (key, values.get(key)))
+    if values.get("NoNewPrivs") != "1":
+        die("no_new_privs not set: NoNewPrivs=%s" %
+            values.get("NoNewPrivs"))
+    return values
+
+
+def read_id_map(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return [line.split() for line in f if line.strip()]
+    except OSError as e:
+        die("cannot read %s: %s" % (path, e))
+
+
+def verify_userns_map(map_uid, map_gid):
+    uid_map = read_id_map("/proc/self/uid_map")
+    gid_map = read_id_map("/proc/self/gid_map")
+    if uid_map != [["0", str(map_uid), "1"]]:
+        die("unexpected sandbox uid_map: %r" % (uid_map,))
+    if gid_map != [["0", str(map_gid), "1"]]:
+        die("unexpected sandbox gid_map: %r" % (gid_map,))
+
+
+def drop_bounding(libc, last_cap):
+    for cap in range(last_cap + 1):
+        ctypes.set_errno(0)
+        rc = libc.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0)
+        if rc != 0:
+            err = ctypes.get_errno()
+            if err != errno.EINVAL:
+                die("PR_CAPBSET_DROP(%d) failed: %s" %
+                    (cap, os.strerror(err)))
+
+
+def clear_caps(libc):
+    header = _CapHeader(LINUX_CAPABILITY_VERSION_3, 0)
+    data = (_CapData * 2)()
+    ctypes.set_errno(0)
+    if libc.capset(ctypes.byref(header), ctypes.byref(data)) != 0:
+        die("capset failed: %s" % os.strerror(ctypes.get_errno()))
+
+
+def set_securebits(libc):
+    bits = (SECBIT_NOROOT | SECBIT_NOROOT_LOCKED |
+            SECBIT_NO_SETUID_FIXUP | SECBIT_NO_SETUID_FIXUP_LOCKED |
+            SECBIT_NO_CAP_AMBIENT_RAISE |
+            SECBIT_NO_CAP_AMBIENT_RAISE_LOCKED)
+    prctl_or_die(libc, PR_SET_SECUREBITS, bits, "PR_SET_SECUREBITS")
+
+
+def map_userns(libc, map_uid, map_gid, host_pid):
+    """Enter a user namespace mapping its uid/gid 0 to map_uid/map_gid in
+    the parent (initial) user namespace.  Returns True on success and False
+    when the kernel refuses user namespaces (caller falls back to a direct
+    non-root uid/gid drop).  This must run before chroot() because
+    unshare(CLONE_NEWUSER) is refused for a chrooted process."""
+    p2c_r, p2c_w = os.pipe()
+    helper = os.fork()
+    if helper == 0:
+        # The mapper helper stays privileged in the parent user namespace
+        # only long enough to write the maps for this process, then exits.
+        try:
+            os.close(p2c_w)
+            if os.read(p2c_r, 1) != b"1":
+                os._exit(1)
+            os.close(p2c_r)
+            files = (("setgroups", "deny\n"),
+                     ("uid_map", "0 %d 1\n" % map_uid),
+                     ("gid_map", "0 %d 1\n" % map_gid))
+            for name, text in files:
+                with open("/proc/%d/%s" % (host_pid, name), "w",
+                          encoding="utf-8") as f:
+                    f.write(text)
+        except BaseException as e:
+            try:
+                os.write(2, ("omamobile-foulu-init: userns map helper: %s\n"
+                             % e).encode("utf-8", "replace"))
+            except OSError:
+                pass
+            os._exit(1)
+        os._exit(0)
+    os.close(p2c_r)
+    ctypes.set_errno(0)
+    rc = libc.unshare(CLONE_NEWUSER)
+    err = ctypes.get_errno()
+    if rc != 0:
+        os.close(p2c_w)
+        try:
+            os.waitpid(helper, 0)
+        except OSError:
+            pass
+        say("user namespace unavailable (%s); falling back to direct "
+            "non-root uid/gid drop" % os.strerror(err))
+        return False
+    try:
+        os.write(p2c_w, b"1")
+        os.close(p2c_w)
+    except OSError as e:
+        try:
+            os.kill(helper, signal.SIGKILL)
+            os.waitpid(helper, 0)
+        except OSError:
+            pass
+        die("user namespace mapping handshake failed: %s" % e)
+    _, status = os.waitpid(helper, 0)
+    if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+        die("user namespace uid/gid mapping failed")
+    # Switch from the old unmapped kuid to namespace uid 0 (map_uid).
+    try:
+        os.setresgid(0, 0, 0)
+        os.setresuid(0, 0, 0)
+    except OSError as e:
+        die("cannot switch to mapped sandbox root: %s" % e)
+    return True
+
+
+def enter_sandbox(libc, map_uid, map_gid, host_pid):
+    clear_groups()
+    return map_userns(libc, map_uid, map_gid, host_pid)
+
+
+def lock_down(libc, last_cap, map_uid, map_gid, in_userns):
+    if in_userns:
+        prctl_or_die(libc, PR_SET_DUMPABLE, 0, "PR_SET_DUMPABLE")
+        prctl_or_die(libc, PR_SET_NO_NEW_PRIVS, 1, "PR_SET_NO_NEW_PRIVS")
+        set_securebits(libc)
+        drop_bounding(libc, last_cap)
+        clear_caps(libc)
+        values = verify_caps_dropped()
+        uid = values.get("Uid", "").split()
+        if len(uid) != 4 or uid[0] != "0":
+            die("unexpected sandbox uid: %s" % values.get("Uid"))
+        verify_userns_map(map_uid, map_gid)
+        return
+    # User namespaces are unavailable: drop to a non-root uid/gid directly
+    # in the current namespace.  Capability-affecting prctls must run before
+    # setresuid clears the permitted/effective sets.
+    if map_uid == 0 or map_gid == 0:
+        die("refusing direct uid/gid drop to 0 without a user namespace")
+    prctl_or_die(libc, PR_SET_NO_NEW_PRIVS, 1, "PR_SET_NO_NEW_PRIVS")
+    set_securebits(libc)
+    drop_bounding(libc, last_cap)
+    try:
+        os.setresgid(map_gid, map_gid, map_gid)
+        os.setresuid(map_uid, map_uid, map_uid)
+    except OSError as e:
+        die("direct uid/gid drop failed: %s" % e)
+    prctl_or_die(libc, PR_SET_DUMPABLE, 0, "PR_SET_DUMPABLE")
+    clear_caps(libc)
+    verify_caps_dropped()
+    if os.geteuid() != map_uid or os.getegid() != map_gid:
+        die("direct uid/gid drop did not take effect")
+
+
+class Stack:
+    def __init__(self, args, tee_args, libc, close_fds, max_fd):
+        self.args = args
+        self.tee_args = tee_args
+        self.libc = libc
+        self.close_fds = close_fds
+        self.max_fd = max_fd
+        self.procs = {}
+        self.pgids = {}
+        self.names_by_pid = {}
+        self.loggers = set()
+        self.unexpected = []
+        self.stop_requested = False
+        self.stopping = False
+        self.env = {
+            "PATH": "/system/bin:/vendor/bin",
+            "LD_LIBRARY_PATH": (
+                "/vendor/lib64:/vendor/lib64/hw:/system/lib64"),
+            "OMAMOBILE_FOULU_LOGLEVEL": args.loglevel,
+            "ANDROID_ROOT": "/system",
+            "ANDROID_DATA": "/data",
+        }
+
+    def on_signal(self, _signum, _frame):
+        self.stop_requested = True
+
+    def install_signals(self):
+        signal.signal(signal.SIGTERM, self.on_signal)
+        signal.signal(signal.SIGINT, self.on_signal)
+        signal.signal(signal.SIGCHLD, lambda _s, _f: None)
+
+    def reap(self):
+        while True:
+            try:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if pid <= 0:
+                break
+            if pid in self.loggers:
+                self.loggers.discard(pid)
+                continue
+            name = self.names_by_pid.pop(pid, None)
+            if name is not None:
+                self.procs.pop(name, None)
+                if not self.stopping and not self.stop_requested:
+                    self.unexpected.append((name, status))
+
+    def group_alive(self, pgid):
+        try:
+            os.killpg(pgid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return False
+
+    def signal_group(self, pgid, sig):
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            try:
+                os.kill(pgid, sig)
+            except OSError:
+                pass
+
+    def spawn(self, name, argv):
+        read_fd, write_fd = os.pipe()
+        logger_pid = os.fork()
+        if logger_pid == 0:
+            try:
+                os.close(write_fd)
+                os.dup2(read_fd, 0)
+                if read_fd > 2:
+                    os.close(read_fd)
+                self.close_fds(3)
+                prefix = ("[%s] " % name).encode("ascii", "replace")
+                buf = b""
+                while True:
+                    chunk = os.read(0, 4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        os.write(2, prefix + line + b"\n")
+                if buf:
+                    os.write(2, prefix + buf)
+            except OSError:
+                pass
+            finally:
+                os._exit(0)
+        self.loggers.add(logger_pid)
+        os.close(read_fd)
+        child = os.fork()
+        if child == 0:
+            try:
+                os.setpgid(0, 0)
+                try:
+                    null_fd = os.open("/dev/null", os.O_RDONLY)
+                except OSError:
+                    null_fd = -1
+                if null_fd >= 0:
+                    os.dup2(null_fd, 0)
+                    if null_fd > 2:
+                        os.close(null_fd)
+                os.dup2(write_fd, 1)
+                os.dup2(write_fd, 2)
+                if write_fd > 2:
+                    os.close(write_fd)
+                self.close_fds(3)
+                os.umask(0o022)
+                os.execve(argv[0], argv, self.env)
+            except BaseException as e:
+                try:
+                    os.write(2, ("exec %s failed: %s\n" %
+                                 (argv[0], e)).encode("utf-8", "replace"))
+                except OSError:
+                    pass
+                os._exit(127)
+        os.close(write_fd)
+        self.procs[name] = child
+        self.pgids[name] = child
+        self.names_by_pid[child] = name
+        say("starting %s" % name)
+        return child
+
+    def stop_vendor(self):
+        self.stopping = True
+        say("stopping vendor stack: HAL helper, HAL, mcDriverDaemon last")
+        plan = (("halhelper", 10.0), ("hal", 5.0), ("mcdaemon", 5.0))
+        for name, timeout in plan:
+            pgid = self.pgids.get(name)
+            if pgid is None:
+                continue
+            self.signal_group(pgid, signal.SIGTERM)
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                self.reap()
+                if name not in self.procs and not self.group_alive(pgid):
+                    break
+                time.sleep(0.05)
+            if name in self.procs or self.group_alive(pgid):
+                say("still running after %d ms: %s" %
+                    (int(timeout * 1000), name))
+                self.signal_group(pgid, signal.SIGKILL)
+                end = time.monotonic() + 1.0
+                while time.monotonic() < end:
+                    self.reap()
+                    if name not in self.procs and not self.group_alive(pgid):
+                        break
+                    time.sleep(0.05)
+        for name, pgid in list(self.pgids.items()):
+            if name in self.procs or self.group_alive(pgid):
+                self.signal_group(pgid, signal.SIGKILL)
+        end = time.monotonic() + 0.5
+        while self.loggers and time.monotonic() < end:
+            self.reap()
+            time.sleep(0.05)
+        for lpid in list(self.loggers):
+            try:
+                os.kill(lpid, signal.SIGKILL)
+            except OSError:
+                pass
+        end = time.monotonic() + 0.2
+        while time.monotonic() < end:
+            self.reap()
+            try:
+                os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            time.sleep(0.02)
+
+    def run(self):
+        self.install_signals()
+        self.spawn("mcdaemon", ["/vendor/bin/mcDriverDaemon"] + self.tee_args)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            self.reap()
+            if self.stop_requested or self.unexpected:
+                break
+            time.sleep(0.05)
+        if not self.stop_requested and not self.unexpected:
+            if "mcdaemon" not in self.procs:
+                self.unexpected.append(("mcdaemon", 1))
+            elif not self.group_alive(self.pgids["mcdaemon"]):
+                self.unexpected.append(("mcdaemon", 1))
+        if (not self.stop_requested and not self.unexpected and
+                self.args.stage in ("hal", "bridge")):
+            self.spawn("hal", ["/vendor/bin/hw/" + self.args.hal_service])
+            self.spawn("halhelper", [
+                self.args.hal_helper,
+                "--socket", "/dev/socket/omamobile-fp-oulu/hal.sock",
+            ])
+        if not self.stop_requested and not self.unexpected:
+            say("stage %s running" % self.args.stage)
+            while not self.stop_requested and not self.unexpected:
+                self.reap()
+                if self.stop_requested or self.unexpected:
+                    break
+                time.sleep(0.05)
+        self.reap()
+        code = 0
+        if self.unexpected:
+            name, status = self.unexpected[0]
+            say("a service exited: %s (status %s)" % (name, status))
+            code = 1
+        self.stop_vendor()
+        return code
+
+
+def mount_or_die(libc, source, target, fstype, flags, what):
+    ctypes.set_errno(0)
+    if libc.mount(source, target, fstype, flags, None) != 0:
+        die("%s failed: %s" % (what, os.strerror(ctypes.get_errno())))
+
+
+def mount_private_proc(libc, root):
+    root_b = os.fsencode(root.rstrip("/"))
+    proc = root_b + b"/proc"
+    proc_sys = proc + b"/sys"
+    sysrq = proc + b"/sysrq-trigger"
+    mount_or_die(libc, b"proc", proc, b"proc",
+                 MS_NOSUID | MS_NODEV | MS_NOEXEC, "mount proc")
+    # Hide procfs sysctl writes from namespace root (euid-based procfs owner
+    # permissions would otherwise allow e.g. core_pattern/modprobe writes).
+    mount_or_die(libc, proc_sys, proc_sys, None, MS_BIND | MS_REC,
+                 "bind /proc/sys")
+    mount_or_die(libc, proc_sys, proc_sys, None,
+                 MS_REMOUNT | MS_BIND | MS_RDONLY,
+                 "remount /proc/sys read-only")
+    mount_or_die(libc, b"/dev/null", sysrq, None, MS_BIND,
+                 "mask /proc/sysrq-trigger")
+
+
+def positive_hex_token(text):
+    if len(text) != 32:
+        return False
+    return all(c in "0123456789abcdef" for c in text)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(
+        description="confined inner init for omamobile-foulu-chroot")
+    ap.add_argument("--root", required=True)
+    ap.add_argument("--state", required=True)
+    ap.add_argument("--stage", choices=("tee", "hal", "bridge"),
+                    required=True)
+    ap.add_argument("--vendor", required=True)
+    ap.add_argument("--hal-service", required=True)
+    ap.add_argument("--hal-helper", required=True)
+    ap.add_argument("--ns-file", required=True)
+    ap.add_argument("--token", required=True)
+    ap.add_argument("--boot", required=True)
+    ap.add_argument("--map-uid", type=int, required=True)
+    ap.add_argument("--map-gid", type=int, required=True)
+    ap.add_argument("--loglevel", default="3")
+    args = ap.parse_args(argv)
+
+    if not positive_hex_token(args.token):
+        die("bad start token")
+    if not args.root.startswith("/") or not args.ns_file.startswith("/"):
+        die("bad path")
+    if not args.hal_helper.startswith("/") or ".." in args.hal_helper:
+        die("bad HAL helper path")
+    if not (0 <= args.map_uid <= 65534) or not (0 <= args.map_gid <= 65534):
+        die("bad sandbox uid/gid")
+
+    hp = host_pid()
+    last_cap = read_cap_last()
+    try:
+        max_fd = min(int(os.sysconf("SC_OPEN_MAX")), 65536)
+    except (OSError, ValueError):
+        max_fd = 65536
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong,
+                           ctypes.c_ulong, ctypes.c_ulong]
+    libc.prctl.restype = ctypes.c_int
+    libc.capset.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    libc.capset.restype = ctypes.c_int
+    libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p,
+                           ctypes.c_char_p, ctypes.c_ulong,
+                           ctypes.c_void_p]
+    libc.mount.restype = ctypes.c_int
+    libc.unshare.argtypes = [ctypes.c_int]
+    libc.unshare.restype = ctypes.c_int
+    close_range = getattr(libc, "close_range", None)
+    if close_range is not None:
+        close_range.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_int]
+        close_range.restype = ctypes.c_int
+
+    def close_fds(first):
+        if close_range is not None:
+            close_range(first, 0xFFFFFFFF, 0)
+        else:
+            os.closerange(first, max_fd)
+
+    try:
+        ns_fd = os.open(args.ns_file + ".new",
+                        os.O_WRONLY | os.O_CREAT | os.O_TRUNC |
+                        os.O_NOFOLLOW, 0o600)
+        os.fchmod(ns_fd, 0o600)
+    except OSError as e:
+        die("cannot create namespace record: %s" % e)
+
+    try:
+        with open(os.path.join(args.state, "tee-args"), "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        die("cannot read %s/tee-args: %s" % (args.state, e))
+    if not raw:
+        die("empty %s/tee-args" % args.state)
+    tee_args = [os.fsdecode(line) for line in raw.splitlines()]
+
+    try:
+        root_fd = os.open(args.root, os.O_RDONLY | os.O_DIRECTORY |
+                          os.O_CLOEXEC)
+    except OSError as e:
+        die("cannot open root %s: %s" % (args.root, e))
+    # Mount the PID-namespace procfs and mask sysctls/sysrq while we still
+    # hold capabilities in the user namespace that owns this mount namespace.
+    # Enter the user namespace before chroot (unshare(CLONE_NEWUSER) is
+    # refused for chrooted processes), then chroot via the pre-opened fd.
+    mount_private_proc(libc, args.root)
+    in_userns = enter_sandbox(libc, args.map_uid, args.map_gid, hp)
+    try:
+        os.fchdir(root_fd)
+        os.chroot(".")
+        os.chdir("/")
+        os.close(root_fd)
+    except OSError as e:
+        die("chroot %s failed: %s" % (args.root, e))
+    lock_down(libc, last_cap, args.map_uid, args.map_gid, in_userns)
+    try:
+        write_all(ns_fd, ("pid %d\nboot %s\ntoken %s\n" %
+                          (hp, args.boot, args.token)).encode("ascii"))
+        os.close(ns_fd)
+    except OSError as e:
+        die("cannot write namespace record: %s" % e)
+
+    stack = Stack(args, tee_args, libc, close_fds, max_fd)
+    return stack.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
