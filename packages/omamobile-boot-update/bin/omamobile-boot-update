@@ -108,6 +108,7 @@ source "$LIB/descriptor.sh"
 COMMAND=
 RELEASE=
 NO_MODULES=
+MODULES_HELP=
 # The last result, for omamobile-update's restart step and `status`. Only
 # commands that may write record; a dry run or a preflight records nothing.
 record() {
@@ -589,6 +590,10 @@ do_write() {
     if [[ " ${changed[*]} " == *" $img "* ]]; then why=write; else why="already there"; fi
     note "$(printf '%-20s -> %-22s %10s bytes  %s' "$img.img" "${img}_$SLOT (${PART_DEV[$img]##*/})" "$(stat -c %s "$src/$img.img")" "$why")"
   done
+  if ((DRY_RUN)) && [[ $mode == rollback ]] && known_release && ! whole_modules "$MODULES/$RELEASE" \
+    && ! whole_modules "$STATE/previous/modules/$RELEASE"; then
+    note "the modules of $RELEASE are not complete in $MODULES, nor in the saved set: a rollback would end with an error"
+  fi
   if ((${#changed[@]} == 0)); then
     say "Slot ${SLOT^^} already holds these images: nothing to write"
     if ((!DRY_RUN)); then
@@ -596,7 +601,7 @@ do_write() {
       # Also after a rollback: the slot holds the saved set now, whoever put
       # it there (bin/omamobile flash from a copy of previous/, say)
       if [[ $mode == rollback ]]; then
-        restore_modules || die "slot ${SLOT^^} holds $RELEASE, but $NO_MODULES. Free some space and run the rollback again before restarting"
+        restore_modules || die "slot ${SLOT^^} holds $RELEASE, but $NO_MODULES. $MODULES_HELP"
         keep_modules
       fi
       finish_current "$src"
@@ -636,7 +641,7 @@ do_write() {
   else
     keep_modules
     finish_current "$src"
-    [[ -z $NO_MODULES ]] || die "slot ${SLOT^^} holds ${RELEASE:-the previous images}, but $NO_MODULES. Free some space and run the rollback again before restarting"
+    [[ -z $NO_MODULES ]] || die "slot ${SLOT^^} holds ${RELEASE:-the previous images}, but $NO_MODULES. $MODULES_HELP"
   fi
   sync
   record written "slot ${SLOT^^} now holds ${RELEASE:-the previous images}; restart to boot it"
@@ -683,32 +688,56 @@ finish_current() {
   mv "$STATE/current.new" "$STATE/current"
 }
 
+# The set names its kernel, and the name is no path to somewhere else
+known_release() { [[ -n $RELEASE && $RELEASE != unknown && $RELEASE != .* && $RELEASE != */* ]]; }
+
+# whole_modules DIR: every module that modules.order lists is there. A copy
+# cut short (0.2.1 gave it its final name) and a folder with only leftover
+# files in it are not. The list says .ko for a compressed module too.
+whole_modules() {
+  local file
+  [[ -s $1/modules.order ]] || return 1
+  while read -r file; do
+    [[ -s $1/$file || -s $1/$file.zst || -s $1/$file.xz || -s $1/$file.gz ]] || return 1
+  done < "$1/modules.order"
+  [[ -z $file ]]   # a last line without its end: the list itself was cut short
+}
+
 # For a rollback the saved release's modules go back into place (pacman
 # removed them with the old package). They get their name only when all of
 # them are there, so a copy cut short is never taken for the whole tree.
-# Returns 1, with the reason in NO_MODULES, when they can't be copied.
+# Returns 1, with the reason in NO_MODULES and what to do about it in
+# MODULES_HELP, when the release has no whole tree in the end.
 restore_modules() {
-  local rel=$RELEASE new=$MODULES/.$RELEASE.new
-  NO_MODULES=
-  [[ -n $rel && -d $STATE/previous/modules/$rel ]] || { note "no saved modules to restore"; return 0; }
-  if [[ -d $MODULES/$rel ]]; then
+  local rel=$RELEASE new=$MODULES/.$RELEASE.new saved=$STATE/previous/modules/$RELEASE
+  NO_MODULES='' MODULES_HELP=''
+  if ! known_release; then
+    note "the saved set doesn't say which kernel it is, so its modules can't be checked"
+  elif whole_modules "$MODULES/$rel"; then
     note "$MODULES/$rel is still there"
-  else
+    [[ -s $MODULES/$rel/modules.dep && -s $MODULES/$rel/modules.dep.bin ]] || "$DEPMOD" -a "$rel" \
+      || note "depmod -a $rel failed; run it before restarting"
+  elif whole_modules "$saved"; then
     rm -rf "$new"
-    if ! { cp -a "$STATE/previous/modules/$rel" "$new" && sync && mv "$new" "$MODULES/$rel"; }; then
+    if ! { cp -a "$saved" "$new" && sync && rm -rf "${MODULES:?}/$rel" && mv "$new" "$MODULES/$rel" && sync; }; then
       rm -rf "$new"
       NO_MODULES="the modules of $rel could not be copied to $MODULES (is the storage full?)"
+      MODULES_HELP="Free some space and run the rollback again before restarting"
       return 1
     fi
     "$DEPMOD" -a "$rel" || note "depmod -a $rel failed; run it before restarting"
     say "Modules of $rel restored"
+  else
+    NO_MODULES="the modules of $rel are not complete in $MODULES, nor in the saved set"
+    MODULES_HELP="Install the linux-omamobile package they belong to before restarting"
+    return 1
   fi
 }
 
 # The slot holds the saved release: name it in .omamobile-next, so the module
 # cleanup (omamobile-omarchy) keeps its modules.
 keep_modules() {
-  [[ -n $RELEASE && -d $MODULES/$RELEASE ]] || return 0
+  known_release && [[ -d $MODULES/$RELEASE ]] || return 0
   printf '%s\n' "$RELEASE" > "$MODULES/.omamobile-next"
 }
 

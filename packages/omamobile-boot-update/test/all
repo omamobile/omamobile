@@ -342,6 +342,7 @@ mkroot() { # R [slot the phone runs from, writable to the guard: b]
   # The running kernel's own tree (pushed or packaged earlier)
   mkdir -p "$R/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/kernel"
   echo old-module > "$R/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/kernel/x.ko"
+  echo kernel/x.ko > "$R/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/modules.order"
   echo 'AUTO_WRITE=yes' > "$R/etc/omamobile/boot-update.conf"
   echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly owner' > "$R/root/.ssh/authorized_keys"
   battery "$R" 64 Discharging 0
@@ -352,6 +353,7 @@ addrel() { # R release
   printf 'KERNEL %s\n' "$2" > "$m/vmlinuz"
   echo linux-omamobile > "$m/pkgbase"
   echo dep > "$m/modules.dep"; echo bin > "$m/modules.dep.bin"
+  echo module > "$m/kernel/x.ko"; echo kernel/x.ko > "$m/modules.order"
   echo dtb > "$m/dtbs/exynos/google/gs201-twelve.dtb"
   # linux-omamobile's install names the release it installed
   mkdir -p "$1/usr/share/omamobile/linux"
@@ -592,6 +594,56 @@ cp -a "$R" "$t/half"; echo "write x" > "$t/half${S#"$R"}/incomplete"
   run rollback --yes || { cat "$t/out"; fail "with room it finishes"; }
   [[ $(cat "$HALF/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/kernel/x.ko") == old-module ]] || fail "with the modules"
 ) || exit 1
+# A tree that isn't whole is replaced: cut short (0.2.1 left those under the
+# final name), or only files that no package owns
+for left in modules.order modules.dep; do
+  rm -rf "$t/part"; cp -a "$R" "$t/part"
+  mkdir -p "$t/part/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb"
+  echo kernel/x.ko > "$t/part/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/$left"
+  OMAMOBILE_BOOT_ROOT=$t/part run rollback --yes || { cat "$t/out"; fail "rollback over a tree with only $left"; }
+  [[ $(cat "$t/part/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/kernel/x.ko") == old-module ]] || fail "a tree with only $left is replaced by the saved one"
+done
+# A list cut short in the middle of a line, which here reads like the folder
+rm -rf "$t/part"; cp -a "$R" "$t/part"
+m=$t/part/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb
+mkdir -p "$m/kernel"; echo cut > "$m/kernel/x.ko"; printf 'kernel/x.ko\nkernel' > "$m/modules.order"
+OMAMOBILE_BOOT_ROOT=$t/part run rollback --yes || { cat "$t/out"; fail "rollback over a tree with a cut list"; }
+[[ $(cat "$m/kernel/x.ko") == old-module ]] || fail "a tree with a cut list is replaced by the saved one"
+# A compressed module counts, though modules.order says .ko
+rm -rf "$t/part"; cp -a "$R" "$t/part"
+mkdir -p "$t/part/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/kernel"
+echo kernel/x.ko > "$t/part/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/modules.order"
+echo zst > "$t/part/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/kernel/x.ko.zst"
+rm -f "$t/depmod.calls"
+OMAMOBILE_BOOT_ROOT=$t/part run rollback --yes || { cat "$t/out"; fail "rollback with compressed modules"; }
+grep -c 'depmod -a 7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb' "$t/depmod.calls" >/dev/null || fail "depmod runs for a whole tree without modules.dep"
+[[ -e $t/part/usr/lib/modules/7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb/kernel/x.ko.zst ]] || fail "a tree with compressed modules is left as it is"
+# A set that doesn't name its kernel is written, and says so
+rm -rf "$t/part"; cp -a "$R" "$t/part"; 
+for name in unknown ../elsewhere; do
+  echo "$name" > "$t/part${S#"$R"}/previous/RELEASE"
+  OMAMOBILE_BOOT_ROOT=$t/part run rollback --dry-run || { cat "$t/out"; fail "a dry run to a set named $name"; }
+  ! grep -q 'would end with an error' "$t/out" || fail "a set named $name is written, so the dry run promises no error"
+  OMAMOBILE_BOOT_ROOT=$t/part run rollback --yes || { cat "$t/out"; fail "rollback to a set named $name"; }
+  grep -c "can't be checked" "$t/out" >/dev/null || { cat "$t/out"; fail "it says the modules can't be checked"; }
+done
+# No modules anywhere: nothing is written, and a half written slot gets its
+# images with an error at the end
+rm -rf "$t/part"; cp -a "$R" "$t/part"; rm -r "$t/part${S#"$R"}/previous/modules"
+OMAMOBILE_BOOT_ROOT=$t/part run rollback --dry-run || { cat "$t/out"; fail "a dry run without modules"; }
+grep -c 'a rollback would end with an error' "$t/out" >/dev/null || { cat "$t/out"; fail "the dry run says the rollback would fail"; }
+OMAMOBILE_BOOT_ROOT=$t/part refused "a rollback without modules, saved or installed" "nor in the saved set" rollback --yes
+[[ $(img_on "$t/part" boot_b) == "IMG " ]] || fail "a rollback without modules writes nothing"
+echo "write x" > "$t/part${S#"$R"}/incomplete"
+OMAMOBILE_BOOT_ROOT=$t/part run rollback --dry-run || { cat "$t/out"; fail "a dry run on a half written slot"; }
+grep -c 'a rollback would end with an error' "$t/out" >/dev/null || { cat "$t/out"; fail "the dry run says so for a half written slot too"; }
+OMAMOBILE_BOOT_ROOT=$t/part run rollback --yes && fail "a rollback of a half written slot without modules ends with an error"
+grep -c 'Install the linux-omamobile package' "$t/out" >/dev/null || { cat "$t/out"; fail "and says what to do"; }
+[[ $(sha256sum < "$(part "$t/part" boot_b)") == "${old[boot_b]}" ]] || fail "but it writes the images"
+OMAMOBILE_BOOT_ROOT=$t/part run rollback --yes && fail "a second one, still without modules, fails too"
+OMAMOBILE_BOOT_ROOT=$t/part run rollback --dry-run || { cat "$t/out"; fail "a dry run with the images in place"; }
+grep -c 'a rollback would end with an error' "$t/out" >/dev/null || { cat "$t/out"; fail "the dry run says so with the images in place too"; }
+rm -rf "$t/part"; rm -f "$t/depmod.calls"
 mkdir -p "$R/usr/lib/modules/.7.3.0-rc6-omamobile-00400-gbbbbbbbbbbbb.new/half"   # power lost during the copy
 run rollback --yes || { cat "$t/out"; fail "rollback"; }
 [[ -z $(find "$R/usr/lib/modules" -name '*.new' -o -name half) ]] || fail "what a cut copy left is gone"

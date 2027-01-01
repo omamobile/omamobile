@@ -53,8 +53,9 @@ refused any `SLOT=` line, so a phone with an older package fails closed.
 the last write that replaced a set that had booted. Before that it puts that
 release's modules back in `/usr/lib/modules`. If they don't fit it writes
 nothing, unless slot B is already half written: then it writes the images and
-ends with an error, and has to be run again with more space. Restart to boot
-it.
+ends with an error, and has to be run again with more space. The same goes
+when neither `/usr/lib/modules` nor the saved set has all the modules in its
+`modules.order`. Restart to boot it.
 
 The newer `linux-omamobile` stays installed, and the next update that
 changes a kernel or boot file writes it to slot B again. To hold it, add it
