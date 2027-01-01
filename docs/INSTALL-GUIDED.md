@@ -158,6 +158,8 @@ Details that matter:
   with the phone's `version-bootloader` at step 3, as `install-phone`
   compares it at the write: one that differs stops a locked phone before
   the unlock steps, naming both, and not after the unlock has erased it.
+  With `SLOT_A_WAY_BACK=no` (§6) no release will read the other slot by
+  itself, so the stop offers the issue only.
 - **A reinstall's bootloader** (decided 2026-11-13, the installer reinstall
   rule). On slot B with the reinstall confirmed, the version the phone
   reports is slot B's own: the bootloader the phone already starts from.
@@ -879,6 +881,17 @@ on every install, for either format, never one an earlier install made:
 a first install comes straight after a stock start, which rewrites the
 radio partitions.
 
+`SLOT_A_WAY_BACK=no` ([RELEASES](RELEASES.md) §3) is for a phone whose
+slot A is not a way back to Android. The checks and the writes stay the
+same; these words change: the warning's third point and the stop for a
+write that failed name Google's factory image, flashed while the phone
+runs from slot B; the stop for a phone that reports one slot's bootloader
+only offers an issue and no next release;
+Android on slot B stops without the advice to put it on slot A, and a locked phone is told to leave its bootloader locked, since
+there is nothing to unlock it for; and an untested build is told not to
+update Android, because the update can move Android to slot B, where the
+install stops.
+
 ## 7. What the tests cover
 
 `tests/install-guided` runs the real `install-phone` against a fake
@@ -919,7 +932,8 @@ question (`yes`, `no`, another answer, a locked phone); format 2
 (`INSTALL_SLOT=active`: a whole install from slot A with per-slot
 bootloaders that differ, no slot question or slot check, a new radio
 backup folder for a second install, slot B not accepted for an unlocked
-and a locked phone, a write that fails); a factory image
+and a locked phone, a write that fails); `SLOT_A_WAY_BACK=no` (the same
+writes, and no text that sends the owner to slot A); a factory image
 saved under another name or in the default cache; a missing program on
 Arch, Ubuntu and another system; and the script's own shape.
 `tests/factory-index` covers the maintainer tool and the reader's refusals.

@@ -5,7 +5,7 @@ This guide installs a release of Omamobile on a Pixel 7 Pro (codename `cheetah`)
 
 Omamobile is a community project built on [Omarchy](https://omarchy.org). It isn't an official Omarchy or Basecamp product.
 
-**Pixel 10 Pro Fold (`rango`): never make slot A active on it (`fastboot --set-active=a`), even where a step below, the installer or a download's README.txt says so.** On the Fold that the [notes](https://github.com/omamobile/omamobile/blob/main/device/rango/NOTES.md) describe, slot A held an older bootloader than slot B. There is no release for the Fold yet.
+**Pixel 10 Pro Fold (`rango`): never make slot A active on it (`fastboot --set-active=a`), even where a step below says so.** Two sideloads of the full OTA, described below, start slot A as well: ask in an issue first. On the Fold that the [notes](https://github.com/omamobile/omamobile/blob/main/device/rango/NOTES.md) describe, slot A held an older bootloader than slot B. There is no release for the Fold yet.
 
 It takes about an hour, most of it downloads and waiting. **New to this? Use [the guided install](#the-guided-install): one command, run from the release you download, that does every step below and tells you what to do at each point.** The numbered steps after it are the same install by hand, for when you want to do each part yourself. Installing from a web page or a desktop app is planned ([install experience plan](https://github.com/omamobile/omamobile/blob/main/docs/INSTALL-EXPERIENCE-PLAN.md)).
 

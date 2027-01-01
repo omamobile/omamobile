@@ -354,6 +354,59 @@ vars
 refuse "slot a with --reinstall and one bootloader version" --reinstall; grep -q -- '--bootloader-slots-match' "$t/out" || fail "on slot a --reinstall doesn't stand in for the other slot's version"
 pass "refuses another phone, a locked bootloader, mismatched or unconfirmed bootloader slots, and slot b without --reinstall; a reinstall on slot b takes slot B's own bootloader"
 
+# A descriptor with SLOT_A_WAY_BACK=no (the Pixel 10 Pro Fold): the same
+# checks and the same commands, and no text that sends the owner to slot A
+says() { grep -cF -- "$1" "$t/out" >/dev/null; }
+no_slot_a() {  # WHAT: nothing printed names the switch to slot A or calls it the way back
+  ! grep -ciE -e 'set-active=a' -e 'make slot a active \(' -e 'slot A will need a factory reset' -e 'while it is current' -e 'sideload' "$t/out" >/dev/null ||
+    { cat "$t/out"; fail "SLOT_A_WAY_BACK=no, $1: no text sends the owner to slot A"; }
+}
+both=$'version-bootloader-a:cloudripper-17.0-15199429\nversion-bootloader-b:cloudripper-17.0-15199429'
+vars "" "" "$both"
+install || { cat "$t/out"; fail "an install without SLOT_A_WAY_BACK"; }
+says "slot A will need a factory reset if you ever boot it again" || fail "without SLOT_A_WAY_BACK the plan's words are as before"
+calls=$(cat "$t/fastboot.log")
+{ descriptor; echo 'SLOT_A_WAY_BACK=yes'; } > "$R/device/testdev/device.conf"
+install || { cat "$t/out"; fail "an install with SLOT_A_WAY_BACK=yes"; }
+says "slot A will need a factory reset if you ever boot it again" && [[ $(cat "$t/fastboot.log") == "$calls" ]] || fail "SLOT_A_WAY_BACK=yes is the default"
+{ descriptor; echo 'SLOT_A_WAY_BACK=no'; } > "$R/device/testdev/device.conf"
+install || { cat "$t/out"; fail "an install with SLOT_A_WAY_BACK=no"; }
+[[ $(cat "$t/fastboot.log") == "$calls" ]] || { cat "$t/fastboot.log"; fail "SLOT_A_WAY_BACK=no sends the phone exactly what the default sends"; }
+says "slot A is NOT a way" && says "never make it active" && says "flashed while the phone runs from slot B" || { cat "$t/out"; fail "SLOT_A_WAY_BACK=no: the plan names the factory image as the way back"; }
+no_slot_a "a whole install"
+CURRENT_SLOT=b vars
+for args in "" "--dry-run" "--bootloader-slots-match cloudripper-17.0-15199429"; do
+  refuse "SLOT_A_WAY_BACK=no on slot b without --reinstall ($args)" $args
+  says "on this phone slot A is not a way back: don't make slot A active, ask in an issue" && says "rerun with --reinstall" || { cat "$t/out"; fail "SLOT_A_WAY_BACK=no on slot b ($args): says so"; }
+  no_slot_a "slot b ($args)"
+done
+install --dry-run --reinstall || { cat "$t/out"; fail "SLOT_A_WAY_BACK=no: a reinstall on slot b passes"; }
+no_slot_a "a reinstall"
+vars
+refuse "SLOT_A_WAY_BACK=no on slot a with one bootloader version"
+says "Don't switch slots to read the other one" && says "Stop here and ask in an issue" && ! says "then rerun" || { cat "$t/out"; fail "SLOT_A_WAY_BACK=no: one version only offers an issue"; }
+no_slot_a "one bootloader version"
+differ=$'version-bootloader-a:cloudripper-16.0-9\nversion-bootloader-b:cloudripper-17.0-15199429'
+for slot in a b; do
+  CURRENT_SLOT=$slot vars "" "" "$differ"
+  for args in "" "--reinstall" "--bootloader-slots-match cloudripper-17.0-15199429"; do
+    refuse "SLOT_A_WAY_BACK=no, slots that differ, on slot $slot ($args)" $args
+    says "the bootloader slots differ (a: cloudripper-16.0-9, b: cloudripper-17.0-15199429)" && says "Stop here and ask in an issue" && ! says "rerun" ||
+      { cat "$t/out"; fail "SLOT_A_WAY_BACK=no, slots that differ, on slot $slot ($args): an issue, nothing else"; }
+    no_slot_a "slots that differ, on slot $slot ($args)"
+  done
+done
+vars
+for bad in 'SLOT_A_WAY_BACK=maybe' 'SLOT_A_WAY_BACK=' 'SLOT_A_WAY_BACK=no
+BOOTLOADER_SLOT_PROBE=yes'; do
+  { descriptor; echo "$bad"; } > "$R/device/testdev/device.conf"
+  refuse "$bad"
+  says "SLOT_A_WAY_BACK" && [[ ! -s $t/fastboot.log ]] || { cat "$t/out"; fail "$bad: refused by name, before any fastboot command"; }
+done
+descriptor > "$R/device/testdev/device.conf"
+grep -cx 'SLOT_A_WAY_BACK=no' "$SRC/device/rango/device.conf" >/dev/null || fail "the Pixel 10 Pro Fold's descriptor says SLOT_A_WAY_BACK=no"
+pass "SLOT_A_WAY_BACK=no: the same checks and commands, the factory image as the way back, and no text that sends the owner to slot A"
+
 # A phone that doesn't say which slot it runs from, or says something else,
 # is stopped before the owner is asked anything: it is not taken for slot A,
 # whatever the per-slot versions or --bootloader-slots-match say

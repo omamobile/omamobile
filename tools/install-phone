@@ -42,6 +42,11 @@
 # set active again if a step fails while the phone still answers. It never
 # runs with --reinstall, or when slot B's flags look like an installed system.
 #
+# A device whose descriptor says SLOT_A_WAY_BACK=no must never be told to make
+# slot A active: there the messages name Google's factory image as the way
+# back to Android, and the round trip above, which ends on slot A, is refused.
+# What is checked and written stays the same.
+#
 # Before anything it checks: the phone answers in fastboot, its product is the
 # descriptor's CODENAME, the bootloader is unlocked, both bootloader slots
 # carry the same version, and each image fits its slot B partition (an
@@ -275,6 +280,13 @@ fmt=1
 target=b
 SLOT_PROBE=${D[BOOTLOADER_SLOT_PROBE]:-no}
 [[ $SLOT_PROBE == yes || $SLOT_PROBE == no ]] || die "$conf: BOOTLOADER_SLOT_PROBE is yes or no, not $SLOT_PROBE"
+# SLOT_A_WAY_BACK=no: slot A is not a way back to Android on this phone (an
+# older bootloader there, for one), so no message may send the owner to it.
+# Only words change, and only format 1's: format 2 never names slot A as one.
+SLOT_A_WAY_BACK=${D[SLOT_A_WAY_BACK]-yes}
+[[ $SLOT_A_WAY_BACK == yes || $SLOT_A_WAY_BACK == no ]] || die "$conf: SLOT_A_WAY_BACK is yes or no, not '$SLOT_A_WAY_BACK'"
+[[ $SLOT_A_WAY_BACK == yes || $SLOT_PROBE == no ]] ||
+  die "$conf: BOOTLOADER_SLOT_PROBE=yes makes slot A active again at its end, which SLOT_A_WAY_BACK=no rules out"
 [[ ${D[FASTBOOT_BUTTONS]:-} =~ ^[\ -~]{0,200}$ ]] || die "$conf: FASTBOOT_BUTTONS is one line of at most 200 printable characters"
 # Images record the device they were built for, as flash and push check:
 # out-int/images holds whichever device was built last.
@@ -989,7 +1001,12 @@ slot_probe() {
   note "a rerun can skip this check: --bootloader-slots-match $current_bl"
 }
 SLOTS_DIFFER="Never flash a bootloader partition by hand (CONTRIBUTING §3.1): from stock Android, sideload the full OTA for your build twice, so each slot gets the same bootloader, then rerun. If that doesn't make them match, stop and ask in an issue"
+# One of two sideloads of the full OTA starts slot A, so they aren't advised
+[[ $SLOT_A_WAY_BACK == yes ]] ||
+  SLOTS_DIFFER="Slot B's bootloader starts Omamobile, so both must match. Never flash a bootloader partition by hand (CONTRIBUTING §3.1), and don't make slot A active: on this phone it is not a way back. Stop here and ask in an issue (https://github.com/omamobile/omamobile/issues)"
 refuse_stock_on_b() {
+  [[ $SLOT_A_WAY_BACK == yes ]] ||
+    die "the phone runs from slot b. If stock Android is on slot b (after an Android system update), installing would overwrite it, and on this phone slot A is not a way back: don't make slot A active, ask in an issue (https://github.com/omamobile/omamobile/issues). If slot b holds Omamobile (a reinstall), rerun with --reinstall"
   die "the phone runs from slot b. If stock Android is on slot b (after an Android system update), installing would overwrite it: make slot a active (fastboot --set-active=a), flash Google's factory image onto it, check Android starts, then rerun. If slot b holds Omamobile (a reinstall), rerun with --reinstall"
 }
 
@@ -1057,6 +1074,11 @@ if ((fmt == 1)); then
     # B's own, the one this phone already starts from, and --set-active=b
     # below switches no slot, so no other bootloader comes into play
     note "bootloader $current_bl: slot B's bootloader, which the phone already runs; the install switches no slot (--reinstall)"
+  elif [[ $SLOT_A_WAY_BACK == no ]]; then
+    # Reading the other slot by hand means switching slots, and that would
+    # make slot A active: now (from slot b), or to come back (from slot a)
+    [[ $current_slot == a ]] || refuse_stock_on_b
+    die "the phone only reports slot a's bootloader ($current_bl). Setting slot B active runs slot B's bootloader, so both must match. Don't switch slots to read the other one: on this phone slot A must not be made active. Stop here and ask in an issue (https://github.com/omamobile/omamobile/issues)"
   else
     unmeasured="the phone only reports slot ${current_slot}'s bootloader ($current_bl). Setting slot B active runs slot B's bootloader, so both must match. Check the other slot (fastboot getvar version-bootloader while it is current), then rerun with --bootloader-slots-match $current_bl"
     # Today's stop, unless this device's descriptor turns the round trip on
@@ -1350,6 +1372,12 @@ if ((fmt == 2)); then
   echo "Android Flash Tool, or the factory image's flash-all), from a computer. If the"
   echo "install is cut off, the phone starts no system until it runs again whole."
   echo "Slot $other, the bootloader, radio, persist, efs, modem, devinfo and vbmeta are not touched."
+elif [[ $SLOT_A_WAY_BACK == no ]]; then
+  echo "userdata will be ERASED: stock Android's data is lost. Slot A, the bootloader,"
+  echo "radio, persist, efs, modem and devinfo are not touched, but slot A is NOT a way"
+  echo "back on this phone: never make it active. The way back to Android is Google's"
+  echo "factory image, flashed while the phone runs from slot B (INSTALL.md, \"Going"
+  echo "back to Android\")."
 else
   echo "userdata will be ERASED: stock Android's data is lost, and stock Android on"
   echo "slot A will need a factory reset if you ever boot it again. Slot A itself,"

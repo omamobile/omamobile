@@ -140,6 +140,20 @@ boot_images=$(sed -n 's/^BOOT_IMAGES="\(.*\)"$/\1/p' "$conf")
 # B, or the slot the phone runs from (docs/ACTIVE-SLOT-PLAN.md §1)
 install_slot=$(sed -nE 's/^INSTALL_SLOT="?([^"]*)"?$/\1/p' "$conf" | tail -1)
 install_slot=${install_slot:-b}
+# SLOT_A_WAY_BACK=no: README.txt must not send the owner to slot A. Checked
+# here as tools/install-phone checks it, so that no bundle is made with a
+# descriptor its own installer refuses
+# (a read that fails is no "yes": sed ends well when the key is just not there)
+slot_a_line=$(sed -n '/^SLOT_A_WAY_BACK=/p' "$conf" | tail -1) || die "$conf can't be read"
+case $slot_a_line in
+  "" | SLOT_A_WAY_BACK=yes | 'SLOT_A_WAY_BACK="yes"') slot_a_way_back=yes ;;
+  SLOT_A_WAY_BACK=no | 'SLOT_A_WAY_BACK="no"') slot_a_way_back=no ;;
+  *) die "$conf: SLOT_A_WAY_BACK is yes or no" ;;
+esac
+probe_line=$(sed -n '/^BOOTLOADER_SLOT_PROBE=/p' "$conf" | tail -1) || die "$conf can't be read"
+if [[ $slot_a_way_back == no && $probe_line =~ ^BOOTLOADER_SLOT_PROBE=\"?yes\"?$ ]]; then
+  die "$conf: BOOTLOADER_SLOT_PROBE=yes makes slot A active again at its end, which SLOT_A_WAY_BACK=no rules out"
+fi
 if [[ -z $rootfs ]]; then
   shopt -s nullglob
   for f in out/omamobile-rootfs-*-aarch64.img.zst; do
@@ -272,6 +286,12 @@ the bootloader, radio, persist, efs, modem, devinfo or vbmeta."
   way_back="Going back to stock: stock Android is still on slot A. In fastboot,
 \"fastboot --set-active=a\" and reboot, then factory-reset Android (its data
 was erased). Or flash Google's factory image for $DEVICE."
+  [[ $slot_a_way_back == yes ]] ||
+    way_back="Going back to Android: with Google's factory image for $DEVICE, the same build
+as before or a newer one, flashed while the phone runs from slot B. It erases
+the phone. Read \"Going back to Android\" in INSTALL.md first. The installer
+leaves slot A as it is, but slot A is not a way back on this phone: never make
+it active."
 fi
 cat > "$dir/README.txt" <<EOF
 Omamobile $version for the $(sed -n 's/^NAME="\(.*\)"$/\1/p' "$conf") ($DEVICE)

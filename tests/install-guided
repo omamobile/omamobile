@@ -2000,6 +2000,68 @@ pass "format 2: slot B not accepted stops before the unlock and the write, with 
 descriptor > "$R/device/testdev/device.conf"
 flashes=$flashes1
 
+# --- A phone whose slot A is not a way back (SLOT_A_WAY_BACK=no) ------------------
+# The Pixel 10 Pro Fold: the same writes as any slot-B install, and no text
+# that sends the owner to slot A, whatever stops the install
+no_slot_a() {  # WHAT
+  ! grep -cE -e 'set-active=a' -e 'slot A\) as your way' -e 'stays on the phone, unused' -e '[Aa]ndroid (has to be put|on slot A|itself \(slot A\))' -e 'put it back on slot A' -e 'sideload' "$t/out" >/dev/null ||
+    fail "SLOT_A_WAY_BACK=no, $1: no text sends the owner to slot A"
+}
+fresh; guided "$ALL" || fail "a whole install, for the writes"
+plain=$(writes)
+{ descriptor; echo SLOT_A_WAY_BACK=no; } > "$R/device/testdev/device.conf"
+fresh; guided "$ALL" || fail "SLOT_A_WAY_BACK=no: a whole install succeeds"
+[[ $(writes) == "$plain" ]] || fail "SLOT_A_WAY_BACK=no: exactly the writes of any slot-B install"
+says "3. The way back to Android needs a computer and Google's factory image" && says "is not a way back: never make it" || fail "SLOT_A_WAY_BACK=no: the warning names the way back"
+no_slot_a "a whole install"
+fresh; vars yes b
+if guided "yes\nno\n$REST"; then fail "SLOT_A_WAY_BACK=no: Android on slot B stops"; fi
+says "Is this phone already running Omamobile? (yes/no)" && says "Don't switch the phone to its first copy (slot A)" && says "Ask in an issue" && [[ -z $(writes) ]] ||
+  fail "SLOT_A_WAY_BACK=no: Android on slot B: stopped, with no way over slot A"
+no_slot_a "Android on slot B"
+guided "yes\n$REST" || fail "SLOT_A_WAY_BACK=no: a reinstall on slot B succeeds"
+no_slot_a "a reinstall"
+for slot in a b; do
+  fresh; SLOTS=$'version-bootloader-a:testloader-0.9-000\nversion-bootloader-b:testloader-1.0-111' vars yes "$slot"
+  if guided "yes\nyes\n$REST"; then fail "SLOT_A_WAY_BACK=no: two bootloaders that differ stop, on slot $slot"; fi
+  says "on this phone they differ" && says "Ask in an issue" && [[ -z $(writes) ]] || fail "SLOT_A_WAY_BACK=no: two bootloaders that differ, on slot $slot: an issue"
+  no_slot_a "two bootloaders that differ, on slot $slot"
+done
+fresh; vars no b
+locked_stop "Android on slot B and SLOT_A_WAY_BACK=no" "Don't switch the phone to its first copy (slot A)"
+no_slot_a "a locked phone on slot B"
+for unlocked in yes no; do
+  fresh; SLOTS="" vars "$unlocked"
+  if guided "$ALL"; then fail "SLOT_A_WAY_BACK=no: an unknown other bootloader slot stops the install (unlocked: $unlocked)"; fi
+  says "only tells the version of the copy" && says "Don't switch between the copies to read the version" && says "Ask in an issue" && [[ -z $(writes) ]] ||
+    fail "SLOT_A_WAY_BACK=no, one bootloader version only (unlocked: $unlocked): an issue, nothing else"
+  ! says "next version of the installer" && ! says "next release" && ! says "bootloader-slots-match" && ! says "To go on from here, run:" ||
+    fail "SLOT_A_WAY_BACK=no, one bootloader version only (unlocked: $unlocked): no promise of a later release, no option handed out"
+  no_slot_a "one bootloader version only (unlocked: $unlocked)"
+done
+fresh; index_two 2026-11-01 false true > "$R/device/testdev/factory-builds.json"
+if guided "$ALL"; then fail "SLOT_A_WAY_BACK=no: an untested build stops"; fi
+says "Don't update Android to get past this: an Android update can move Android to" && ! says "so update Android" && ! says "To go on from here, run:" ||
+  fail "SLOT_A_WAY_BACK=no: no advice to update, since the update can end on slot B"
+no_slot_a "an untested build"
+fresh; touch "$t/fail-flash"
+if guided "$ALL"; then fail "SLOT_A_WAY_BACK=no: a failed write stops the install"; fi
+says "Writing the phone stopped partway" && says "not a way back: don't make it active" && says "which writes the same things again, whole:" || fail "SLOT_A_WAY_BACK=no: a failed write names the way back"
+no_slot_a "a failed write"
+rm -f "$t/fail-flash"
+for bad in 'SLOT_A_WAY_BACK=maybe' 'SLOT_A_WAY_BACK=' 'SLOT_A_WAY_BACK=no
+BOOTLOADER_SLOT_PROBE=yes'; do
+  { descriptor; echo "$bad"; } > "$R/device/testdev/device.conf"
+  fresh
+  if guided "$ALL"; then fail "$bad is refused"; fi
+  says "SLOT_A_WAY_BACK" && [[ $(events '^fastboot') == 0 ]] || fail "$bad: refused by name, before the phone is asked anything"
+  # By this program's own check too: --status runs no install-phone
+  if guided "" --status; then fail "$bad: --status refuses it as well"; fi
+  says "SLOT_A_WAY_BACK" || fail "$bad: --status names the key"
+done
+descriptor > "$R/device/testdev/device.conf"
+pass "SLOT_A_WAY_BACK=no: the same writes, the factory image as the way back, and no text that sends the owner to slot A"
+
 # --- The script itself ------------------------------------------------------------------
 code=$(grep -v '^[[:space:]]*#' tools/install-guided)
 ! grep -nE '"\$FASTBOOT"[^|]*(flash |--set-active|erase|format| -w|--slot| oem |reboot)' <<<"$code" || fail "install-guided sends no fastboot write, erase, slot change or reboot"

@@ -368,6 +368,44 @@ grep -cxF -- "$(head -1 <<<"$readme_slot_b")" "$b/README.txt" >/dev/null && [[ $
   fail "a slot-B bundle's README.txt keeps its slot B paragraphs, word for word"
 pass "format 1 (no INSTALL_SLOT): manifest.json's install plan and README.txt's slot B paragraphs are as before"
 
+# SLOT_A_WAY_BACK=no (the Pixel 10 Pro Fold): README.txt names the factory
+# image as the way back and never the switch to slot A; the install plan is
+# the same. Any other value, and the slot round trip beside it, stop the bundle
+plan() { python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["install"], sort_keys=True))' "$b/manifest.json"; }
+before=$(plan)
+echo 'SLOT_A_WAY_BACK="yes"' >> "$conf"
+out=$(bundle) || fail "a SLOT_A_WAY_BACK=yes bundle assembles: $out"
+[[ $(cat "$b/README.txt") == *"$readme_way_back" ]] || fail "SLOT_A_WAY_BACK=yes is the default's README.txt"
+for line in 'SLOT_A_WAY_BACK=no' 'SLOT_A_WAY_BACK="no"'; do
+  descriptor "boot dtbo" "boot_b dtbo_b userdata"; echo "$line" >> "$conf"
+  out=$(bundle) || fail "a $line bundle assembles: $out"
+  if grep -cF -e '--set-active=a' -e 'still on slot A' "$b/README.txt" >/dev/null; then fail "$line: README.txt doesn't send the owner to slot A"; fi
+  grep -cF 'slot A is not a way back on this phone: never make' "$b/README.txt" >/dev/null &&
+    grep -cF "Google's factory image for testdev, the same build" "$b/README.txt" >/dev/null &&
+    [[ $(cat "$b/README.txt") == *"$readme_slot_b"* ]] || fail "$line: README.txt names the factory image as the way back, and slot B's writes as before"
+  [[ $(plan) == "$before" ]] || fail "$line leaves the install plan as it was"
+done
+before=$(cd "$b" && sha256sum SHA256SUMS)
+for line in 'SLOT_A_WAY_BACK=maybe' 'SLOT_A_WAY_BACK=' 'SLOT_A_WAY_BACK=no
+BOOTLOADER_SLOT_PROBE=yes'; do
+  descriptor "boot dtbo" "boot_b dtbo_b userdata"; echo "$line" >> "$conf"
+  if out=$(bundle); then fail "$line stops the bundle"; fi
+  grep -c 'SLOT_A_WAY_BACK' <<<"$out" >/dev/null && [[ $(cd "$b" && sha256sum SHA256SUMS) == "$before" ]] || fail "$line: refused by name, the earlier bundle stays: $out"
+done
+# A read of the key that fails is no "yes" (a stand-in for sed fails for the
+# lines that read these two keys, and passes everything else on)
+mkdir -p "$t/badsed"
+real_sed=$(command -v sed)
+for key in SLOT_A_WAY_BACK BOOTLOADER_SLOT_PROBE; do
+  descriptor "boot dtbo" "boot_b dtbo_b userdata"; echo 'SLOT_A_WAY_BACK=no' >> "$conf"
+  printf '#!/bin/bash\n[[ "$*" != *"^%s="* ]] || exit 4\nexec %q "$@"\n' "$key" "$real_sed" > "$t/badsed/sed"
+  chmod +x "$t/badsed/sed"
+  if out=$(PATH="$t/badsed:$PATH" bundle); then fail "a failed read of $key stops the bundle"; fi
+  grep -cF "can't be read" <<<"$out" >/dev/null && [[ $(cd "$b" && sha256sum SHA256SUMS) == "$before" ]] || fail "a failed read of $key: said so, the earlier bundle stays: $out"
+done
+descriptor "boot dtbo" "boot_b dtbo_b userdata"
+pass "SLOT_A_WAY_BACK=no: README.txt's way back is the factory image, the install plan unchanged; bad values stop the bundle"
+
 # Format 2 (INSTALL_SLOT=active; no device has it yet): the install plan of
 # the shared contract, with the slot the phone runs from read at the install;
 # README.txt's way back is Google's factory image; and a ramdisk image whose

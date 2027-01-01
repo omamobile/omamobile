@@ -357,6 +357,13 @@ case $INSTALL_SLOT in
       die "$conf: INSTALL_SLOT=active needs INSTALL_ACTIVE_SLOTS: the slots a release installs on (a, b, or a b)" ;;
   *) die "$conf: INSTALL_SLOT is active or b, not '$INSTALL_SLOT'" ;;
 esac
+# SLOT_A_WAY_BACK=no, as tools/install-phone reads it: slot A is not a way
+# back to Android on this phone, so nothing here may send the owner to it.
+# Only words change, and only format 1's.
+SLOT_A_WAY_BACK=${D[SLOT_A_WAY_BACK]-yes}
+[[ $SLOT_A_WAY_BACK == yes || $SLOT_A_WAY_BACK == no ]] || die "$conf: SLOT_A_WAY_BACK is yes or no, not '$SLOT_A_WAY_BACK'"
+[[ $SLOT_A_WAY_BACK == yes || ${D[BOOTLOADER_SLOT_PROBE]:-no} == no ]] ||
+  die "$conf: BOOTLOADER_SLOT_PROBE=yes makes slot A active again at its end, which SLOT_A_WAY_BACK=no rules out"
 fmt2=0
 [[ $INSTALL_SLOT != active ]] || fmt2=1
 # How this phone's keys reach Fastboot Mode and force a restart: the
@@ -939,6 +946,10 @@ phone_checks() {
       "when it knows that Android runs from slot A." \
       "It stops here, and running it again will stop here again." \
       "Please open an issue: https://github.com/omamobile/omamobile/issues"
+  if [[ $slot == b && $SLOT_A_WAY_BACK == no ]] && ! has_pass --reinstall && ((judging_locked)); then
+    # No way on to offer here, so no reason to unlock (and erase) the phone
+    stop_android_on_b
+  fi
   if [[ $slot == b ]] && ! has_pass --reinstall && ((judging_locked)); then
     # The way back to slot A needs the unlock, and the unlock erases the
     # phone: "leave it locked" would be untrue here (decided 2026-11-12)
@@ -963,8 +974,10 @@ phone_checks() {
   # instead of being told to type --reinstall. "yes" hands --reinstall to
   # tools/install-phone; "no" stops, as Android must not be written over.
   if [[ $slot == b ]] && ! has_pass --reinstall; then
+    local there="written there, and Android stays on the first copy (slot A) as your way back."
+    [[ $SLOT_A_WAY_BACK == yes ]] || there="written there."
     guide "This phone is running from its second system copy (slot B). Omamobile is" \
-      "written there, and Android stays on the first copy (slot A) as your way back." \
+      "$there" \
       "If Omamobile is on this phone now, this install replaces it. If the phone" \
       "runs Android (it moves to slot B after an Android system update), that Android" \
       "must not be written over, and the install stops here."
@@ -974,6 +987,7 @@ phone_checks() {
       case $REPLY in
         yes) pass+=(--reinstall); note "a reinstall: Omamobile on slot B is replaced"; break ;;
         no)
+          [[ $SLOT_A_WAY_BACK == yes ]] || stop_android_on_b
           stop_final "This phone runs Android from its second system copy (slot B), where an Android" \
             "system update leaves it. Omamobile is written to slot B, and Android must" \
             "stay on the first copy (slot A) as your way back, so Android has to be put on" \
@@ -983,6 +997,20 @@ phone_checks() {
     done
   fi
   slots_check
+}
+# Android on slot B of a phone whose slot A is not a way back
+# (SLOT_A_WAY_BACK=no): the other phones' way on, Android put back on slot A,
+# would make slot A active.
+stop_android_on_b() {
+  stop_final "This phone runs Android from its second system copy (slot B), where an Android" \
+    "system update leaves it. Omamobile is written to slot B, and that Android must" \
+    "not be written over." \
+    "" \
+    "Don't switch the phone to its first copy (slot A) to get past this: on this" \
+    "phone slot A is not a way back, and making it active can leave the phone unable" \
+    "to start. Ask in an issue, and we will find the safe way for this phone together" \
+    "with you:" \
+    "https://github.com/omamobile/omamobile/issues"
 }
 # The bootloader on both slots (plan G4). Decided 2026-11-10 (D4): on a
 # first install the installer measures the other slot itself, in
@@ -1051,6 +1079,25 @@ slots_check() {
   if slot_probe_allowed; then
     slot_probe_ask "$bl"
     return 0
+  fi
+  if [[ $SLOT_A_WAY_BACK == no ]]; then
+    # No release will read it by itself here: BOOTLOADER_SLOT_PROBE=yes is
+    # refused beside this key. Nor two sideloads of the full OTA: one of them
+    # starts slot A, and reading one version twice doesn't show that both ran.
+    stop_final "The phone keeps two copies of its system (slot A and slot B), each with its own" \
+      "bootloader. Omamobile starts from slot B, so slot B's bootloader has to be" \
+      "the same version as slot A's, and this phone only tells the version of the copy" \
+      "in use ($bl)." \
+      "" \
+      "The installer doesn't read the other copy's version on this phone, so it stops" \
+      "here, and running it again will stop here again." \
+      "" \
+      "Ask in an issue, and we will find the safe way for this phone together with you:" \
+      "https://github.com/omamobile/omamobile/issues" \
+      "" \
+      "Don't switch between the copies to read the version: on this phone slot A must" \
+      "not be made active. And don't tell the installer a version that nobody has read" \
+      "from this phone: if the two copies differ, the phone may not start from slot B."
   fi
   stop_final "The phone keeps two copies of its system (slot A and slot B), each with its own" \
     "bootloader. Omamobile starts from slot B, so slot B's bootloader has to be" \
@@ -1183,6 +1230,11 @@ step_warning() {
       "   Omamobile is written over it. Google's own tools (the Android Flash" \
       "   Tool, or the factory image) put the phone back as it was sold." \
       "   INSTALL.md, \"Going back to Android\", has the steps.")
+  elif [[ $SLOT_A_WAY_BACK == no ]]; then
+    way_back=("3. The way back to Android needs a computer and Google's factory image for" \
+      "   this phone, flashed while the phone runs from slot B. It erases the phone." \
+      "   The phone's other system copy (slot A) is not a way back: never make it" \
+      "   active. Read INSTALL.md, \"Going back to Android\", before you go on.")
   else
     way_back=("3. You can go back. Android stays on the phone, unused, as a quick way" \
       "   back, and Google's own tools can put the phone back as it was sold." \
@@ -1267,7 +1319,7 @@ choose_index() {
 declare -A B=()
 said_match="" said_slots=""
 find_build() {
-  local out line bl bb not_tested unknown update_yes update_no
+  local out line bl bb not_tested unknown update_yes update_no update_stop=stop
   bl=$(var version-bootloader) bb=$(var version-baseband)
   [[ -n $bl && -n $bb ]] ||
     stop_final "The phone doesn't tell its bootloader version or its baseband version. Those" \
@@ -1312,6 +1364,16 @@ find_build() {
       "undone. Wait until a release of Omamobile has been tested with this"
       "phone's build, or ask for that in an issue:"
       "https://github.com/omamobile/omamobile/issues")
+  elif [[ $SLOT_A_WAY_BACK == no ]]; then
+    # The same dead end: the update leaves Android on slot B, where the
+    # install stops (stop_android_on_b), and here nothing puts it back on A
+    update_stop=stop_final
+    update_yes=("Don't update Android to get past this: an Android update can move Android to"
+      "its other system copy (slot B). The installer stops there, on this phone"
+      "Android can't be put back on slot A, and an Android update cannot be undone."
+      "Wait until a release of Omamobile has been tested with this phone's build, or"
+      "ask for that in an issue:"
+      "https://github.com/omamobile/omamobile/issues")
   fi
   if [[ -n ${B[newest]:-} ]]; then
     update_no=("Don't update Android to get past this. Android's own updater offers only Google's"
@@ -1346,7 +1408,7 @@ find_build() {
       "only uses a build that was tested, so it stops here."
       "")
     if [[ ${B[newest_tested]:-} == true && -n ${B[newest]:-} ]]; then
-      stop "${not_tested[@]}" "${update_yes[@]}"
+      $update_stop "${not_tested[@]}" "${update_yes[@]}"
     elif [[ ${B[newest]:-} == "${B[build]}" || ,${B[same_pair]:-}, == *,${B[newest]:-},* ]]; then
       stop_final "${not_tested[@]}" \
         "Updating Android would not help: this is the newest build in the list, so there" \
@@ -1367,7 +1429,7 @@ find_build() {
       "list has both its bootloader ($bl) and its baseband ($bb)."
       "")
     if [[ ${B[newest_tested]:-} == true && -n ${B[newest]:-} ]]; then
-      stop "${unknown[@]}" "${update_yes[@]}" \
+      $update_stop "${unknown[@]}" "${update_yes[@]}" \
         "If Android says it is up to date, open an issue so that this phone's build can" \
         "be added: https://github.com/omamobile/omamobile/issues"
     else
@@ -1861,6 +1923,13 @@ stop_erased() {
       "\"Going back to Android\")."
     exit 1
   fi
+  local android=("Android itself (slot A) was not touched. If you start Android now, it may say"
+    "it can't load and ask to erase the phone (\"factory data reset\"); after that it"
+    "starts as new, with nothing of yours on it.")
+  [[ $SLOT_A_WAY_BACK == yes ]] ||
+    android=("The phone's other system copy (slot A) was not touched, but on this phone it is"
+      "not a way back: don't make it active. The way back to Android is Google's"
+      "factory image (INSTALL.md, \"Going back to Android\").")
   printf '    %s\n' \
     "Writing the phone stopped partway (the message above says why)." \
     "" \
@@ -1868,9 +1937,7 @@ stop_erased() {
     "the largest thing written, and a write that stopped in it leaves it unusable" \
     "until it is written again. Don't count on anything that was on the phone." \
     "" \
-    "Android itself (slot A) was not touched. If you start Android now, it may say" \
-    "it can't load and ask to erase the phone (\"factory data reset\"); after that it" \
-    "starts as new, with nothing of yours on it." \
+    "${android[@]}" \
     "" \
     "To go on with Omamobile: leave the phone in Fastboot Mode (to put it back" \
     "there: $keys_fastboot), fix what the" \
