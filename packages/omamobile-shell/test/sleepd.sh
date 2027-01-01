@@ -189,6 +189,26 @@ grep -c '^omamobile-keys' "$t/log" >/dev/null && fail "an RTC wake doesn't light
 reset; echo 111 >"$t/wake_irq"; printf 'echo 0 >"%s"; echo true >"%s"\n' "$t/sys/class/backlight/panel/bl_power" "$t/dpms" >"$t/on_resume"; watch 700
 grep -c '^omamobile-keys wake' "$t/log" >/dev/null || fail "a power-key wake asks omamobile-keys to light the PIN pad"
 grep -c 'a power-key wake: lighting the lock screen' "$t/out" >/dev/null || fail "the power-key wake is logged"
+# A folded Pixel Fold: the inner panel's backlight reads off and its monitor
+# is disabled (keeping dpmsStatus true); the cover, on simpledrm, has no
+# backlight. The cover's DPMS decides.
+fold() {
+  mkdir -p "$t/sys/class/drm/card0-Unknown-1" "$t/sys/class/drm/card1-DSI-1"
+  echo connected >"$t/sys/class/drm/card0-Unknown-1/status"; echo connected >"$t/sys/class/drm/card1-DSI-1/status"
+  fake hyprctl '[[ $1 == monitors ]] && printf "[{\"name\":\"DSI-1\",\"dpmsStatus\":true,\"disabled\":true},{\"name\":\"Unknown-1\",\"dpmsStatus\":%s,\"disabled\":false}]\n" "$(cat "$T/dpms")"'
+}
+unfold() {
+  rm -rf "$t/sys/class/drm"
+  fake hyprctl '[[ $1 == monitors ]] && printf "[{\"dpmsStatus\": %s}]\n" "$(cat "$T/dpms")"'
+}
+reset; fold; echo true >"$t/dpms"; watch 200
+[[ $(suspends) == 0 ]] || fail "folded, the lit cover keeps it awake although the inner backlight reads off"
+reset; fold; watch 100
+[[ $(suspends) -ge 1 ]] || fail "folded, the cover off: it sleeps"
+reset; fold; echo 111 >"$t/wake_irq"; printf 'echo true >"%s"\n' "$t/dpms" >"$t/on_resume"; watch 700
+[[ $(suspends) == 1 ]] || fail "folded, a Power wake that lit the cover stays awake"
+unfold
+echo "ok - sleepd: on a folded Fold the cover's DPMS decides, not the inner panel's backlight"
 # The Pixel 9a's device tree labels the key "Power", not KEY_POWER.
 reset; echo 59 >"$t/wake_irq"; printf 'echo 0 >"%s"; echo true >"%s"\n' "$t/sys/class/backlight/panel/bl_power" "$t/dpms" >"$t/on_resume"; watch 700
 grep -c '^omamobile-keys wake' "$t/log" >/dev/null || fail "a power-key wake labelled Power (the 9a) lights the PIN pad"

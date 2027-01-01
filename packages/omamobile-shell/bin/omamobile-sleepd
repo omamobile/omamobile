@@ -80,12 +80,18 @@ enabled() { omarchy-toggle-enabled omamobile-sleep; }
 
 # As omamobile-keys: off when the backlight's bl_power says so, or when
 # Hyprland has the display powered off. Only a positive "off" counts.
+# A backlight is one panel's: with more than one screen, another can be lit
+# while it reads off (a folded Pixel Fold: the inner panel's reads off, and the
+# lit cover has none). A disabled monitor keeps its last dpmsStatus; plain
+# `hyprctl monitors` leaves it out.
 screen_off() {
   local device=${panel:-} mon
   [[ -n $device ]] || device=$(omarchy-hw-display 2>/dev/null)
   if [[ -n $device && -r $sys/class/backlight/$device/bl_power ]] &&
      [[ $(<"$sys/class/backlight/$device/bl_power") != 0 ]]; then
-    return 0
+    mon=$(hyprctl monitors all -j 2>/dev/null) || return 0
+    ! jq -e 'length > 1 and any(.[]; .disabled != true and .dpmsStatus == true)' <<<"$mon" >/dev/null 2>&1
+    return
   fi
   mon=$(hyprctl monitors -j 2>/dev/null) || return 1
   [[ $mon == *'"dpmsStatus": true'* || $mon == *'"dpmsStatus":true'* ]] && return 1
@@ -97,8 +103,12 @@ screen_off() {
 # known, or a lit or unreadable one: not dark, and the full checks run.
 panel=
 dark() {
-  local v
+  local v c n=0
   [[ -n $panel ]] || return 1
+  # With a second screen the backlight alone can't tell (screen_off).
+  for c in "$sys"/class/drm/card*-*/status; do
+    [[ -r $c && $(<"$c") == connected ]] && ((++n > 1)) && return 1
+  done
   read -r v 2>/dev/null <"$sys/class/backlight/$panel/bl_power" || return 1
   [[ -n $v && $v != 0 ]]
 }

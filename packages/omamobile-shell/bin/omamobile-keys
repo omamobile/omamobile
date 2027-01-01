@@ -140,12 +140,21 @@ wake_unlocked() {
 # into the dark again instead of waking it. Only a positive "off" counts:
 # if hyprctl or jq fails, the screen reads as on, and the press locks
 # rather than waking a phone that may be lit.
+# A backlight is one panel's: with more than one screen, another can be lit
+# while it reads off (a folded Pixel Fold: the inner panel's reads off, and the
+# lit cover has none).
+other_screen_lit() {
+  hyprctl monitors all -j 2>/dev/null |
+    jq -e 'length > 1 and any(.[]; .disabled != true and .dpmsStatus == true)' >/dev/null 2>&1
+}
+
 screen_off() {
   local sys=${OMAMOBILE_KEYS_SYSFS:-/sys} device
   device=$(omarchy-hw-display 2>/dev/null)
   if [[ -n $device && -r $sys/class/backlight/$device/bl_power ]] &&
      [[ $(<"$sys/class/backlight/$device/bl_power") != 0 ]]; then
-    return 0
+    ! other_screen_lit
+    return
   fi
   hyprctl monitors -j 2>/dev/null | jq -e 'any(.[]; .dpmsStatus == false)' >/dev/null
 }
@@ -230,7 +239,10 @@ panel_dark() {
   local sys=${OMAMOBILE_KEYS_SYSFS:-/sys} device=$1 f source=
   if [[ -n $device && -r $sys/class/backlight/$device/bl_power ]]; then
     source=1
-    [[ $(<"$sys/class/backlight/$device/bl_power") != 0 ]] && return 0
+    if [[ $(<"$sys/class/backlight/$device/bl_power") != 0 ]]; then
+      ! other_screen_lit
+      return
+    fi
   fi
   for f in "$sys"/class/drm/card*-{DSI,eDP,LVDS}-*; do
     [[ -r $f/dpms && -r $f/status && $(<"$f/status") == connected ]] || continue

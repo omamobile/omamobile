@@ -244,6 +244,24 @@ press; grep -q "omarchy-shell lock wake" "$log" || fail "locked and dark: a pres
 grep -q "omarchy-brightness-display on" "$log" || fail "locked and dark: a press lights the screen"
 grep -q "lock dark" "$log" && fail "locked and dark: a wake doesn't tell the lock it went dark"
 grep -q "omarchy-system-lock" "$log" && fail "locked and dark: a press does not lock again"
+# A folded Pixel Fold: the inner panel's backlight reads off and its monitor is
+# disabled (keeping dpmsStatus true); the lit cover, on simpledrm, has none.
+cp "$t/bin/hyprctl" "$t/orig/hyprctl"; cp "$t/bin/omarchy-hw-display" "$t/orig/hw-display"
+printf '#!/bin/bash\necho panel\n' >"$t/bin/omarchy-hw-display"
+cat >"$t/bin/hyprctl" <<STUB
+#!/bin/bash
+if [[ \$1 == monitors ]]; then printf '[{"name":"DSI-1","dpmsStatus":true,"disabled":true},{"name":"Unknown-1","dpmsStatus":%s,"disabled":false}]\n' "\$(cat "$t/dpms")"; exit 0; fi
+printf '{"class": "%s"}\n' "\$(cat "$t/class")"
+STUB
+chmod +x "$t/bin/hyprctl" "$t/bin/omarchy-hw-display"
+mkdir -p "$t/sys/class/backlight/panel"; echo 4 >"$t/sys/class/backlight/panel/bl_power"
+echo true >"$t/locked"; echo true >"$t/dpms"
+press; grep -q "omarchy-brightness-display off" "$log" || fail "folded, locked and the cover lit: a press turns the screen off"
+grep -q "omarchy-shell lock wake" "$log" && fail "folded, locked and the cover lit: a press doesn't wake"
+echo false >"$t/dpms"
+press; grep -q "omarchy-shell lock wake" "$log" || fail "folded, locked and the cover off: a press wakes the lock screen"
+cp "$t/orig/hyprctl" "$t/bin/hyprctl"; cp "$t/orig/hw-display" "$t/bin/omarchy-hw-display"
+echo 0 >"$t/sys/class/backlight/panel/bl_power"
 # hyprctl failing must read as "screen on": the press locks, never wakes blind.
 cat >"$t/bin/hyprctl" <<STUB
 #!/bin/bash
@@ -251,7 +269,7 @@ exit 1
 STUB
 echo false >"$t/locked"
 press; grep -q "omarchy-system-lock" "$log" || fail "an unanswered screen state reads as lit: the press locks"
-echo "ok - power key: lock, screen off, and wake by lock and screen state"
+echo "ok - power key: lock, screen off, and wake by lock and screen state, and on a folded Fold by the cover"
 
 # A double tap on the touchscreen (omamobile-doubletap): a dark screen wakes
 # as a short press wakes it, locked or not; a lit one is left alone.
