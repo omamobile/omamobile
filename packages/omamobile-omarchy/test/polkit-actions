@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Patch 0056's polkit prompt for touch-only devices, offscreen in
+# qmltestrunner: its keys alone (PolkitActions) and the whole prompt
+# (PolkitAgent) with a stand-in for polkit, with Omarchy's real Commons and Ui
+# from the package (test/port45.py passes the patched shell directory), and
+# Quickshell stubbed (test/qml-stubs). Exits 77 without qmltestrunner.
+#   test/polkit-actions SHELL_DIR
+# POLKIT_SHOTS=DIR also saves pictures of the prompt there.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+shell=${1:?usage: polkit-actions SHELL_DIR}
+runner=$(command -v qmltestrunner6 || command -v /usr/lib/qt6/bin/qmltestrunner || command -v /usr/lib64/qt6/bin/qmltestrunner || command -v qmltestrunner || true)
+[[ -n $runner ]] || { echo "polkit-actions: no qmltestrunner" >&2; exit 77; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/qs" "$work/plugins" "$work/home/.config/omarchy"
+cp -r "$shell/Commons" "$shell/Ui" "$work/qs/"
+mkdir -p "$work/home/omarchy/default"
+[[ ! -d $shell/../default/i18n ]] || cp -r "$shell/../default/i18n" "$work/home/omarchy/default/"
+cp -r "$shell/plugins/polkit" "$work/plugins/"
+cp "$here/polkit-actions.qml" "$work/tst_polkit_actions.qml"
+cp "$here/polkit-prompt.qml" "$work/tst_polkit_prompt.qml"
+# The layer surface becomes an item that fills the test's window.
+agent=$work/plugins/polkit/PolkitAgent.qml
+sed -i -E -e 's/^(\s*)PanelWindow \{/\1Item {/' -e '/^import Quickshell\.Wayland/d' \
+  -e 's/^(\s*)anchors \{ top: true; bottom: true; left: true; right: true \}/\1anchors.fill: parent/' \
+  -e 's/target: panel\.contentItem;/target: panel;/' \
+  -e '/^\s*(WlrLayershell\.|exclusionMode:|color: "transparent")/d' "$agent"
+! grep -nE 'PanelWindow|WlrLayershell|contentItem' "$agent" || { echo "polkit-actions: the prompt's window changed" >&2; exit 1; }
+
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 QML_XHR_ALLOW_FILE_READ=1
+export LC_ALL=C LANG=C
+sed -i "s#@SHOTS@#${POLKIT_SHOTS:-}#" "$work/tst_polkit_prompt.qml"
+rc=0
+for t in actions prompt; do
+  "$runner" -import "$here/qml-stubs" -import "$work" -input "$work/tst_polkit_$t.qml" || rc=1
+done
+exit $rc

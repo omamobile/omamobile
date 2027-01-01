@@ -1,0 +1,544 @@
+# Polkit prompt on a touch-only device (the lock-keypad toggle): its own
+# number pad for a PIN, and under it Cancel and OK. A PIN needs no on-screen
+# keyboard then: the field is hidden, dots show in its place, nothing asks
+# for a keyboard, and one that is open is folded. ABC still switches to the
+# field and the full keyboard, with Cancel and OK under it; a phone with a
+# password starts there. OK sends the field as Return does, only while polkit
+# waits for an answer and never empty (that would count as a wrong PIN);
+# Cancel dismisses the request as Escape does, also while the fingerprint
+# reader is waiting, but not while the prompt is closing. The button takes no
+# tap in the first 0.4 s of a request or after the layout moved, so a second
+# tap, or one meant for a digit or OK, doesn't cancel. The keys take two
+# thumbs at once. One solid sheet lies behind it all. On a computer none of
+# this shows.
+#
+# The line above the field says what Omamobile's own units do in plain words
+# ("Turn NFC off", "Uninstall foo"): privacy (NFC), firewall, hotspot, charge
+# limit (80 to 100), earpiece, screen mirroring, app removal, location on and
+# off, Wi-Fi power saving and the mobile data fallback. Most of them have a
+# polkit rule and ask only outside the phone's own session. Only systemd's
+# English message is read; a translated one keeps the usual line. QML gets no
+# polkit details, so the unit comes from systemd's manage-units message, only
+# for that action. That message stays under it in small text, unless PAM has a
+# notice (a lockout), which shows there instead, or the screen has no room (on
+# its side with the keyboard open). The plain words show on a computer too.
+# Any other prompt keeps its line, wrapped on a touch-only device: up to five
+# rows, two on its side, one with the keyboard open there.
+#
+# Omarchy 4.5 (on 0010 and 0011). Not in the 4.0.6 series.
+
+diff --git i/shell/plugins/polkit/PolkitActions.qml w/shell/plugins/polkit/PolkitActions.qml
+new file mode 100644
+index 0000000..9a4901b
+--- /dev/null
++++ w/shell/plugins/polkit/PolkitActions.qml
+@@ -0,0 +1,133 @@
++import QtQuick
++import qs.Commons
++import qs.Commons as Commons
++import qs.Ui
++
++// The polkit prompt's own keys on a touch-only device (the lock-keypad
++// toggle): a number pad for a PIN, and under it Cancel and OK. The prompt
++// needs no on-screen keyboard for a PIN then, and has a way out without
++// Escape. Drawn as the lock's number pad draws its keys.
++Item {
++  id: root
++
++  signal accepted()
++  signal cancelled()
++  signal digit(string value)
++  signal backspace()
++
++  // The number pad; without it only Cancel and OK show.
++  property bool padShown: false
++  property bool padEnabled: true
++  // OK only while polkit waits for a non-empty answer and none is being
++  // checked.
++  property bool okEnabled: true
++  // Cancel off while the prompt closes, so a second tap can't cancel the
++  // next request.
++  property bool cancelEnabled: true
++  property bool okShown: true
++  // The tallest this may be: the keys shrink to fit, and on a short screen
++  // (a phone on its side) they go in two rows of six.
++  property real maxHeight: Infinity
++
++  property int buttonHeight: Style.space(56)
++  readonly property int gap: Style.space(10)
++  readonly property real padRoom: maxHeight - buttonHeight - gap
++  readonly property bool flat: padRoom < 4 * Style.space(44) + 3 * gap
++  readonly property int padColumns: flat ? 6 : 3
++  readonly property int padRows: flat ? 2 : 4
++  readonly property int keyWidth: Math.floor((width - (padColumns - 1) * gap) / padColumns)
++  readonly property int keyHeight: Math.max(Style.space(28), Math.floor(Math.min(Style.space(60), (padRoom - (padRows - 1) * gap) / padRows)))
++  readonly property int padHeight: padShown ? padRows * keyHeight + (padRows - 1) * gap : 0
++  readonly property var keys: flat ? ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "", "back"]
++                                   : ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "back"]
++  readonly property var keySpec: Border.surfaceSpec("polkit", "border", Commons.Color.polkit.border, Math.max(1, Style.space(2)), "border-alpha")
++
++  implicitHeight: buttonHeight + (padShown ? padHeight + gap : 0)
++
++  component ActionButton: BorderSurface {
++    id: button
++    property string label: ""
++    property bool primary: false
++    property bool active: true
++    property int labelSize: Style.font.iconLarge
++    signal tapped()
++
++    height: root.buttonHeight
++    radius: Style.cornerRadius
++    color: tap.pressed && active ? Util.alpha(Commons.Color.polkit.accent, 0.3) : Commons.Color.polkit.background
++    borderSpec: root.keySpec
++    opacity: active ? 1 : 0.5
++
++    Text {
++      anchors.centerIn: parent
++      textFormat: Text.PlainText
++      text: button.label
++      color: button.primary ? Commons.Color.polkit.accent : Commons.Color.polkit.text
++      font.family: Style.font.family
++      font.pixelSize: button.labelSize
++      font.bold: button.primary
++    }
++
++    // Not a MouseArea: that follows one finger only, and loses the digit of a
++    // second thumb that lands before the first lifts.
++    TapHandler {
++      id: tap
++      enabled: button.active
++      gesturePolicy: TapHandler.ReleaseWithinBounds
++      longPressThreshold: 0
++      onTapped: button.tapped()
++    }
++  }
++
++  Grid {
++    id: pad
++    visible: root.padShown
++    columns: root.padColumns
++    spacing: root.gap
++    // 1 2 3 from the left in every language
++    LayoutMirroring.enabled: false
++    LayoutMirroring.childrenInherit: true
++
++    Repeater {
++      model: root.keys
++
++      delegate: ActionButton {
++        required property string modelData
++        objectName: "polkitKey" + modelData
++        // the empty corner keeps its place in the grid
++        opacity: modelData === "" ? 0 : (active ? 1 : 0.5)
++        active: root.padEnabled && modelData !== ""
++        width: root.keyWidth
++        height: root.keyHeight
++        label: modelData === "back" ? "⌫" : modelData
++        labelSize: Math.round(root.keyHeight * 0.42)
++        onTapped: modelData === "back" ? root.backspace() : root.digit(modelData)
++      }
++    }
++  }
++
++  Row {
++    anchors.left: parent.left
++    anchors.right: parent.right
++    anchors.bottom: parent.bottom
++    spacing: root.gap
++
++    ActionButton {
++      objectName: "polkitCancelButton"
++      label: "Cancel"
++      active: root.cancelEnabled
++      width: root.okShown ? Math.floor((root.width - root.gap) / 2) : root.width
++      onTapped: root.cancelled()
++    }
++
++    ActionButton {
++      objectName: "polkitOkButton"
++      label: "OK"
++      primary: true
++      visible: root.okShown
++      active: root.okEnabled
++      width: Math.floor((root.width - root.gap) / 2)
++      onTapped: root.accepted()
++    }
++  }
++}
+diff --git i/shell/plugins/polkit/PolkitAgent.qml w/shell/plugins/polkit/PolkitAgent.qml
+index dfd094f..5e48d5d 100644
+--- i/shell/plugins/polkit/PolkitAgent.qml
++++ w/shell/plugins/polkit/PolkitAgent.qml
+@@ -21,12 +21,16 @@ Item {
+   property var borderSpec: Border.surfaceSpec("polkit", errorFlash ? "border-error" : "border", errorFlash ? borderError : border, Math.max(1, Style.space(2)), "border-alpha")
+   property color scrim: Commons.Color.polkit.scrim
+   readonly property int cornerRadius: Style.cornerRadius
+-  property int contentMargin: Style.spacing.panelPadding
++  property int contentMargin: tightScreen ? Style.space(4) : touchKeypad ? Math.round(Style.spacing.panelPadding / 2) : Style.spacing.panelPadding
+   property int fieldHeight: Math.max(Style.space(42), Style.spacing.controlHeight)
+ 
+   property bool closing: false
+   property bool submitted: false
+   property string currentMessage: ""
++  // The polkit action asked for, which with the message says what a phone's
++  // own units do in plain words (PolkitModel.omamobileActionLabel).
++  property string currentActionId: ""
++  readonly property string plainAction: PolkitModel.omamobileActionLabel(currentActionId, currentMessage)
+   property string currentPrompt: ""
+   property string currentSupplementary: ""
+   property bool responseRequired: false
+@@ -59,7 +63,65 @@ Item {
+   readonly property int cardHeight: panel.height > 0 ? Math.min(fieldHeight + contentMargin * 2, panel.height - Style.gapsOut * 2) : fieldHeight + contentMargin * 2
+   // Password mode is a wide field; fingerprint mode collapses to a square that
+   // just frames the centered sensor icon.
+-  readonly property int cardWidth: fingerprintMode ? cardHeight : Math.min(Style.space(312), Math.max(Style.space(260), panel.width - Style.gapsOut * 2))
++  readonly property int cardWidth: fingerprintMode ? cardHeight : touchKeypad ? touchWidth : Math.min(Style.space(312), Math.max(Style.space(260), panel.width - Style.gapsOut * 2))
++
++  // Touch-only devices: the field and the keys under it, as wide as a phone
++  // allows.
++  readonly property int touchWidth: Math.min(Style.space(360), panel.width - (Style.gapsOut + Style.space(12)) * 2)
++  // A PIN on a touch-only device: the prompt's own number pad, no on-screen
++  // keyboard. The field is not shown then, so nothing asks for a keyboard;
++  // the key catcher has the focus and takes a real keyboard's digits.
++  readonly property bool padShown: digitsInput && !fingerprintMode
++  readonly property bool padOpen: padShown && dialogVisible
++  onPadOpenChanged: if (padOpen) foldKeyboard()
++
++  // An on-screen keyboard the app under the prompt had open, or ABC did
++  function foldKeyboard() {
++    Quickshell.execDetached(["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
++                             "sm.puri.OSK0", "SetVisible", "b", "false"])
++  }
++
++  // A phone on its side, or a small one
++  readonly property bool shortScreen: touchKeypad && panel.height < Style.space(400)
++  // and with the on-screen keyboard open on it
++  readonly property bool tightScreen: touchKeypad && panel.height < Style.space(240)
++  readonly property int touchGap: Style.space(tightScreen ? 6 : 12)
++  // Cancel takes no tap just after a request opens or the layout changes: it
++  // may be the second tap on the last one's, or meant for a digit that was
++  // there (a wrong PIN, and PAM is back at the fingerprint reader).
++  property bool cancelArmed: false
++  onPadShownChanged: {
++    holdCancel()
++    Qt.callLater(refocus)
++  }
++  onFingerprintModeChanged: holdCancel()
++  function holdCancel() {
++    cancelArmed = false
++    armTimer.restart()
++  }
++  Timer { id: armTimer; interval: 400; onTriggered: root.cancelArmed = true }
++  // What PAM says besides asking for the password: a lockout, tries left,
++  // another question.
++  readonly property string pamNotice: !touchKeypad ? "" : currentSupplementary !== "" ? currentSupplementary
++    : /^\s*(password|pin)\b/i.test(currentPrompt) ? "" : currentPrompt
++
++  function padDigit(value) {
++    if (!responseRequired || submitted || closing) return
++    clearError()
++    passwordInput.text += value
++  }
++
++  function padBackspace() {
++    if (!responseRequired || submitted || closing) return
++    clearError()
++    passwordInput.text = passwordInput.text.slice(0, -1)
++  }
++
++  // Typing again after a wrong PIN doesn't wait for the notice to go.
++  function clearError() {
++    errorTimer.stop()
++    errorFlash = false
++  }
+ 
+   function authorizationLabel(message) {
+     return message ? PolkitModel.authorizationLabel(message, I18n.t) : I18n.t("polkit.authenticationNeeded")
+@@ -75,6 +137,7 @@ Item {
+ 
+   function resetSnapshot() {
+     currentMessage = ""
++    currentActionId = ""
+     currentPrompt = ""
+     currentSupplementary = ""
+     responseRequired = false
+@@ -90,6 +153,7 @@ Item {
+     if (!flow) return
+ 
+     currentMessage = String(flow.message || "")
++    currentActionId = String(flow.actionId || "")
+     currentPrompt = String(flow.inputPrompt || "")
+     currentSupplementary = String(flow.supplementaryMessage || "")
+     responseRequired = !!flow.isResponseRequired
+@@ -102,6 +166,8 @@ Item {
+   function beginFlow() {
+     closeTimer.stop()
+     closing = false
++    clearError()
++    holdCancel()
+     submitted = false
+     switchedInput = false
+     passwordInput.text = ""
+@@ -114,7 +180,7 @@ Item {
+     if (!dialogVisible) return
+     // In fingerprint mode there is no field to type into — park focus on the
+     // key catcher so Escape still cancels; otherwise focus the password field.
+-    if (fingerprintMode) {
++    if (fingerprintMode || padShown) {
+       keyCatcher.forceActiveFocus()
+       return
+     }
+@@ -128,7 +194,9 @@ Item {
+ 
+   function submitResponse() {
+     var flow = polkitAgent.flow
+-    if (!flow || !flow.isResponseRequired) return
++    if (!flow || !flow.isResponseRequired || closing) return
++    // an empty PIN would only count as a wrong one
++    if (touchKeypad && passwordInput.text === "") return
+     submitted = true
+     errorFlash = false
+     flow.submit(passwordInput.text)
+@@ -137,6 +205,7 @@ Item {
+   }
+ 
+   function cancelRequest() {
++    if (closing) return
+     var flow = polkitAgent.flow
+     passwordInput.text = ""
+     submitted = false
+@@ -221,7 +290,7 @@ Item {
+ 
+     onAuthenticationRequestStarted: root.beginFlow()
+     onIsActiveChanged: {
+-      if (isActive) root.syncFromFlow()
++      if (isActive) { root.holdCancel(); root.syncFromFlow() }
+       else if (!root.closing) root.resetSnapshot()
+     }
+     onIsRegisteredChanged: {
+@@ -292,8 +361,31 @@ Item {
+       onClicked: root.refocus()
+     }
+ 
++    // Touch-only devices: one solid sheet behind the line, the field and the
++    // keys, so that the app's own text doesn't show through between them.
++    BorderSurface {
++      id: sheet
++      objectName: "polkitSheet"
++      visible: root.touchKeypad
++      readonly property int inset: root.touchGap
++      width: root.touchWidth + inset * 2
++      anchors.horizontalCenter: parent.horizontalCenter
++      anchors.top: actionLine.top
++      anchors.topMargin: -inset
++      anchors.bottom: touchActions.bottom
++      anchors.bottomMargin: -inset
++      radius: root.cornerRadius
++      // solid, also with a theme whose background is see-through
++      color: Qt.rgba(root.background.r, root.background.g, root.background.b, 1)
++      borderSpec: root.borderSpec
++
++      MouseArea { anchors.fill: parent; onClicked: root.refocus() }
++    }
++
+     BorderSurface {
+       id: card
++      // with the keys under it, the whole sheet is centered, not the field
++      anchors.verticalCenterOffset: root.touchKeypad ? Math.round((actionLine.height + actionLine.anchors.bottomMargin - touchActions.height - touchActions.anchors.topMargin) / 2) : 0
+       width: root.cardWidth
+       height: root.cardHeight
+       radius: root.cornerRadius
+@@ -318,6 +410,12 @@ Item {
+           } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+             if (root.responseRequired) root.submitResponse()
+             event.accepted = true
++          } else if (root.padShown && event.text.length === 1 && event.text >= "0" && event.text <= "9") {
++            if (!event.isAutoRepeat) root.padDigit(event.text)
++            event.accepted = true
++          } else if (root.padShown && event.key === Qt.Key_Backspace) {
++            root.padBackspace()
++            event.accepted = true
+           }
+         }
+       }
+@@ -378,6 +476,7 @@ Item {
+             cursorVisible: activeFocus && !root.submitted && !root.errorFlash
+             readOnly: root.submitted || root.errorFlash
+             enabled: root.dialogVisible
++            visible: !root.padShown
+             onAccepted: root.submitResponse()
+             Keys.onPressed: function(event) {
+               if (event.key === Qt.Key_Escape) {
+@@ -401,6 +500,20 @@ Item {
+             visible: passwordInput.text.length === 0
+           }
+ 
++          // The PIN typed on the number pad, in the hidden field's place
++          Text {
++            objectName: "polkitPinDots"
++            textFormat: Text.PlainText
++            anchors.fill: parent
++            verticalAlignment: Text.AlignVCenter
++            text: root.responseVisible ? passwordInput.text : passwordInput.text.replace(/./g, passwordInput.passwordCharacter)
++            color: root.foreground
++            font.family: root.fontFamily
++            font.pixelSize: Style.font.iconLarge
++            elide: Text.ElideLeft
++            visible: root.padShown
++          }
++
+           Rectangle {
+             width: Math.max(1, Style.space(2))
+             height: Style.space(24)
+@@ -449,28 +562,86 @@ Item {
+       }
+     }
+ 
++    // The number pad, OK and Cancel for touch-only devices: no Return or
++    // Escape there.
++    PolkitActions {
++      id: touchActions
++      visible: root.touchKeypad
++      width: root.touchWidth
++      height: implicitHeight
++      buttonHeight: Style.space(root.tightScreen ? 40 : root.shortScreen ? 44 : 56)
++      maxHeight: panel.height - actionLine.height - actionLine.anchors.bottomMargin - card.height - anchors.topMargin - (sheet.inset + Style.gapsOut) * 2
++      padShown: root.padShown
++      padEnabled: root.responseRequired && !root.submitted && !root.closing
++      onDigit: function(value) { root.padDigit(value) }
++      onBackspace: root.padBackspace()
++      anchors.horizontalCenter: card.horizontalCenter
++      anchors.top: card.bottom
++      anchors.topMargin: root.touchGap
++      okShown: !root.fingerprintMode
++      okEnabled: root.responseRequired && !root.submitted && !root.errorFlash && passwordInput.text.length > 0
++      cancelEnabled: root.cancelArmed && !root.closing
++      onYChanged: root.holdCancel()
++      onAccepted: root.submitResponse()
++      onCancelled: root.cancelRequest()
++    }
++
+     Rectangle {
+-      width: Math.min(justificationText.implicitWidth + Style.space(24), panel.width - Style.gapsOut * 2)
+-      height: Style.space(28)
++      id: actionLine
++      objectName: "polkitLine"
++      width: root.touchKeypad ? root.touchWidth : Math.min(Math.max(justificationText.implicitWidth, rawMessageText.visible ? rawMessageText.implicitWidth : 0) + Style.space(24), panel.width - Style.gapsOut * 2)
++      height: root.touchKeypad ? lineColumn.implicitHeight + Style.space(root.shortScreen ? 4 : 14) : rawMessageText.visible ? justificationText.implicitHeight + rawMessageText.implicitHeight + Style.space(14) : Style.space(28)
+       anchors.horizontalCenter: card.horizontalCenter
+       anchors.bottom: card.top
+-      anchors.bottomMargin: Style.space(10)
++      anchors.bottomMargin: root.touchKeypad ? root.touchGap : Style.space(10)
+       radius: root.cornerRadius
+       color: root.background
+ 
+-      Text {
+-        id: justificationText
+-        textFormat: Text.PlainText
+-        anchors.fill: parent
++      Column {
++        id: lineColumn
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.verticalCenter: parent.verticalCenter
+         anchors.leftMargin: Style.space(12)
+         anchors.rightMargin: Style.space(12)
+-        text: root.authorizationLabel(root.currentMessage)
+-        color: root.foreground
+-        font.family: root.fontFamily
+-        font.pixelSize: Style.font.bodySmall
+-        horizontalAlignment: Text.AlignHCenter
+-        verticalAlignment: Text.AlignVCenter
+-        elide: Text.ElideMiddle
++        spacing: Style.space(2)
++
++        // What a phone's own unit does in plain words, or polkit's line
++        Text {
++          id: justificationText
++          objectName: "polkitActionLine"
++          textFormat: Text.PlainText
++          width: parent.width
++          text: root.plainAction !== "" ? root.plainAction : root.authorizationLabel(root.currentMessage)
++          color: root.foreground
++          font.family: root.fontFamily
++          font.pixelSize: root.plainAction === "" ? Style.font.bodySmall : root.touchKeypad && !root.tightScreen ? Style.font.iconLarge : Style.font.body
++          font.bold: root.plainAction !== ""
++          horizontalAlignment: Text.AlignHCenter
++          verticalAlignment: Text.AlignVCenter
++          // a phone is narrow: whole lines there, not the middle cut out
++          wrapMode: root.touchKeypad && !root.tightScreen ? Text.Wrap : Text.NoWrap
++          maximumLineCount: root.tightScreen || !root.touchKeypad ? 1 : root.shortScreen ? 2 : 5
++          elide: root.touchKeypad && !root.tightScreen ? Text.ElideRight : Text.ElideMiddle
++        }
++
++        // PAM's notice, or polkit's own message, small, under the plain words
++        Text {
++          id: rawMessageText
++          objectName: "polkitRawMessage"
++          textFormat: Text.PlainText
++          width: parent.width
++          visible: text !== ""
++          text: root.pamNotice !== "" ? root.pamNotice : root.plainAction !== "" && !root.tightScreen ? root.currentMessage : ""
++          color: root.foreground
++          opacity: root.pamNotice !== "" ? 1 : 0.6
++          font.family: root.fontFamily
++          font.pixelSize: root.pamNotice !== "" ? Style.font.body : Style.font.caption
++          horizontalAlignment: Text.AlignHCenter
++          wrapMode: root.touchKeypad ? Text.Wrap : Text.NoWrap
++          maximumLineCount: root.touchKeypad && !root.shortScreen ? 3 : 1
++          elide: root.touchKeypad ? Text.ElideRight : Text.ElideMiddle
++        }
+       }
+     }
+   }
+diff --git i/shell/plugins/polkit/PolkitModel.js w/shell/plugins/polkit/PolkitModel.js
+index b72720a..e07c7bc 100644
+--- i/shell/plugins/polkit/PolkitModel.js
++++ w/shell/plugins/polkit/PolkitModel.js
+@@ -24,10 +24,44 @@ function authorizationLabel(message, tr) {
+   return match ? t("polkit.authorizeRunning", "Authorize running '%1'").replace("%1", match[1]) : text
+ }
+ 
++// Omamobile's own systemd units, which its polkit rules (50-omamobile-*.rules)
++// let a phone start or stop, some with the owner's PIN: what each one does, in
++// plain words, for the line above the field. systemd's manage-units message
++// names only the verb and the unit; QML gets no details, so the unit is read
++// from that message, and only for the manage-units action. Anything else
++// returns "" and the prompt keeps its usual line.
++function systemdUnescape(text) {
++  return String(text).replace(/\\x([0-9a-fA-F]{2})/g, function(m, hex) { return String.fromCharCode(parseInt(hex, 16)) })
++}
++
++function omamobileActionLabel(actionId, message) {
++  if (String(actionId || "") !== "org.freedesktop.systemd1.manage-units") return ""
++  var m = String(message || "").match(/^Authentication is required to (start|stop) '([^'\s]+)\.service'\.$/)
++  if (!m) return ""
++  var verb = m[1]
++  var unit = m[2]
++  var onOff = function(state) { return state === "on" ? "on" : "off" }
++  var u
++  if (verb === "start") {
++    if ((u = unit.match(/^omamobile-privacy@nfc-(on|off)$/))) return "Turn NFC " + onOff(u[1])
++    if ((u = unit.match(/^omamobile-firewall@(on|off)$/))) return "Turn the firewall " + onOff(u[1])
++    if ((u = unit.match(/^omamobile-earpiece@(on|off)$/))) return "Turn the earpiece " + onOff(u[1])
++    if ((u = unit.match(/^omamobile-gnss-location@(on|off)$/))) return "Turn location " + onOff(u[1])
++    if ((u = unit.match(/^omamobile-wifi-powersave@(on|off)$/))) return "Turn Wi-Fi power saving " + onOff(u[1])
++    if ((u = unit.match(/^omamobile-charge-limit@(80|85|90|95|100)$/))) return "Set the charge limit to " + u[1] + " %"
++    if ((u = unit.match(/^omamobile-app-remove@((?:[a-z0-9_.]|\\x(?:2d|2b|2e|40))+):[0-9a-f]{16}$/))) return "Uninstall " + systemdUnescape(u[1])
++  }
++  if (unit === "omamobile-hotspot") return verb === "start" ? "Turn the Wi-Fi hotspot on" : "Turn the Wi-Fi hotspot off"
++  if (unit === "omamobile-mirror-firewall") return verb === "start" ? "Open the screen mirroring port on the USB link" : "Close the screen mirroring port on the USB link"
++  if (unit === "omamobile-sit-data") return verb === "start" ? "Turn the mobile data fallback on" : "Turn the mobile data fallback off"
++  return ""
++}
++
+ if (typeof module !== "undefined") {
+   module.exports = {
+     promptLooksFingerprint: promptLooksFingerprint,
+     fingerprintConfiguredFromPamConfig: fingerprintConfiguredFromPamConfig,
+-    authorizationLabel: authorizationLabel
++    authorizationLabel: authorizationLabel,
++    omamobileActionLabel: omamobileActionLabel
+   }
+ }

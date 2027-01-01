@@ -80,6 +80,7 @@ def actual(t, ex, version, make_root, run, ok, read, series, package, parse_qml)
     node_tests = [
         ('upstream45/notifications/logic.cjs', [], 'actual notification functions'),
         ('notification-store45.cjs', [env['OMARCHY_SHELL_DIR']], 'keyed store and lock-glance compatibility'),
+        ('polkit-prompt45.cjs', [env['OMARCHY_SHELL_DIR']], 'polkit plain words for Omamobile units (0056)'),
     ]
     for script, arguments, label in node_tests:
         if not node:
@@ -109,6 +110,28 @@ def actual(t, ex, version, make_root, run, ok, read, series, package, parse_qml)
     ok('objectName: "lockGlanceClock"' in glance
        and 'enabled: !glance.lock || !glance.lock.displayDark' in glance,
        'real4.5: the glance\'s clock is off while dark and on at a wake (0038)')
+    polkit = read(root, 'usr/share/omarchy/shell/plugins/polkit/PolkitAgent.qml')
+    actions_part = polkit.split('PolkitActions {', 1)[1].split('\n    }\n', 1)[0] if 'PolkitActions {' in polkit else ''
+    ok('visible: root.touchKeypad' in actions_part
+       and 'onAccepted: root.submitResponse()' in actions_part
+       and 'onCancelled: root.cancelRequest()' in actions_part
+       and 'okEnabled: root.responseRequired && !root.submitted && !root.errorFlash && passwordInput.text.length > 0' in actions_part
+       and 'cancelEnabled: root.cancelArmed && !root.closing' in actions_part
+       and 'padShown: root.padShown' in actions_part
+       and 'okShown: !root.fingerprintMode' in actions_part
+       and 'currentActionId = String(flow.actionId || "")' in polkit
+       and 'PolkitModel.omamobileActionLabel(currentActionId, currentMessage)' in polkit
+       and 'readonly property bool padShown: digitsInput && !fingerprintMode' in polkit,
+       'real4.5: the polkit prompt has its own number pad, Cancel and OK on a touch-only device and plain words above raw text (0056)')
+    result = subprocess.run(['bash', os.path.join(package, 'test', 'polkit-actions'), env['OMARCHY_SHELL_DIR']],
+                            capture_output=True, text=True)
+    if result.returncode == 77:
+        print('ok - real4.5: polkit OK and Cancel under qmltestrunner # SKIP no qmltestrunner')
+    else:
+        totals = [l for l in (result.stdout + result.stderr).splitlines() if l.startswith('Totals:')]
+        ok(result.returncode == 0, 'real4.5: polkit OK and Cancel under qmltestrunner (0056: %s)' % (totals[-1] if totals else 'no result'))
+        if result.returncode:
+            print((result.stdout + result.stderr)[-4000:])
     about = read(root, 'usr/bin/omarchy-launch-about')
     ok('layout_room()' in about and 'about_fastfetch "${logo_args[@]}"' in about
        and 'about_fastfetch "${measure_args[@]}" --pipe false' in about,
