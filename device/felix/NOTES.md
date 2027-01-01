@@ -3,6 +3,16 @@
 
 Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the first-light record.
 
+## 2027-01-01: NFC
+
+- **NFC reads tags.** The controller is the NCI side of an ST54J-family combo (stock loads `st21nfc` and `st54spi`) at `0x08` on I2C 8, the torch's bus: IRQ gpa9-1, reset gph1-5 (HSI1), reference clock the PMU's CLKOUT1 pad. These are the lines and the address of Google's `gs201-felix-nfc.dtsi`, and the Pixel 7 Pro's, so the node is cheetah's and mainline `st-nci` drives it.
+  - With `overlays/nfc-test.dtso` and `st_nci_i2c` blacklisted for the boot, on `7.3.0-rc6-omamobile-push1-g99fe0835f93c`: the HSI1 pin controller probed with no abort (no power domain on gs201, `clk_ignore_unused`). gph1-5 read output high and gph1-4 (the eSE reset) output low, as ABL left them; gph1-4 never changed. `0-0008` sat unbound.
+  - `modprobe st_nci_i2c`: `nfc0`, one interrupt at bind. `nfctool -d nfc0 -1` powered it up with Felica, MIFARE, Jewel, ISO-DEP, NFC-DEP and ISO-15693; the interrupts went 1 to 9, CLKOUT1's enable count read 1, and it read 0 again after the power-down.
+  - A poll activated an ISO-DEP tag on NFC-A with a 7-byte ID (`RF_INTF_ACTIVATED_NTF`, `61 05`). A tag an iPhone doesn't read either gave nothing. While polling, the controller sends ST's proprietary notifications (`6f ...`), about 5 a second, as cheetah's "unsupported ntf opcode" lines.
+  - `nfctool -l` from a second process doesn't list a tag the polling process found: read the polling `nfctool`'s own output.
+  - Kernel: `linux-omamobile` branch `omamobile-felix-nfc` (local, on `omamobile-felix-torch`): `99fe0835f` describes the node disabled, `1fdf6011a` enables it with the HSI1 pin controller.
+  - Not yet: neard and `omamobile-nfc-open` are off on felix (the package enables no service), and a sleep with neard polling has not been tried; on the Pixel 9a that reset the phone.
+
 ## 2027-01-01: the rear torch
 
 - **The torch works.** The rear flash is a TI LM3644 at `0x63` on PERIC0 USI8 (Google's I2C bus 8, shared with the NFC controller and the camera PMIC), HWEN on gpp8-2, from Google's `gs201-felix-camera.dtsi`. The 7 Pro's is on bus 15; the Fold's haptics took that bus.

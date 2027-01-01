@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Bring-up only: enable the HSI1 pin controller (the NFC reset is gph1-5)
+ * and the NFC controller at 0x08 on I2C 8, as cheetah's nfc-test. The eSE
+ * is not described. Applied with fdtoverlay; paths, not labels.
+ */
+/dts-v1/;
+/plugin/;
+
+&{/soc@0/pinctrl@11840000} {
+	status = "okay";
+};
+
+&{/soc@0/usi@109700c0/i2c@10970000/nfc@8} {
+	status = "okay";
+};
