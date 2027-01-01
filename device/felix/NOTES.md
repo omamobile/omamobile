@@ -10,7 +10,7 @@ Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the
   - `modprobe st_nci_i2c`: `nfc0`, one interrupt at bind. `nfctool -d nfc0 -1` powered it up with Felica, MIFARE, Jewel, ISO-DEP, NFC-DEP and ISO-15693; the interrupts went 1 to 9, CLKOUT1's enable count read 1, and it read 0 again after the power-down.
   - A poll activated an ISO-DEP tag on NFC-A with a 7-byte ID (`RF_INTF_ACTIVATED_NTF`, `61 05`). A tag an iPhone doesn't read either gave nothing. While polling, the controller sends ST's proprietary notifications (`6f ...`), about 5 a second, as cheetah's "unsupported ntf opcode" lines.
   - `nfctool -l` from a second process doesn't list a tag the polling process found: read the polling `nfctool`'s own output.
-  - Kernel: `linux-omamobile` branch `omamobile-felix-nfc` (local, on `omamobile-felix-torch`): `99fe0835f` describes the node disabled, `1fdf6011a` enables it with the HSI1 pin controller.
+  - Kernel: `linux-omamobile` branch `omamobile-felix-nfc` (local, on `omamobile-felix-torch`): `351504ff9` describes the node disabled, `e62ffb07b` enables it with the HSI1 pin controller.
   - Not yet: neard and `omamobile-nfc-open` are off on felix (the package enables no service).
 - **The first sleeps, and NFC across them.** `/sys/power/mem_sleep` defaults to `deep`, which gs201 can't wake from; each sleep below was `s2idle`, RTC-woken at 30 s through `systemctl suspend`, on the cable, same boot (`7.3.0-rc6-omamobile-push1-g99fe0835f93c`).
   - NFC powered down, neard off: entered and woke 29 s later on the main PMIC's interrupt (the RTC alarm), no UFS error, every driver still bound; the owner woke, unlocked and touched both screens after it.
