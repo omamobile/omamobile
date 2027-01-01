@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel Fold inner display: DECON0 → DSIM0 → ANA6707 under KMS
 
-Status (2027-01-01): built; the two C files build clean with `W=1`, and the binding and the felix DTB pass `dt_binding_check` and `CHECK_DTBS` against the panel, DECON and DSIM schemas; the overlay applies to the built DTB. Kernel branch `omamobile-felix-display` (local, head `975b51860`: binding, panel driver, gs-decon, DTS description, DTS enable) on `github/omamobile` @ `0ae2eef90`, worktree `~/omamobile-kernel/wt-felix-display`, output `~/omamobile-kernel/out-felix-display`. The board DTS describes the panel and DECON0's buffers, disabled. `overlays/inner-display.dtso` enables them for the gates below. **D1 to D4 passed** (2027-01-01, see Results): gs-decon drives the inner panel, with brightness and a real DPMS off (trigger masked). Packaged and running on the phone from the board file and `omamobile-device-felix` 0.1.12 alone (see Results, "The packaged boot"). **Next:** D5 (120 Hz).
+Status (2027-01-01): **D1 to D4 and D6 passed; D5 (120 Hz) open.** Kernel branch `omamobile-felix-display` (local, head `31b22b2b1`: binding, panel driver with sleep and wake, gs-decon, DTS description, DTS enable, the DSIM's 60 Hz timers), rebased on `omamobile-felix-battery` @ `49435ecf3` (linux-omamobile#545 and #547, unmerged) on `github/omamobile` @ `0ae2eef90`. Worktree `~/omamobile-kernel/wt-felix-display`, output `~/omamobile-kernel/out-felix-display`. The board file enables the display; `overlays/inner-display.dtso` does the same for a kernel without that commit, until it is published. Running on the phone with `omamobile-device-felix` 0.1.12. **Next:** D5, and the strip Hyprland draws at DPMS off (see Results).
 
 The goal, in order:
 
@@ -36,11 +36,11 @@ Out of scope here: the cover (DECON1, which stays on simpledrm), inner touch (`s
 
 ## Design
 
-- **`gs-decon`**: on gs201 it knows two panels on DECON0, the S6E3HC4 (1440×3120) and the ANA6707 (1840×2208). It picks the mode table whose size matches what DPP0 scans at probe, and refuses any other size, as before. Cheetah is unchanged. The ANA6707 table offers 60 Hz only, until D5 gives the DSIM's 120 Hz pair. Its DSIM timers are not in `gs_dsim_rates[]`, so gs-decon logs "unknown DSIM timers: 60 Hz only" and doesn't use the link for rate switching or panel sleep.
+- **`gs-decon`**: on gs201 it knows two panels on DECON0, the S6E3HC4 (1440×3120) and the ANA6707 (1840×2208). It picks the mode table whose size matches what DPP0 scans at probe, and refuses any other size, as before. Cheetah is unchanged. The ANA6707 table offers 60 Hz only. `gs_dsim_rates[]` holds the link's 60 Hz pair, so gs-decon recognises the link and puts the panel to sleep at `screen_off=2`; 120 Hz waits for D5.
 - **`panel-samsung-ana6707`** (`samsung,ana6707-f10`) takes the panel over as ABL left it, and refuses a panel held in reset (there is no cold init).
   - It registers a backlight (max 2047, default 1023). Brightness 0 turns the pixels off, and `bl_power` turns the display off.
   - `enable` and `disable` are display on and off.
-  - `prepare` and `unprepare` are sleep out and in, DCS only. That is untested, and gated by D6.
+  - `unprepare` is `G/`'s off sequence (the voltage block, then sleep in). `prepare` is `G/`'s initialisation from sleep out for DVT1 and later: the PPS, TE, 60 Hz, the window, the SP block and the voltage block. No reset and no rail change (D6).
   - The `0xDB` build code is logged at the first brightness write that reaches the panel.
 - **DT** (`gs201-felix.dts`):
   - `&dsi0` gets `panel@0`;
@@ -160,11 +160,44 @@ Still to do on the phone, each the owner's call:
 3. Delete `/etc/modprobe.d/omamobile-felix-display-bringup.conf`. Its `stage=2` is the driver's default, and the package carries the rest; an `/etc` file would hide a later package change (AGENTS section 2).
 4. Add a NOTES entry with the date and `uname -r`.
 
+### D5 and D6: 120 Hz and panel sleep, one boot (risk medium)
+
+Built offline (2027-01-01, uncommitted on `omamobile-felix-display`, release `7.3.0-rc6-omamobile-push1-g975b5186086f-dirty`; `W=1` and checkpatch clean):
+
+- **`gs-dsim-cmd`** knows the inner link: 60 Hz is ABL's pair (`0x2bf`, `0x31603840`). 120 Hz keeps the underrun and halves `TE_CTRL1` (`0x18b01c20`). ABL's `0x2bf` is `dsim_calc_underrun()` at 120 Hz with the default 1000 µs TE idle on a link of about 1279 Mbit/s, the rate its `TE_CTRL1` gives. So gs-decon now finds the link, and it offers 120 Hz and panel sleep.
+- **The panel** switches its rate with `G/`'s manual-mode set (`60 08` / `60 00`). `unprepare` is `G/`'s off sequence (the voltage block, then sleep in). `prepare` is `G/`'s enable from sleep out to before display on, for DVT1 and later: the PPS, TE, the rate, the window, the SP block, `53 20` and the voltage block. The build code `0x84` decodes to revision `0x11` with `G/`'s `get_panel_rev()`, PVT, so DVT1 and later holds. No reset pulse and no rail change: the panel sleeps and wakes over DCS alone.
+- **gs-decon** offers 1840×2208 at 60 and 120. With the mif clock (`gs201.dtsi`) and the link known, 120 is the preferred mode, so **the session comes up at 120 Hz**.
+
+Boot: slot B has one try left. Use the modules and fastboot route below, not `push`, so that `flash`'s `--set-active=b` gives B three tries again:
+
+1. `bin/omamobile modules-push` (no reboot; the new release's folder sits beside the running one).
+2. Fastboot: Power + Volume Up until the screen goes dark, then Volume Down.
+3. `bin/omamobile flash` with `out-felix-display/images`.
+
+Announce it first: the inner panel may look different at 120 Hz.
+
+**D5 Expect:**
+- "flip-only KMS on DECON0, 1840x2208, up to 120 Hz" in the log;
+- `hyprctl monitors` shows DSI-1 at 120;
+- `stats` gives about 120 frames/s with no flip timeout;
+- the session moves smoothly.
+
+Then switch to 60 and back to 120 through a monitor rule: same Expect at each rate.
+
+**D6**, in the same boot: `echo 2 > /sys/module/gs_decon/parameters/screen_off`, then DPMS off for 5 s and on, three times, then lock and unlock. Announce it: the inner panel goes dark.
+
+**D6 Expect:** "panel asleep" and "panel awake" (dynamic debug on `gs-decon.c`); no "cold init failed"; the session comes back each time, not a stale frame.
+
+**Stop:**
+- on a flip timeout or a black or striped panel at 120: a monitor rule at 60, then reboot;
+- on a panel that stays dark after D6: `echo 1` to `screen_off`, DPMS on; if it's still dark, reboot.
+
+**Rollback:** `bin/omamobile flash` from `out-felix-display/images-good-g975b5186086f` (the packaged kernel; its modules are on the phone).
+
 ### Later
 
-- D5: 120 Hz, from the D1 timers and `G/`'s rate bytes.
-- D6: panel sleep (`screen_off=2`), then the cold init with the PPS.
-- Fold switching on the hinge hall, the cover on DECON1, and inner touch, each with a plan of its own.
+- D5: 120 Hz (see its result: the panel and the link take the 120 Hz settings, and DECON still sends 60 frames a second).
+- The cover on DECON1, and inner touch, each with a plan of its own.
 
 ## Results
 
@@ -192,7 +225,7 @@ Still to do on the phone, each the owner's call:
 
 - **The setup.** The same boot as D1. `allow_tx` was set to 1 at runtime.
 - **The writes.** Writes of 1023, 400 and 1023 to `/sys/class/backlight/1c2c0000.dsi.0/brightness` were all accepted, with no DSI error in the log. The frame rate stayed at 60.2 Hz, with no flip timeouts.
-- **The build code.** The first write that reached the panel logged `build code 0x84`. That value is not in `G/`'s map (`0x00`–`0x11`), and Google's driver treats an unknown code as the latest revision. What `0x84` encodes is still open, for D6's cold init.
+- **The build code.** The first write that reached the panel logged `build code 0x84`. `G/`'s `get_panel_rev()` decodes it as `((b & 0xe0) >> 3) | ((b & 0x0c) >> 2)` = `0x11`, PVT.
 - **The first run couldn't be watched.** Without touch, the session's idle put the screen to sleep before the owner could see it.
 - **The re-run.** Idle and sleep were held off with a transient `systemd-inhibit --what=idle:sleep` (45 s), the screen was woken with `hl.dsp.dpms({ action = "enable" })`, and then the backlight stepped 1023, 400, 1023, 100 and 1023, 6 s each. The owner saw the inner panel dim at 400, dim further at 100 and return to full each time, with no flicker or corruption.
 - **Later gates.** With `allow_tx` on, the shell's own brightness handling can now reach this backlight. Hold idle off the same way for any gate that has to be watched.
@@ -237,3 +270,30 @@ Still to do on the phone, each the owner's call:
   - The flips: 239, with 0 timeouts and 0 late, and a maximum latency of 16.5 ms.
   - `tools/phone-smoke`: every required check passed, and its "not ok" lines are the known `cma` and plymouth ones.
 - **Still open.** The overlay stays in the tree until the kernel branch is published.
+
+### D5 and D6, 2027-01-01: D6 passed, D5 open
+
+Release `7.3.0-rc6-omamobile-push1-g975b5186086f-dirty`, booted with `bin/omamobile flash` from fastboot (slot B had one try left).
+
+- **D5, 120 Hz.**
+  - gs-decon recognised the link ("link timers for 60 Hz") and offered 120 Hz. With the mif clock present 120 was preferred, and the session switched to it at 9.6 s.
+  - The DSIM held the 120 Hz value (`CMD_TE_CTRL1` `0x18b01c20`, read once through `/dev/mem`). The panel was sent `G/`'s 120 Hz manual-mode set with no DSI error.
+  - **DECON still sent 60 frames a second** (`FRAME_COUNT`). `HW_TE_CNT` rose about 120 a second at 60 Hz and at 120 Hz alike. On cheetah the frame counter follows the rate, so here either the panel's TE didn't change, or the counter counts two edges per TE.
+  - Switches with the screen on were clean, with no flip timeouts.
+  - The kernel has no tracefs, and there is no stock capture of felix's DSIM node, so the cause is open. The 120 Hz entries were taken out of the DSIM and DECON tables and out of the panel driver before the commit.
+  - Google's driver uses `te_idle_us` 350 and `te_var` 1 for this panel. The 60 Hz underrun doesn't fit those with the link rate `TE_CTRL1` implies; it fits 120 Hz with the 1000 µs default. So a stock capture of `UNDERRUN_CTRL`, `CMD_TE_CTRL1` and the DSIM's `hs-clk` at 120 Hz is the next step.
+- **D6, panel sleep (`screen_off=2`).**
+  - Seven DPMS off and on cycles over two boots: `panel_asleep` 1, then 0, each time. No "cold init failed", no DSI error and no flip timeout; frames flowed at 60 a second after each wake.
+  - The owner saw the session come back correctly each time.
+  - The cover goes dark too, because the DPMS call names no monitor.
+- **The strip at DPMS off.**
+  - The owner saw a horizontal strip glitch for about half a second on the inner panel as it went dark. It appeared at `screen_off` 1 and 2 alike.
+  - It also appeared with `allow_tx=0`, with no rate switch and no panel command, so it isn't today's code.
+  - Hyprland took 452 ms from the DPMS call to the commit that masks the trigger, and flipped 20 times meanwhile. gs-decon's park and mask come after. The strip is in the frames Hyprland renders in that window.
+  - It is left to the Hyprland package work ([#1459](https://github.com/omamobile/omamobile/pull/1459) and its follow-ups). A rate switch with the screen on showed no strip.
+- **The rebase.** The branch moved onto `omamobile-felix-battery` (the S2MPG13 interrupt mask, the sub-PMIC, the MAX77759 with both gauges and the nvmem reboot mode), release `7.3.0-rc6-omamobile-push1-g27e66566b41a-dirty`, pushed.
+  - `nvmem_max77759` is loaded and `/proc/device-tree/reboot-mode` exists (`nvmem-reboot-mode`).
+  - The charger and both gauges are bound.
+  - The inner panel came up on gs-decon. The only failed unit is plymouth.
+  - D6's cycles passed again on it.
+- **The phone's clock** ran about 10 minutes behind the owner's.
