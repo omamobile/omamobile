@@ -3,6 +3,11 @@
 
 Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the first-light record.
 
+## 2027-01-01: the inner touch, and a reset that darkens the panel
+
+- **The inner touch works at boot.** `st-fst2` drives the ST FST2 on USI0's SPI (chip id `36 52`), enabled in the board file, with `omamobile-device-felix` 0.1.15 and no overlay; tested on `7.3.0-rc6-omamobile-push1-ga4ae4f87d254`. [INNER-TOUCH-PLAN](INNER-TOUCH-PLAN.md) has T1-T3.
+- **Don't reset the touch controller at a panel wake.** Google's driver does. Here, touching during quick power presses then left the inner panel dark at every wake until a reboot, although the display driver had it awake and sending frames. A reset during the boot takeover left the controller silent instead. The driver now starts the controller once, a second after the panel is enabled.
+
 ## 2027-01-01: the inner panel under gs-decon, and a fallback that cost nothing
 
 - **The inner panel is KMS.**
