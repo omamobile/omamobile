@@ -259,4 +259,75 @@ pass "the scripts behave in a scratch root"
 r=vendor/udev/rules.d/80-omamobile-bt-addr.rules
 grep -c '^ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci\[0-9\]\*", ENV{DEVTYPE}=="host", .*omamobile-bt-addr@%k\.service"$' "$r" >/dev/null ||
   fail "the Bluetooth address rule matches controllers only (DEVTYPE host), not their connections"
-pass "the Bluetooth address rule matches controllers only, not their connections"
+pass "the Bluetooth address rule matches controllers only (DEVTYPE host), not their connections"
+
+# At a critical battery, power off only on a kernel with linux-omamobile#262
+# (omamobile#975): the drop-in is not installed in /etc; omamobile-upower-critical
+# places it at run time only when S2MPG14 RTC registers 02 and 03 are writable.
+[[ ! -e $tmp/root/etc/UPower ]] || fail "install stages nothing in /etc/UPower: the drop-in is placed at run time"
+uf="$tmp/root/usr/share/omamobile/device-tegu/upower-critical.conf"
+[[ $(grep -vE '^[[:space:]]*(#|$)' "$uf") == $'[UPower]\nPercentageAction=3\nCriticalPowerAction=PowerOff' ]] \
+  || fail "the upower drop-in powers off at 3 %"
+grep -c 'UPower' PKGBUILD >/dev/null && fail "no upower file is a backup= file: the package doesn't own the copy in /etc"
+if [[ -f ../omamobile-device-cheetah/etc/upower-critical.conf ]]; then
+  [[ $(grep -vE '^[[:space:]]*(#|$)' etc/upower-critical.conf) == "$(grep -vE '^[[:space:]]*(#|$)' ../omamobile-device-cheetah/etc/upower-critical.conf)" ]] \
+    || fail "the upower drop-in's settings drifted from the 7 Pro's"
+fi
+uu="$tmp/root/usr/lib/systemd/system/omamobile-upower-critical.service"
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/upower.service.wants/omamobile-upower-critical.service") == ../omamobile-upower-critical.service ]] \
+  || fail "upower.service wants the gate (vendor wants link)"
+grep -qx 'Before=upower.service' "$uu" || fail "the gate runs before upower reads its config"
+grep -qx 'Type=oneshot' "$uu" || fail "the gate is a oneshot"
+grep -qx 'After=local-fs.target sys-kernel-debug.mount' "$uu" || fail "the gate waits for /etc and debugfs"
+grep -qx 'ExecStart=/usr/bin/omamobile-upower-critical' "$uu" || fail "the gate runs the staged script"
+grep -c '^RemainAfterExit=yes' "$uu" >/dev/null && fail "the gate must run again on each start of upower"
+[[ ! -e $tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-upower-critical.service ]] \
+  || fail "the gate is pulled in by upower only"
+uh="$tmp/root/usr/share/libalpm/hooks/90-omamobile-upower-critical.hook"
+[[ -f $uh ]] || fail "install stages the removal hook"
+[[ $(grep -vE '^[[:space:]]*(#|$)' "$uh") == $'[Trigger]\nOperation = Upgrade\nOperation = Remove\nType = Package\nTarget = omamobile-device-tegu\n[Action]\nDescription = Removing the upower power-off drop-in with its kernel check...\nWhen = PreTransaction\nExec = /usr/bin/rm -f /etc/UPower/UPower.conf.d/50-omamobile-critical.conf' ]] \
+  || fail "the hook removes the drop-in before this package is upgraded or removed, and only then"
+grep -c 'OMAMOBILE_UPOWER_CRITICAL_DROPIN:-/etc/UPower/UPower.conf.d/50-omamobile-critical.conf}' bin/omamobile-upower-critical >/dev/null \
+  || fail "the hook and the gate name the same drop-in"
+g="$tmp/gate"; mkdir -p "$g"
+same() { [[ $(sha256sum < "$1") == "$(sha256sum < "$2")" ]]; }
+gate() {
+  OMAMOBILE_RTC_ACCESS=$1 OMAMOBILE_RTC_ACCESS_WAIT=0 \
+  OMAMOBILE_UPOWER_CRITICAL_SOURCE=${2:-etc/upower-critical.conf} \
+  OMAMOBILE_UPOWER_CRITICAL_DROPIN="$g/etc/50-omamobile-critical.conf" \
+    bin/omamobile-upower-critical 2> "$g/log" || fail "the gate always exits 0 ($1)"
+}
+access() {
+  printf '00: y y y n\n01: y y y n\n02: %s\n03: %s\n04: y n y n\n05: y n y n\n06: y y y n\n' "$2" "$3" > "$g/$1"
+}
+d="$g/etc/50-omamobile-critical.conf"
+access fixed 'y y y n' 'y y y n'
+access old 'y n y n' 'y n y n'
+access half 'y y y n' 'y n y n'
+printf '00: y y y n\n01: y y y n\n' > "$g/short"
+printf '00: y y y n\n01: y y y n\n02: y y y n\n04: y n y n\n' > "$g/only02"
+: > "$g/empty"
+gate "$g/fixed"
+same "$d" etc/upower-critical.conf || fail "a kernel with the fix gets the drop-in"
+[[ $(stat -c %a "$d") == 644 ]] || fail "the drop-in is world-readable"
+gate "$g/fixed"
+grep -c 'in place' "$g/log" >/dev/null || fail "a second start leaves an identical drop-in alone"
+printf '[UPower]\nCriticalPowerAction=Suspend\n' > "$d"
+gate "$g/fixed"
+same "$d" etc/upower-critical.conf || fail "an edited copy is replaced on a kernel with the fix"
+for k in old half short only02 empty missing; do
+  gate "$g/fixed"; [[ -f $d ]] || fail "setup: drop-in present before $k"
+  gate "$g/$k"
+  [[ ! -e $d ]] || fail "drop-in removed on kernel without fix ($k)"
+done
+ln -sfn "$g/fixed" "$d"
+gate "$g/old"
+[[ ! -e $d && ! -L $d ]] || fail "a symlink in the drop-in's place is removed too"
+ln -sfn "$g/fixed" "$d"
+gate "$g/fixed"
+[[ -f $d && ! -L $d ]] && same "$d" etc/upower-critical.conf \
+  || fail "a symlink in the drop-in's place is replaced, not written through"
+gate "$g/fixed"; [[ -f $d ]] || fail "setup: drop-in present before no-source"
+gate "$g/fixed" "$g/no-such-source"
+[[ ! -e $d ]] || fail "no source file, no drop-in"
+pass "the upower critical-action gate places the 3 % PowerOff drop-in only with linux-omamobile#262"
