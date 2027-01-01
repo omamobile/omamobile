@@ -27,7 +27,7 @@
       {
         "id": "apps",
         "title": "Apps",
-        "detail": "Installed apps, open them, package and version",
+        "detail": "Installed apps: open, stop, uninstall, package and version",
         "icon": "system",
         "page": "apps"
       },

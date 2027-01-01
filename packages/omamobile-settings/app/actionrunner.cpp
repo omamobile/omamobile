@@ -18,6 +18,7 @@ struct ToolLimits {
     qsizetype maxOutput = 4096;    // bytes of stdout read; the rest is dropped
     int timeoutMs = 20000;         // killed after this
     QHash<QString, int> slowVerbs; // first argument -> its own timeout in ms
+    bool appIdArg = false;         // the second argument is a desktop ID, not a plain word
 };
 
 const QHash<QString, ToolLimits> &toolLimits() {
@@ -26,7 +27,11 @@ const QHash<QString, ToolLimits> &toolLimits() {
         {"charge", {}},
         {"accessibility", {}},
         // the Apps list can be up to 64 KiB (backends/apps.sh cuts it below that)
-        {"apps", {2, 65536, 20000, {}}},
+        {"apps", {2, 65536, 20000, {}, true}},
+        // appmgr: state runs pacman's dry run and lists every package that would go, stop waits up to 25 s for the
+        // app's units to end. remove: the checks before (up to about 60 s), systemctl start (cut at 350 s: systemd's 25 s for the PIN
+        // and the unit's 320 s limit), the checks after (up to about 25 s): 480 s
+        {"appmgr", {3, 65536, 60000, {{"remove", 480000}}, true}},
         {"services", {3, 4096, 50000, {}}}, // eight units to ask, and a start waits for its service
     };
     return table;
@@ -51,8 +56,8 @@ int ActionRunner::run(const QString &tool, const QStringList &args) {
     const int timeoutMs = args.isEmpty() ? lim.timeoutMs : lim.slowVerbs.value(args.first(), lim.timeoutMs);
     for (qsizetype i = 0; i < args.size(); ++i) {
         const QString &a = args.at(i);
-        // apps: the verb is a word, the second argument a desktop ID
-        const bool ok = (tool == "apps" && i == 1) ? appId.match(a).hasMatch() && !a.contains(QLatin1String("..")) : word.match(a).hasMatch();
+        // apps, appmgr: the verb is a word, the second argument a desktop ID (appmgr's third is a word too; the backend checks that it is a hash)
+        const bool ok = (lim.appIdArg && i == 1) ? appId.match(a).hasMatch() && !a.contains(QLatin1String("..")) : word.match(a).hasMatch();
         if (!ok) return fail("bad argument");
     }
     auto *p = new QProcess(this);

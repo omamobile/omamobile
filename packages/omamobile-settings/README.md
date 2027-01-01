@@ -51,8 +51,19 @@ An Apps page lists the apps the app drawer shows (the same desktop entries, Hidd
 filters and Omarchy's `launcher.hides`), and for one app shows its package, version and installed size from pacman
 (`pacman -Qo`, `-Qi`, read-only) and an Open button (`omamobile-launch`, `gtk-launch` without it). The page runs
 `backends/apps.sh`; the list loads only when the page opens, shows the last saved list
-(`~/.cache/omamobile/apps.json`) at once and replaces it with a fresh scan at nice 10 and idle I/O. Uninstalling is not
-offered: removing a package can take parts of the phone's system with it.
+(`~/.cache/omamobile/apps.json`) at once and replaces it with a fresh scan at nice 10 and idle I/O. Stop for this session
+(`backends/appmgr.sh`) stops only the app's own units in `app*.slice`, in the user session; an app whose program another
+entry also runs is found only when it was started from the drawer or under its own ID. Stop on a browser or a terminal
+also ends what runs inside its unit, such as web apps.
+
+Uninstall opens a question in the middle of the screen with everything that goes (pacman's own dry run) and how to get it
+back. Removing a package needs the admin PIN, every time: the polkit rule `50-omamobile-app-remove.rules` answers
+`AUTH_ADMIN` for the active local user's `systemctl start` of `omamobile-app-remove@PKG:HASH.service` and nothing else. That
+root unit (`libexec/app-remove`) checks the package again after the PIN and removes it through Omarchy's `omarchy-pkg-drop`
+only when the list is still the one you confirmed. It refuses anything another package needs, Omarchy's default packages and
+the globs in `vendor/app-protected` (the phone's system, and omaphone, omamessages and omacam). systemd gives the PIN prompt
+25 seconds; with no PIN nothing is removed. Web apps, terminal app launchers and launchers in your own folder are your own
+files, so they go without a PIN.
 The hidden rules are copied from Omarchy's `shell/services/hidden-entries.sh` and `shell/services/AppLibrary.qml`
 (under `/usr/share/omarchy`); when those change, update `apps.sh` to match.
 
@@ -64,7 +75,7 @@ that is down (after `reset-failed`, so one that crashed too often isn't refused)
 polkit rule `50-omamobile-settings-services.rules` lets the active local user in `wheel` start and reset-failed four
 system units and nothing else: no stop, no restart. Sound is the user's own systemd and needs no rule.
 
-Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management (beyond the Apps list) and
+Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management beyond Stop and Uninstall, and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.
 

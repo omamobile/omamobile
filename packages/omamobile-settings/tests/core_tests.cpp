@@ -39,6 +39,14 @@ private slots:
                        "  info) printf '{\"id\":\"%s\",\"name\":\"B\",\"icon\":\"b\",\"path\":\"/x\",\"package\":\"bpkg\",\"version\":\"1-1\",\"size\":\"1.0 MiB\"}\\n' \"$2\" ;;\n"
                        "  *) printf '{\"args\":\"%s\"}\\n' \"$*\" ;;\n"
                        "esac\n");
+            QFile mgr(stubs(it.key()) + "/appmgr.sh");
+            QVERIFY(mgr.open(QIODevice::WriteOnly));
+            mgr.write("case $1 in\n"
+                      "  state) printf '{\"id\":\"%s\",\"kind\":\"package\",\"package\":\"bpkg\",\"units\":[%s],\"removable\":true,\"why\":\"\",\"targets\":[{\"name\":\"bpkg\",\"version\":\"1-1\",\"protected\":false,\"why\":\"\"}],\"required_by\":\"\",\"optional_for\":\"\",\"hash\":\"00112233445566ff\",\"reinstall\":\"sudo pacman -S bpkg\"}\\n' \"$2\" \"$([ -e \"${0%/*}/stopped\" ] || echo '\"app-x-b-1.scope\"')\" ;;\n"
+                      "  remove) printf '%s\\n' \"$*\" > \"${0%/*}/removed\"; printf '{\"ok\":true,\"kind\":\"package\",\"reinstall\":\"sudo pacman -S bpkg\"}\\n' ;;\n"
+                      "  stop) printf '%s\\n' \"$*\" > \"${0%/*}/stopped\"; printf '{\"ok\":true,\"stopped\":[\"app-x-b-1.scope\"]}\\n' ;;\n"
+                      "  *) printf '{\"args\":\"%s\"}\\n' \"$*\" ;;\n"
+                      "esac\n");
             QFile a(stubs(it.key()) + "/accessibility.sh");
             QVERIFY(a.open(QIODevice::WriteOnly));
             a.write(it.key() == "on"
@@ -129,7 +137,7 @@ private slots:
         QCOMPARE(backend.rows().size(), 1);
         QCOMPARE(backend.rows().first().toMap()["id"].toString(), QString("apps"));
     }
-    void runnerTakesAppIdsOnlyForApps() {
+    void runnerTakesAppIdsForApps() {
         ActionRunner runner;
         runner.setBackendDir(stubs("on"));
         QSignalSpy done(&runner, &ActionRunner::finished);
@@ -144,6 +152,174 @@ private slots:
         for (const auto &call : done) {
             const int id = call.at(2).toInt();
             if (id == ok) QCOMPARE(call.at(1).toMap().value("args").toString(), QString("open org.a.B"));
+            else if (id == tooMany) QCOMPARE(call.at(1).toMap().value("error").toString(), QString("unknown action"));
+            else { QVERIFY(bad.contains(QString::number(id))); QCOMPARE(call.at(1).toMap().value("error").toString(), QString("bad argument")); }
+        }
+    }
+    void appsPageUninstallWizardSendsTheShownHash() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        Backend backend;
+        backend.setBackendDir(stubs("off"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        engine.addImageProvider(QStringLiteral("appicon"), new AppIconProvider);
+        QQmlComponent component(&engine, QUrl("qrc:/AppsPage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        QTRY_VERIFY(!page->property("scanning").toBool());
+        QFile::remove(stubs("on") + "/removed");
+        QMetaObject::invokeMethod(page.get(), "showApp", Q_ARG(QVariant, page->property("apps").toList().at(0)));
+        QTRY_COMPARE(page->property("mgr").toMap().value("hash").toString(), QString("00112233445566ff"));
+        // the wizard: Uninstall... opens the confirm step, nothing is removed before Uninstall
+        QObject *open = page->findChild<QObject *>("uninstallApp");
+        QVERIFY(open && open->property("enabled").toBool());
+        QMetaObject::invokeMethod(open, "clicked");
+        QCOMPARE(page->property("wizard").toString(), QString("confirm"));
+        // Cancel and Back leave the question without removing anything
+        QMetaObject::invokeMethod(page->findChild<QObject *>("cancelUninstall"), "clicked");
+        QCOMPARE(page->property("wizard").toString(), QString());
+        QMetaObject::invokeMethod(open, "clicked");
+        QMetaObject::invokeMethod(page.get(), "goBack");
+        QCOMPARE(page->property("wizard").toString(), QString());
+        QVERIFY(page->property("canGoBack").toBool());
+        QMetaObject::invokeMethod(open, "clicked");
+        QVERIFY(!QFile::exists(stubs("on") + "/removed"));
+        QMetaObject::invokeMethod(page->findChild<QObject *>("confirmUninstall"), "clicked");
+        QTRY_COMPARE(page->property("wizard").toString(), QString("done"));
+        QVERIFY(page->property("doneText").toString().contains("sudo pacman -S bpkg"));
+        QFile f(stubs("on") + "/removed");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(f.readAll()).trimmed(), QString("remove org.a.B 00112233445566ff"));
+        // back from the result goes to the list
+        QMetaObject::invokeMethod(page.get(), "goBack");
+        QVERIFY(!page->property("canGoBack").toBool());
+    }
+    void uninstallQuestionIsCentredAndSaysWhyItFailed() {
+        // a backend whose remove ends without the PIN, and an app that takes many packages with it
+        QVERIFY(QDir(m_stubs.path()).mkpath("nopin"));
+        QFile::copy(stubs("on") + "/apps.sh", stubs("nopin") + "/apps.sh");
+        QFile mgr(stubs("nopin") + "/appmgr.sh");
+        QVERIFY(mgr.open(QIODevice::WriteOnly));
+        mgr.write("case $1 in\n"
+                  "  state) t=; for i in $(seq 1 60); do t+=\"${t:+,}{\\\"name\\\":\\\"lib-with-a-long-name-$i\\\",\\\"version\\\":\\\"1.0-1\\\",\\\"protected\\\":false,\\\"why\\\":\\\"\\\"}\"; done\n"
+                  "    printf '{\"id\":\"%s\",\"kind\":\"package\",\"package\":\"bpkg\",\"units\":[],\"removable\":true,\"why\":\"\",\"targets\":[%s],\"required_by\":\"\",\"optional_for\":\"\",\"hash\":\"00112233445566ff\",\"reinstall\":\"\"}\\n' \"$2\" \"$t\" ;;\n"
+                  "  remove) printf '{\"error\":\"The PIN was not entered, so nothing was removed.\"}\\n' ;;\n"
+                  "esac\n");
+        mgr.close();
+        ActionRunner runner;
+        runner.setBackendDir(stubs("nopin"));
+        Backend backend;
+        backend.setBackendDir(stubs("off"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        engine.addImageProvider(QStringLiteral("appicon"), new AppIconProvider);
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport QtQuick.Controls\nApplicationWindow { width: 400; height: 800; visible: true; property int escapes: 0\n"
+                          "Shortcut { sequence: \"Escape\"; onActivated: escapes++ }\n"
+                          "Loader { objectName: \"loader\"; anchors.fill: parent; anchors.margins: 20; source: \"qrc:/AppsPage.qml\" } }", QUrl("qrc:/"));
+        std::unique_ptr<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        QObject *page = window->findChild<QObject *>("appsPage");
+        QVERIFY(page);
+        QTRY_VERIFY(!page->property("scanning").toBool());
+        QMetaObject::invokeMethod(page, "showApp", Q_ARG(QVariant, page->property("apps").toList().at(0)));
+        QTRY_COMPARE(page->property("mgr").toMap().value("hash").toString(), QString("00112233445566ff"));
+        QObject *question = page->findChild<QObject *>("uninstallQuestion");
+        QVERIFY(question && !question->property("opened").toBool());
+        QMetaObject::invokeMethod(page->findChild<QObject *>("uninstallApp"), "clicked");
+        QTRY_VERIFY(question->property("opened").toBool());
+        QVERIFY(question->property("modal").toBool());
+        // centred, and all of it on the screen however long the list is: the list scrolls, the buttons stay
+        const auto num = [question](const char *name) { return question->property(name).toDouble(); };
+        QTRY_VERIFY(num("height") > 500 && num("height") <= 800 - 30);
+        QVERIFY(qAbs(num("x") + num("width") / 2 - 200) <= 1);
+        QVERIFY(qAbs(num("y") + num("height") / 2 - 400) <= 1);
+        QObject *body = question->findChild<QObject *>("questionBody");
+        QVERIFY(body && body->property("contentHeight").toDouble() > body->property("height").toDouble());
+        // Escape (what the phone's back swipe sends) closes the question; the window's own Escape stays out of it
+        auto *win = qobject_cast<QQuickWindow *>(window.get());
+        QVERIFY(win && QTest::qWaitForWindowExposed(win));
+        win->requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), win);
+        QTest::keyClick(win, Qt::Key_Escape);
+        QTRY_VERIFY(!question->property("opened").toBool());
+        QCOMPARE(page->property("wizard").toString(), QString());
+        QCOMPARE(window->property("escapes").toInt(), 0);
+        QTest::keyClick(win, Qt::Key_Escape);
+        QCOMPARE(window->property("escapes").toInt(), 1);
+        QMetaObject::invokeMethod(page->findChild<QObject *>("uninstallApp"), "clicked");
+        QTRY_VERIFY(question->property("opened").toBool());
+        QMetaObject::invokeMethod(question->findChild<QObject *>("confirmUninstall"), "clicked");
+        QCOMPARE(page->property("wizard").toString(), QString("removing"));
+        QVERIFY(question->findChild<QObject *>("removingText")->property("text").toString().contains("PIN within 25 seconds"));
+        // the PIN window takes the focus and gives it back: nothing is asked about the app meanwhile
+        QMetaObject::invokeMethod(page, "refreshMgr");
+        QCOMPARE(page->property("mgrReq").toInt(), -1);
+        // Back while it runs does nothing
+        QMetaObject::invokeMethod(page, "goBack");
+        QCOMPARE(page->property("wizard").toString(), QString("removing"));
+        QTRY_COMPARE(page->property("wizard").toString(), QString("failed"));
+        QVERIFY(question->property("opened").toBool());
+        QCOMPARE(question->findChild<QObject *>("doneText")->property("text").toString(), QString("The PIN was not entered, so nothing was removed."));
+        QMetaObject::invokeMethod(question->findChild<QObject *>("closeUninstall"), "clicked");
+        QTRY_VERIFY(!question->property("opened").toBool());
+        QVERIFY(page->property("canGoBack").toBool());   // still on the app's page
+    }
+    void appsPageStopsTheApp() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        Backend backend;
+        backend.setBackendDir(stubs("off"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        engine.addImageProvider(QStringLiteral("appicon"), new AppIconProvider);
+        QQmlComponent component(&engine, QUrl("qrc:/AppsPage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        QTRY_VERIFY(!page->property("scanning").toBool());
+        QFile::remove(stubs("on") + "/stopped");
+        QMetaObject::invokeMethod(page.get(), "showApp", Q_ARG(QVariant, page->property("apps").toList().at(0)));
+        QTRY_COMPARE(page->property("mgr").toMap().value("units").toList().size(), 1);
+        QObject *stop = page->findChild<QObject *>("stopApp");
+        QVERIFY(stop && stop->property("enabled").toBool());
+        QMetaObject::invokeMethod(stop, "clicked");
+        QVERIFY(!stop->property("enabled").toBool()); // no second stop while the first one runs
+        QVERIFY(!page->findChild<QObject *>("uninstallApp")->property("enabled").toBool()); // and no uninstall
+        QTRY_COMPARE(page->property("mgrStatus").toString(), QString("Stopped."));
+        QVERIFY(!stop->property("enabled").toBool());
+        QTRY_VERIFY(!page->property("mgrBusy").toBool()); // asked again: nothing is left to stop
+        QCOMPARE(page->property("mgr").toMap().value("units").toList().size(), 0);
+        QVERIFY(!stop->property("enabled").toBool());
+        QCOMPARE(page->property("mgrStatus").toString(), QString("Stopped."));
+        QFile f(stubs("on") + "/stopped");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(f.readAll()).trimmed(), QString("stop org.a.B"));
+        // the app was opened again: coming back to the page asks again and "Stopped." goes away
+        QVERIFY(QFile::remove(stubs("on") + "/stopped"));
+        QMetaObject::invokeMethod(page.get(), "refreshMgr");
+        QCOMPARE(page->property("mgrStatus").toString(), QString());
+        QTRY_VERIFY(stop->property("enabled").toBool());
+    }
+    void runnerTakesAppmgrArguments() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        QSignalSpy done(&runner, &ActionRunner::finished);
+        const int ok = runner.run("appmgr", {"stop", "org.a.B"});
+        QStringList bad;
+        bad << QString::number(runner.run("appmgr", {"stop", "../x"}));
+        bad << QString::number(runner.run("appmgr", {"stop", "a;b"}));
+        bad << QString::number(runner.run("appmgr", {"remove", "../x", "00112233445566ff"}));
+        bad << QString::number(runner.run("appmgr", {"remove", "org.a.B", "0011223344556677ff"}));  // 18 digits
+        bad << QString::number(runner.run("appmgr", {"remove", "org.a.B", "a;b"}));
+        const int tooMany = runner.run("appmgr", {"remove", "a", "b", "c"});
+        QTRY_COMPARE(done.count(), bad.size() + 2);
+        for (const auto &call : done) {
+            const int id = call.at(2).toInt();
+            if (id == ok) QCOMPARE(call.at(1).toMap().value("ok").toBool(), true);
             else if (id == tooMany) QCOMPARE(call.at(1).toMap().value("error").toString(), QString("unknown action"));
             else { QVERIFY(bad.contains(QString::number(id))); QCOMPARE(call.at(1).toMap().value("error").toString(), QString("bad argument")); }
         }
@@ -186,10 +362,12 @@ private slots:
         const QVariant odd = QVariantMap{{"id", "My App"}, {"name", "My App"}, {"icon", ""}, {"open", false}};
         QMetaObject::invokeMethod(page.get(), "showApp", Q_ARG(QVariant, odd));
         QVERIFY(!page->property("infoBusy").toBool());
+        QVERIFY(!page->property("mgrBusy").toBool());
         QVERIFY(page->property("infoStatus").toString().contains("Open it from the app drawer"));
         QCOMPARE(page->property("infoReq").toInt(), -1);
         QTest::qWait(300);   // the earlier info answer arrives now
         QCOMPARE(page->property("info").toMap().value("package").toString(), QString());
+        QVERIFY(page->property("mgr").toMap().isEmpty());
         QVERIFY(page->property("infoStatus").toString().contains("Open it from the app drawer"));
     }
     void backLeavesAnAppsDetailFirst() {
@@ -725,7 +903,7 @@ private slots:
         QCOMPARE(backend.page(), QString("about"));
     }
 private:
-    // Stand-ins for backends/charge.sh, backends/accessibility.sh and backends/apps.sh, so no test reads a backend
+    // Stand-ins for backends/charge.sh, backends/accessibility.sh, backends/apps.sh and backends/appmgr.sh, so no test reads a backend
     // installed on the host: "on" answers like a phone with a declared charge limit and both Omarchy accessibility
     // commands, "off" like one with neither; both answer the same two apps.
     QString stubs(const QString &name) const { return m_stubs.filePath(name); }
