@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel Fold inner display: DECON0 → DSIM0 → ANA6707 under KMS
 
-Status (2027-01-01): built; the two C files build clean with `W=1`, and the binding and the felix DTB pass `dt_binding_check` and `CHECK_DTBS` against the panel, DECON and DSIM schemas; the overlay applies to the built DTB. Kernel branch `omamobile-felix-display` (local, head `975b51860`: binding, panel driver, gs-decon, DTS description, DTS enable) on `github/omamobile` @ `0ae2eef90`, worktree `~/omamobile-kernel/wt-felix-display`, output `~/omamobile-kernel/out-felix-display`. The board DTS describes the panel and DECON0's buffers, disabled. `overlays/inner-display.dtso` enables them for the gates below. **D1 to D4 passed** (2027-01-01, see Results): gs-decon drives the inner panel, with brightness and a real DPMS off (trigger masked). Packaged offline, not yet on the phone ("Once D4 passes"). **Next:** install the package and a kernel with the DTS change, then D5.
+Status (2027-01-01): built; the two C files build clean with `W=1`, and the binding and the felix DTB pass `dt_binding_check` and `CHECK_DTBS` against the panel, DECON and DSIM schemas; the overlay applies to the built DTB. Kernel branch `omamobile-felix-display` (local, head `975b51860`: binding, panel driver, gs-decon, DTS description, DTS enable) on `github/omamobile` @ `0ae2eef90`, worktree `~/omamobile-kernel/wt-felix-display`, output `~/omamobile-kernel/out-felix-display`. The board DTS describes the panel and DECON0's buffers, disabled. `overlays/inner-display.dtso` enables them for the gates below. **D1 to D4 passed** (2027-01-01, see Results): gs-decon drives the inner panel, with brightness and a real DPMS off (trigger masked). Packaged and running on the phone from the board file and `omamobile-device-felix` 0.1.12 alone (see Results, "The packaged boot"). **Next:** D5 (120 Hz).
 
 The goal, in order:
 
@@ -226,3 +226,14 @@ Still to do on the phone, each the owner's call:
   - `bl_power` 4, 5 s, 0.
 - **The kernel.** While off, `stats` read `trigger_masked 1`, and the frame counter stopped: it stayed at 8636 from +2 s to +5 s on the first run. After `enable`, frames and flips resumed with `trigger_masked 0`. On the re-run, Hyprland's last commits before the mask took about 20 more flips. Every write was accepted. `flip_timeouts` stayed 0 throughout, and the log had no DSI, DECON or panel error.
 - **What the owner saw.** The owner missed the first run (10:45) and watched the re-run (10:46:38–10:47:05). The inner panel went dark at each of the three steps (the cover too at the DPMS step), and came back showing the session correctly each time, with no stale frame, garbage or flicker.
+
+### The packaged boot, 2027-01-01: passed
+
+- **The setup.** `omamobile-device-felix` 0.1.12 was installed on the phone with `tools/phone-install-package`, and `/etc/modprobe.d/omamobile-felix-display-bringup.conf` was deleted, leaving `modprobe -c` with the package's two options only. Then the images were pushed: the kernel branch's head `975b51860`, release `7.3.0-rc6-omamobile-push1-g975b5186086f`, with no overlay and the display enabled by the board file.
+- **The result.**
+  - The takeover: slot B; "flip-only KMS on DECON0, 1840x2208, up to 60 Hz"; outputs `card0-Unknown-1` and `card3-DSI-1`.
+  - The settings: `allow_tx` Y, `screen_off` 1, `stage` 2.
+  - The backlight: brightness 1023.
+  - The flips: 239, with 0 timeouts and 0 late, and a maximum latency of 16.5 ms.
+  - `tools/phone-smoke`: every required check passed, and its "not ok" lines are the known `cma` and plymouth ones.
+- **Still open.** The overlay stays in the tree until the kernel branch is published.

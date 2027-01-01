@@ -3,6 +3,21 @@
 
 Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the first-light record.
 
+## 2027-01-01: the inner panel under gs-decon, and a fallback that cost nothing
+
+- **The inner panel is KMS.**
+  - What the kernel does: `gs-decon` takes the inner panel over from its simpledrm device, and `panel-samsung-ana6707` exposes its brightness as `/sys/class/backlight/1c2c0000.dsi.0`. The cover stays on simpledrm.
+  - What was tested: brightness steps, brightness 0, `bl_power`, and DPMS off and on with DECON0's trigger masked all worked on the phone. Hyprland drives it at 60 Hz with no flip timeouts.
+  - The record: gates D1–D4 and the facts are in [DISPLAY-PLAN](DISPLAY-PLAN.md).
+  - Shipped by: `linux-omamobile` branch `omamobile-felix-display` (local, head `975b5186`) and `omamobile-device-felix` 0.1.12 (`allow_tx=1`, `screen_off=1`).
+  - The final check: on `7.3.0-rc6-omamobile-push1-g975b5186086f`, slot B, with no overlay and no `/etc/modprobe.d` bring-up file, the board file and the package alone brought it up. `tools/phone-smoke` passed every required check.
+- **ABL names both panels on the command line:** `exynos_drm.panel_name=dsim0:samsung-ana6707-f10` and `exynos_drm.sec_panel_name=dsim1:ea8182-f10`. The inner panel's build code (`0xDB`) reads `0x84`, which is not in Google's revision map.
+- **Slot B ran out of tries.** A plain `systemctl reboot` landed in stock's recovery on slot A ("Try again" or "Factory data reset"). The owner chose neither and reached fastboot with the buttons. `slot-retry-count:b` read 0, and the journal shows no Linux boot between the last B boot and the fallback.
+  - `fastboot --set-active=b` restored 3 tries.
+  - Count the boots: every slot B boot spends one, because nothing marks B successful on felix.
+  - Restore the tries from fastboot before the third.
+- **A fresh NV backup.** After that stock boot, `efs`, `efs_backup`, `modem_userdata` and `persist` differed from the 2026-12-31 backup (`modem_a`/`modem_b` matched). A new read-only backup was taken the same day, and both are kept off the repository. It is the baseline from now on.
+
 ## 2026-12-31: a second Fold, stock on slot A, installed by `tools/install-phone`
 
 - **Another phone.** Not the phone of the entries below. It came from GrapheneOS: bootloader unlocked, Google's factory image CP4A.261205.008.B2 flashed with `flash-all.sh`, bootloader `felix-17.0-16466937`. The stock facts below still hold: board id `0x30606`, rev `0x10000`, dtbo index 10, SoC rev 2 (B0).
