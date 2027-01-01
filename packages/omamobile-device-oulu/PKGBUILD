@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-device-oulu
+pkgver=$(cat "${startdir:-.}/version")  # 0.2.4
+pkgrel=5
+pkgdesc="Omamobile support for the Moto Edge 2025 (oulu, MediaTek MT6878): descriptor, base and camera userspace configs and read-only Wi-Fi NVRAM extraction"
+arch=(aarch64)
+url="https://github.com/derekross/omamobile"
+license=(MIT)
+depends=(bash coreutils systemd omamobile-keyring python python-gobject util-linux
+         bluez bluez-utils networkmanager wpa_supplicant geoclue upower
+         pipewire wireplumber alsa-lib alsa-ucm-conf swh-plugins
+         iio-sensor-proxy gpsd
+         'libcamera>=0.7.2-4.25' 'libcamera-ipa>=0.7.2-4.25')
+optdepends=('libcamera-tools: cam for on-device probe/enumeration'
+            'v4l-utils: v4l2-ctl and media-ctl for on-device probe/validation')
+provides=(omamobile-device)
+conflicts=(omamobile-device omamobile-sensors)
+backup=(etc/pacman.d/omamobile-mirrorlist
+        etc/ssh/sshd_config.d/05-omamobile-oulu.conf
+        etc/geoclue/conf.d/95-omamobile-oulu.conf
+        etc/sysconfig/gpsd
+        etc/libcamera/configuration.yaml
+        etc/libcamera/ipa/simple/imx896.yaml)
+install=omamobile-device-oulu.install
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  "$startdir/install" "$pkgdir"
+}
