@@ -3,7 +3,7 @@
 
 Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the first-light record.
 
-## 2027-01-01: NFC
+## 2027-01-01: NFC, and the first sleeps
 
 - **NFC reads tags.** The controller is the NCI side of an ST54J-family combo (stock loads `st21nfc` and `st54spi`) at `0x08` on I2C 8, the torch's bus: IRQ gpa9-1, reset gph1-5 (HSI1), reference clock the PMU's CLKOUT1 pad. These are the lines and the address of Google's `gs201-felix-nfc.dtsi`, and the Pixel 7 Pro's, so the node is cheetah's and mainline `st-nci` drives it.
   - With `overlays/nfc-test.dtso` and `st_nci_i2c` blacklisted for the boot, on `7.3.0-rc6-omamobile-push1-g99fe0835f93c`: the HSI1 pin controller probed with no abort (no power domain on gs201, `clk_ignore_unused`). gph1-5 read output high and gph1-4 (the eSE reset) output low, as ABL left them; gph1-4 never changed. `0-0008` sat unbound.
@@ -11,7 +11,13 @@ Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the
   - A poll activated an ISO-DEP tag on NFC-A with a 7-byte ID (`RF_INTF_ACTIVATED_NTF`, `61 05`). A tag an iPhone doesn't read either gave nothing. While polling, the controller sends ST's proprietary notifications (`6f ...`), about 5 a second, as cheetah's "unsupported ntf opcode" lines.
   - `nfctool -l` from a second process doesn't list a tag the polling process found: read the polling `nfctool`'s own output.
   - Kernel: `linux-omamobile` branch `omamobile-felix-nfc` (local, on `omamobile-felix-torch`): `99fe0835f` describes the node disabled, `1fdf6011a` enables it with the HSI1 pin controller.
-  - Not yet: neard and `omamobile-nfc-open` are off on felix (the package enables no service), and a sleep with neard polling has not been tried; on the Pixel 9a that reset the phone.
+  - Not yet: neard and `omamobile-nfc-open` are off on felix (the package enables no service).
+- **The first sleeps, and NFC across them.** `/sys/power/mem_sleep` defaults to `deep`, which gs201 can't wake from; each sleep below was `s2idle`, RTC-woken at 30 s through `systemctl suspend`, on the cable, same boot (`7.3.0-rc6-omamobile-push1-g99fe0835f93c`).
+  - NFC powered down, neard off: entered and woke 29 s later on the main PMIC's interrupt (the RTC alarm), no UFS error, every driver still bound; the owner woke, unlocked and touched both screens after it.
+  - neard polling through the sleep: it woke the same way, but NFC's interrupt then fired about 10,000 times a second, every read idle (no frame), until the poll loop was stopped; a new poll was normal. No error is logged: the raw link's read drops an idle read silently and the level interrupt stays raised.
+  - With `omamobile-felix-nfc`, the 8 Pro's hook (stop the poll loop before, start it after), and `MemorySleepMode=s2idle` with `mem_sleep` set back to `deep` first: the sleep was `s2idle`, no storm, polling again after the wake, and neard then read the ISO-DEP tag (Type 4A).
+  - neard's poll is busy only for its first 3 s (about 22 interrupts), then quiet, with or without a sleep; a tag is still found in the quiet phase.
+  - Shipped in `omamobile-device-felix` 0.1.17 (hook, drop-in). The test had both hand-copied (`/usr/lib/systemd/system-sleep/omamobile-felix-nfc`, `/etc/systemd/sleep.conf.d/10-omamobile.conf`): remove them before installing the package.
 
 ## 2027-01-01: the rear torch
 

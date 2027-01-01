@@ -63,6 +63,8 @@ for f in usr/bin/reboot-to \
          usr/lib/systemd/logind.conf.d/10-omamobile-lid.conf \
          usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf \
          usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf \
+         usr/lib/systemd/sleep.conf.d/10-omamobile.conf \
+         usr/lib/systemd/system-sleep/omamobile-felix-nfc \
          usr/lib/modprobe.d/omamobile-max77759.conf \
          usr/lib/modprobe.d/omamobile-charger.conf \
          usr/lib/modprobe.d/omamobile-display.conf \
@@ -72,6 +74,12 @@ for f in usr/bin/reboot-to \
          etc/pacman.d/omamobile-mirrorlist; do
   [[ -f $tmp/root/$f ]] || fail "install stages $f"
 done
+grep -qx 'MemorySleepMode=s2idle' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" \
+  || fail "suspend must use s2idle: the kernel's default is deep, which gs201 can't wake from"
+[[ -x $tmp/root/usr/lib/systemd/system-sleep/omamobile-felix-nfc ]] || fail "the NFC sleep hook is not executable"
+bash -n vendor/systemd/system-sleep/omamobile-felix-nfc || fail "the NFC sleep hook parses"
+test/nfc-sleep || fail "test/nfc-sleep"
+pass "suspend is s2idle, and NFC's poll loop stops across it"
 grep -q 'KERNEL=="sda", MODE="0000"' "$tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules" \
   || fail "the whole-disk node is made inaccessible"
 grep -q 'ID_PART_ENTRY_NAME}!="userdata"' "$tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules" \
