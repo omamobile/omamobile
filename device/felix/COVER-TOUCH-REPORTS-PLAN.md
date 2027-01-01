@@ -326,7 +326,7 @@ The driver may request `gpa6-7` only after controller-ready, and only level-low,
 
 ## Results
 
-2027-01-01. Step 9 on the second Fold, agreed by its owner. Release `7.3.0-rc6-omamobile-push1-g54722bfdf05f` (kernel branch `omamobile-felix-display`, "Input: salixp: report through the attention line"), with `cover-touch` in both DTB copies and `salixp` blacklisted. The NV partitions matched the 2027-01-01 backup before the boot.
+2027-01-01. Step 9 on the second Fold, agreed by its owner. Release `7.3.0-rc6-omamobile-push1-g54722bfdf05f` (kernel branch `omamobile-felix-display`, "Input: salixp: report through the attention line", signed off as `1709bcd70`; the enable is `567a0dbb7`), with `cover-touch` in both DTB copies and `salixp` blacklisted. The NV partitions matched the 2027-01-01 backup before the boot.
 
 - **The change:** SALIXP requests `gpa6-7` level-low after the scan echo (`IRQF_NO_AUTOEN`, enabled once requested), and its thread drains the FIFO as the poll did. Stock's ftm5 (`touch/ftm5/`, tag `android-14.0.0_r0.102`) enables the line only on the host side after sense on; `ADDR_IER` is defined in `ftsHardware.h` and never written, so nothing new is sent to the controller. 100 empty interrupts in a row mask the line and fall back to the poll. ALIX keeps the poll.
 - **The load:** both cluster watchdogs inactive, the kmsg stream, the feeder and the 90 s dead-man armed, then `modprobe salixp`. A fresh SSH login answered, and both were stopped. The probe lines were step 8's, with `sense echo yes events 3`.

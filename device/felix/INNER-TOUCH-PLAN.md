@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel Fold inner touch: ST FST2 on SPI0
 
-Status (2027-01-01): **T1, T2 and T3 passed**: the inner touch loads at boot from the board file and `omamobile-device-felix` 0.1.15, with no overlay and no bring-up file. Kernel branch `omamobile-felix-display` (local), commits `b0ffcd392`..`a4ae4f87d` on `767c2f638`, without the human sign-off yet; worktree `~/omamobile-kernel/wt-felix-display`, output `~/omamobile-kernel/out-felix-display`.
-- **Checks passed:** `W=1` and checkpatch `--strict` are clean on the driver; `dt_binding_check` passes, style check included; `kernel-pr-check` fails only on the missing human `Signed-off-by`.
-- **Next:** the owner's sign-off, then publishing; `overlays/inner-touch.dtso` goes once the kernel change is published.
+Status (2027-01-01): **T1, T2 and T3 passed**: the inner touch loads at boot from the board file and `omamobile-device-felix` 0.1.15, with no overlay and no bring-up file. Kernel branch `omamobile-felix-display` (local), commits `7ef21fa99`..`e0838733f` on `767c2f638`, signed off; worktree `~/omamobile-kernel/wt-felix-display`, output `~/omamobile-kernel/out-felix-display`.
+- **Checks passed:** `W=1` and checkpatch `--strict` are clean on the driver; `dt_binding_check` passes, style check included; `kernel-pr-check` passed everything but the sign-off, since added.
+- **Next:** publishing; `overlays/inner-touch.dtso` goes once the kernel change is published.
 
 ## Sources
 
