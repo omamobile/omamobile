@@ -51,8 +51,11 @@ An Apps page lists the apps the app drawer shows (the same desktop entries, Hidd
 filters and Omarchy's `launcher.hides`), and for one app shows its package, version and installed size from pacman
 (`pacman -Qo`, `-Qi`, read-only) and an Open button (`omamobile-launch`, `gtk-launch` without it). The page runs
 `backends/apps.sh`; the list loads only when the page opens, shows the last saved list
-(`~/.cache/omamobile/apps.json`) at once and replaces it with a fresh scan at nice 10 and idle I/O. Uninstalling is not
-offered: removing a package can take parts of the phone's system with it.
+(`~/.cache/omamobile/apps.json`) at once and replaces it with a fresh scan at nice 10 and idle I/O. Stop for this session
+(`backends/appmgr.sh`) stops only the app's own units in `app*.slice`, in the user session; an app whose program another
+entry also runs is found only when it was started from the drawer or under its own ID. Stop on a browser or a terminal
+also ends what runs inside its unit, such as web apps. Uninstalling is not offered: removing a package can take parts of
+the phone's system with it. For an app from a package the page shows the `sudo pacman -R` command to run from a terminal.
 The hidden rules are copied from Omarchy's `shell/services/hidden-entries.sh` and `shell/services/AppLibrary.qml`
 (under `/usr/share/omarchy`); when those change, update `apps.sh` to match.
 
@@ -64,7 +67,7 @@ that is down (after `reset-failed`, so one that crashed too often isn't refused)
 polkit rule `50-omamobile-settings-services.rules` lets the active local user in `wheel` start and reset-failed four
 system units and nothing else: no stop, no restart. Sound is the user's own systemd and needs no rule.
 
-Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management (beyond the Apps list) and
+Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management beyond Stop and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.
 

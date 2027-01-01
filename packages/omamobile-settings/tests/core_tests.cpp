@@ -39,6 +39,13 @@ private slots:
                        "  info) printf '{\"id\":\"%s\",\"name\":\"B\",\"icon\":\"b\",\"path\":\"/x\",\"package\":\"bpkg\",\"version\":\"1-1\",\"size\":\"1.0 MiB\"}\\n' \"$2\" ;;\n"
                        "  *) printf '{\"args\":\"%s\"}\\n' \"$*\" ;;\n"
                        "esac\n");
+            QFile mgr(stubs(it.key()) + "/appmgr.sh");
+            QVERIFY(mgr.open(QIODevice::WriteOnly));
+            mgr.write("case $1 in\n"
+                      "  state) printf '{\"id\":\"%s\",\"name\":\"B\",\"package\":\"bpkg\",\"units\":[%s]}\\n' \"$2\" \"$([ -e \"${0%/*}/stopped\" ] || echo '\"app-x-b-1.scope\"')\" ;;\n"
+                      "  stop) printf '%s\\n' \"$*\" > \"${0%/*}/stopped\"; printf '{\"ok\":true,\"stopped\":[\"app-x-b-1.scope\"]}\\n' ;;\n"
+                      "  *) printf '{\"args\":\"%s\"}\\n' \"$*\" ;;\n"
+                      "esac\n");
             QFile a(stubs(it.key()) + "/accessibility.sh");
             QVERIFY(a.open(QIODevice::WriteOnly));
             a.write(it.key() == "on"
@@ -129,7 +136,7 @@ private slots:
         QCOMPARE(backend.rows().size(), 1);
         QCOMPARE(backend.rows().first().toMap()["id"].toString(), QString("apps"));
     }
-    void runnerTakesAppIdsOnlyForApps() {
+    void runnerTakesAppIdsForApps() {
         ActionRunner runner;
         runner.setBackendDir(stubs("on"));
         QSignalSpy done(&runner, &ActionRunner::finished);
@@ -144,6 +151,59 @@ private slots:
         for (const auto &call : done) {
             const int id = call.at(2).toInt();
             if (id == ok) QCOMPARE(call.at(1).toMap().value("args").toString(), QString("open org.a.B"));
+            else if (id == tooMany) QCOMPARE(call.at(1).toMap().value("error").toString(), QString("unknown action"));
+            else { QVERIFY(bad.contains(QString::number(id))); QCOMPARE(call.at(1).toMap().value("error").toString(), QString("bad argument")); }
+        }
+    }
+    void appsPageStopsTheApp() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        Backend backend;
+        backend.setBackendDir(stubs("off"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        engine.addImageProvider(QStringLiteral("appicon"), new AppIconProvider);
+        QQmlComponent component(&engine, QUrl("qrc:/AppsPage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        QTRY_VERIFY(!page->property("scanning").toBool());
+        QFile::remove(stubs("on") + "/stopped");
+        QMetaObject::invokeMethod(page.get(), "showApp", Q_ARG(QVariant, page->property("apps").toList().at(0)));
+        QTRY_COMPARE(page->property("mgr").toMap().value("units").toList().size(), 1);
+        QObject *stop = page->findChild<QObject *>("stopApp");
+        QVERIFY(stop && stop->property("enabled").toBool());
+        QMetaObject::invokeMethod(stop, "clicked");
+        QVERIFY(!stop->property("enabled").toBool()); // no second stop while the first one runs
+        QTRY_COMPARE(page->property("mgrStatus").toString(), QString("Stopped."));
+        QVERIFY(!stop->property("enabled").toBool());
+        QTRY_VERIFY(!page->property("mgrBusy").toBool()); // asked again: nothing is left to stop
+        QCOMPARE(page->property("mgr").toMap().value("units").toList().size(), 0);
+        QVERIFY(!stop->property("enabled").toBool());
+        QCOMPARE(page->property("mgrStatus").toString(), QString("Stopped."));
+        QFile f(stubs("on") + "/stopped");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(f.readAll()).trimmed(), QString("stop org.a.B"));
+        // the app was opened again: coming back to the page asks again and "Stopped." goes away
+        QVERIFY(QFile::remove(stubs("on") + "/stopped"));
+        QMetaObject::invokeMethod(page.get(), "refreshMgr");
+        QCOMPARE(page->property("mgrStatus").toString(), QString());
+        QTRY_VERIFY(stop->property("enabled").toBool());
+    }
+    void runnerTakesAppmgrArguments() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        QSignalSpy done(&runner, &ActionRunner::finished);
+        const int ok = runner.run("appmgr", {"stop", "org.a.B"});
+        QStringList bad;
+        bad << QString::number(runner.run("appmgr", {"stop", "../x"}));
+        bad << QString::number(runner.run("appmgr", {"stop", "a;b"}));
+        // only a verb and an ID
+        const int tooMany = runner.run("appmgr", {"stop", "org.a.B", "x"});
+        QTRY_COMPARE(done.count(), bad.size() + 2);
+        for (const auto &call : done) {
+            const int id = call.at(2).toInt();
+            if (id == ok) QCOMPARE(call.at(1).toMap().value("ok").toBool(), true);
             else if (id == tooMany) QCOMPARE(call.at(1).toMap().value("error").toString(), QString("unknown action"));
             else { QVERIFY(bad.contains(QString::number(id))); QCOMPARE(call.at(1).toMap().value("error").toString(), QString("bad argument")); }
         }
@@ -186,10 +246,12 @@ private slots:
         const QVariant odd = QVariantMap{{"id", "My App"}, {"name", "My App"}, {"icon", ""}, {"open", false}};
         QMetaObject::invokeMethod(page.get(), "showApp", Q_ARG(QVariant, odd));
         QVERIFY(!page->property("infoBusy").toBool());
+        QVERIFY(!page->property("mgrBusy").toBool());
         QVERIFY(page->property("infoStatus").toString().contains("Open it from the app drawer"));
         QCOMPARE(page->property("infoReq").toInt(), -1);
         QTest::qWait(300);   // the earlier info answer arrives now
         QCOMPARE(page->property("info").toMap().value("package").toString(), QString());
+        QVERIFY(page->property("mgr").toMap().isEmpty());
         QVERIFY(page->property("infoStatus").toString().contains("Open it from the app drawer"));
     }
     void backLeavesAnAppsDetailFirst() {
@@ -725,7 +787,7 @@ private slots:
         QCOMPARE(backend.page(), QString("about"));
     }
 private:
-    // Stand-ins for backends/charge.sh, backends/accessibility.sh and backends/apps.sh, so no test reads a backend
+    // Stand-ins for backends/charge.sh, backends/accessibility.sh, backends/apps.sh and backends/appmgr.sh, so no test reads a backend
     // installed on the host: "on" answers like a phone with a declared charge limit and both Omarchy accessibility
     // commands, "off" like one with neither; both answer the same two apps.
     QString stubs(const QString &name) const { return m_stubs.filePath(name); }
