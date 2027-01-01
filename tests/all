@@ -119,3 +119,14 @@ echo "# tests/malibu-stock-kms-probe"
 tests/malibu-stock-kms-probe
 echo "# tests/husky-deadman-blocked"   # the charger check reads modprobe's configuration, not the files
 tests/husky-deadman-blocked
+
+echo "# tests/mtk-lk-images"
+tests/mtk-lk-images
+echo "# tests/extract-oulu-firmware"
+tests/extract-oulu-firmware
+echo "# tests/oulu-install-plan"
+tests/oulu-install-plan
+echo "# tests/oulu-install-stream"
+tests/oulu-install-stream
+echo "# tests/oulu-device-helpers"
+tests/oulu-device-helpers

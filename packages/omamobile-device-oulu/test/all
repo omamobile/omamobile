@@ -1,0 +1,215 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Tests for omamobile-device-oulu 0.2.4-4 base userspace package (offline; no
+# phone or hardware). Verifies the staged base userspace artifacts are
+# installed with the expected mapping/modes and only the read-only Wi-Fi
+# NVRAM extraction oneshot is enabled; runs helper/firmware/Hyprland fixtures.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/omamobile-device-oulu.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+
+# --- scripts parse ---------------------------------------------------------
+for s in install omamobile-device-oulu.install; do
+  bash -n "$s" || fail "$s parses"
+done
+while IFS= read -r -d '' f; do
+  first=$(head -n 1 "$f")
+  if [[ $first == *bash* ]]; then
+    bash -n "$f" || fail "bash syntax: $f"
+  elif [[ $first == *python3* ]]; then
+    python3 -c 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f" \
+      || fail "python syntax: $f"
+  fi
+done < <(find userspace -type f -print0)
+pass "scripts parse"
+
+grep -q '\.\./\.\.' install && fail "install reaches outside the package directory"
+pass "install stays inside the package directory"
+! grep -q 'OMAMOBILE_BOOT_FILES' install PKGBUILD || fail "package must not ship boot files"
+pass "package has no boot-files hook"
+
+# --- install staging -------------------------------------------------------
+./install "$tmp/root" || fail "install stages"
+for f in usr/share/omamobile/device.conf \
+         usr/share/omamobile/device-oulu/version \
+         usr/share/licenses/omamobile-device-oulu/LICENSE \
+         etc/pacman.d/omamobile-mirrorlist; do
+  [[ -f $tmp/root/$f ]] || fail "install stages $f"
+done
+pass "install stages descriptor, version, licence and mirrorlist"
+
+conf=$tmp/root/usr/share/omamobile/device.conf
+grep -qx 'PACKAGE=omamobile-device-oulu' "$conf" || fail "installed descriptor is oulu"
+grep -qx 'ROOTFS_PACKAGES=""' "$conf" || fail "descriptor keeps ROOTFS_PACKAGES empty"
+grep -qx 'BOOT_METHOD=mtk-lk' "$conf" || fail "descriptor uses mtk-lk (images-only)"
+grep -qx 'BOOT_IMAGES="boot init_boot vendor_boot"' "$conf" \
+  || fail "descriptor builds only boot, init_boot and vendor_boot"
+grep -qx 'UFS_RW="boot_b init_boot_b vendor_boot_b userdata"' "$conf" \
+  || fail "descriptor does not have the approved UFS_RW allowlist"
+rw=$(sed -n 's/^UFS_RW="\(.*\)"$/\1/p' "$conf")
+[[ -n $rw ]] || fail "descriptor has no UFS_RW value"
+for part in $rw; do
+  case $part in
+    boot_b|init_boot_b|vendor_boot_b|userdata) ;;
+    *) fail "descriptor UFS_RW has unapproved partition: $part" ;;
+  esac
+done
+for bad in preloader lk_a lk_b vbmeta vbmeta_system vbmeta_vendor dtbo modem_a modem_b persist nvdata nvcfg nvram md_sec frp seccfg; do
+  case " $rw " in *" $bad "*) fail "descriptor UFS_RW exposes protected partition: $bad" ;; esac
+done
+! grep -qE '^UFS_RW_LUNS=' "$conf" || fail "descriptor sets UFS_RW_LUNS"
+grep -qx 'INITRAMFS_ROOT_LABEL=omamobile-root' "$conf" \
+  || fail "descriptor labels the root filesystem omamobile-root"
+grep -qx 'INITRAMFS_USB_RECOVERY=no' "$conf" \
+  || fail "descriptor keeps local bring-up initramfs usb-recovery=no"
+grep -qx '0.2.4' "$tmp/root/usr/share/omamobile/device-oulu/version" \
+  || fail "version is 0.2.4"
+if [[ -f ../../device/oulu/device.conf ]]; then
+  cmp -s device.conf ../../device/oulu/device.conf \
+    || fail "device.conf drifted from device/oulu/device.conf"
+  pass "device.conf matches the descriptor"
+fi
+
+# --- every source tree copy matches device/oulu when present ---------------
+sync_tree() { # PKG_SUBDIR SRC_DIR
+  local pkg=$1 src=$2 f rel
+  [[ -d $src ]] || return 0
+  while IFS= read -r -d '' f; do
+    rel=${f#"$pkg"/}
+    [[ -f $src/$rel ]] || fail "$pkg/${rel} has no source in $src"
+    cmp -s "$f" "$src/$rel" || fail "$pkg/${rel} drifted from $src/$rel"
+  done < <(find "$pkg" -type f -print0)
+}
+if [[ -d ../../device/oulu/userspace ]]; then
+  sync_tree userspace ../../device/oulu/userspace
+  pass "packaged source copies match device/oulu/userspace"
+fi
+
+# --- explicit staged paths -------------------------------------------------
+for p in \
+  usr/bin/omamobile-oulu-autorotate usr/bin/omamobile-oulu-sar \
+  usr/bin/omamobile-oulu-charge usr/bin/omamobile-oulu-bt-addr \
+  usr/bin/omamobile-oulu-guarded-load usr/bin/omamobile-oulu-firmware-stage \
+  usr/bin/omamobile-oulu-wifi-nvram \
+  usr/lib/udev/rules.d/10-omamobile-storage.rules \
+  usr/lib/udev/rules.d/20-omamobile-backlight-torch.rules \
+  usr/lib/udev/rules.d/70-omamobile-feedbackd.rules \
+  usr/lib/udev/rules.d/75-omamobile-charge-limit.rules \
+  usr/lib/udev/rules.d/77-omamobile-mm-ignore.rules \
+  usr/lib/udev/rules.d/79-omamobile-iio-sensor-proxy.rules \
+  usr/lib/udev/rules.d/80-omamobile-gpu.rules \
+  usr/lib/udev/rules.d/80-omamobile-oulu-bt-addr.rules \
+  usr/lib/udev/rules.d/99-omamobile-udisks-ignore.rules \
+  usr/lib/systemd/system/omamobile-oulu-charge.service \
+  usr/lib/systemd/system/omamobile-oulu-bt-addr@.service \
+  usr/lib/systemd/system/omamobile-oulu-wifi-nvram.service \
+  usr/lib/systemd/system/omamobile-charge-limit-apply.service \
+  usr/lib/systemd/user/omamobile-autorotate.service \
+  usr/lib/systemd/user/omamobile-oulu-sar.service \
+  usr/lib/systemd/network/20-usb-gadget.network \
+  usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf \
+  usr/lib/systemd/sleep.conf.d/10-omamobile.conf \
+  usr/lib/systemd/system.conf.d/10-omamobile-oulu-watchdog.conf \
+  usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf \
+  usr/lib/NetworkManager/conf.d/15-omamobile-oulu-wifi.conf \
+  usr/lib/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf \
+  etc/ssh/sshd_config.d/05-omamobile-oulu.conf \
+  etc/geoclue/conf.d/95-omamobile-oulu.conf \
+  usr/lib/UPower/UPower.conf.d/50-omamobile-critical.conf \
+  etc/sysconfig/gpsd \
+  usr/share/omamobile/device-oulu/bringup-modprobe.conf \
+  usr/share/omamobile/device-oulu/firmware.map \
+  usr/share/alsa/ucm2/conf.d/mt6878-mt6369/mt6878-mt6369.conf \
+  usr/share/alsa/ucm2/conf.d/mt6878-mt6369/motorola-oulu.conf \
+  usr/share/alsa/ucm2/conf.d/mt6878_mt6369/mt6878_mt6369.conf \
+  usr/share/alsa/ucm2/conf.d/mt6878mt6369/mt6878mt6369.conf \
+  usr/share/alsa/ucm2/Motorola/oulu/HiFi.conf \
+  usr/share/alsa/ucm2/Motorola/oulu/VoiceCall.conf \
+  usr/share/wireplumber/wireplumber.conf.d/50-omamobile-oulu-audio.conf \
+  usr/share/wireplumber/wireplumber.conf.d/51-omamobile-oulu-defaults.conf \
+  usr/share/pipewire/pipewire.conf.d/60-omamobile-oulu-loudness.conf \
+  usr/share/uwsm/env.d/20-omamobile-oulu-graphics \
+  usr/share/omamobile/hypr/device.lua; do
+  [[ -e $tmp/root/$p ]] || fail "install missing $p"
+done
+pass "install stages the base userspace artifacts"
+[[ $(sha256sum "$tmp/root/usr/share/omamobile/hypr/device.lua" | cut -d' ' -f1) == 6e472891c8787ebe6f568916897759eef9d93d3d8f32b545c6672476e4c34013 ]] \
+  || fail "oulu Hyprland device.lua scale fix hash"
+pass "oulu Hyprland device.lua has the scale fix (debug.disable_scale_checks)"
+
+[[ ! -e $tmp/root/etc/udev/rules.d/77-omamobile-mm-ignore.rules ]] \
+  || fail "modem udev rule installed under /etc/udev"
+[[ ! -e $tmp/root/etc/modprobe.d/omamobile-oulu-bringup.conf ]] \
+  || fail "bring-up modprobe template installed as an active blacklist"
+[[ ! -e $tmp/root/etc/systemd ]] || fail "install created /etc/systemd enable links or masks"
+[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-oulu-camera.service ]] \
+  || fail "camera unit leaked into base package"
+[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-fp-oulu.service ]] \
+  || fail "fingerprint unit leaked into base package"
+[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-oulu-modemd.service ]] \
+  || fail "modem unit leaked into base package"
+[[ ! -e $tmp/root/usr/bin/apu-mdw-client ]] \
+  || fail "NPU tool leaked into base package"
+want_link=usr/lib/systemd/system/multi-user.target.wants/omamobile-oulu-wifi-nvram.service
+[[ $(find "$tmp/root" -type l -printf '%P -> %l\n') == "$want_link -> ../omamobile-oulu-wifi-nvram.service" ]] \
+  || fail "install symlinks are not exactly the Wi-Fi NVRAM extraction oneshot"
+pass "only the read-only Wi-Fi NVRAM extraction oneshot is enabled; no active bring-up blacklist"
+
+# --- modes, backups, no blobs ----------------------------------------------
+for f in usr/bin/omamobile-oulu-bt-addr usr/bin/omamobile-oulu-wifi-nvram \
+         usr/bin/omamobile-oulu-autorotate usr/bin/omamobile-oulu-charge; do
+  [[ $(stat -c %a "$tmp/root/$f") == 755 ]] || fail "mode 755 expected: $f"
+done
+pass "executables are staged 0755"
+
+for b in etc/pacman.d/omamobile-mirrorlist \
+         etc/ssh/sshd_config.d/05-omamobile-oulu.conf \
+         etc/geoclue/conf.d/95-omamobile-oulu.conf etc/sysconfig/gpsd; do
+  [[ -f $tmp/root/$b ]] || fail "backup file missing: $b"
+  grep -qF "$b" PKGBUILD || fail "backup= missing: $b"
+done
+pass "backup= files are staged and declared"
+
+blobs=$(find "$tmp/root" -type f \( -name '*.bin' -o -name '*.img' -o -name '*.fw' \
+     -o -name '*.ko' -o -name '*.so' -o -name '*.zip' -o -name '*.apk' \) -print -quit)
+[[ -z $blobs ]] || fail "vendor blob/binary extension installed: $blobs"
+pass "no vendor blobs or binaries installed"
+
+# --- units not enabled and parseable ---------------------------------------
+for u in $(find "$tmp/root/usr/lib/systemd/system" "$tmp/root/usr/lib/systemd/user" -name '*.service' 2>/dev/null); do
+  grep -q '^\[Unit\]' "$u" || fail "unit lacks [Unit]: $u"
+  grep -q '^\[Service\]' "$u" || fail "unit lacks [Service]: $u"
+done
+[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-oulu-charge.service.wants ]] \
+  || fail "charge unit enabled"
+grep -qx 'RemainAfterExit=yes' "$tmp/root/usr/lib/systemd/system/omamobile-oulu-wifi-nvram.service" \
+  || fail "Wi-Fi NVRAM oneshot must stay active after exit (RemainAfterExit=yes)"
+if grep -R -nE '^[[:space:]]*[^#].*(SYSTEMD_WANTS|TAG\+="systemd")' \
+    "$tmp/root/usr/lib/udev/rules.d" >/dev/null 2>&1; then
+  fail "installed udev rule auto-starts a gated service"
+fi
+pass "systemd units parse, only the Wi-Fi NVRAM oneshot is enabled, gated udev rules are inert"
+
+# --- read-only Wi-Fi NVRAM extraction from synthetic nvram fixtures ---------
+echo "# wifi-nvram"
+python3 test/wifi-nvram || fail "wifi-nvram fixture tests"
+
+# --- helper scripts and firmware map ---------------------------------------
+echo "# helpers"
+bash test/helpers || fail "helper script tests"
+echo "# firmware-stage"
+bash test/firmware-stage || fail "firmware-stage fixture tests"
+echo "# hypr-helpers"
+python3 test/hypr-helpers.py || fail "Hyprland helper tests"
+
+# --- package metadata ------------------------------------------------------
+for f in README.md LICENSE PKGBUILD device.conf version; do
+  [[ -f $f ]] || fail "package file $f is missing"
+done
+grep -q '^license=(MIT)$' PKGBUILD || fail "PKGBUILD declares MIT"
+grep -q '^provides=(omamobile-device)$' PKGBUILD || fail "provides omamobile-device"
+grep -q '^conflicts=(omamobile-device omamobile-sensors)$' PKGBUILD || fail "conflicts omamobile-device/omamobile-sensors"
+! grep -q 'omamobile-tpu' README.md || fail "README names nonexistent omamobile-tpu"
+pass "package metadata is complete"

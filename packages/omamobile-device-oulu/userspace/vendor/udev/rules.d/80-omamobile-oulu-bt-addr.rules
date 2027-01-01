@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Template for setting the oulu Bluetooth public address, installed inert
+# (commented out) until TG-6: BlueZ/connsys BT and the real controller name
+# are verified on the phone. The helper derives a stable locally
+# administered address from machine-id and never prints it.
+# ACTION=="add", SUBSYSTEM=="bluetooth", ENV{DEVTYPE}=="host", KERNEL=="hci[0-9]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-oulu-bt-addr@%k.service"
