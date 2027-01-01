@@ -98,6 +98,8 @@ grep -q '^HandlePowerKeyLongPress=ignore$' "$power" \
 grep -q '^blacklist salixp$' \
   "$tmp/root/usr/lib/modprobe.d/omamobile-cover-touch.conf" \
   || fail "the cover touch reader must stay blacklisted from autoload"
+grep -rq 'st_fst2\|st-fst2' "$tmp/root/usr/lib/modprobe.d" \
+  && fail "the inner touch driver must load at boot"
 max="$tmp/root/usr/lib/modprobe.d/omamobile-max77759.conf"
 grep -q '^blacklist tcpci_maxim$' "$max" \
   || fail "the Type-C port controller must not take over the USB link"
