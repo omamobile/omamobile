@@ -3,9 +3,10 @@
 
 Raw motion can give away what is typed on the screen, the lock screen's PIN
 included, so the proxy's motion streams send nothing while the phone is locked.
-Hyprland has no event for its session lock, and nothing sets logind's
-LockedHint, so this asks Hyprland's request socket (`j/locked`) every PERIOD
-seconds, only while a stream is claimed.
+Hyprland 0.57 exposes lock state over `hyprland-lock-notify-v1`, and
+`omamobile-lockhint` mirrors it into logind's LockedHint; this helper asks
+Hyprland's request socket (`j/locked`) every PERIOD seconds, only while a
+stream is claimed.
 
 Anything but a fresh, clear "unlocked" counts as locked: no compositor, an
 answer that is late or makes no sense, any one of several compositors locked.

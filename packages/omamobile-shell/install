@@ -58,6 +58,9 @@ ln -sfn ../omamobile-osk-guard.service "$destination/usr/lib/systemd/user/graphi
 # until the user turns the omamobile-sleep toggle on.
 install -Dm644 systemd/user/omamobile-sleepd.service "$destination/usr/lib/systemd/user/omamobile-sleepd.service"
 ln -sfn ../omamobile-sleepd.service "$destination/usr/lib/systemd/user/graphical-session.target.wants/omamobile-sleepd.service"
+# Tells logind when the screen is locked, for every user's graphical session.
+install -Dm644 systemd/user/omamobile-lockhint.service "$destination/usr/lib/systemd/user/omamobile-lockhint.service"
+ln -sfn ../omamobile-lockhint.service "$destination/usr/lib/systemd/user/graphical-session.target.wants/omamobile-lockhint.service"
 # Double tap to wake (hypr/phone.lua turns Hyprland's wake on touch off), for
 # every user's graphical session.
 install -Dm644 systemd/user/omamobile-doubletap.service "$destination/usr/lib/systemd/user/omamobile-doubletap.service"

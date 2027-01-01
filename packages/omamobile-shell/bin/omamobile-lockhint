@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""omamobile-lockhint: tell logind when the screen is locked.
+
+The shell locks with Hyprland's session lock and nothing set logind's
+LockedHint, so programs that go quiet on it never did: behind the lock screen,
+with the panel off, they kept working. Hyprland 0.57 announces lock changes
+over the hyprland-lock-notify-v1 Wayland protocol, so this connects to the
+session's Wayland socket, waits for locked/unlocked events with no polling,
+and calls SetLockedHint when the state changes. A user service; systemd
+restarts it if the compositor goes away.
+
+Speaking the minimal wire subset directly keeps omamobile-shell arch=(any)
+with no new dependency (no pywayland, no compiler)."""
+import os
+import select
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+DISPLAY_ID = 1
+REGISTRY_ID = 2
+SYNC_REGISTRY_ID = 3
+NOTIFIER_ID = 4
+NOTIFICATION_ID = 5
+SYNC_STATE_ID = 6
+
+NOTIFIER_INTERFACE = 'hyprland_lock_notifier_v1'
+NOTIFIER_VERSION = 1
+
+RETRY_START = 1.0
+RETRY_MAX = 30.0
+
+
+class ProtocolError(Exception):
+    """Wayland protocol or compositor error."""
+
+
+def wayland_socket(runtime, display=None):
+    """Path to the session's Wayland socket (matches wl_display_connect)."""
+    name = display if display is not None else os.environ.get('WAYLAND_DISPLAY') or 'wayland-0'
+    return name if os.path.isabs(name) else os.path.join(runtime, name)
+
+
+def pack_msg(obj_id, opcode, payload=b''):
+    size = 8 + len(payload)
+    return struct.pack('=II', obj_id, (size << 16) | opcode) + payload
+
+
+def pack_str(text):
+    raw = text.encode('utf-8') + b'\x00'
+    pad = (-len(raw)) % 4
+    return struct.pack('=I', len(raw)) + raw + (b'\x00' * pad)
+
+
+def read_u32(data, offset):
+    if offset + 4 > len(data):
+        raise ProtocolError('truncated uint')
+    return struct.unpack_from('=I', data, offset)[0], offset + 4
+
+
+def read_str(data, offset):
+    length, offset = read_u32(data, offset)
+    if length == 0:
+        return None, offset
+    end = offset + length
+    if end > len(data):
+        raise ProtocolError('truncated string')
+    text = data[offset:end - 1].decode('utf-8', 'replace')
+    offset += (length + 3) & ~3
+    if offset > len(data):
+        raise ProtocolError('truncated string padding')
+    return text, offset
+
+
+def drain_messages(buf):
+    """Yield (object_id, opcode, payload) for every complete message in buf."""
+    while len(buf) >= 8:
+        obj_id, size_op = struct.unpack_from('=II', buf, 0)
+        size = size_op >> 16
+        opcode = size_op & 0xffff
+        if size < 8 or size % 4 != 0:
+            raise ProtocolError(f'bad message size {size}')
+        if len(buf) < size:
+            break
+        payload = bytes(buf[8:size])
+        del buf[:size]
+        yield obj_id, opcode, payload
+
+
+def display_error(payload):
+    obj_id, off = read_u32(payload, 0)
+    code, off = read_u32(payload, off)
+    msg, _ = read_str(payload, off)
+    return f'wl_display error object={obj_id} code={code}: {msg}'
+
+
+def tell(value):
+    try:
+        return subprocess.run(
+            ['busctl', '--system', 'call', 'org.freedesktop.login1',
+             '/org/freedesktop/login1/session/auto',
+             'org.freedesktop.login1.Session', 'SetLockedHint', 'b',
+             'true' if value else 'false'],
+            timeout=10,
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError) as err:
+        print(f'omamobile-lockhint: SetLockedHint failed: {err}', file=sys.stderr, flush=True)
+        return False
+
+
+def watch(sock, tell_fn=tell, clock=time.monotonic,
+          retry_start=RETRY_START, retry_max=RETRY_MAX):
+    """Follow hyprland-lock-notify-v1 on sock until it closes or errors."""
+    buf = bytearray()
+
+    def recv_more():
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise ConnectionError('compositor closed Wayland socket')
+        buf.extend(chunk)
+
+    sock.sendall(
+        pack_msg(DISPLAY_ID, 1, struct.pack('=I', REGISTRY_ID))
+        + pack_msg(DISPLAY_ID, 0, struct.pack('=I', SYNC_REGISTRY_ID))
+    )
+
+    notifier = None
+    synced = False
+    while not synced:
+        recv_more()
+        for obj_id, opcode, payload in drain_messages(buf):
+            if obj_id == DISPLAY_ID and opcode == 0:
+                raise ProtocolError(display_error(payload))
+            if obj_id == REGISTRY_ID and opcode == 0:
+                name, off = read_u32(payload, 0)
+                iface, off = read_str(payload, off)
+                version, _ = read_u32(payload, off)
+                if iface == NOTIFIER_INTERFACE:
+                    notifier = (name, version)
+            elif obj_id == SYNC_REGISTRY_ID and opcode == 0:
+                synced = True
+
+    if notifier is None:
+        raise ProtocolError(f'compositor does not advertise {NOTIFIER_INTERFACE}')
+    notifier_name, notifier_version = notifier
+    if notifier_version < 1:
+        raise ProtocolError(f'{NOTIFIER_INTERFACE} version {notifier_version} < 1')
+
+    # Bind hyprland_lock_notifier_v1, subscribe, then sync to learn whether
+    # the compositor was already locked (the spec sends locked immediately
+    # before this sync completes, and sends nothing when unlocked).
+    bind_payload = (
+        struct.pack('=I', notifier_name)
+        + pack_str(NOTIFIER_INTERFACE)
+        + struct.pack('=II', NOTIFIER_VERSION, NOTIFIER_ID)
+    )
+    sock.sendall(
+        pack_msg(REGISTRY_ID, 0, bind_payload)
+        + pack_msg(NOTIFIER_ID, 1, struct.pack('=I', NOTIFICATION_ID))
+        + pack_msg(DISPLAY_ID, 0, struct.pack('=I', SYNC_STATE_ID))
+    )
+
+    desired = None
+    said = None
+    retry_wait = retry_start
+    retry_at = 0.0
+
+    def handle_messages():
+        nonlocal desired, retry_wait, retry_at
+        for obj_id, opcode, payload in drain_messages(buf):
+            if obj_id == DISPLAY_ID and opcode == 0:
+                raise ProtocolError(display_error(payload))
+            if obj_id == REGISTRY_ID and opcode == 1:
+                removed, _ = read_u32(payload, 0)
+                if removed == notifier_name:
+                    raise ProtocolError(f'{NOTIFIER_INTERFACE} removed')
+            elif obj_id == NOTIFICATION_ID and opcode in (0, 1):
+                new_state = opcode == 0
+                if new_state != desired:
+                    desired = new_state
+                    retry_wait = retry_start
+                    retry_at = 0.0
+            elif obj_id == SYNC_STATE_ID and opcode == 0:
+                if desired is None:
+                    desired = False
+                    retry_wait = retry_start
+                    retry_at = 0.0
+
+    def sync_logind():
+        nonlocal said, retry_wait, retry_at
+        if desired is None or desired == said:
+            return None
+        now = clock()
+        if now >= retry_at:
+            if tell_fn(desired):
+                said = desired
+                retry_wait = retry_start
+                retry_at = 0.0
+                return None
+            retry_at = now + retry_wait
+            retry_wait = min(retry_wait * 2, retry_max)
+        return max(0.0, retry_at - now)
+
+    # Messages may already be buffered behind the registry sync reply.
+    handle_messages()
+    timeout = sync_logind()
+
+    while True:
+        readable, _, _ = select.select([sock], [], [], timeout)
+        if readable:
+            recv_more()
+            handle_messages()
+        timeout = sync_logind()
+
+
+def main():
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if not runtime:
+        print('omamobile-lockhint: XDG_RUNTIME_DIR is not set', file=sys.stderr, flush=True)
+        return 1
+    path = wayland_socket(runtime)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(path)
+            watch(sock)
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, ProtocolError) as err:
+        print(f'omamobile-lockhint: {err}', file=sys.stderr, flush=True)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
