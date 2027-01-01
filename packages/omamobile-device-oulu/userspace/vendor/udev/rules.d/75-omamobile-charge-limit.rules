@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Template for the oulu charge-limit rule, installed inert (commented out)
+# until TG-7: the MT6375 charger driver exposes charge_control_end_threshold
+# and the supply name mt6375-charger is verified on the phone. The helper
+# (omamobile-settings' charge-limit) writes nothing without a declaration in
+# /usr/share/omamobile/charge-limit.conf; do not ship that declaration or
+# uncomment this rule until the driver name and threshold are verified.
+# SUBSYSTEM=="power_supply", KERNEL=="mt6375-charger", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-charge-limit-apply.service"

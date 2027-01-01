@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+# Load the oulu camera drivers (hang-safe script). Started by
+# omamobile-oulu-camera.timer once the camera feature is enabled. Not enabled
+# by the package.
+[Unit]
+Description=Load the oulu camera drivers (hang-safe)
+After=multi-user.target
+ConditionPathExists=/sys/bus/platform/devices/1a104000.camsv
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-oulu-camera-start
+RemainAfterExit=yes

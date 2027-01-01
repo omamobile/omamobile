@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Keep ModemManager from probing raw mainline CCCI devices until the native
+# ModemManager plugin and a human-gated enable marker exist.
+SUBSYSTEM=="misc", KERNEL=="ccci_*", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="net", KERNEL=="ccmni*", ENV{ID_MM_DEVICE_IGNORE}="1"

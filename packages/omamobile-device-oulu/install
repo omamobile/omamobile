@@ -1,0 +1,141 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Stage omamobile-device-oulu into DESTDIR. Installs the descriptor,
+# mirrorlist, licences, version and the base oulu userspace artifacts
+# (configs, udev rules, systemd units, helpers, firmware map). Services are
+# installed NOT enabled except the read-only Wi-Fi NVRAM extraction oneshot
+# (multi-user.target.wants); the bring-up modprobe blacklists stay a template
+# and the camera module autoload blacklist/configs/udev rules are active at
+# install. The gated Bluetooth-address and charge-limit udev rules are staged
+# commented out (inert) until TG-6/TG-7. No vendor firmware/blob, no boot
+# file, slot/GPT/devinfo writer or other service enablement. Fingerprint
+# and NPU userspace live in separate follow-up packages/PRs.
+#   ./install DESTDIR
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+destination=${1:?Usage: ./install DESTDIR}
+[[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+stage() { install -Dm"$1" "$2" "$destination/$3"; }
+
+# --- descriptor, mirrorlist, licences, version -----------------------------
+install -Dm644 device.conf "$destination/usr/share/omamobile/device.conf"
+install -Dm644 etc/omamobile-mirrorlist "$destination/etc/pacman.d/omamobile-mirrorlist"
+install -Dm644 LICENSE "$destination/usr/share/licenses/omamobile-device-oulu/LICENSE"
+install -Dm644 LICENSE.GPL-2.0-or-later \
+  "$destination/usr/share/licenses/omamobile-device-oulu/LICENSE.GPL-2.0-or-later"
+install -Dm644 version "$destination/usr/share/omamobile/device-oulu/version"
+
+# --- staged oulu base userspace --------------------------------------------
+for f in userspace/bin/*; do stage 755 "$f" "usr/bin/${f##*/}"; done
+
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/udev/${f#userspace/vendor/udev/}"
+done < <(find userspace/vendor/udev -type f -print0 | sort -z)
+
+# Bring-up modprobe blacklists are a template for a development phone only.
+stage 644 userspace/vendor/modprobe.d/omamobile-oulu-bringup.conf \
+  usr/share/omamobile/device-oulu/bringup-modprobe.conf
+
+stage 644 userspace/vendor/systemd/system.conf.d/10-omamobile-oulu-watchdog.conf \
+  usr/lib/systemd/system.conf.d/10-omamobile-oulu-watchdog.conf
+stage 644 userspace/vendor/systemd/logind.conf.d/10-omamobile-power-key.conf \
+  usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf
+stage 644 userspace/vendor/systemd/sleep.conf.d/10-omamobile.conf \
+  usr/lib/systemd/sleep.conf.d/10-omamobile.conf
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/systemd/network/${f##*/}"
+done < <(find userspace/vendor/systemd/network -type f -print0 | sort -z)
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/systemd/system/${f##*/}"
+done < <(find userspace/vendor/systemd/system -type f -print0 | sort -z)
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/systemd/user/${f##*/}"
+done < <(find userspace/vendor/systemd/user -type f -print0 | sort -z)
+
+# The fresh-install Wi-Fi NVRAM extraction oneshot: reads the phone's own
+# read-only nvram partition on first boot so Wi-Fi works without an
+# owner-pre-extracted file. All other units stay installed not enabled.
+install -d "$destination/usr/lib/systemd/system/multi-user.target.wants"
+ln -sfn ../omamobile-oulu-wifi-nvram.service \
+  "$destination/usr/lib/systemd/system/multi-user.target.wants/omamobile-oulu-wifi-nvram.service"
+
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/lib/NetworkManager/${f#userspace/vendor/NetworkManager/}"
+done < <(find userspace/vendor/NetworkManager -type f -print0 | sort -z)
+stage 644 userspace/vendor/ssh/05-omamobile-oulu.conf etc/ssh/sshd_config.d/05-omamobile-oulu.conf
+stage 644 userspace/vendor/geoclue/95-omamobile-oulu.conf etc/geoclue/conf.d/95-omamobile-oulu.conf
+stage 644 userspace/vendor/UPower/UPower.conf.d/50-omamobile-critical.conf \
+  usr/lib/UPower/UPower.conf.d/50-omamobile-critical.conf
+# gpsd.service reads /etc/default/gpsd (from the gpsd package) and then
+# /etc/sysconfig/gpsd; this file is the latter, so pacman has no file
+# conflict with the gpsd package.
+stage 644 userspace/vendor/gpsd/gpsd.default etc/sysconfig/gpsd
+
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/share/alsa/ucm2/${f#userspace/audio/ucm2/}"
+done < <(find userspace/audio/ucm2 -type f -print0 | sort -z)
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/share/wireplumber/wireplumber.conf.d/${f##*/}"
+done < <(find userspace/audio/wireplumber userspace/camera/wireplumber -type f -name '*.conf' -print0 | sort -z)
+while IFS= read -r -d '' f; do
+  stage 644 "$f" "usr/share/pipewire/pipewire.conf.d/${f##*/}"
+done < <(find userspace/audio/pipewire -type f -name '*.conf' -print0 | sort -z)
+
+stage 644 userspace/graphics/uwsm/env.d/20-omamobile-oulu-graphics \
+  usr/share/uwsm/env.d/20-omamobile-oulu-graphics
+stage 644 userspace/graphics/hypr/device.lua usr/share/omamobile/hypr/device.lua
+stage 644 userspace/firmware/firmware.map usr/share/omamobile/device-oulu/firmware.map
+stage 644 userspace/waydroid/NOTES.md usr/share/doc/omamobile-device-oulu/waydroid-NOTES.md
+
+# --- camera userspace ------------------------------------------------------
+# Camera configs, udev rules, the autoload blacklist and WirePlumber rules are
+# active at install; the systemd service/timer are installed but not enabled.
+for f in camera/userspace/bin/*; do stage 755 "$f" "usr/bin/${f##*/}"; done
+for f in camera/userspace/udev/*.rules; do stage 644 "$f" "usr/lib/udev/rules.d/${f##*/}"; done
+for f in camera/userspace/modprobe.d/*.conf; do stage 644 "$f" "usr/lib/modprobe.d/${f##*/}"; done
+for f in camera/userspace/systemd/*.service camera/userspace/systemd/*.timer; do
+  stage 644 "$f" "usr/lib/systemd/system/${f##*/}"
+done
+stage 644 camera/userspace/libcamera/configuration.yaml etc/libcamera/configuration.yaml
+# The libcamera package (0058) owns /usr/share/libcamera/ipa/simple/imx896.yaml;
+# install oulu's IMX896 tuning as an /etc override (backup file) instead.
+for f in camera/userspace/libcamera/ipa/simple/*.yaml; do
+  case ${f##*/} in
+    imx896.yaml) stage 644 "$f" "etc/libcamera/ipa/simple/${f##*/}" ;;
+    *) stage 644 "$f" "usr/share/libcamera/ipa/simple/${f##*/}" ;;
+  esac
+done
+stage 644 camera/userspace/omacam/lenses.toml usr/share/omamobile/device-oulu/omacam-lenses.toml
+stage 644 camera/userspace/omacam/lenses.toml etc/skel/.config/omacam/lenses.toml
+for f in camera/tools/*.py; do
+  if [[ -x $f ]]; then
+    stage 755 "$f" "usr/share/omamobile/device-oulu/camera-tools/${f##*/}"
+  else
+    stage 644 "$f" "usr/share/omamobile/device-oulu/camera-tools/${f##*/}"
+  fi
+done
+stage 644 camera/userspace/SENSOR-PROBE-CHECKLIST.md \
+  usr/share/doc/omamobile-device-oulu/camera-SENSOR-PROBE-CHECKLIST.md
+stage 644 camera/userspace/libcamera/README.md \
+  usr/share/doc/omamobile-device-oulu/camera-libcamera-README.md
+
+# --- modem userspace (gated on the modem enable marker) --------------------
+for tool in oulu-modemd oulu-probe oulu-rild; do
+  stage 755 "modem/src/$tool" "usr/bin/$tool"
+done
+for f in modem/src/*.py; do stage 644 "$f" "usr/lib/oulu-modem/${f##*/}"; done
+stage 644 modem/omamobile-oulu-modemd.service \
+  usr/lib/systemd/system/omamobile-oulu-modemd.service
+stage 644 modem/oulu-modem.conf etc/omamobile/oulu-modem.conf
+stage 644 modem/omamobile-oulu-modem.conf usr/lib/tmpfiles.d/omamobile-oulu-modem.conf
+stage 644 modem/77-omamobile-oulu-mm-ignore.rules \
+  usr/lib/udev/rules.d/77-omamobile-oulu-mm-ignore.rules
+stage 644 modem/specs/mipc-ids.tsv usr/share/omamobile-modem/mipc-ids.tsv
+stage 644 modem/README.md usr/share/doc/omamobile-device-oulu/modem-README.md
+stage 644 modem/TOOLS-README.md usr/share/doc/omamobile-device-oulu/modem-TOOLS-README.md
+stage 644 modem/RUNBOOK.md usr/share/doc/omamobile-device-oulu/modem-RUNBOOK.md
+for f in modem/specs/*.md; do
+  stage 644 "$f" "usr/share/doc/omamobile-device-oulu/modem/${f##*/}"
+done
+
+echo "staged omamobile-device-oulu in $destination"

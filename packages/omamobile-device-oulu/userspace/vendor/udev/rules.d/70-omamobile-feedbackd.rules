@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Let feedbackd drive the oulu haptics (aw86927 driver, I2C6 0x5A) as
+# FF_RUMBLE, in the same form as feedbackd's own 72-feedbackd.rules and
+# omamobile-device-cheetah's rule. Input device name is [U] until TG-7:
+# confirm /sys/class/input/input*/name on the phone and tighten the match.
+# Before 73-seat-late.rules, which turns the uaccess tag into an ACL.
+ACTION=="remove", GOTO="omamobile_oulu_feedbackd_end"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT}=="1", SUBSYSTEMS=="input", ATTRS{name}=="aw86927*", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"
+LABEL="omamobile_oulu_feedbackd_end"
