@@ -74,7 +74,7 @@ def keys_with(*bits):
 
 
 with tempfile.TemporaryDirectory() as root:
-    check("no input devices: none", dt.find_touchscreen(root) is None)
+    check("no input devices: none", dt.find_touchscreens(root) == [])
     mt = keys_with(dt.ABS_MT_POSITION_X, dt.ABS_MT_POSITION_Y)
     # The power key, a touchpad (multi-touch but not direct), then the
     # touchscreen at event10 (sorted by number, not as text).
@@ -82,12 +82,12 @@ with tempfile.TemporaryDirectory() as root:
     device(root, 2, "touchpad", "1", keys_with(dt.BTN_TOUCH), mt)
     device(root, 10, "any_touch_driver", "2", keys_with(dt.BTN_TOUCH), mt)
     device(root, 11, "second_screen", "2", keys_with(dt.BTN_TOUCH), mt)
-    check("the first direct multi-touch device, by number, whatever its name",
-          dt.find_touchscreen(root) == "/dev/input/event10", dt.find_touchscreen(root))
+    check("every direct multi-touch device, by number, whatever its name",
+          dt.find_touchscreens(root) == ["/dev/input/event10", "/dev/input/event11"], dt.find_touchscreens(root))
 
 with tempfile.TemporaryDirectory() as root:
     device(root, 3, "pen", "2", keys_with(dt.BTN_TOUCH), keys_with(0, 1))
-    check("a direct device without multi-touch isn't taken", dt.find_touchscreen(root) is None)
+    check("a direct device without multi-touch isn't taken", dt.find_touchscreens(root) == [])
 
 
 class FakeProximity(dt.Proximity):
@@ -175,13 +175,49 @@ def picked_up(near, dpms):
         fh.flush()
         dt.wake, dt.dsi_dpms_paths, dt.lock_dark_unlocked = lambda: woken.append(1), lambda: [fh.name], lambda: None
         try:
-            dt.watch(touch, FakeProximity(near=near), pickup)
+            dt.watch([touch], FakeProximity(near=near), pickup)
         finally:
             dt.wake, dt.dsi_dpms_paths, dt.lock_dark_unlocked = saved
     return len(woken)
 
 
 check("picked up while dark: wakes once", picked_up(False, "Off\n") == 1)
+
+
+def screens(*per_screen, changed=None, dpms="Off\n"):
+    """watch() on one pipe per touchscreen, each fed its taps, then ended;
+    how many times it woke the phone."""
+    pipes, woken = [], []
+    for events in per_screen:
+        r, w = os.pipe()
+        for t, type_, code, value in events:
+            os.write(w, dt.EVENT.pack(int(t), int(round((t - int(t)) * 1e6)), type_, code, value))
+        if changed is None:
+            os.close(w)
+        pipes.append((r, w))
+    saved = dt.wake, dt.dsi_dpms_paths, dt.lock_dark_unlocked
+    with tempfile.NamedTemporaryFile("w+") as fh:
+        fh.write(dpms)
+        fh.flush()
+        dt.wake, dt.dsi_dpms_paths, dt.lock_dark_unlocked = lambda: woken.append(1), lambda: [fh.name], lambda: None
+        try:
+            dt.watch([r for r, _ in pipes], FakeProximity(has=False), None, changed)
+        finally:
+            dt.wake, dt.dsi_dpms_paths, dt.lock_dark_unlocked = saved
+            if changed is not None:
+                for _, w in pipes:
+                    os.close(w)
+    return len(woken)
+
+
+two_taps = tap(10.0, 500, 1000) + tap(10.25, 520, 1010)
+check("a double tap on the first of two screens wakes", screens(two_taps, []) == 1)
+check("a double tap on the second of two screens wakes", screens([], two_taps) == 1)
+check("one tap on each of two screens doesn't",
+      screens(tap(10.0, 500, 1000), tap(10.25, 520, 1010)) == 0)
+looks = []
+check("a change of touchscreens ends the watch",
+      screens([], changed=lambda: looks.append(1) or len(looks) > 1, dpms="On\n") == 0 and len(looks) == 2)
 check("picked up in a pocket: stays dark", picked_up(True, "Off\n") == 0)
 check("picked up while lit: nothing", picked_up(False, "On\n") == 0)
 with tempfile.TemporaryDirectory() as home:
