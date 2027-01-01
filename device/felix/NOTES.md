@@ -3,6 +3,16 @@
 
 Findings from real hardware, newest first. [BRINGUP-M1.md](BRINGUP-M1.md) is the first-light record.
 
+## 2027-01-01: the rear torch
+
+- **The torch works.** The rear flash is a TI LM3644 at `0x63` on PERIC0 USI8 (Google's I2C bus 8, shared with the NFC controller and the camera PMIC), HWEN on gpp8-2, from Google's `gs201-felix-camera.dtsi`. The 7 Pro's is on bus 15; the Fold's haptics took that bus.
+  - Before: gpp16-0/1 were already in the I2C function with both lines high, and gpp8-2 an input with a pull-down, so the chip sat in shutdown.
+  - With `overlays/torch.dtso` on `7.3.0-rc6-omamobile-push1-g567a0dbb7088-dirty`: the chip answered with ID `0x02`, the plain LM3644 rather than the 7 Pro's LM3644TT, and `leds-lm3644` registered `white:torch`, 36 steps of 977-49977 uA per channel (the 50 mA cap from the 7 Pro). Step 3 lit the LED for 5 s with no error.
+  - The shell's Torch tile drives it unchanged (`brightnessctl --device=white:torch`, on at 36 of 36 and off again). The tile reads availability only when quick settings opens, so after loading the driver by hand, open the panel once first.
+  - Kernel: `linux-omamobile` branch `omamobile-felix-torch` (local, on `omamobile-felix-display`), `2954cbdb5` describes the node with USI8 disabled, and `c8a9eca8d` enables it, so the overlay is for bring-up only.
+- **ABL booted footer-less images after footered ones.** The first torch image set was built from a checkout whose `device.conf` had no `AVB_FOOTERS`. It booted twice on slot B, after images with footers, where the Pixel 7 Pro's ABL refuses that. One case only: keep building with the footers.
+  - That build also lacked `CONFIG_DRM_PANEL_SAMSUNG_ANA6707` and `CONFIG_TOUCHSCREEN_ST_FST2`, so the inner panel stayed on simpledrm with no touch. The rebuild (`7.3.0-rc6-omamobile-push1-gae31ed5106b9`, footers and the overlay) brought up both drivers and `leds-lm3644` at boot.
+
 ## 2027-01-01: both touchscreens, and a reset that darkens the panel
 
 - **The inner touch works at boot.** `st-fst2` drives the ST FST2 on USI0's SPI (chip id `36 52`), enabled in the board file, with `omamobile-device-felix` 0.1.15 and no overlay; tested on `7.3.0-rc6-omamobile-push1-ga4ae4f87d254`. [INNER-TOUCH-PLAN](INNER-TOUCH-PLAN.md) has T1-T3.

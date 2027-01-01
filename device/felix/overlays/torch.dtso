@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: MIT
+/* Bring-up only: enable the Pixel Fold rear torch (LM3644 on USI8). */
+/dts-v1/;
+/plugin/;
+
+&usi8 {
+	status = "okay";
+};
+
+&hsi2c_8 {
+	status = "okay";
+};
