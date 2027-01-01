@@ -25,6 +25,8 @@ install -Dm644 vendor/modprobe.d/omamobile-max77759.conf \
   "$destination/usr/lib/modprobe.d/omamobile-max77759.conf"
 install -Dm644 vendor/modprobe.d/omamobile-charger.conf \
   "$destination/usr/lib/modprobe.d/omamobile-charger.conf"
+install -Dm644 vendor/modprobe.d/omamobile-display.conf \
+  "$destination/usr/lib/modprobe.d/omamobile-display.conf"
 install -Dm644 device.conf \
   "$destination/usr/share/omamobile/device.conf"
 install -Dm644 etc/omamobile-mirrorlist \

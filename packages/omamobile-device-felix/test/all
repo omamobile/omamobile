@@ -66,6 +66,7 @@ for f in usr/bin/reboot-to \
          usr/lib/modprobe.d/omamobile-cover-touch.conf \
          usr/lib/modprobe.d/omamobile-max77759.conf \
          usr/lib/modprobe.d/omamobile-charger.conf \
+         usr/lib/modprobe.d/omamobile-display.conf \
          usr/share/omamobile/device.conf \
          usr/share/omamobile/device-felix/version \
          usr/share/licenses/omamobile-device-felix/LICENSE \
@@ -109,6 +110,11 @@ grep -q '^options max77759_charger default_ilim_ua=500000 temp_guard=1 guard_psy
   || fail "the charger keeps charging at 500 mA with the temperature guard on both cells"
 grep -q '^softdep max77759_charger pre: max17042_battery max1720x_battery$' "$chg" \
   || fail "both gauges load before the charger"
+disp="$tmp/root/usr/lib/modprobe.d/omamobile-display.conf"
+grep -q '^options gs_dsim_cmd allow_tx=1$' "$disp" \
+  || fail "the inner panel takes brightness over DSI"
+grep -q '^options gs_decon screen_off=1$' "$disp" \
+  || fail "screen off masks DECON0's trigger and leaves the panel awake (sleep is untested)"
 grep -q '^PACKAGE=omamobile-device-felix$' "$tmp/root/usr/share/omamobile/device.conf" \
   || fail "the installed descriptor is felix"
 for absent in usr/bin/omamobile-boot-success usr/bin/omamobile-bootctl \
