@@ -1,0 +1,90 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline tests for the package helpers that touch only fake sysfs/state:
+# omamobile-oulu-charge (NFG1000 supply name, temperature/current policy) and
+# omamobile-oulu-guarded-load (hang marker safety ordering, timeout, retry).
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/omamobile-oulu-helpers.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+charge=userspace/bin/omamobile-oulu-charge
+guarded=userspace/bin/omamobile-oulu-guarded-load
+
+# --- charge policy finds the real mainline nfg1000 supply -------------------
+ps=$tmp/ps1
+mkdir -p "$ps/nfg1000" "$ps/mt6375-charger"
+printf '500\n' > "$ps/nfg1000/temp"
+printf 'auto\n' > "$ps/mt6375-charger/charge_behaviour"
+printf '0\n' > "$ps/mt6375-charger/input_current_limit"
+printf '0\n' > "$ps/mt6375-charger/constant_charge_current"
+OMAMOBILE_CHARGE_SYSFS="$ps" bash "$charge" --once > "$tmp/charge1.out" 2>&1 || fail "charge --once failed"
+[[ $(cat "$ps/mt6375-charger/charge_behaviour") == inhibit-charge ]] \
+  || fail "nfg1000 50 C did not set inhibit-charge"
+[[ $(cat "$ps/mt6375-charger/input_current_limit") == 500000 ]] \
+  || fail "nfg1000 missing TC-C source did not default to 500 mA"
+pass "omamobile-oulu-charge resolves the kernel's nfg1000 battery supply and inhibits charge at 50 C"
+
+ps=$tmp/ps2
+mkdir -p "$ps/nfg1000" "$ps/mt6375-charger" "$ps/tcpm-source-psy-0"
+printf '350\n' > "$ps/nfg1000/temp"
+printf '1\n' > "$ps/tcpm-source-psy-0/online"
+printf '1500000\n' > "$ps/tcpm-source-psy-0/current_now"
+printf 'auto\n' > "$ps/mt6375-charger/charge_behaviour"
+printf '0\n' > "$ps/mt6375-charger/input_current_limit"
+printf '0\n' > "$ps/mt6375-charger/constant_charge_current"
+OMAMOBILE_CHARGE_SYSFS="$ps" bash "$charge" --once > "$tmp/charge2.out" 2>&1 || fail "charge --once (35 C) failed"
+[[ $(cat "$ps/mt6375-charger/charge_behaviour") == auto ]] || fail "35 C did not stay auto"
+[[ $(cat "$ps/mt6375-charger/input_current_limit") == 1500000 ]] || fail "1.5 A source input limit not applied"
+[[ $(cat "$ps/mt6375-charger/constant_charge_current") == 1500000 ]] || fail "1.5 A source charge current not applied"
+pass "omamobile-oulu-charge applies the 1.5 A policy at 35 C with a 1.5 A source"
+
+# --- guarded-load safety ordering -------------------------------------------
+state=$tmp/state
+mkdir -p "$state"
+out=$(OMAMOBILE_STATE_DIR="$state" bash "$guarded" normal -- /bin/echo HARDWARE-RAN 2>&1) \
+  || fail "guarded-load normal command failed"
+[[ $out == *HARDWARE-RAN* ]] || fail "guarded-load did not run the command"
+[[ ! -e $state/oulu-normal-started ]] || fail "guarded-load left the hang marker after success"
+pass "omamobile-oulu-guarded-load runs the command and clears the marker on success"
+
+rc=0
+OMAMOBILE_STATE_DIR="$state" bash "$guarded" --timeout 1 timeout-demo -- /bin/sleep 3 >"$tmp/tmo.out" 2>&1 || rc=$?
+(( rc == 124 || rc == 137 )) || fail "guarded-load timeout rc=$rc, expected 124/137"
+[[ -e $state/oulu-timeout-demo-started ]] || fail "guarded-load timeout did not leave the marker"
+out=$(OMAMOBILE_STATE_DIR="$state" bash "$guarded" timeout-demo -- /bin/echo SHOULD-NOT-RUN 2>&1) \
+  || fail "guarded-load skip run exited nonzero"
+[[ $out != *SHOULD-NOT-RUN* ]] || fail "guarded-load ran a command with a hang marker present"
+grep -q 'never finished' <<<"$out" || fail "guarded-load skip did not explain the marker"
+out=$(OMAMOBILE_STATE_DIR="$state" bash "$guarded" --retry timeout-demo -- /bin/echo RETRIED 2>&1) \
+  || fail "guarded-load --retry failed"
+[[ $out == *RETRIED* ]] || fail "guarded-load --retry did not run the command"
+[[ ! -e $state/oulu-timeout-demo-started ]] || fail "guarded-load --retry left the marker"
+pass "omamobile-oulu-guarded-load keeps the marker on timeout, skips, and resumes with --retry"
+
+rc=0
+OMAMOBILE_STATE_DIR=/proc/oulu-nope bash "$guarded" blocked -- /bin/touch "$tmp/ran" >"$tmp/unwritable.out" 2>&1 || rc=$?
+(( rc != 0 )) || fail "guarded-load accepted an unwritable state directory"
+[[ ! -e $tmp/ran ]] || fail "guarded-load ran the hardware command without a hang marker"
+grep -q 'refusing to run hardware command' "$tmp/unwritable.out" \
+  || fail "guarded-load unwritable-state message missing: $(cat "$tmp/unwritable.out")"
+pass "omamobile-oulu-guarded-load aborts before the command when the hang marker cannot be written"
+
+mkdir -p "$state/oulu-retry-started"
+if out=$(OMAMOBILE_STATE_DIR="$state" bash "$guarded" --retry retry -- /bin/echo SHOULD-NOT-RUN 2>&1); then
+  fail "guarded-load --retry succeeded when the stale marker could not be removed"
+fi
+[[ $out != *SHOULD-NOT-RUN* ]] || fail "guarded-load ran despite failing to remove the stale marker"
+grep -q 'cannot remove stale hang marker' <<<"$out" || fail "guarded-load retry-removal failure message missing"
+rmdir "$state/oulu-retry-started"
+pass "omamobile-oulu-guarded-load --retry aborts when the stale marker cannot be removed"
+
+rc=0
+OMAMOBILE_STATE_DIR="$state" bash "$guarded" failing -- /bin/false >/dev/null 2>&1 || rc=$?
+[[ $rc == 1 ]] || fail "guarded-load did not propagate command rc=1 (got $rc)"
+[[ ! -e $state/oulu-failing-started ]] || fail "guarded-load kept the marker after a normal failure"
+pass "omamobile-oulu-guarded-load removes the marker on a normal command failure and returns its status"
+
+echo "ok - all helper checks passed"

@@ -1,0 +1,161 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline tests for device/oulu helper scripts: --help output is headers only,
+# firstboot-answers validation matches omamobile-firstboot --check, host-usb-net
+# status/dry-run with fake sysfs/ip, and verify-device identity/env temp handling.
+# No real adb/fastboot/SSH/USB/phone command is invoked; fakes live in $t/bin.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+for tool in python3 openssl mktemp; do
+  command -v "$tool" >/dev/null || fail "missing host test tool $tool"
+done
+t=$(mktemp -d "${TMPDIR:-/tmp}/oulu-device-helpers.XXXXXX")
+trap 'rm -rf "$t"' EXIT
+answers=device/oulu/firstboot/firstboot-answers.sh
+hostnet=device/oulu/firstboot/host-usb-net.sh
+verify=device/oulu/verify-device.sh
+firstboot=packages/omamobile-firstboot/bin/omamobile-firstboot
+
+# --- --help prints comments only (no shell code after the header) -----------
+for f in "$answers" "$hostnet" "$verify"; do
+  "$f" --help > "$t/help-$(basename "$f").out" 2>&1 || fail "$f --help exited nonzero"
+  if grep -nE '^(set -|FIRSTBOOT_DIR=|usage\(\)|die\(\)|say\(\)|#!/)' "$t/help-$(basename "$f").out" >/dev/null; then
+    fail "$f --help leaked code: $(cat "$t/help-$(basename "$f").out")"
+  fi
+done
+grep -q 'firstboot-answers.sh --user NAME' "$t/help-firstboot-answers.sh.out" || fail "firstboot-answers help missing usage"
+grep -q 'No private key or host key' "$t/help-firstboot-answers.sh.out" || fail "firstboot-answers help truncated"
+grep -q 'Test hooks (offline validation only)' "$t/help-host-usb-net.sh.out" || fail "host-usb-net help truncated"
+grep -q 'preloader not explicitly confirmed' "$t/help-verify-device.sh.out" \
+  || fail "verify-device help truncated"
+pass "device/oulu helper --help output is the full comment header with no code"
+
+# --- firstboot-answers validation and parser parity -------------------------
+cat > "$t/id_ed25519.pub" <<'EOF'
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnlyForOfflineFixture test@example.invalid
+EOF
+( umask 077; printf 'offline-test-password\n' > "$t/password" )
+out=$t/sub/firstboot.conf
+"$answers" --user alex --password-file "$t/password" --ssh-key "$t/id_ed25519.pub" \
+  --hostname oulu-phone --timezone UTC --out "$out" >"$t/gen.out" 2>"$t/gen.err" \
+  || fail "firstboot-answers valid input failed: $(cat "$t/gen.err")"
+[[ $(stat -c %s "$out") == 4096 ]] || fail "firstboot.conf is not 4096 bytes"
+[[ $(stat -c %a "$out") == 600 ]] || fail "firstboot.conf mode is not 0600"
+if grep -qE '^PASSWORD_HASH=|ssh-ed25519' "$t/gen.out" "$t/gen.err"; then
+  fail "firstboot-answers printed secret material"
+fi
+mkdir -p "$t/checkroot/etc" "$t/checkroot/usr/share"
+: > "$t/checkroot/etc/passwd"
+ln -s /usr/share/zoneinfo "$t/checkroot/usr/share/zoneinfo" 2>/dev/null || true
+OMAMOBILE_FIRSTBOOT_ROOT="$t/checkroot" bash "$firstboot" --check "$out" > "$t/check.out" 2>&1 \
+  || { cat "$t/check.out"; fail "generated firstboot.conf fails omamobile-firstboot --check"; }
+if [[ -n $(find "$t/sub" -maxdepth 1 -name '.oulu-firstboot.*' -print -quit) ]]; then
+  fail "firstboot-answers left a temporary output file"
+fi
+pass "firstboot-answers writes a 0600 4096-byte file that omamobile-firstboot --check accepts"
+
+if "$answers" --user audio --password-file "$t/password" --ssh-key "$t/id_ed25519.pub" \
+  --out "$t/bad-reserved.conf" >"$t/res.out" 2>&1; then
+  fail "firstboot-answers accepted reserved user audio"
+fi
+grep -q 'reserved' "$t/res.out" || fail "reserved-user refusal message: $(cat "$t/res.out")"
+[[ ! -e $t/bad-reserved.conf ]] || fail "reserved user wrote an output file"
+
+if "$answers" --user alex --password-file "$t/password" --ssh-key "$t/id_ed25519.pub" \
+  --full-name $'Alex\x01Smith' --out "$t/bad-name.conf" >"$t/name.out" 2>&1; then
+  fail "firstboot-answers accepted a control character in full name"
+fi
+grep -q 'invalid full name' "$t/name.out" || fail "control-char full-name message: $(cat "$t/name.out")"
+if "$answers" --user alex --password-file "$t/password" --ssh-key "$t/id_ed25519.pub" \
+  --out "$t/both.conf" --stdout >"$t/both.out" 2>&1; then
+  fail "firstboot-answers accepted both --out and --stdout"
+fi
+[[ ! -e $t/both.conf ]] || fail "firstboot-answers wrote --out despite --stdout misuse"
+if "$answers" --user alex --password-file "$t/password" --ssh-key "$t/id_ed25519.pub" \
+  >"$t/none.out" 2>&1; then
+  fail "firstboot-answers accepted neither --out nor --stdout"
+fi
+pass "firstboot-answers rejects reserved users, control chars and --out/--stdout misuse"
+
+# --- host-usb-net status/dry-run with fake sysfs and ip ---------------------
+mkdir -p "$t/sys/class/net/eth9" "$t/bin"
+printf '1\n' > "$t/sys/class/net/eth9/carrier"
+cat > "$t/bin/ip" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${FAKE_IP_CALLS:?}"
+case "$*" in
+  "-4 -o addr show dev eth9") echo '2: eth9    inet 172.16.42.2/24 scope global eth9' ;;
+  "route get 172.16.42.1") echo '172.16.42.1 dev eth9 src 172.16.42.2' ;;
+esac
+EOF
+chmod +x "$t/bin/ip"
+: > "$t/ip-calls"
+out=$(PATH="$t/bin:$PATH" FAKE_IP_CALLS="$t/ip-calls" OMAMOBILE_HOST_SYSFS="$t/sys" \
+  "$hostnet" status --iface eth9 2>&1) || fail "host-usb-net status failed: $out"
+grep -q 'address:   172.16.42.2/24 configured' <<<"$out" || fail "host-usb-net status address: $out"
+grep -q 'route:     172.16.42.1 via eth9' <<<"$out" || fail "host-usb-net status route: $out"
+: > "$t/ip-calls"
+PATH="$t/bin:$PATH" FAKE_IP_CALLS="$t/ip-calls" OMAMOBILE_HOST_SYSFS="$t/sys" \
+  OMAMOBILE_HOST_NET_ALLOW_NONROOT=1 "$hostnet" setup --iface eth9 --backend ip --dry-run \
+  >"$t/hostnet-dry.out" 2>&1 || { cat "$t/hostnet-dry.out"; fail "host-usb-net setup --dry-run failed"; }
+grep -q '+ ip link set dev eth9 up' "$t/hostnet-dry.out" || fail "host-usb-net dry-run missing link command"
+[[ ! -s $t/ip-calls ]] || fail "host-usb-net dry-run invoked ip"
+"$hostnet" nmcli-command > "$t/nmcli.out" || fail "host-usb-net nmcli-command failed"
+grep -q 'nmcli connection add type ethernet' "$t/nmcli.out" || fail "host-usb-net nmcli-command output"
+pass "host-usb-net status and dry-run work against fake sysfs without changing the laptop"
+
+# --- verify-device: ADB selection, env temp file mode, no serial printed ----
+mkdir -p "$t/vbin"
+cat > "$t/vbin/adb" <<'EOF'
+#!/bin/bash
+if [ "${1:-}" = "devices" ]; then
+  printf 'OTHER\tdevice usb:1-1\nFAKESER\tdevice usb:1-4\n'
+  exit 0
+fi
+if [ "${1:-}" = "-s" ]; then
+  serial=$2; shift 2
+  [ "${1:-}" = "shell" ] || exit 1
+  prop=$3
+  if [ "$serial" = "FAKESER" ]; then
+    case "$prop" in
+      ro.product.device) echo oulu ;;
+      ro.build.fingerprint) echo 'motorola/oulu_g_sys/oulu:15/ABC' ;;
+      ro.product.model) echo 'moto edge' ;;
+    esac
+  else
+    case "$prop" in
+      ro.product.device) echo cheetah ;;
+      ro.build.fingerprint) echo 'google/cheetah/cheetah:15/ABC' ;;
+      ro.product.model) echo 'Pixel 7 Pro' ;;
+    esac
+  fi
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$t/vbin/adb"
+envdir="$t/env dir"
+mkdir -p "$envdir"
+ADB="$t/vbin/adb" PATH="$t/vbin:$PATH" "$verify" --no-fastboot --env "$envdir/device.env" \
+  >"$t/verify.out" 2>&1 || { cat "$t/verify.out"; fail "verify-device fake ADB selection failed"; }
+grep -q 'selected XT2519V/oulu over ADB' "$t/verify.out" || fail "verify-device selection message: $(cat "$t/verify.out")"
+if grep -q 'FAKESER' "$t/verify.out"; then fail "verify-device printed the serial"; fi
+[[ $(stat -c %a "$envdir/device.env") == 600 ]] || fail "verify-device env file mode is not 0600"
+grep -qx "XT2519V_MODE=adb" "$envdir/device.env" || fail "verify-device env mode missing"
+grep -q "XT2519V_SERIAL=FAKESER" "$envdir/device.env" || fail "verify-device env serial missing"
+if [[ -n $(find "$envdir" -maxdepth 1 -name '.xt2519v-device.*' -print -quit) ]]; then
+  fail "verify-device left a temporary env file"
+fi
+pass "verify-device selects the unique oulu ADB device and writes its 0600 env via mktemp without printing the serial"
+
+# --- package test/all is self-contained from a copied source tree -----------
+# tools/build-packages runs check() in a copied package directory with no .git
+# or device/oulu above it; the package tests must not depend on the checkout.
+cp -a packages/omamobile-device-oulu "$t/pkg-standalone"
+( cd "$t/pkg-standalone" && bash test/all >"$t/pkg-standalone.out" 2>&1 ) \
+  || { cat "$t/pkg-standalone.out"; fail "package test/all failed from a standalone package copy"; }
+pass "package test/all passes from a standalone package copy without a git checkout"
+
+echo "ok - all oulu device helper checks passed"

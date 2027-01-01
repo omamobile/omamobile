@@ -1,0 +1,98 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run a risky bring-up step behind a hang marker (AGENTS.md safety net).
+#
+# Writes a synced marker before the command touches hardware; removes it
+# once the command returns (even on a normal failure, so the next boot may
+# retry). If the phone hangs or the command is killed by timeout, the marker
+# stays and the next run skips the command until --retry is passed.
+#
+#   omamobile-oulu-guarded-load [--retry] [--timeout SEC] [--state DIR] NAME -- CMD [ARG...]
+#   OMAMOBILE_STATE_DIR overrides the marker directory (default /var/lib/omamobile).
+set -euo pipefail
+
+state=${OMAMOBILE_STATE_DIR:-/var/lib/omamobile}
+retry=0
+timeout_sec=${OMAMOBILE_LOAD_TIMEOUT:-30}
+name=
+
+usage() {
+  echo "usage: omamobile-oulu-guarded-load [--retry] [--timeout SEC] [--state DIR] NAME -- CMD [ARG...]" >&2
+  exit 2
+}
+
+while (( $# > 0 )); do
+  case $1 in
+    --retry) retry=1; shift ;;
+    --timeout) [[ $# -ge 2 ]] || usage; timeout_sec=$2; shift 2 ;;
+    --state) [[ $# -ge 2 ]] || usage; state=$2; shift 2 ;;
+    --) shift; break ;;
+    -*) usage ;;
+    *) break ;;
+  esac
+done
+[[ $# -ge 3 && $2 == -- ]] || usage
+name=$1
+shift 2
+cmd=("$@")
+[[ $name =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || { echo "invalid marker name: $name" >&2; exit 2; }
+[[ $timeout_sec =~ ^[0-9]{1,4}$ ]] || { echo "invalid timeout" >&2; exit 2; }
+[[ $state == /* ]] || { echo "--state must be absolute" >&2; exit 2; }
+
+log() { echo "omamobile-oulu-guarded-load($name): $*"; }
+marker=$state/oulu-$name-started
+
+if (( retry )); then
+  if ! rm -f -- "$marker"; then
+    log "cannot remove stale hang marker $marker; refusing to run"
+    exit 1
+  fi
+fi
+
+if [[ -e $marker || -L $marker ]]; then
+  log "last bring-up ($(cat "$marker" 2>/dev/null)) never finished; skipped this boot."
+  log "check the previous boot's log, then retry with --retry"
+  exit 0
+fi
+
+if ! mkdir -p -- "$state"; then
+  log "cannot create state directory $state; refusing to run hardware command"
+  exit 1
+fi
+if ! printf '%s: %s\n' "$(date -Is)" "$name" > "$marker"; then
+  log "cannot write hang marker $marker; refusing to run hardware command"
+  exit 1
+fi
+if ! sync -f "$marker" 2>/dev/null; then
+  if ! sync; then
+    log "cannot sync hang marker $marker; refusing to run hardware command"
+    rm -f -- "$marker" 2>/dev/null || true
+    exit 1
+  fi
+fi
+
+rc=0
+if (( timeout_sec > 0 )); then
+  timeout --kill-after=5 "$timeout_sec" "${cmd[@]}" || rc=$?
+else
+  "${cmd[@]}" || rc=$?
+fi
+
+if (( rc == 124 || rc == 137 )); then
+  log "command timed out after ${timeout_sec}s; leaving hang marker $marker"
+  exit "$rc"
+fi
+
+if ! rm -f -- "$marker"; then
+  log "command finished (rc=$rc) but hang marker $marker could not be removed; next run will skip until fixed"
+  (( rc != 0 )) || rc=1
+  exit "$rc"
+fi
+if ! sync -f "$state" 2>/dev/null; then
+  if ! sync; then
+    log "command finished (rc=$rc) but marker removal could not be synced"
+    (( rc != 0 )) || rc=1
+    exit "$rc"
+  fi
+fi
+exit "$rc"

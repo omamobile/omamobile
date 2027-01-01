@@ -1,0 +1,107 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-foulu-pam: opt-in, reversible pam_fprintd stanza for sudo and
+# polkit-1 (the lock screen's own file is omarchy-lock-fingerprint, shipped
+# by the package). Password/PIN stays the fallback: the stanza is
+# "auth sufficient", so a failed or unavailable fingerprint continues down
+# the PAM stack to pam_unix.
+#
+#   omamobile-foulu-pam [--root DIR] status
+#   omamobile-foulu-pam [--root DIR] install
+#   omamobile-foulu-pam [--root DIR] remove
+#
+# --root is for offline tests only. install backs the original up once as
+# <file>.omamobile-foulu.bak, refuses symlinks, non-root or writable PAM
+# files (when not under --root), inserts the marked stanza before the first
+# auth line, and is idempotent. remove strips only our marked stanza.
+set -euo pipefail
+
+root=
+if [[ ${1:-} == --root ]]; then
+  root=${2:?--root needs a directory}
+  [[ -d $root ]] || { echo "omamobile-foulu-pam: no directory $root" >&2; exit 2; }
+  [[ $root == / ]] && root=
+  shift 2
+fi
+cmd=${1:-status}
+[[ $cmd == status || $cmd == install || $cmd == remove ]] || {
+  echo "usage: omamobile-foulu-pam [--root DIR] status|install|remove" >&2
+  exit 2
+}
+
+marker='# omamobile-foulu fingerprint (managed)'
+stanza='auth       sufficient                    pam_fprintd.so max-tries=1 timeout=10'
+targets=(sudo polkit-1)
+
+check_safe() {
+  local f=$1 st
+  [[ -e $f ]] || return 1
+  [[ -L $f ]] && { echo "omamobile-foulu-pam: $f is a symlink; refusing" >&2; exit 1; }
+  [[ -f $f ]] || { echo "omamobile-foulu-pam: $f is not a regular file; refusing" >&2; exit 1; }
+  if [[ -z $root ]]; then
+    st=$(stat -c '%u %a' "$f")
+    [[ ${st%% *} == 0 ]] || { echo "omamobile-foulu-pam: $f is not root-owned; refusing" >&2; exit 1; }
+    [[ -z $(find "$f" -perm /022 -print) ]] || { echo "omamobile-foulu-pam: $f is group/other writable; refusing" >&2; exit 1; }
+  fi
+}
+
+has_stanza() { grep -qxF -- "$marker" "$1"; }
+
+apply_install() {
+  local f=$1 tmp
+  if has_stanza "$f"; then
+    echo "omamobile-foulu-pam: $f already has the stanza"
+    return 0
+  fi
+  [[ -e $f.omamobile-foulu.bak ]] || cp -p "$f" "$f.omamobile-foulu.bak"
+  tmp=$(mktemp "$(dirname -- "$f")/.omamobile-foulu.XXXXXX")
+  awk -v m="$marker" -v s="$stanza" '
+    BEGIN { done = 0 }
+    !done && /^[[:space:]]*auth[[:space:]]/ { print m; print s; done = 1 }
+    { print }
+    END { if (!done) { print m; print s } }
+  ' "$f" > "$tmp"
+  chmod --reference="$f" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
+  chown --reference="$f" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$f"
+  echo "omamobile-foulu-pam: added fingerprint stanza to $f"
+}
+
+apply_remove() {
+  local f=$1 tmp
+  if ! has_stanza "$f"; then
+    echo "omamobile-foulu-pam: $f has no stanza"
+    return 0
+  fi
+  tmp=$(mktemp "$(dirname -- "$f")/.omamobile-foulu.XXXXXX")
+  awk -v m="$marker" -v s="$stanza" '
+    $0 == m { skip = 1; next }
+    skip && $0 == s { skip = 0; next }
+    { skip = 0; print }
+  ' "$f" > "$tmp"
+  chmod --reference="$f" "$tmp" 2>/dev/null || chmod 0644 "$tmp"
+  chown --reference="$f" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$f"
+  echo "omamobile-foulu-pam: removed fingerprint stanza from $f"
+}
+
+rc=0
+for name in "${targets[@]}"; do
+  f=$root/etc/pam.d/$name
+  if [[ ! -e $f ]]; then
+    echo "omamobile-foulu-pam: $f not present; skipped"
+    continue
+  fi
+  check_safe "$f"
+  case $cmd in
+    status)
+      if has_stanza "$f"; then
+        echo "$f: fingerprint stanza installed"
+      else
+        echo "$f: no fingerprint stanza"
+      fi ;;
+    install) apply_install "$f" ;;
+    remove) apply_remove "$f" ;;
+  esac
+done
+exit $rc

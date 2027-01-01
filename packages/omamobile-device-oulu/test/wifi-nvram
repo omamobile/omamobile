@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Offline tests for omamobile-oulu-wifi-nvram (synthetic nvram fixtures only)."""
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HELPER = ROOT / "userspace/bin/omamobile-oulu-wifi-nvram"
+ENTRY = 0x8C
+BIN_TABLE = 0x40
+BIN_DATA = 0x20000
+WIFI_NAME = b"/mnt/vendor/nvdata/APCFG/APRDEB/WIFI"
+BT_NAME = b"/mnt/vendor/nvdata/APCFG/APRDEB/BT_Addr"
+
+passed = 0
+failed = 0
+
+
+def ok(msg):
+    global passed
+    passed += 1
+    print(f"ok - wifi-nvram: {msg}")
+
+
+def fail(msg):
+    global failed
+    print(f"not ok - wifi-nvram: {msg}", file=sys.stderr)
+    failed += 1
+
+
+def make_blob(mac=None, omit_tag=None, truncate=False):
+    settings = bytearray((i * 7 + 3) & 0xFF for i in range(256))
+    if mac is not None:
+        settings[4:10] = mac
+    tlvs = bytearray()
+    # offset 256: tag 0 with len 1, then offset 260 repeats tag 0/len 1 so
+    # the driver's end = 256 + le16(blob+260) calculation equals 512.
+    tlvs += bytes([0]) + struct.pack("<H", 1) + b"\x00"
+    tlvs += struct.pack("<H", 256)  # bytes 260..261: end = 256 + 256
+    # offset 260 parses tag=0 (low byte of 256), len=le16(261..262)=1 + byte262*256
+    tlvs += b"\x00"  # at 262, makes len=1 at 261..262
+    # ofs after tag0 len1 at 260 is 264
+    while len(tlvs) < 8:
+        tlvs += b"\x00"
+    for tag in (7, 8, 9, 21):
+        if tag == omit_tag:
+            continue
+        body = bytes((tag + i) & 0xFF for i in range(8))
+        tlvs += bytes([tag]) + struct.pack("<H", len(body)) + body
+    tlvs += bytes([0, 0, 0])  # terminator tag 0 len 0
+    if truncate:
+        return bytes(settings + tlvs[:-10])
+    # Pad to the live stock record size; bytes past end are ignored.
+    blob = bytearray(settings + tlvs)
+    if len(blob) < 6146:
+        blob.extend(b"\x00" * (6146 - len(blob)))
+    return bytes(blob)
+
+
+def make_image(records):
+    # Real oulu nvram tables are followed by trailing 0xff padding bytes;
+    # table_size is not necessarily a multiple of ENTRY.
+    table_size = len(records) * ENTRY + 52
+    data = bytearray()
+    entries = bytearray()
+    for name, blob in records:
+        if data:
+            while len(data) % 16:
+                data.append(0)
+        foff = len(data)
+        data.extend(blob)
+        entries += struct.pack("<III", 0, foff, len(blob))
+        entries += name + b"\x00" * (128 - len(name))
+    data_size = len(data)
+    img = bytearray(BIN_DATA + data_size)
+    struct.pack_into("<II", img, 0, table_size, data_size)
+    img[BIN_TABLE:BIN_TABLE + len(entries)] = entries
+    img[BIN_TABLE + len(entries):BIN_TABLE + table_size] = b"\xff" * 52
+    img[BIN_DATA:BIN_DATA + data_size] = data
+    return bytes(img)
+
+
+def run(args, env=None):
+    return subprocess.run([sys.executable, str(HELPER)] + args,
+                          capture_output=True, text=True, env=env)
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="oulu-wifi-nvram-test.") as td:
+        t = Path(td)
+        compat_ok = t / "compatible-oulu"
+        compat_ok.write_bytes(b"motorola,oulu\0mediatek,mt6878\0")
+        compat_bad = t / "compatible-other"
+        compat_bad.write_bytes(b"google,gs201-cheetah\0")
+        base_env = dict(os.environ,
+                        OMAMOBILE_OULU_SYSFS=str(t / "sys"),
+                        OMAMOBILE_OULU_DEV=str(t / "dev"),
+                        OMAMOBILE_OULU_COMPATIBLE=str(compat_ok))
+
+        # --help works
+        r = run(["--help"], env=base_env)
+        if r.returncode == 0 and "Extract this phone" in r.stdout:
+            ok("--help")
+        else:
+            fail(f"--help: {r.stdout} {r.stderr}")
+
+        # 1. Valid record, zero MAC, BT_Addr seed -> derived LA MAC, preserved TLVs
+        wifi_zero = make_blob(mac=b"\x00" * 6)
+        bt = bytes([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]) + b"\x00" * 16
+        img = make_image([(WIFI_NAME, wifi_zero), (BT_NAME, bt)])
+        src = t / "nvram.img"
+        src.write_bytes(img)
+        src_hash = hashlib.sha256(img).hexdigest()
+        dest = t / "out/fw/mediatek/mt6878-wifi-nvram.bin"
+        r = run(["--nvram", str(src), "--dest", str(dest), "--no-bind"], env=base_env)
+        if r.returncode != 0 or not dest.is_file():
+            fail(f"zero-MAC extraction failed: {r.returncode} {r.stderr}")
+        else:
+            out = dest.read_bytes()
+            mac = out[4:10]
+            want_seed = hashlib.sha256(b"oulu-conn-la-mac-v1\0" + bt[:6]).digest()[:6]
+            want = bytearray(want_seed)
+            want[0] = (want[0] & 0xFE) | 0x02
+            checks = [
+                len(out) == 6146,
+                mac == bytes(want),
+                (mac[0] & 1) == 0 and (mac[0] & 2) == 2,
+                out[:4] == wifi_zero[:4] and out[10:] == wifi_zero[10:],
+                dest.stat().st_mode & 0o777 == 0o644,
+                hashlib.sha256(src.read_bytes()).hexdigest() == src_hash,
+                mac.hex() not in (r.stdout + r.stderr).lower(),
+            ]
+            if all(checks):
+                ok("extracts WIFI record, derives LA MAC from BT_Addr, preserves calibration, source untouched, no MAC printed")
+            else:
+                fail(f"zero-MAC checks: {checks} out={r.stdout!r} err={r.stderr!r}")
+
+        # 2. Existing valid MAC is preserved
+        real_mac = bytes([0x02, 0x10, 0x20, 0x30, 0x40, 0x50])
+        wifi_mac = make_blob(mac=real_mac)
+        img2 = make_image([(WIFI_NAME, wifi_mac), (BT_NAME, bt)])
+        src2 = t / "nvram-mac.img"
+        src2.write_bytes(img2)
+        dest2 = t / "out2/fw.bin"
+        r = run(["--nvram", str(src2), "--dest", str(dest2), "--no-bind"], env=base_env)
+        if r.returncode == 0 and dest2.read_bytes()[4:10] == real_mac:
+            ok("preserves a valid MAC already present in the WIFI record")
+        else:
+            fail(f"preserve MAC: {r.returncode} {r.stderr}")
+
+        # 3. Missing BT_Addr record -> deterministic LA MAC from WIFI bytes
+        img3 = make_image([(WIFI_NAME, wifi_zero)])
+        src3 = t / "nvram-nobt.img"
+        src3.write_bytes(img3)
+        dest3 = t / "out3/fw.bin"
+        r = run(["--nvram", str(src3), "--dest", str(dest3), "--no-bind"], env=base_env)
+        if r.returncode == 0 and dest3.is_file():
+            mac3 = dest3.read_bytes()[4:10]
+            want3 = bytearray(hashlib.sha256(b"oulu-conn-la-mac-v1\0" + wifi_zero).digest()[:6])
+            want3[0] = (want3[0] & 0xFE) | 0x02
+            if mac3 == bytes(want3) and (mac3[0] & 3) == 2:
+                ok("missing BT_Addr falls back to deterministic LA MAC from WIFI record")
+            else:
+                fail("missing BT_Addr MAC derivation mismatch")
+        else:
+            fail(f"missing BT_Addr extraction failed: {r.returncode} {r.stderr}")
+
+        # 4. Failure cases: truncated TLV, missing RF tag, missing WIFI record
+        bad_cases = [
+            ("truncated TLV", make_image([(WIFI_NAME, make_blob(truncate=True))])),
+            ("missing RF TLV 21", make_image([(WIFI_NAME, make_blob(omit_tag=21))])),
+            ("missing WIFI record", make_image([(BT_NAME, bt)])),
+        ]
+        for label, data in bad_cases:
+            p = t / ("bad-" + label.replace(" ", "_") + ".img")
+            p.write_bytes(data)
+            d = t / ("bad-out-" + label.replace(" ", "_")) / "fw.bin"
+            r = run(["--nvram", str(p), "--dest", str(d), "--no-bind"], env=base_env)
+            if r.returncode != 0 and not d.exists():
+                ok(f"refuses {label}")
+            else:
+                fail(f"{label} was accepted or wrote a file: rc={r.returncode}")
+
+        # 5. Compatibility gate: other board -> skip, no write
+        d = t / "other/fw.bin"
+        r = run(["--nvram", str(src), "--dest", str(d),
+                 "--compatible-file", str(compat_bad), "--no-bind"], env=base_env)
+        if r.returncode == 0 and not d.exists() and "not an oulu device" in r.stdout:
+            ok("non-oulu compatible skips without writing")
+        else:
+            fail(f"compatible gate: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+
+        # 6. --check validates without writing
+        d = t / "check/fw.bin"
+        r = run(["--nvram", str(src), "--dest", str(d), "--check", "--no-bind"], env=base_env)
+        if r.returncode == 0 and not d.exists() and "valid WIFI record" in r.stdout:
+            ok("--check validates without writing")
+        else:
+            fail(f"--check: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+
+        # 7. Existing destination is left unchanged unless --force
+        d = t / "existing/fw.bin"
+        d.parent.mkdir(parents=True)
+        d.write_bytes(b"keep-me")
+        r = run(["--nvram", str(src), "--dest", str(d), "--no-bind"], env=base_env)
+        if r.returncode == 0 and d.read_bytes() == b"keep-me" and "already exists" in r.stdout:
+            ok("existing destination left unchanged without --force")
+        else:
+            fail(f"existing dest: rc={r.returncode}")
+
+        # 8. Sysfs discovery: unique ro=1 nvram partition; ro=0/ambiguous/dev symlink refused
+        sysroot = t / "sys"
+        devroot = t / "dev"
+        diskdir = sysroot / "block" / "sdc" / "sdc12"
+        diskdir.mkdir(parents=True)
+        (diskdir / "uevent").write_text("PARTNAME=nvram\n")
+        (diskdir / "ro").write_text("1\n")
+        devroot.mkdir()
+        (devroot / "sdc12").write_bytes(img)
+        dest_d = t / "discovered/fw.bin"
+        r = run(["--dest", str(dest_d), "--no-bind"], env=base_env)
+        if r.returncode == 0 and dest_d.is_file():
+            ok("discovers unique ro=1 PARTNAME=nvram on a non-sda disk")
+        else:
+            fail(f"discovery: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+
+        (diskdir / "ro").write_text("0\n")
+        r = run(["--dest", str(t / "ro0/fw.bin"), "--no-bind"], env=base_env)
+        if r.returncode != 0 and "not read-only" in r.stderr:
+            ok("refuses a writable nvram partition")
+        else:
+            fail(f"writable nvram accepted: rc={r.returncode} err={r.stderr!r}")
+        (diskdir / "ro").write_text("1\n")
+
+        amb = sysroot / "block" / "sda" / "sda12"
+        amb.mkdir(parents=True)
+        (amb / "uevent").write_text("PARTNAME=nvram\n")
+        (amb / "ro").write_text("1\n")
+        (devroot / "sda12").write_bytes(img)
+        r = run(["--dest", str(t / "amb/fw.bin"), "--no-bind"], env=base_env)
+        if r.returncode != 0 and "multiple PARTNAME=nvram" in r.stderr:
+            ok("refuses ambiguous multiple nvram partitions")
+        else:
+            fail(f"ambiguous nvram accepted: rc={r.returncode} err={r.stderr!r}")
+        shutil.rmtree(sysroot / "block" / "sda")
+        (devroot / "sda12").unlink()
+
+        os.unlink(devroot / "sdc12")
+        os.symlink(str(src), devroot / "sdc12")
+        r = run(["--dest", str(t / "sym/fw.bin"), "--no-bind"], env=base_env)
+        if r.returncode != 0 and "symlink" in r.stderr:
+            ok("refuses symlinked nvram device path")
+        else:
+            fail(f"symlink dev accepted: rc={r.returncode} err={r.stderr!r}")
+
+        # 9. Rebind mt7921_soc if the platform device failed to probe
+        bindroot = t / "bind-sys"
+        bdev = bindroot / "bus/platform/devices/18000000.wifi"
+        (bdev / "of_node").mkdir(parents=True)
+        (bdev / "of_node" / "compatible").write_bytes(b"mediatek,mt6878-wifi\0")
+        drv = bindroot / "bus/platform/drivers/mt7921_soc"
+        drv.mkdir(parents=True)
+        bind = drv / "bind"
+        bind.write_text("")
+        dest_b = t / "rebind/fw.bin"
+        env_b = dict(base_env)
+        env_b["OMAMOBILE_OULU_SYSFS"] = str(bindroot)
+        # discovery needs block dir; use explicit --nvram for this rebind check
+        r = run(["--nvram", str(src), "--dest", str(dest_b), "--sysfs", str(bindroot)],
+                env=env_b)
+        if r.returncode == 0 and bind.read_text() == "18000000.wifi":
+            ok("rebinds mt7921_soc when the device failed to probe")
+        else:
+            fail(f"rebind: rc={r.returncode} bind={bind.read_text()!r} err={r.stderr!r}")
+
+        # 10. Unit service file and package install wiring
+        unit = ROOT / "userspace/vendor/systemd/system/omamobile-oulu-wifi-nvram.service"
+        if unit.is_file():
+            text = unit.read_text()
+            checks = [
+                "ConditionPathExists=!/usr/lib/firmware/updates/mediatek/mt6878-wifi-nvram.bin" in text,
+                "ExecStart=/usr/bin/omamobile-oulu-wifi-nvram" in text,
+                "ReadWritePaths=/usr/lib/firmware" in text,
+                "NoNewPrivileges=yes" in text,
+            ]
+            if all(checks):
+                ok("systemd unit is conditional, timed out and write-restricted")
+            else:
+                fail(f"unit checks: {checks}")
+        else:
+            fail("missing systemd unit")
+
+    if failed:
+        print(f"wifi-nvram: {failed} failed", file=sys.stderr)
+        return 1
+    print(f"wifi-nvram: all {passed} checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

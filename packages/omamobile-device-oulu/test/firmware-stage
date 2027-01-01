@@ -1,0 +1,102 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline tests for omamobile-oulu-firmware-stage and firmware.map: only
+# confirmed mainline requests are staged by default, optional archived files
+# stay out unless requested, manifest hashing, path refusals, symlink refusal
+# and no leftover temp files.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/omamobile-fw-stage.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+stage=userspace/bin/omamobile-oulu-firmware-stage
+map=userspace/firmware/firmware.map
+
+grep -q "^vendor/firmware/aw882xx_acf.bin	aw882xx_acf.bin	required	" "$map" \
+  || fail "aw882xx_acf.bin is not a confirmed required entry"
+! grep -qE '^vendor/firmware/(NFG1000A_battery_parameter_[^	]+|sc9624\.bin)	[^	]+	required	' "$map" \
+  || fail "unrequested NFG/sc9624 firmware is marked required"
+pass "firmware.map marks only the confirmed aw882xx ACF as required"
+
+fixture=$tmp/fixture
+mkdir -p "$fixture/vendor/firmware"
+printf 'FAKE-ACF' > "$fixture/vendor/firmware/aw882xx_acf.bin"
+printf 'FAKE-NFG-1' > "$fixture/vendor/firmware/NFG1000A_battery_parameter_ATLRM52NVT.bin"
+printf 'FAKE-NFG-2' > "$fixture/vendor/firmware/NFG1000A_battery_parameter_COSRM52COS.bin"
+printf 'FAKE-SC' > "$fixture/vendor/firmware/sc9624.bin"
+python3 - "$fixture" <<'PY'
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+files = [
+    'vendor/firmware/aw882xx_acf.bin',
+    'vendor/firmware/NFG1000A_battery_parameter_ATLRM52NVT.bin',
+    'vendor/firmware/NFG1000A_battery_parameter_COSRM52COS.bin',
+    'vendor/firmware/sc9624.bin',
+]
+lines = ['target\tsha256\tbytes\ttier\tgroup\tconsumer\tsource_name\tsource_path']
+for rel in files:
+    data = (root / rel).read_bytes()
+    lines.append('%s\t%s\t%d\trequired\tfirmware\t-\tvendor_a\t/%s' % (
+        rel, hashlib.sha256(data).hexdigest(), len(data), rel))
+(root / 'MANIFEST.tsv').write_text('\n'.join(lines) + '\n')
+PY
+
+dest=$tmp/dest-required
+python3 "$stage" --map "$map" --out "$fixture" --dest "$dest" > "$tmp/required.out" 2>&1 \
+  || { cat "$tmp/required.out"; fail "required tier staging failed"; }
+[[ -f $dest/aw882xx_acf.bin && "$(cat "$dest/aw882xx_acf.bin")" == FAKE-ACF ]] \
+  || fail "required tier did not stage aw882xx_acf.bin"
+[[ ! -e $dest/NFG1000A_battery_parameter_ATLRM52NVT.bin && ! -e $dest/NFG1000A_battery_parameter_COSRM52COS.bin && ! -e $dest/sc9624.bin ]] \
+  || fail "default required tier staged unrequested NFG/sc9624 files"
+[[ $(stat -c %a "$dest/aw882xx_acf.bin") == 644 ]] || fail "staged firmware mode is not 0644"
+[[ -z $(find "$dest" -maxdepth 1 -name '.oulu-fw-*' -print -quit) ]] || fail "temp file left behind"
+pass "omamobile-oulu-firmware-stage default tier copies only confirmed aw882xx ACF with 0644 and no temp leftovers"
+
+dest2=$tmp/dest-optional
+python3 "$stage" --map "$map" --out "$fixture" --dest "$dest2" --tier required,optional > "$tmp/optional.out" 2>&1 \
+  || { cat "$tmp/optional.out"; fail "required,optional staging failed"; }
+for f in aw882xx_acf.bin NFG1000A_battery_parameter_ATLRM52NVT.bin NFG1000A_battery_parameter_COSRM52COS.bin sc9624.bin; do
+  [[ -f $dest2/$f ]] || fail "optional tier missing $f"
+done
+pass "omamobile-oulu-firmware-stage stages the archived NFG/sc9624 files only with --tier optional"
+
+dest3=$tmp/dest-dry
+python3 "$stage" --map "$map" --out "$fixture" --dest "$dest3" --dry-run > "$tmp/dry.out" 2>&1 \
+  || fail "dry-run failed"
+[[ ! -e $dest3 ]] || fail "dry-run created destination"
+pass "omamobile-oulu-firmware-stage --dry-run writes nothing"
+
+# The repository refusal checks must not depend on the enclosing checkout
+# (tools/build-packages runs checks in a copied source tree without .git):
+# use a self-contained fake repository with a .git marker.
+fakerepo=$tmp/fakerepo
+mkdir -p "$fakerepo/.git" "$fakerepo/out"
+if python3 "$stage" --map "$map" --out "$fixture" --dest "$fakerepo/out" >"$tmp/dest-repo.out" 2>&1; then
+  fail "staging into the repository accepted"
+fi
+grep -q 'refusing to stage firmware into the repository' "$tmp/dest-repo.out" || fail "repo dest refusal message: $(cat "$tmp/dest-repo.out")"
+[[ ! -e $fakerepo/out/aw882xx_acf.bin ]] || fail "repo dest refusal staged a file"
+if python3 "$stage" --map "$map" --out "$fakerepo" --dest "$tmp/dest-bad-src" >"$tmp/src-repo.out" 2>&1; then
+  fail "reading firmware from the repository accepted"
+fi
+grep -q 'refusing to read firmware from inside the repository' "$tmp/src-repo.out" || fail "repo source refusal message: $(cat "$tmp/src-repo.out")"
+pass "omamobile-oulu-firmware-stage refuses repository source/destination paths"
+
+bad=$tmp/bad-fixture
+cp -a "$fixture" "$bad"
+printf 'TAMPERED' > "$bad/vendor/firmware/aw882xx_acf.bin"
+if python3 "$stage" --map "$map" --out "$bad" --dest "$tmp/dest-bad" >"$tmp/hash.out" 2>&1; then
+  fail "manifest hash mismatch accepted"
+fi
+grep -q 'sha256 mismatch' "$tmp/hash.out" || fail "hash mismatch message: $(cat "$tmp/hash.out")"
+pass "omamobile-oulu-firmware-stage verifies the extractor manifest sha256"
+
+ln -sfn "$fixture/vendor/firmware/aw882xx_acf.bin" "$bad/vendor/firmware/aw882xx_acf.bin"
+if python3 "$stage" --map "$map" --out "$bad" --dest "$tmp/dest-symlink" >"$tmp/symlink.out" 2>&1; then
+  fail "symlink firmware source accepted"
+fi
+grep -q 'refusing symlink source' "$tmp/symlink.out" || fail "symlink refusal message: $(cat "$tmp/symlink.out")"
+pass "omamobile-oulu-firmware-stage refuses symlink firmware sources"
+
+echo "ok - all firmware-stage checks passed"
