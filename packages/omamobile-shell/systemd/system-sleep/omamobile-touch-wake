@@ -1,0 +1,110 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# systemd-sleep hook, installed as /usr/lib/systemd/system-sleep/omamobile-touch-wake.
+# systemd-sleep runs it as root:
+#   omamobile-touch-wake pre|post suspend|hibernate|hybrid-sleep|suspend-then-hibernate
+#
+# Double tap to wake works in two places: omamobile-doubletap while the phone
+# is awake, and, while it sleeps, the touchscreen as a wakeup source, which a
+# device package turns on (omamobile-device-cheetah's and -tegu's
+# 70-omamobile-touch-wake.rules). The user's switch that turns double tap
+# off, ~/.config/omamobile/doubletap-off, reaches only the first: a udev rule
+# can't read a user's files. So a touch in a pocket still woke a sleeping
+# phone, which omamobile-sleepd put back to sleep 5 s later.
+#
+# Before each sleep this makes the touchscreen's power/wakeup follow that
+# switch for the user of seat0's active session: with the file there, a
+# touchscreen that is a wakeup source stops being one, and it is noted in
+# /run; with the file gone, only a touchscreen noted there is made a wakeup
+# source again. A touchscreen nothing turned on is never turned on here, and
+# what this turns off comes back at the next sleep after the file goes (or
+# at a reboot, with the udev rule). The driver's wakeup-disabled path is its
+# default: the touch interrupt is simply off across the sleep. Touch works
+# as before while the phone is awake; power/wakeup matters only in a sleep.
+#
+# The touchscreen is found as omamobile-doubletap finds it: an input device
+# with INPUT_PROP_DIRECT, BTN_TOUCH and ABS_MT_POSITION_X. Its wakeup switch
+# is on the first device above it that has power/wakeup (the SPI device for
+# the Pixels' synaptics-tcm). Test hooks: OMAMOBILE_TOUCH_WAKE_SYSFS (a fake
+# /sys), OMAMOBILE_TOUCH_WAKE_RUN (the state directory).
+set -uo pipefail
+
+sys=${OMAMOBILE_TOUCH_WAKE_SYSFS:-/sys}
+run=${OMAMOBILE_TOUCH_WAKE_RUN:-/run/omamobile}
+noted=$run/touch-wake-off
+long_bits=$(getconf LONG_BIT 2>/dev/null || echo 64)
+
+log() { echo "omamobile-touch-wake: $*"; }
+
+# A sysfs capability bitmask (hex words, the most significant first) has the bit.
+has_bit() {
+  local -a words
+  read -r -a words <<<"$1"
+  local n=${#words[@]} index=$(($2 / long_bits)) word
+  ((index < n)) || return 1
+  word=${words[n - 1 - index]}
+  [[ $word =~ ^[0-9a-fA-F]+$ ]] || return 1
+  (( (16#$word >> ($2 % long_bits)) & 1 ))
+}
+
+# The power/wakeup file of each touchscreen's wakeup device, one a line.
+touch_wakeups() {
+  local event caps dev
+  for event in "$sys"/class/input/event*; do
+    caps=$event/device
+    [[ -r $caps/properties && -r $caps/capabilities/key && -r $caps/capabilities/abs ]] || continue
+    has_bit "$(<"$caps/properties")" 1 || continue              # INPUT_PROP_DIRECT
+    has_bit "$(<"$caps/capabilities/key")" $((0x14a)) || continue # BTN_TOUCH
+    has_bit "$(<"$caps/capabilities/abs")" $((0x35)) || continue  # ABS_MT_POSITION_X
+    dev=$(realpath -e "$caps" 2>/dev/null) || continue
+    while [[ $dev == "$sys"/* ]]; do
+      dev=${dev%/*}
+      if [[ -f $dev/power/wakeup ]]; then
+        echo "$dev/power/wakeup"
+        break
+      fi
+    done
+  done | sort -u
+}
+
+# Whether the user of seat0's active session has turned double tap off.
+doubletap_off() {
+  local session name home
+  session=$(loginctl show-seat seat0 -p ActiveSession --value 2>/dev/null) || return 1
+  [[ -n $session ]] || return 1
+  name=$(loginctl show-session "$session" -p Name --value 2>/dev/null) || return 1
+  [[ -n $name ]] || return 1
+  home=$(getent passwd "$name" | cut -d: -f6)
+  [[ -n $home && -e $home/.config/omamobile/doubletap-off ]]
+}
+
+is_noted() { [[ -f $noted ]] && grep -qxF -- "$1" "$noted"; }
+
+unnote() {
+  local rest
+  rest=$(grep -vxF -- "$1" "$noted" 2>/dev/null) || true
+  if [[ -n $rest ]]; then printf '%s\n' "$rest" >"$noted"; else rm -f "$noted"; fi
+}
+
+follow_switch() {
+  local wakeup off=0
+  doubletap_off && off=1
+  while IFS= read -r wakeup; do
+    [[ -n $wakeup ]] || continue
+    if ((off)); then
+      [[ $(<"$wakeup") == enabled ]] || continue
+      if echo disabled >"$wakeup"; then
+        mkdir -p "$run"
+        is_noted "$wakeup" || echo "$wakeup" >>"$noted"
+        log "a touch won't wake this sleep (doubletap-off): ${wakeup#"$sys"}"
+      fi
+    elif is_noted "$wakeup"; then
+      echo enabled >"$wakeup" && unnote "$wakeup" && log "a touch wakes the phone again: ${wakeup#"$sys"}"
+    fi
+  done < <(touch_wakeups)
+}
+
+case "${1:-}" in
+  pre) follow_switch ;;
+esac
+exit 0
