@@ -1,0 +1,127 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The Solana Saga's sensors run on the SLPI (Snapdragon Sensor Core). The
+# SLPI reads its configuration, registry and libraries from the AP through
+# hexagonrpcd, which serves a tree built here once from the phone's own
+# partitions, all read only:
+#   super (vendor_a)  /etc/sensors/config, sns_reg_config -> sensors/
+#   persist           /sensors/registry (the stock hub's registry, with this
+#                     phone's factory calibration) -> sensors/persist/
+#   dsp_a             /sdsp (fastrpc_shell_2, the sensor skels) -> dsp/sdsp/
+#   omamobile-ingot-sensors init     build /var/lib/omamobile/sensors/ingot
+#                                    (left alone once built: the SLPI keeps
+#                                    its own state in the registry)
+set -euo pipefail
+root=/var/lib/omamobile/sensors/ingot
+tmp=""
+
+# The block device of a GPT partition, by name
+part() {
+  local d
+  for d in /sys/class/block/*; do
+    [[ -f $d/partition ]] || continue
+    grep -qx "PARTNAME=$1" "$d/uevent" 2>/dev/null && { echo "/dev/${d##*/}"; return 0; }
+  done
+  return 1
+}
+
+# "OFFSET SIZE" in bytes of a logical partition in super, read from the
+# first LP metadata slot (liblp's format: geometry at 4096, metadata after
+# the two geometry copies). Only a single linear extent is accepted.
+lp_extent() {
+  python3 - "$1" "$2" <<'EOF'
+import struct, sys
+dev, want = sys.argv[1], sys.argv[2]
+with open(dev, "rb") as f:
+    f.seek(4096)
+    geo = f.read(52)
+    magic, _, _, max_size, slots, block = struct.unpack_from("<II32sIII", geo)
+    if magic != 0x616C4467:
+        sys.exit(f"{dev}: no LP geometry")
+    f.seek(4096 + 2 * 4096)
+    hdr = f.read(256)
+    magic, major, minor, hsize = struct.unpack_from("<IHHI", hdr)
+    if magic != 0x414C5030:
+        sys.exit(f"{dev}: no LP metadata")
+    tables_size = struct.unpack_from("<I", hdr, 44)[0]
+    parts, exts = struct.unpack_from("<III", hdr, 80), struct.unpack_from("<III", hdr, 92)
+    f.seek(4096 + 2 * 4096 + hsize)
+    tables = f.read(tables_size)
+for i in range(parts[1]):
+    e = tables[parts[0] + i * parts[2]:][:parts[2]]
+    name = e[:36].split(b"\0")[0].decode()
+    first, count = struct.unpack_from("<II", e, 40)
+    if name != want:
+        continue
+    if count != 1:
+        sys.exit(f"{want}: {count} extents, expected one")
+    x = tables[exts[0] + first * exts[2]:][:exts[2]]
+    sectors, kind, start, _ = struct.unpack_from("<QIQI", x)
+    if kind != 0:
+        sys.exit(f"{want}: not a linear extent")
+    print(start * 512, sectors * 512)
+    sys.exit(0)
+sys.exit(f"no {want} in {dev}")
+EOF
+}
+
+init() {
+  [[ -e $root/.complete ]] && { echo "sensor tree already built"; return 0; }
+  local super persist dsp off size loop
+  super=$(part super) || { echo "no super partition" >&2; exit 1; }
+  persist=$(part persist) || { echo "no persist partition" >&2; exit 1; }
+  dsp=$(part dsp_a) || dsp=$(part dsp_b) || { echo "no dsp partition" >&2; exit 1; }
+  tmp=$(mktemp -d)
+  trap '[[ -z $tmp ]] || rm -rf "$tmp"' EXIT
+
+  read -r off size < <(lp_extent "$super" vendor_a)
+  # A read-only loop over the vendor extent; super itself is never written
+  loop=$(losetup -r -f --show -o "$off" --sizelimit "$size" "$super")
+  debugfs -R "rdump /etc/sensors $tmp" "$loop" >/dev/null 2>&1 || true
+  losetup -d "$loop"
+  [[ -f $tmp/sensors/sns_reg_config && -d $tmp/sensors/config ]] ||
+    { echo "vendor_a has no /etc/sensors" >&2; exit 1; }
+
+  mkdir -p "$tmp/persist" "$tmp/dsp"
+  debugfs -R "rdump /sensors/registry $tmp/persist" "$persist" >/dev/null 2>&1 || true
+  [[ -d $tmp/persist/registry/registry ]] ||
+    { echo "persist has no /sensors/registry/registry" >&2; exit 1; }
+  debugfs -R "rdump /sdsp $tmp/dsp" "$dsp" >/dev/null 2>&1 || true
+  [[ -f $tmp/dsp/sdsp/fastrpc_shell_2 ]] || { echo "${dsp##*/} has no /sdsp" >&2; exit 1; }
+
+  local new=$root.new
+  rm -rf "$new"
+  install -d -m755 "$new/sensors" "$new/dsp" "$new/socinfo"
+  cp -r "$tmp/sensors/config" "$new/sensors/config"
+  cp "$tmp/sensors/sns_reg_config" "$new/sensors/sns_reg.conf"
+  # The registry's parent, served writable: the hub rewrites the registry
+  # (temp.json renamed into it) and its sns_reg_version
+  install -d -m750 "$new/sensors/persist"
+  cp -r "$tmp/persist/registry/registry" "$new/sensors/persist/registry"
+  [[ ! -f $tmp/persist/registry/sns_reg_version ]] ||
+    cp "$tmp/persist/registry/sns_reg_version" "$new/sensors/persist/sns_reg_version"
+  cp -r "$tmp/dsp/sdsp" "$new/dsp/sdsp"
+  # Served as /sys/devices/soc0, which sns_reg_config names. Stock values:
+  # mainline's soc0 has no hw_platform or platform_subtype.
+  local kv
+  for kv in hw_platform=Ingot platform_subtype=QRD platform_subtype_id=0 \
+            platform_version=65536 soc_id=530 revision=1.0 machine=CAPE family=Snapdragon; do
+    echo "${kv#*=}" > "$new/socinfo/${kv%%=*}"
+  done
+  # sns_registry answers (hexagonrpcd's DIR/sensors/properties), as stock
+  printf '%s\n' "# Android properties the sensor core asks for (stock values)" \
+    ro.revision=MP ro.boot.hardware=qcom ro.hardware=qcom \
+    ro.product.model=Saga ro.product.device=ingot > "$new/sensors/properties"
+  chmod -R u+rwX,go+rX,go-w "$new"
+  chown -R fastrpc:fastrpc "$new/sensors/persist"
+  chmod -R o-rwx "$new/sensors/persist"
+  touch "$new/.complete"
+  rm -rf "$root"
+  mv "$new" "$root"
+  echo "built $root: $(ls "$root/sensors/config" | wc -l) configs, $(ls "$root/sensors/persist/registry" | wc -l) registry files"
+}
+
+case ${1:-} in
+  init) init ;;
+  *) echo "Usage: omamobile-ingot-sensors init" >&2; exit 2 ;;
+esac

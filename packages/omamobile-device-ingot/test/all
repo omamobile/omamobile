@@ -1,0 +1,68 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+cd "$(dirname "$0")/.."
+cmp reboot-to.c ../../device/ingot/initramfs/reboot-to.c
+cmp reboot ../../device/ingot/reboot
+sh -n reboot
+echo ok wrapper
+grep -qF 'KERNEL=="sd[a-h]", MODE="0000"' 10-omamobile-storage.rules
+grep -qF '$startdir/10-omamobile-storage.rules' PKGBUILD
+! grep -qE "boot-success|mark-slot|/dev/mem" PKGBUILD
+! grep -qE "^ *ln -s .*(modem|ModemManager|boot-success)" PKGBUILD
+echo ok storage
+grep -qF "ucm/Qualcomm/sm8450/SOLANA-SAGA/{SOLANA-SAGA,HiFi}.conf" PKGBUILD
+grep -qF 90-ingot-wsa-soundwire-pm.rules PKGBUILD
+grep -qF SOLANA-SAGA-tplg.bin PKGBUILD
+grep -q "^Syntax 4" ucm/Qualcomm/sm8450/SOLANA-SAGA/SOLANA-SAGA.conf
+grep -qF 'KERNEL=="3250000.soundwire", ATTR{power/control}="on"' 90-ingot-wsa-soundwire-pm.rules
+grep -qF '$startdir/topology/SOLANA-SAGA.m4' PKGBUILD
+grep -qF "DEVICE_SG_ADD(audioreach/subgraph-device-display-port-playback.m4, \`DISPLAY_PORT_RX_0'" topology/SOLANA-SAGA.m4
+grep -qF "MultiMedia5, stream4.logger1" topology/SOLANA-SAGA.m4
+grep -qF "Control \"iface=CARD,name='DP0 Jack'\"" ucm/Qualcomm/sm8450/SOLANA-SAGA/HiFi.conf
+grep -qF "PlaybackPCM \"hw:\${CardId},4\"" ucm/Qualcomm/sm8450/SOLANA-SAGA/HiFi.conf
+echo ok audio
+bash -n omamobile-dock-mode
+! ./omamobile-dock-mode bogus 2> /dev/null
+grep -qF '$startdir/omamobile-dock-mode' PKGBUILD
+grep -qF 'systemctl --user stop omamobile-osk-guard.service' omamobile-dock-mode
+bash -n chromium-dock
+grep -qF '$startdir/chromium-dock" "$pkgdir/usr/local/bin/chromium"' PKGBUILD
+grep -qF 'exec /usr/bin/chromium "$@"' chromium-dock
+grep -qF 'omamobile-dock-mode/chromium-flags' chromium-dock
+grep -qF 'omamobile-dock-mode/chromium-flags' omamobile-dock-mode || grep -qF 'state/chromium-flags' omamobile-dock-mode
+echo ok dock-mode
+bash -n omamobile-bt-addr
+! ./omamobile-bt-addr foo 2> /dev/null
+grep -q "^ExecStart=/usr/bin/omamobile-bt-addr %i\$" omamobile-bt-addr@.service
+grep -qF 'DRIVERS=="hci_uart_qca"' 80-omamobile-bt-addr.rules
+grep -qF 'ENV{DEVTYPE}=="host"' 80-omamobile-bt-addr.rules
+for f in omamobile-bt-addr omamobile-bt-addr@.service 80-omamobile-bt-addr.rules; do grep -qF "\$startdir/$f" PKGBUILD; done
+grep -qF "systemd-id128 machine-id --app-specific=" omamobile-bt-addr
+! grep -qF "sha256sum /etc/machine-id" omamobile-bt-addr
+echo ok bluetooth
+bash -n omamobile-ingot-sensors
+! ./omamobile-ingot-sensors bogus 2> /dev/null
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-sensors init\$" omamobile-ingot-sensors.service
+grep -q "ConditionPathExists=!/etc/omamobile/sensors.disable" omamobile-ingot-sensors.service
+grep -q "^ExecStart=/usr/bin/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -s -R /var/lib/omamobile/sensors/ingot\$" hexagonrpcd-sdsp-ingot.conf
+grep -q "^ExecStart=\$" hexagonrpcd-sdsp-ingot.conf
+grep -qF "losetup -r -f --show" omamobile-ingot-sensors
+! grep -qE "debugfs -w|losetup -f --show -o" omamobile-ingot-sensors
+grep -qF "ssc-accel ssc-light ssc-proximity ssc-compass" 81-omamobile-ingot-sensors.rules
+grep -qF "hexagonrpcd-sdsp.service" 81-omamobile-ingot-sensors.rules
+for f in omamobile-ingot-sensors omamobile-ingot-sensors.service hexagonrpcd-sdsp-ingot.conf 81-omamobile-ingot-sensors.rules; do grep -qF "\$startdir/$f" PKGBUILD; done
+grep -qF "ENV{ACCEL_MOUNT_MATRIX}=\"-1, 0, 0; 0, -1, 0; 0, 0, 1\"" 81-omamobile-ingot-sensors.rules
+grep -qF "hexagonrpc libssc iio-sensor-proxy e2fsprogs util-linux)" PKGBUILD
+echo ok sensors
+echo ok sources
+bash -n omamobile-ingot-rtc
+! ./omamobile-ingot-rtc bogus 2> /dev/null
+_d=$(mktemp -d); echo 100 > "$_d/since_epoch"
+OMAMOBILE_RTC=$_d OMAMOBILE_RTC_STATE=$_d/off ./omamobile-ingot-rtc save > /dev/null
+test "$(cat "$_d/off")" -gt 1767225600; rm -r "$_d"
+grep -q "^ExecStart=/usr/bin/omamobile-ingot-rtc restore\$" omamobile-ingot-rtc.service
+grep -q "^ExecStop=/usr/bin/omamobile-ingot-rtc save\$" omamobile-ingot-rtc.service
+grep -qF 'ENV{SYSTEMD_WANTS}+="omamobile-ingot-rtc.service"' 82-omamobile-ingot-rtc.rules
+for f in omamobile-ingot-rtc 82-omamobile-ingot-rtc.rules omamobile-ingot-rtc-save.timer; do grep -qF "$f" PKGBUILD; done
+echo ok rtc

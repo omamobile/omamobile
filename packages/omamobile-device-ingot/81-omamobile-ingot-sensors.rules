@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# The Saga's sensors are all on the SLPI (fastrpc-sdsp): start hexagonrpcd
+# when its FastRPC node appears (the unit's own path condition is checked
+# before the SLPI is up), and have iio-sensor-proxy read the accelerometer,
+# light, proximity and compass through libssc there, not on the ADSP.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp", TAG+="systemd", ENV{SYSTEMD_WANTS}+="hexagonrpcd-sdsp.service"
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp", ENV{IIO_SENSOR_PROXY_TYPE}="ssc-accel ssc-light ssc-proximity ssc-compass"
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", ENV{IIO_SENSOR_PROXY_TYPE}=""
+# The SSC reports Android's axes (+Y up in portrait, +X up with the left
+# edge down, +Z out of the screen) and libssc's firmware matrix is all 0.
+# Measured: portrait upright read 1.3, 9.9, 0.7 m/s², left edge down
+# 9.9, 0.3, 0.7, flat screen up 1.5, 0.3, 9.8; with the identity
+# iio-sensor-proxy said bottom-up and left-up. X and Y flipped makes
+# portrait upright "normal".
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"

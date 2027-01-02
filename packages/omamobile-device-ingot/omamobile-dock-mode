@@ -1,0 +1,113 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Docked mode, by hand, for testing a phone on a USB-C dock with a monitor,
+# keyboard and mouse (DisplayPort alt mode). Run it as the session user:
+#
+#   omamobile-dock-mode on [--chromium]   pointer on, external monitors at
+#                                         scale 1, touch on the phone's
+#                                         panel, on-screen keyboard off
+#   omamobile-dock-mode off [--chromium]  back to the phone's settings
+#   omamobile-dock-mode status
+#
+# --chromium restarts Chromium (its open windows close) with a desktop user
+# agent and scale 1 for "on", or with ~/.config/chromium-flags.conf alone
+# for "off". Command-line switches come after the flags file, and Chromium
+# keeps the last value, so the flags file is not touched.
+#
+# "on" also writes the desktop user agent and scale 1 to
+# $XDG_RUNTIME_DIR/omamobile-dock-mode/chromium-flags, which the chromium
+# wrapper in /usr/local/bin reads at start, so a Chromium started while
+# docked gets them without --chromium; "off" removes it. A Chromium already
+# running keeps its flags: new windows join it.
+#
+# Nothing here is saved: a new login starts in phone mode again. The
+# on-screen keyboard's guard (omamobile-osk-guard.service) turns the
+# keyboard back on when it goes off, so "on" stops the guard and "off"
+# starts it again.
+set -euo pipefail
+
+usage() { sed -n 's/^#   //p' "$0" >&2; exit 2; }
+
+desktop_ua() {
+  local v
+  v=$(chromium --version 2>/dev/null | grep -oE '[0-9]+' | head -1)
+  echo "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v:-140}.0.0.0 Safari/537.36"
+}
+
+# The phone's own panel: DSI or eDP. Everything else is an external monitor.
+internal_monitor() {
+  hyprctl monitors -j | jq -r '.[].name' | grep -E '^(DSI|eDP)-' | head -1
+}
+
+external_monitors() {
+  hyprctl monitors -j | jq -r '.[].name' | grep -vE '^(DSI|eDP)-' || true
+}
+
+state=${XDG_RUNTIME_DIR:?omamobile-dock-mode: no XDG_RUNTIME_DIR}/omamobile-dock-mode
+
+chromium_desktop_flags() {
+  printf -- '--user-agent="%s" --force-device-scale-factor=1' "$(desktop_ua)"
+}
+
+restart_chromium() {
+  pkill -x chromium 2>/dev/null || true
+  for _ in $(seq 1 50); do pgrep -x chromium >/dev/null || break; sleep 0.1; done
+  if [[ $1 == on ]]; then
+    setsid -f chromium --user-agent="$(desktop_ua)" --force-device-scale-factor=1 >/dev/null 2>&1
+  else
+    setsid -f chromium >/dev/null 2>&1
+  fi
+}
+
+status() {
+  local cur osk guard
+  cur=$(hyprctl getoption cursor:invisible -j | jq -r '.bool // (.int == 1)')
+  osk=$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)
+  guard=$(systemctl --user is-active omamobile-osk-guard.service 2>/dev/null || true)
+  echo "pointer hidden:      $cur"
+  echo "touchscreen output:  $(hyprctl getoption input:touchdevice:output -j | jq -r '.str')"
+  echo "on-screen keyboard:  $osk (guard ${guard:-unknown})"
+  if [[ -e $state/chromium-flags ]]; then
+    echo "chromium flags:      desktop (new Chromium windows: scale 1)"
+  else
+    echo "chromium flags:      phone (chromium-flags.conf)"
+  fi
+  hyprctl monitors -j | jq -r '.[] | "monitor \(.name): \(.width)x\(.height)@\(.refreshRate|floor) scale \(.scale)"'
+}
+
+mode=${1:-}
+chromium=0
+[[ ${2:-} == --chromium ]] && chromium=1
+[[ $# -le 2 ]] || usage
+[[ -z ${2:-} || $chromium == 1 ]] || usage
+
+case $mode in
+  on)
+    hyprctl eval 'hl.config({ cursor = { invisible = false, hide_on_touch = true } })' >/dev/null
+    # With a second monitor, the touchscreen's automatic mapping spreads it
+    # over the whole layout; keep it on the panel it is glued to.
+    panel=$(internal_monitor)
+    [[ -z $panel ]] || hyprctl eval "hl.config({ input = { touchdevice = { output = \"$panel\" } } })" >/dev/null
+    while read -r m; do
+      [[ -n $m ]] || continue
+      hyprctl eval "hl.monitor({ output = \"$m\", mode = \"preferred\", position = \"auto-right\", scale = 1 })" >/dev/null
+    done < <(external_monitors)
+    systemctl --user stop omamobile-osk-guard.service 2>/dev/null || true
+    gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+    mkdir -p "$state"
+    chromium_desktop_flags > "$state/chromium-flags.new"
+    mv -f "$state/chromium-flags.new" "$state/chromium-flags"
+    [[ $chromium == 1 ]] && restart_chromium on
+    status
+    ;;
+  off)
+    hyprctl eval 'hl.config({ cursor = { invisible = true, hide_on_touch = true } })' >/dev/null
+    gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+    systemctl --user start omamobile-osk-guard.service 2>/dev/null || true
+    rm -f "$state/chromium-flags"
+    [[ $chromium == 1 ]] && restart_chromium off
+    status
+    ;;
+  status) status ;;
+  *) usage ;;
+esac

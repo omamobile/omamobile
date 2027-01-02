@@ -1,0 +1,13 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Chromium, with the docked flags when omamobile-dock-mode is on. The flags
+# are read here, at start, from the file dock mode writes: an app launcher
+# that started before docking passes its own environment, without them.
+# The flags go in CHROMIUM_USER_FLAGS, which /usr/bin/chromium reads after
+# ~/.config/chromium-flags.conf; Chromium keeps the last value of a switch.
+f=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/omamobile-dock-mode/chromium-flags
+if [[ -r $f ]]; then
+  CHROMIUM_USER_FLAGS="${CHROMIUM_USER_FLAGS:+$CHROMIUM_USER_FLAGS }$(<"$f")"
+  export CHROMIUM_USER_FLAGS
+fi
+exec /usr/bin/chromium "$@"
