@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+# Watch UDC sysfs. Do not require usb0: a stuck gadget may have lost
+# the netdev, and PathExists=usb0 would stop the watch then.
+# UNTESTED (needs phone).
+[Unit]
+Description=Watch dodge USB gadget UDC bind
+
+[Path]
+PathChanged=/sys/class/udc
+
+[Install]
+WantedBy=multi-user.target

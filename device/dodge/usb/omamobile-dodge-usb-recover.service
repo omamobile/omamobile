@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# UNTESTED (needs phone).
+[Unit]
+Description=Recover dodge USB NCM gadget after replug
+After=sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/omamobile-dodge-usb-recover

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Recover the NCM gadget when the UDC or USB role changes.
+# UNTESTED (needs phone).
+ACTION=="change", SUBSYSTEM=="udc", RUN+="/usr/local/sbin/omamobile-dodge-usb-recover"
+ACTION=="change", SUBSYSTEM=="usb_role", RUN+="/usr/local/sbin/omamobile-dodge-usb-recover"
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="usb0", RUN+="/usr/local/sbin/omamobile-dodge-usb-recover"

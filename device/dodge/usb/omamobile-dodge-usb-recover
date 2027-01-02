@@ -1,0 +1,94 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Recover the CDC NCM gadget after a cable replug.
+# Touches only USB role/UDC/configfs sysfs and usb0. Never opens a
+# block device or writes a partition.
+# UDC state and soft_connect follow the Linux ABI:
+#   Documentation/ABI/stable/sysfs-class-udc
+#   drivers/usb/gadget/udc/core.c soft_connect_store
+# A cable that is unplugged reports state not-attached; that is a
+# no-op so a poll cannot unbind the gadget while the phone sits with
+# no host. UNTESTED (needs phone).
+set -eu
+
+log() { echo "omamobile-dodge-usb-recover: $*"; }
+
+SYS=${OMAMOBILE_USB_SYSFS:-/sys}
+CONFIGFS=${OMAMOBILE_USB_CONFIGFS:-/sys/kernel/config}
+GADGET=$CONFIGFS/usb_gadget/g1
+
+role_node=
+for n in "$SYS/class/usb_role/"*; do
+	[ -e "$n/role" ] || continue
+	role_node=$n
+	break
+done
+
+udc=
+for n in "$SYS/class/udc/"*; do
+	[ -e "$n" ] || continue
+	udc=$(basename "$n")
+	break
+done
+
+[ -n "$udc" ] || { log "no UDC"; exit 1; }
+[ -d "$GADGET" ] || { log "no configfs gadget g1"; exit 1; }
+
+# Ask the role switch for peripheral when a writable usb_role node
+# exists. DTS sets role-switch-default-mode = peripheral.
+if [ -n "$role_node" ] && [ -w "$role_node/role" ]; then
+	cur=$(cat "$role_node/role")
+	if [ "$cur" != device ]; then
+		echo device > "$role_node/role"
+		log "role $cur -> device"
+	fi
+fi
+
+bound=$(cat "$GADGET/UDC")
+state=$(cat "$SYS/class/udc/$udc/state")
+
+# Unplugged: the kernel reports not-attached. Do not unbind or
+# soft-disconnect; that is the thrash the 5 s poll used to cause.
+if [ "$bound" = "$udc" ] && [ "$state" = not-attached ]; then
+	log "cable unplugged (UDC state not-attached); no recovery"
+	exit 0
+fi
+
+# Healthy or host-suspended gadget: leave it alone.
+if [ "$bound" = "$udc" ] && [ -d "$SYS/class/net/usb0" ]; then
+	case "$state" in
+		configured|suspended)
+			exit 0
+			;;
+	esac
+fi
+
+# Cable present (or gadget unbound) and not configured: recover.
+case "$state" in
+	not-attached|attached|powered|reconnecting|unauthenticated|default|addressed|configured|suspended)
+		;;
+	*)
+		log "unexpected UDC state '$state'"
+		exit 1
+		;;
+esac
+
+log "recover udc=$udc bound=${bound:-none} state=$state"
+
+# Soft reconnect: drop the UDC bind, then bind again.
+echo "" > "$GADGET/UDC"
+sleep 0.3
+echo "$udc" > "$GADGET/UDC"
+
+if [ -e "$SYS/class/udc/$udc/soft_connect" ]; then
+	echo disconnect > "$SYS/class/udc/$udc/soft_connect"
+	sleep 0.2
+	echo connect > "$SYS/class/udc/$udc/soft_connect"
+fi
+
+# Reconfigure only when usb0 exists. A stuck gadget may not have the
+# netdev yet; the usb0 add udev rule runs this helper again.
+if [ -d "$SYS/class/net/usb0" ] && command -v networkctl >/dev/null 2>&1; then
+	networkctl reconfigure usb0
+fi
+log "recovery attempted"

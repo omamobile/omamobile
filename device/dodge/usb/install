@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Install the USB NCM replug recovery. Run as root.
+# UNTESTED (needs phone).
+set -eu
+SRC=${1:-$(dirname "$0")}
+log() { echo "dodge-usb-install: $*"; }
+[ "$(id -u)" = 0 ] || { log "run as root"; exit 1; }
+
+install -D -m 755 "$SRC/omamobile-dodge-usb-recover" /usr/local/sbin/omamobile-dodge-usb-recover
+install -D -m 644 "$SRC/omamobile-dodge-usb-recover.service" /etc/systemd/system/omamobile-dodge-usb-recover.service
+install -D -m 644 "$SRC/omamobile-dodge-usb-recover.path" /etc/systemd/system/omamobile-dodge-usb-recover.path
+install -D -m 644 "$SRC/omamobile-dodge-usb-recover.timer" /etc/systemd/system/omamobile-dodge-usb-recover.timer
+install -D -m 644 "$SRC/85-omamobile-dodge-usb-recover.rules" /etc/udev/rules.d/85-omamobile-dodge-usb-recover.rules
+
+systemctl daemon-reload
+udevadm control --reload
+systemctl enable omamobile-dodge-usb-recover.path omamobile-dodge-usb-recover.timer
+log "installed; UNTESTED (needs phone)"
