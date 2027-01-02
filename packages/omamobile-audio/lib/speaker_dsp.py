@@ -439,6 +439,9 @@ KMSG_FATAL = re.compile(
 # Seen at every stream stop with this firmware (the pause is not acknowledged);
 # logged, not fatal: the stream checks catch a DSP that does not come back.
 KMSG_WARN = re.compile(r'cs35l41 \S+: Failed to set mailbox cmd 1|PRE_PMD: (Top|Bottom) DSP1 event failed')
+# What a start that is stopped half-way looks for: the above, and the amplifier
+# driver's own errors (a failed probe or firmware load).
+KMSG_START = re.compile(r'^cs35l41 \S+: .*(fail|error)', re.IGNORECASE)
 KMSG = os.environ.get('OMAMOBILE_KMSG', '/dev/kmsg')
 
 
@@ -779,6 +782,23 @@ def cmd_health(args):
         return 1
     print(f'healthy: both amplifiers held awake, protection firmware controls present, '
           f'no amplifier errors in the kernel log since {since:.1f} s')
+    return 0
+
+
+def cmd_start_errors(args):
+    """Amplifier errors in the kernel log since the last start or mics began?
+    Reads no control. Anything but a clean, readable log exits non-zero."""
+    try:
+        with open(os.path.join(os.environ.get('OMAMOBILE_RUN', '/run/omamobile'), 'speaker-protection-since')) as f:
+            since = float(f.read())
+        records = Kmsg().records()
+    except (OSError, ValueError) as e:
+        print(f'cannot check the kernel log: {e}')
+        return 2
+    for t, text in records:
+        if t >= since and (KMSG_FATAL.search(text) or KMSG_START.search(text) and not KMSG_WARN.search(text)):
+            print(f'the amplifiers had logged [{t:.2f}] {text}')
+            return 1
     return 0
 
 
@@ -1604,6 +1624,7 @@ def main(argv):
     sub.add_parser('status')
     h = sub.add_parser('health')
     h.add_argument('--since', type=float, default=None, help='kernel log seconds; default: the service start')
+    sub.add_parser('start-errors')
     m = sub.add_parser('monitor')
     m.add_argument('--interval', type=float, default=1.0)
     m.add_argument('--duration', type=float, default=10.0)
@@ -1643,6 +1664,8 @@ def main(argv):
     args = ap.parse_args(argv)
     if args.cmd == 'signal':
         return cmd_signal(args)
+    if args.cmd == 'start-errors':
+        return cmd_start_errors(args)
     if args.card is None:
         args.card = find_card()
         if args.card is None:

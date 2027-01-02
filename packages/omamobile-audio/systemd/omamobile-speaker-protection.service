@@ -34,6 +34,8 @@ EnvironmentFile=-/etc/omamobile/speaker.conf
 # amplifiers (a chip reset) before setting them up again
 ExecStart=/usr/bin/omamobile-speaker-protection start
 ExecStop=/usr/bin/omamobile-speaker-protection mute
+# a stop during the start (a restart of the phone) removes its hang marker
+ExecStopPost=/usr/bin/omamobile-speaker-protection --stopped
 TimeoutStartSec=60
 
 [Install]

@@ -37,12 +37,16 @@
 # Any failure leaves both amplifiers muted: never unprotected. A marker is
 # written and synced before step 1 and removed at the end; if a boot hangs in
 # here, the next one finds it, leaves the amplifier driver alone and fails.
+# A restart of the phone in the middle of a start is no hang: the units'
+# ExecStopPost (--stopped) then removes the marker, unless the amplifiers had
+# already logged an error.
 #
 #   omamobile-speaker-protection start [--retry]    (the service)
 #   omamobile-speaker-protection mics [--retry]     (omamobile-audio-mics.service)
 #                           the microphones without protection: steps 1 and 2
 #                           only, so the card (which waits for both amplifiers)
 #                           comes up and both stay muted; the speakers are silent
+#   omamobile-speaker-protection --stopped          (both units' ExecStopPost)
 #   omamobile-speaker-protection watch              (omamobile-speaker-watch.service)
 #   omamobile-speaker-protection status | monitor [SECONDS] | health
 #   omamobile-speaker-protection verify             (during playback; C9a)
@@ -304,7 +308,42 @@ mute() {
 
 finish() { rm -f "$marker"; sync -f "$STATE" 2>/dev/null || sync; }
 
+# Before start or mics touches the driver: the kernel log's clock, for the
+# health check and --stopped (CLOCK_MONOTONIC; /proc/uptime also counts
+# suspend), then the hang marker, synced. bash runs the trap only once the
+# current command has returned, so a driver call that never does still ends in
+# systemd's SIGKILL.
+begin() {
+  since=$(python3 -c 'import time; print(time.monotonic())')
+  mkdir -p "$RUN" && echo "$since" > "$RUN/speaker-protection-since"
+  trap 'exit 143' TERM
+  mkdir -p "$STATE"
+  date -Is > "$marker"
+  sync -f "$marker" 2>/dev/null || sync
+}
+
+# ExecStopPost of both units. Exit 143 is begin's trap: this run wrote the
+# marker, and the driver call it was in returned after the SIGTERM. systemd
+# calls a start that ran into TimeoutStartSec "timeout" whatever its exit
+# status, and a stop that ended in SIGKILL "timeout" or "signal": those keep
+# the marker. So does an amplifier error in the kernel log since begin, or a
+# log that can't be read.
+stopped() {
+  local why
+  [[ ${SERVICE_RESULT:-} == exit-code && ${EXIT_STATUS:-} == 143 && -e $marker ]] || return 0
+  if ! why=$(dsp start-errors 2>&1); then
+    log "stopped during the start, but the marker stays: ${why##*$'\n'}"
+    return 0
+  fi
+  finish
+  log "stopped during the start (not a hang); the next boot starts the amplifiers"
+}
+# here, before the stage is worked out: a shutdown shouldn't wait for that
+[[ ${1:-} != --stopped ]] || { stopped; exit 0; }
+
 fail() {
+  # a stop from here on keeps the marker: this start had failed before it
+  trap 'exit 1' TERM
   log "$*"
   if mute; then
     log "speaker protection did not start: both amplifiers muted"
@@ -522,15 +561,11 @@ start() {
     set_status "off: the last start never finished"
     exit 1
   fi
-  mkdir -p "$STATE"
-  date -Is > "$marker"
-  sync -f "$marker" 2>/dev/null || sync
+  begin
   # A start always ends in speaker mode (C9k): earpiece mode never outlives
   # a restart, and no earpiece request is taken while this runs.
   rm -f "$mode_file" "$ack_file" "$boost_file" "$cal_state"
   set_status "starting"
-  # the kernel log's clock (CLOCK_MONOTONIC; /proc/uptime also counts suspend)
-  since=$(python3 -c 'import time; print(time.monotonic())')
 
   # 1. The amplifiers, fresh, then the card. First the boost converter
   # (AOC-PLAN C9j, 2026-10-27): at analog 10 and below it runs in its
@@ -554,7 +589,6 @@ start() {
   elif ! compgen -G "$SPIDRV/spi*" >/dev/null; then
     modprobe snd_soc_cs35l41 "boost_en=$boost_want" 2>/dev/null || true   # a kernel without it: the plain load below
   fi
-  mkdir -p "$RUN" && echo "$since" > "$RUN/speaker-protection-since"
   if compgen -G "$SPIDRV/spi*" >/dev/null; then
     find_card && mute
     rebind || fail "rebinding the amplifiers failed"
@@ -700,7 +734,7 @@ set_status_ok() {
 # either. Load the driver and mute both, as start does before anything else,
 # and stop there: no DSP firmware, no unmute. Hang-safe through the same marker.
 mics() {
-  local i p
+  local i p since
   if [[ -e $marker ]]; then
     log "the last start ($(cat "$marker" 2>/dev/null)) never finished; the amplifiers stay off this boot."
     log "after checking the previous boot's log, retry with: omamobile-speaker-protection mics --retry"
@@ -708,9 +742,7 @@ mics() {
     set_status "off: the last start never finished"
     exit 1
   fi
-  mkdir -p "$STATE"
-  date -Is > "$marker"
-  sync -f "$marker" 2>/dev/null || sync
+  begin
   if compgen -G "$SPIDRV/spi*" >/dev/null; then
     find_card && mute
   else
