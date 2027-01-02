@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Display plan: Verisilicon DC9x00 -> DW CD-PHY G301 / DSI2H -> PKKDA AMOLED (kodiak / malibu)
 
-Status (2026-12-05): **Stock D1 KMS verified in RAM-only rescue (`1344x2992@120`); mainline Tier 4 display stack staged and compile-verified offline (`status = "disabled"`).** On the Pixel 11 Pro XL (`kodiak`) running Stock `CP4A.261105.040.D1` (`6.12.81-android16-6-gf5369e7496cb-ab16467452-4k`) in RAM-only rescue with all 108 UFS disk/partition nodes `ro=1`, `vs-drm` exposes `/dev/dri/card0` (`1344x2992x120@120` preferred, 4 CRTCs, 2 connectors, 5 encoders, 14 planes) and drives Sway + `omamobile-shell` at 120 Hz via GEM flink (`DRM_IOCTL_GEM_FLINK`/`OPEN`) and CPU `dumb_buffer` scanout. Offline on `linux-omamobile` local staging branches (not yet published on GitHub: `malibu-tier4-display`, based on `malibu-tier3-ufs`), the shared Tensor G6 display engine (`malibu-dc9x00.c`), CPM display domains/clocks, `phy-google-malibu-cdphy.c`, `verisilicon-dsi2h.c`, and shared `panel-gs-pkcgda.c` (`google,gs-pkkda`) compiled with `ARCH=arm64 LLVM=1 W=1` (`0` errors, `0` warnings) and passed schema checks (`dt_binding_check`, `CHECK_DTBS=y W=1`) on local staging branch `malibu-tier5-peripherals`. All new mainline display DT nodes stay `status = "disabled"` until gated hardware bring-up.
+Status (2026-12-07): **Stock D1 KMS verified in RAM-only rescue (`1344x2992@120`); mainline Tier 4 display stack staged and compile-verified offline (`status = "disabled"`).** On the Pixel 11 Pro XL (`kodiak`) running Stock `CP4A.261105.040.D1` (`6.12.81-android16-6-gf5369e7496cb-ab16467452-4k`) in RAM-only rescue with all 108 UFS disk/partition nodes `ro=1`, `vs-drm` exposes `/dev/dri/card0` (`1344x2992x120@120` preferred, 4 CRTCs, 2 connectors, 5 encoders, 14 planes) and drives Sway (`WLR_RENDERER=pixman`) + `omamobile-shell` at 120 Hz via GEM flink (`DRM_IOCTL_GEM_FLINK`/`OPEN`) and CPU `dumb_buffer` scanout. Because Kodiak has no Linux Vulkan/GLES GPU driver yet, its initial Omamobile session runs Sway with Pixman software rendering until a hardware GPU or software-GL Hyprland path is ready (`#1292` adds the first `swaymsg` fallback in `omamobile-home`). Offline on `davidsilvasmith/linux-omamobile` (`malibu-tier4-display`, based on `malibu-tier3-ufs`), the shared Tensor G6 display engine (`malibu-dc9x00.c`), CPM display domains/clocks, `phy-google-malibu-cdphy.c`, `verisilicon-dsi2h.c`, and shared `panel-gs-pkcgda.c` (`google,gs-pkkda`) compiled with `ARCH=arm64 LLVM=1 W=1` (`0` errors, `0` warnings) and passed schema checks (`dt_binding_check`, `CHECK_DTBS=y W=1`) on `malibu-tier5-peripherals`. All new mainline display DT nodes stay `status = "disabled"` until gated hardware bring-up.
 
 Goal, in order of value:
 
@@ -14,7 +14,7 @@ Path abbreviations:
 
 - `D1/` = Stock `CP4A.261105.040.D1` (`6.12.81-android16-6-gf5369e7496cb-ab16467452-4k`) RAM-rescue hardware measurements and stock D1 kernel modules (`vs_drm.ko`, `mipi-dsi2h.ko`, `mipi-cdphy.ko`, `panel-gs-pkcgda.ko`, stock D1 DTB)
 - `B1/` = Stock `CD1A.260905.001.B1` baseline (`vendor_kernel_boot` DTB facts in `device/kodiak/NOTES.md`)
-- `L/` = `linux-omamobile` local staging branches (`malibu-tier4-display`, `malibu-tier5-peripherals` — local staging branches, not yet published on GitHub)
+- `L/` = `davidsilvasmith/linux-omamobile` (`malibu-tier4-display`, `malibu-tier5-peripherals`, `malibu-tier11-touch-desktop`)
 - `O/` = `omamobile` (`tools/malibu/`, `device/kodiak/`)
 
 ---
@@ -57,13 +57,19 @@ Path abbreviations:
    - **Option B (Restricted RAM Android Composer):** Blocked by multi-service Android init/SELinux/APEX plumbing and not needed to trace cold DSI2 modeset.
    - **Option C (Chosen upstream track):** Shared Tensor G6 `malibu-dc9x00.c` (`stage=0` BE CSR sample -> `stage=1` BE0 `frame-start` IRQ -> `stage=2` flip-only atomic KMS over bootloader framebuffer) layered cleanly over `phy-google-malibu-cdphy.c` (`G301`), `verisilicon-dsi2h.c` (`CRI 0x2c0..0x2d0`), and `panel-gs-pkcgda.c` (`google,gs-cgyda` `1280x2856` and `google,gs-pkkda` `1344x2992` parameterized via `of_device_get_match_data()`).
 2. **Board-specific vs shared split:** `malibu-display.dtsi` holds shared `dpu_sgia`, `dpu_be_sgia`, `dc9x00@f600000`, `dsi0_phy`/`dsi2h0`, and `dsi1_phy`/`dsi2h1` (`status = "disabled"`). `malibu-kodiak.dts` supplies only the `google,gs-pkkda` panel node, `1344x2992` timing/props, power rails, and panel GPIOs.
-3. **Userspace rendering fallback:** Until a 3D GPU path exists for PowerVR `70.3.2448.1042` DXT, Wayland compositors on Kodiak use CPU rendering (`SwiftShader`/`llvmpipe` + dumb buffers; `vs_drm` on D1 requires GEM flink rather than cross-fd PRIME).
+3. **Userspace compositor and rendering fallback (Sway until GPU is up):** Until a 3D GPU path exists for PowerVR `70.3.2448.1042` DXT, Kodiak's initial Omamobile session runs **Sway** (`WLR_RENDERER=pixman` + dumb buffers / DMA-BUF PRIME on mainline `malibu-dc9x00.c`; `vs_drm` on D1 requires GEM flink rather than cross-fd PRIME). `omamobile-shell` under Sway (`HYPRLAND_INSTANCE_SIGNATURE` unset, `SWAYSOCK` set) needs the following compositor IPC fallbacks beyond `#1292` (`omamobile-home`, `Launcher.qml:goHome()`, `Switcher.qml:goHome()`):
+   - **Launcher (`packages/omamobile-shell/bin/omamobile-launch`):** `hyprctl` `monitors -j` / `workspaces -j` / `clients -j` / `dispatch` / `eval` (`L44-L181` [V]) -> `swaymsg -t get_outputs` / `get_workspaces` / `get_tree` / `workspace number` / `exec`.
+   - **Switcher & fullscreen detection (`Switcher.qml`, `Launcher.qml`, `Back.qml`):** `Switcher.qml` already enumerates and activates/closes windows via Wayland `ToplevelManager.toplevels` (`L47-L105` [V], supported by Sway's `wlr-foreign-toplevel-management`), with only its fallback force-close (`clearAllCheck()` at `Switcher.qml:123` [V]) calling `hyprctl dispatch hl.dsp.window.close`; `Launcher.qml:544-570` and `Back.qml:83-109` [V] read `Hyprland.focusedWorkspace` / `Hyprland.refreshToplevels()` for `fullscreenOnScreen` and need a Sway / `ToplevelManager` equivalent.
+   - **Back gesture (`packages/omamobile-shell/plugins/omamobile.back/BackModel.js`):** calls `hyprctl activewindow -j` and `hyprctl dispatch` (`L37-L40` [V]) -> `swaymsg -t get_tree` and Wayland/Sway close or key dispatch under Sway.
+   - **Power key & sleep (`bin/omamobile-keys`, `bin/omamobile-sleepd`):** `omamobile-keys` (`L70`, `L142`, `L321` [V]) and `omamobile-sleepd` (`L82` [V]) read `hyprctl activewindow -j` / `hyprctl monitors -j` (`dpmsStatus`) and dispatch `hl.dsp.dpms` -> `swaymsg -t get_outputs` (`dpms`) and `swaymsg "output * power off"` under Sway.
+   - **Screenrecord & browser setup (`bin/omamobile-screenrecord:43`, `bin/omamobile-browser-setup:41` [V]):** read display geometry/scale via `hyprctl monitors -j` -> `swaymsg -t get_outputs` under Sway.
+   - **Already guarded:** `bin/omamobile-osk:113` and `bin/omamobile-keyboard-theme:289` [V] already gate `hyprctl` on `HYPRLAND_INSTANCE_SIGNATURE` (`#1291` moves OSK lifecycle onto `mobi.phosh.OSK.service`).
 
 ---
 
 ## 3. What was built (staged offline; not yet hardware-verified on mainline)
 
-### 3.1 `linux-omamobile` (`malibu-tier4-display` and `malibu-tier5-peripherals` — local staging branches, not yet published on GitHub)
+### 3.1 `davidsilvasmith/linux-omamobile` (`malibu-tier4-display` and `malibu-tier5-peripherals`)
 
 | Patch series | Subject | Scope |
 | --- | --- | --- |
@@ -118,7 +124,7 @@ Ask the human before any flash, reboot, or screen-affecting run (`AGENTS.md` §1
 
 ### Gate D2 — Mainline `malibu_dc9x00.stage=0` (read-only BE CSR + CPM check)
 
-- **Commands:** RAM-boot `malibu-tier4-display` (local staging branch, not yet published on GitHub) kernel + `malibu-kodiak.dtb` with default `malibu_dc9x00.stage=0`; check `dmesg | grep -E 'malibu-dc9x00|cpm|sgia'` and `cat /sys/block/sd*/ro`.
+- **Commands:** RAM-boot `malibu-tier4-display` kernel + `malibu-kodiak.dtb` with default `malibu_dc9x00.stage=0`; check `dmesg | grep -E 'malibu-dc9x00|cpm|sgia'` and `cat /sys/block/sd*/ro`.
 - **Expect/Pass:** `dpu.v`/`DpuBe.v`/`DpuDsi0.v` power domains and `0x23` clocks attach without SError; `sample_be_csr` reads `0x0f6d4004` cleanly; all UFS nodes `ro=1`.
 - **Stop if:** Kernel panic, SError, watchdog reset, or any UFS node `ro!=1`.
 - **Rollback:** Reboot / `fastboot --set-active=a` (or re-flash known-good Slot B boot images).
@@ -158,7 +164,7 @@ Ask the human before any flash, reboot, or screen-affecting run (`AGENTS.md` §1
   - Read-only DRM & sysfs checks (`ls -l /dev/dri/ /sys/class/drm/`, `cat /sys/class/drm/card*/device/uevent /sys/class/drm/card*/dev` — writes nothing): `/dev/dri/card0` (`vs-drm 1.0.0`, `1344x2992x120@120` preferred, 4 CRTCs, 2 connectors, 5 encoders, 14 planes, `dumb_buffer=1`), `/sys/class/drm/card1` (`drm_g2d`, `226:1`, no `/dev/dri/card1` node in static rescue `/dev`).
   - `malibu-stock-kms-probe --dump --card /dev/dri/card0` (read-only DRM ioctl query; writes nothing): `active_crtc=32`, `fb=508`, `1344x2992`, `core_clock_hz=277466112`, `rd_avg_bw_mbps=1931`, `rd_peak_bw_mbps=2591`, `rd_rt_bw_mbps=4263`, `brightness_level=2960`, `operation_rate=120`.
   - Read-only PowerVR / Trusty / render-node inspection (`ls -l /dev/dri/renderD* /sys/module/pvrsrvkm/`, `dmesg | grep -E 'pvr|pvrsrvkm|trusty|gpu_secure'`, `ls /usr/share/vulkan/icd.d/` — writes nothing): BVNC `70.3.2448.1042` (`dxt-volcanic-mismatch`), `trusty:virtio`/`gpu_secure` `-ENOENT`, no `/dev/dri/renderD128`; Waydroid/Mesa uses CPU SwiftShader/llvmpipe fallback.
-- **2026-12-05 (Offline compile & schema check, local staging branches `malibu-tier4-display` and `malibu-tier5-peripherals`, not yet published on GitHub):**
+- **2026-12-05 (Offline compile & schema check, `malibu-tier4-display` and `malibu-tier5-peripherals`):**
   - `ARCH=arm64 LLVM=1 W=1`: `0` errors, `0` warnings across all display `.o` targets, modular `.ko` targets, and `google/malibu-kodiak.dtb`.
   - `checkpatch.pl --strict --no-tree`: `0` code warnings/checks (excluding human DCO placeholder).
   - `dt_binding_check` and `CHECK_DTBS=y W=1 google/malibu-kodiak.dtb` (`dt-validate 2026.9` on `malibu-tier5-peripherals`): `0` errors, `0` warnings.
