@@ -113,3 +113,93 @@ const wiredConn = { type: WIRED, connected: true, name: "eth0" }
 assert.strictEqual(M.findDevice([wiredConn, awareUnmanaged, p2pManaged, wlan0], WIFI), wlan0)
 assert.strictEqual(M.findDevice([awareUnmanaged], WIFI), awareUnmanaged)
 console.log("ok - status model: managed primary Wi-Fi selection")
+
+// Wi-Fi signal bucket hysteresis (+-5% deadband around 20/40/60/80)
+for (const [strength, level] of [[0, 0], [1, 0], [20, 0], [21, 1], [40, 1], [41, 2], [60, 2], [61, 3], [80, 3], [81, 4], [100, 4]]) {
+  assert.strictEqual(M.wifiLevel(strength), level, "wifiLevel at " + strength)
+  assert.strictEqual(M.wifiLevelWithHysteresis(strength), level, "omitted prevLevel at " + strength)
+  assert.strictEqual(M.wifiLevelWithHysteresis(strength, -1), level, "-1 prevLevel at " + strength)
+  assert.strictEqual(M.wifiLevelWithHysteresis(strength, null), level, "null prevLevel at " + strength)
+}
+assert.strictEqual(M.wifiLevel(NaN), 0, "NaN maps to 0")
+assert.strictEqual(M.wifiLevel(-10), 0, "negative maps to 0")
+assert.strictEqual(M.wifiLevel(120), 4, ">100 clamps to 4")
+for (const [prev, boundary] of [[0, 20], [1, 40], [2, 60], [3, 80]]) {
+  assert.strictEqual(M.wifiLevelWithHysteresis(boundary + 5, prev), prev, "upward hold at " + (boundary + 5))
+  assert.strictEqual(M.wifiLevelWithHysteresis(boundary + 6, prev), prev + 1, "upward cross at " + (boundary + 6))
+}
+for (const [prev, boundary] of [[1, 20], [2, 40], [3, 60], [4, 80]]) {
+  assert.strictEqual(M.wifiLevelWithHysteresis(boundary - 5, prev), prev, "downward hold at " + (boundary - 5))
+  assert.strictEqual(M.wifiLevelWithHysteresis(boundary - 6, prev), prev - 1, "downward cross at " + (boundary - 6))
+}
+assert.strictEqual(M.wifiLevelWithHysteresis(86, 0), 4, "multi-bucket jump upward")
+assert.strictEqual(M.wifiLevelWithHysteresis(14, 4), 0, "multi-bucket jump downward")
+let barLevel = M.wifiLevelWithHysteresis(40, -1)
+assert.strictEqual(barLevel, 1)
+for (const sample of [41, 39, 44, 45, 40, 38, 42]) {
+  barLevel = M.wifiLevelWithHysteresis(sample, barLevel)
+  assert.strictEqual(barLevel, 1, "bar jitter stays at 1 for " + sample)
+}
+barLevel = M.wifiLevelWithHysteresis(46, barLevel)
+assert.strictEqual(barLevel, 2)
+assert.strictEqual(M.wifiIcon(41), "󰤢", "wifiIcon without prevLevel stays backwards compatible")
+assert.strictEqual(M.wifiIcon(41, 1), "󰤟", "wifiIcon with prevLevel honors hysteresis")
+assert.strictEqual(M.networkIcon("wifi", 41), "󰤢", "networkIcon 2-arg call stays backwards compatible")
+assert.strictEqual(M.networkIcon("wifi", 41, "full", 1), "󰤟", "networkIcon honors hysteresis when full")
+console.log("ok - status model: Wi-Fi signal hysteresis")
+
+// /proc/net/wireless fallback parser and unavailability latch
+const procSample = [
+  "Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE",
+  " face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22",
+  " wlan0: 0000   46.  -64.  -256        0      0      0      0      0        0",
+  " wlan1: 0000    0.  -70.  -256        0      0      0      0      0        0",
+  " wlan2: 0000    0. -105.  -256        0      0      0      0      0        0",
+  " wlan3: 0000    0.  -30.  -256        0      0      0      0      0        0"
+].join("\n")
+assert.strictEqual(M.parseProcNetWireless(procSample, "wlan0"), 66)
+assert.strictEqual(M.parseProcNetWireless(procSample, "wlan1"), 50)
+assert.strictEqual(M.parseProcNetWireless(procSample, "wlan2"), 0, "dBm below -100 clamps to 0")
+assert.strictEqual(M.parseProcNetWireless(procSample, "wlan3"), 100, "dBm above -40 clamps to 100")
+assert.strictEqual(M.parseProcNetWireless(procSample, ""), 66)
+assert.strictEqual(M.parseProcNetWireless(procSample, "eth0"), -1)
+assert.strictEqual(M.parseProcNetWireless("", "wlan0"), -1)
+assert.strictEqual(M.shouldPollProcWireless("wifi", 0, false), true, "polls when Wi-Fi NM signal is 0 and proc available")
+assert.strictEqual(M.shouldPollProcWireless("wifi", 0, true), false, "latched unavailable stops polling (0 wakeups)")
+assert.strictEqual(M.shouldPollProcWireless("wifi", 50, false), false, "no poll needed when NM signal > 0")
+assert.strictEqual(M.shouldPollProcWireless("disconnected", 0, false), false, "no poll when disconnected")
+assert.strictEqual(M.effectiveWifiSignal(75, 66), 75)
+assert.strictEqual(M.effectiveWifiSignal(0, 66), 66)
+assert.strictEqual(M.effectiveWifiSignal(0, -1), 0)
+assert.strictEqual(M.effectiveWifiSignal(-1, -1), -1)
+console.log("ok - status model: /proc/net/wireless fallback and unavailability gate")
+
+// Captive portal & limited connectivity transitions and icon selection
+const CONN = { Unknown: 0, None: 1, Portal: 2, Limited: 3, Full: 4 }
+assert.strictEqual(M.parseConnectivity("portal\n"), "portal")
+assert.strictEqual(M.parseConnectivity("limited"), "limited")
+assert.strictEqual(M.parseConnectivity("full"), "full")
+assert.strictEqual(M.parseConnectivity("none"), "none")
+assert.strictEqual(M.parseConnectivity("bogus"), "unknown")
+assert.strictEqual(M.parseConnectivity(CONN.Portal, CONN), "portal")
+assert.strictEqual(M.parseConnectivity(CONN.Limited, CONN), "limited")
+assert.strictEqual(M.parseConnectivity(CONN.Full, CONN), "full")
+assert.strictEqual(M.parseConnectivity(CONN.None, CONN), "none")
+assert.strictEqual(M.parseConnectivity(CONN.Unknown, CONN), "unknown")
+assert.strictEqual(M.connectivityState("wifi", CONN.Portal, CONN, true, false), "unknown", "unsettled portal waits out settle timer")
+assert.strictEqual(M.connectivityState("wifi", CONN.Limited, CONN, true, false), "unknown", "unsettled limited waits out settle timer")
+assert.strictEqual(M.connectivityState("wifi", CONN.Portal, CONN, true, true), "portal", "settled portal surfaces")
+assert.strictEqual(M.connectivityState("wifi", CONN.Limited, CONN, true, true), "limited", "settled limited surfaces")
+assert.strictEqual(M.connectivityState("wifi", CONN.Portal, CONN, false, true), "unknown", "checks disabled suppresses portal")
+assert.strictEqual(M.connectivityState("disconnected", CONN.Portal, CONN, true, true), "none", "disconnected clears connectivity")
+assert.strictEqual(M.connectivityState("off", CONN.Portal, CONN, true, true), "none", "off clears connectivity")
+assert.strictEqual(M.connectivityState("wifi", CONN.Full, CONN, true, false), "full", "full does not wait for settle timer")
+assert.strictEqual(M.networkIcon("wifi", 85, "portal", 4), cp(0xF0929), "settled portal shows Wi-Fi alert glyph")
+assert.strictEqual(M.networkIcon("wifi", 85, "limited", 4), cp(0xF0929), "settled limited shows Wi-Fi alert glyph")
+assert.strictEqual(M.networkIcon("wifi", 85, "unknown", 4), "󰤨", "unsettled connectivity keeps signal bars")
+assert.strictEqual(M.networkIcon("ethernet", -1, "portal"), cp(0xF0202), "restricted ethernet shows ethernet alert glyph")
+assert.strictEqual(M.networkIcon("ethernet", -1, "limited"), cp(0xF0202), "limited ethernet shows ethernet alert glyph")
+assert.strictEqual(M.networkIcon("ethernet", -1, "full"), "󰈀")
+assert.strictEqual(M.networkIcon("off", -1, "portal"), "󰤭")
+assert.strictEqual(M.networkIcon("disconnected", -1, "portal"), "󰤮")
+console.log("ok - status model: captive portal & limited connectivity")

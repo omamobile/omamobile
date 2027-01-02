@@ -36,16 +36,118 @@ function connectedNetwork(networks) {
   return null
 }
 
-function wifiIcon(strength) {
-  var icons = ["󰤯", "󰤟", "󰤢", "󰤥", "󰤨"]
-  var index = Math.max(0, Math.min(4, Math.ceil(strength / 20) - 1))
-  return icons[index]
+var WIFI_ICONS = ["󰤯", "󰤟", "󰤢", "󰤥", "󰤨"]
+var WIFI_ALERT_ICON = "󰤩"
+var ETHERNET_ALERT_ICON = "󰈂"
+var WIFI_HYSTERESIS = 5
+
+function wifiLevel(strength) {
+  var value = Number(strength)
+  if (!isFinite(value) || value <= 0) return 0
+  return Math.max(0, Math.min(4, Math.ceil(value / 20) - 1))
+}
+
+// +-5 percentage-point deadband around the 20/40/60/80 bucket thresholds so
+// small RSSI jitter doesn't flip the bar glyph back and forth. Omitting
+// prevLevel (or passing -1 / null) falls back to the raw bucket.
+function wifiLevelWithHysteresis(strength, prevLevel) {
+  var value = Number(strength)
+  if (!isFinite(value) || value < 0) value = 0
+  if (value > 100) value = 100
+  var raw = wifiLevel(value)
+  if (typeof prevLevel !== "number" || !isFinite(prevLevel) || prevLevel < 0 || prevLevel > 4)
+    return raw
+  var prev = Math.floor(prevLevel)
+  if (raw === prev) return prev
+  if (raw > prev) {
+    var up = prev
+    while (up < 4 && value > (up + 1) * 20 + WIFI_HYSTERESIS) up++
+    return up
+  }
+  var down = prev
+  while (down > 0 && value < down * 20 - WIFI_HYSTERESIS) down--
+  return down
+}
+
+function wifiIcon(strength, prevLevel) {
+  return WIFI_ICONS[wifiLevelWithHysteresis(strength, prevLevel)]
+}
+
+// Fallback link quality from /proc/net/wireless when NetworkManager reports
+// 0% between scans on an active link. Standard cfg80211 link quality uses a
+// 0..70 scale; when link is 0, fall back to dBm level (-100..-40 -> 0..100).
+// Returns 0..100, or -1 if no usable reading is present.
+function parseProcNetWireless(text, ifname) {
+  var target = String(ifname || "").trim()
+  var lines = String(text || "").split(/\r?\n/)
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i]
+    var colon = line.indexOf(":")
+    if (colon < 0) continue
+    var iface = line.slice(0, colon).trim()
+    if (!iface || (target && iface !== target)) continue
+    var cols = line.slice(colon + 1).trim().split(/\s+/)
+    if (cols.length < 3) continue
+    var link = parseFloat(cols[1])
+    if (isFinite(link) && link > 0)
+      return Math.max(0, Math.min(100, Math.round((link / 70) * 100)))
+    var level = parseFloat(cols[2])
+    if (isFinite(level) && level < 0 && level > -200)
+      return Math.max(0, Math.min(100, Math.round(((level + 100) / 60) * 100)))
+    if (target) return -1
+  }
+  return -1
+}
+
+function shouldPollProcWireless(networkKind, nmSignal, procUnavailable) {
+  var sig = Number(nmSignal)
+  return networkKind === "wifi" && (!isFinite(sig) || sig <= 0) && procUnavailable !== true
+}
+
+function effectiveWifiSignal(nmStrength, procStrength) {
+  var nm = Number(nmStrength)
+  if (isFinite(nm) && nm > 0) return Math.min(100, Math.round(nm))
+  var proc = Number(procStrength)
+  if (isFinite(proc) && proc > 0) return Math.min(100, Math.round(proc))
+  return isFinite(nm) ? nm : -1
+}
+
+// Normalize NetworkManager connectivity from either Quickshell's
+// NetworkConnectivity enum (with a `states` map) or `nmcli networking
+// connectivity` text ("portal" | "limited" | "full" | "none" | "unknown").
+function parseConnectivity(raw, states) {
+  if (typeof raw === "string") {
+    var s = raw.trim().toLowerCase()
+    if (s === "portal" || s === "limited" || s === "full" || s === "none") return s
+    return "unknown"
+  }
+  var map = states || {}
+  if (raw === map.Portal) return "portal"
+  if (raw === map.Limited) return "limited"
+  if (raw === map.Full) return "full"
+  if (raw === map.None) return "none"
+  return "unknown"
+}
+
+// Surface "portal" / "limited" only after the 3 s settle timer finishes so
+// DHCP and the initial probe on a fresh association never flash a warning.
+function connectivityState(kind, raw, states, checksEnabled, settled) {
+  if (kind !== "wifi" && kind !== "ethernet") return "none"
+  if (checksEnabled === false) return "unknown"
+  var state = parseConnectivity(raw, states)
+  if (state === "portal" || state === "limited") return settled === true ? state : "unknown"
+  return state
+}
+
+function isRestrictedConnectivity(connectivity) {
+  return connectivity === "portal" || connectivity === "limited"
 }
 
 // kind: "wifi" | "ethernet" | "off" | "disconnected"
-function networkIcon(kind, strength) {
-  if (kind === "wifi") return wifiIcon(strength)
-  if (kind === "ethernet") return "󰈀"
+function networkIcon(kind, strength, connectivity, prevLevel) {
+  var restricted = isRestrictedConnectivity(connectivity)
+  if (kind === "wifi") return restricted ? WIFI_ALERT_ICON : wifiIcon(strength, prevLevel)
+  if (kind === "ethernet") return restricted ? ETHERNET_ALERT_ICON : "󰈀"
   if (kind === "off") return "󰤭"
   return "󰤮"
 }
@@ -209,7 +311,14 @@ function parseCutout(text) {
 
 if (typeof module !== "undefined") {
   module.exports = {
-    findDevice: findDevice, connectedNetwork: connectedNetwork, wifiIcon: wifiIcon, networkIcon: networkIcon,
+    findDevice: findDevice, connectedNetwork: connectedNetwork,
+    wifiLevel: wifiLevel, wifiLevelWithHysteresis: wifiLevelWithHysteresis,
+    wifiIcon: wifiIcon, networkIcon: networkIcon,
+    WIFI_ALERT_ICON: WIFI_ALERT_ICON, ETHERNET_ALERT_ICON: ETHERNET_ALERT_ICON,
+    parseProcNetWireless: parseProcNetWireless, shouldPollProcWireless: shouldPollProcWireless,
+    effectiveWifiSignal: effectiveWifiSignal,
+    parseConnectivity: parseConnectivity, connectivityState: connectivityState,
+    isRestrictedConnectivity: isRestrictedConnectivity,
     cellularIcon: cellularIcon, cellGlyph: cellGlyph, cellText: cellText, parseCell: parseCell,
     callChip: callChip, elapsed: elapsed, batteryIcon: batteryIcon,
     batteryStyle: batteryStyle, iconShown: iconShown, boltGlyph: boltGlyph, batteryLow: batteryLow,
