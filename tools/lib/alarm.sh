@@ -15,6 +15,12 @@
 #   alarm-builder.asc                                the build key, as fetched
 #   pkg/                                             pacman's package cache
 #   src/                                             makepkg's source cache
+# ALARM_MIRRORLIST, when set, is a pacman mirrorlist for the build image's
+# Arch Linux ARM repositories only (the default mirror can be slow from some
+# places). It goes to /etc/pacman.d/mirrorlist.build and is part of the build
+# image's hash; the tarball's /etc/pacman.d/mirrorlist, the one root images
+# ship, is not touched. Every build that uses it says so. Unset, nothing
+# changes.
 # Docker images: omamobile-alarm-base:<tarball sha256> (the plain tarball)
 # and omamobile-alarm-build:<hash> (keyrings, repositories, base-devel).
 
@@ -223,6 +229,21 @@ alarm_build_image() {
     cp "$ALARM_LOCAL_KEY" "$ctx/local.asc"
   fi
   cp "$root/tools/lib/alarm-setup" "$ctx/setup"
+  # Said on every call, cached image or not, so a leftover export is seen
+  if [[ -n ${ALARM_MIRRORLIST:-} ]]; then
+    [[ -f $ALARM_MIRRORLIST && -r $ALARM_MIRRORLIST && -s $ALARM_MIRRORLIST ]] || { rm -rf "$ctx"; alarm_die "ALARM_MIRRORLIST: no mirrorlist at $ALARM_MIRRORLIST"; }
+    # pacman reads an included file inside the repository section that
+    # includes it, where SigLevel is as valid as Server: only Server lines
+    # (and blank lines and comments) may pass, so the packages stay checked.
+    if grep -qvE '^[[:space:]]*($|#|Server[[:space:]]*=[[:space:]]*[^[:space:]]+[[:space:]]*$)' "$ALARM_MIRRORLIST"; then
+      rm -rf "$ctx"
+      alarm_die "ALARM_MIRRORLIST: $ALARM_MIRRORLIST may hold only blank lines, comments and 'Server = <url>' lines (a SigLevel line would change signature checking for the build image)"
+    fi
+    grep -qE '^[[:space:]]*Server[[:space:]]*=' "$ALARM_MIRRORLIST" ||
+      { rm -rf "$ctx"; alarm_die "ALARM_MIRRORLIST: $ALARM_MIRRORLIST has no 'Server = <url>' line"; }
+    alarm_say "ALARM_MIRRORLIST: the build image fetches Arch Linux ARM from $ALARM_MIRRORLIST (root images keep the tarball's mirrorlist)" >&2
+    cp "$ALARM_MIRRORLIST" "$ctx/mirrorlist.build"
+  fi
   hash=$( (echo "$base $OMARCHY_CHANNEL $(id -u)"; cat "$ctx"/*) | sha256sum | cut -c1-16)
   tag=omamobile-alarm-build:$hash
   if ! docker image inspect "$tag" >/dev/null 2>&1; then
