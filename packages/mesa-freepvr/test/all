@@ -1,0 +1,86 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline recipe and coexistence checks for packages/mesa-freepvr.
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+
+ok()   { echo "ok - $*"; }
+fail() { echo "not ok - $*" >&2; exit 1; }
+
+for f in PKGBUILD README.md UPSTREAM.md test/all; do
+  [[ -f $f ]] || fail "missing $f"
+done
+[[ -x test/all ]] || fail "test/all must be executable"
+ok "required files exist"
+
+bash -n PKGBUILD || fail "PKGBUILD does not parse"
+ok "PKGBUILD parses"
+
+# Verify deterministic pinned tarball & checksums (never mutable git+... or SKIP)
+grep -qE '^_commit=[0-9a-f]{40}$' PKGBUILD || fail "_commit must be a 40-char SHA"
+grep -q 'github\.com/freesilicon/mesa/archive/' PKGBUILD || fail "source must use pinned GitHub archive tarball"
+grep -qE "^sha256sums=\('[0-9a-f]{64}'\)" PKGBUILD || fail "sha256sums must be concrete"
+grep -qE "^b2sums=\('[0-9a-f]{128}'\)" PKGBUILD || fail "b2sums must be concrete"
+! grep -qE "SKIP|git\+" PKGBUILD || fail "mutable git+ source or SKIP checksum forbidden"
+ok "source archive and hashes are pinned and concrete"
+
+# Inspect PKGBUILD & split package_vulkan-freepvr() metadata cleanly
+(
+  startdir=$PWD
+  # shellcheck disable=SC1091
+  source ./PKGBUILD
+  [[ $pkgbase == "mesa-freepvr" ]] || fail "pkgbase must be mesa-freepvr"
+  [[ ${#pkgname[@]} -eq 1 && ${pkgname[0]} == "vulkan-freepvr" ]] || fail "pkgname must be strictly (vulkan-freepvr)"
+  [[ ${arch[*]} == "aarch64" ]] || fail "arch must be (aarch64)"
+  [[ -n ${epoch:-} ]] && fail "no epoch needed on vulkan-freepvr"
+  pkg_fn=$(declare -f package_vulkan-freepvr)
+  [[ -n $pkg_fn ]] || fail "missing package_vulkan-freepvr()"
+  grep -qE 'provides=\(.*\bvulkan-driver\b' <<<"$pkg_fn" || fail "package_vulkan-freepvr must provide vulkan-driver"
+  for forbidden in mesa vulkan-panfrost vulkan-mesa-implicit-layers opengl-driver libgl libva-mesa-driver; do
+    if grep -qE "(provides|conflicts|replaces)=.*\b$forbidden\b" PKGBUILD; then
+      fail "must not provide/conflict/replace $forbidden"
+    fi
+  done
+)
+ok "package metadata is additive and conflict-free"
+
+# Confirm tools/build-packages keeps mesa-freepvr in NAMED_ONLY and rootfs omits it
+root=$(cd ../.. && pwd)
+grep -qE 'NAMED_ONLY=.*\bmesa-freepvr\b' "$root/tools/build-packages" || fail "mesa-freepvr missing from NAMED_ONLY in tools/build-packages"
+! grep -qxE 'vulkan-freepvr|mesa-freepvr' "$root/rootfs/packages.omamobile" || fail "default rootfs must not pull mesa-freepvr yet"
+ok "opt-in rollout controls (NAMED_ONLY) verified"
+
+# Confirm package_vulkan-freepvr() installs strictly the three allowlisted files
+tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
+(
+  srcdir=$tmp/src
+  pkgdir=$tmp/pkg
+  # shellcheck disable=SC1091
+  source ./PKGBUILD
+  pkgname=vulkan-freepvr
+  mkdir -p "$srcdir/mesa-${_commit}/docs" "$pkgdir"
+  printf 'MIT\n' > "$srcdir/mesa-${_commit}/docs/license.rst"
+  meson() {
+    [[ ${1:-} == install && ${2:-} == -C && ${3:-} == build && ${4:-} == --destdir && ${5:-} == "$srcdir/stage" && ${6:-} == --no-rebuild ]] \
+      || fail "unexpected meson install args: $*"
+    mkdir -p "$srcdir/stage/usr/lib" "$srcdir/stage/usr/share/vulkan/icd.d"
+    printf 'ELF' > "$srcdir/stage/usr/lib/libvulkan_powervr_mesa.so"
+    printf 'EXTRA' > "$srcdir/stage/usr/lib/libshould_not_be_installed.so"
+    printf '{"file_format_version":"1.0.1","ICD":{"api_version":"1.4.305","library_path":"libvulkan_powervr_mesa.so"}}\n' \
+      > "$srcdir/stage/usr/share/vulkan/icd.d/powervr_mesa_icd.json"
+  }
+  ( cd "$srcdir" && package_vulkan-freepvr )
+  installed=$(cd "$pkgdir" && find . -type f | LC_ALL=C sort)
+  expected="./usr/lib/libvulkan_powervr_mesa.so
+./usr/share/licenses/vulkan-freepvr/license.rst
+./usr/share/vulkan/icd.d/powervr_mesa_icd.json"
+  [[ $installed == "$expected" ]] || fail "installed payload mismatch:
+$installed"
+  python3 - "$pkgdir/usr/share/vulkan/icd.d/powervr_mesa_icd.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+assert doc["ICD"]["library_path"] == "libvulkan_powervr_mesa.so"
+assert doc["ICD"]["api_version"]
+PY
+)
+ok "package_vulkan-freepvr installs strictly the three allowlisted paths"
