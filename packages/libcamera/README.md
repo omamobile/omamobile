@@ -73,6 +73,11 @@ in the table. See `device/cheetah/CAMERA-PLAN.md`, section 5.2.
 | `0056-libcamera-Add-the-Samsung-S5KGN8-sensor.patch` | The S5KGN8 (the Pixel 9a's main camera) sensor helper, with the black level measured on the phone (64 at 10 bits) and the code / 32 gain, its properties, and an uncalibrated tuning file without a colour matrix or autofocus |
 | `0057-ipa-simple-Autofocus-on-the-Pixel-9a-s-main-camera.patch` | Contrast autofocus on the S5KGN8, through the module's LC898129 lens driver, with the Pixel 7 Pro main camera's scan steps |
 | `0058-libcamera-Add-the-sensors-of-the-Motorola-Edge-50-Fu.patch` | The three cameras of the Motorola Edge 50 Fusion: IMX896, GC13A2 and S5KJD1 sensor helpers, with the black levels measured on the phone (64 at 10 bits) and their gain models, their properties, and tuning files with the lens shading fitted to white paper. Contrast autofocus on the two rear cameras. The IMX896 borrows the IMX386's stand-in colour matrices; the other two have none |
+| `0059-pipeline-simple-Add-MediaTek-CAMSV.patch` | Add the MediaTek CAMSV raw-capture media device to the simple pipeline handler with the software ISP (oulu MT6878) |
+| `0060-libcamera-Add-oulu-sensor-helpers.patch` | Sensor helpers and properties for oulu's Samsung S5KJNS front/Ultra-Wide (`s5kjns`, `s5kjns-uw`, `s5kjn1s`, `s5kjn1s_uw`) and S5K3K1 telephoto: black level 64 at 10 bits (4096 at 16 bits), driver gain models, two-frame delays and test-pattern menus. Also fills in the oulu IMX896 main camera's 1.0 um unit cell and test-pattern map on top of `0058` (its helper and base properties come from `0058`) |
+| `0061-pipeline-simple-Take-frame-start-from-video-node.patch` | Let the simple pipeline take `V4L2_EVENT_FRAME_SYNC` from the capture video node when no subdevice emits it (inert until `mtk-camsv` queues frame-start events) |
+| `0062-software-isp-Prefer-system-dma-heap-for-output.patch` | Prefer `/dev/dma_heap/system` for software ISP output buffers when the pipeline opts in: MediaTek CAMSV does, other pipelines keep the CMA-first allocator, and `LIBCAMERA_SOFTISP_SYSTEM_HEAP` lets any pipeline opt in for testing. Falls back to CMA/udmabuf; the system-heap allocator is only created for opted-in pipelines |
+| `0063-libcamera-Add-the-OV64B40-and-IMX355-sensors.patch` | Sensor helpers, static properties, and uncalibrated simple-IPA tuning stubs for the Xiaomi POCO F5 (`marble`) rear cameras: OmniVision OV64B40 (measured black level 64 at 10 bits, linear `code / 128` gain) and Sony IMX355 (measured black level 64 at 10 bits, reciprocal `1024 / (1024 - code)` gain) |
 | `libcamera-fix-python3.14-macro-redefinition.patch` | Arch's patch, unchanged (sha512 `8b54cbdf…`) |
 | `.SRCINFO` | `makepkg --printsrcinfo` output |
 
@@ -88,7 +93,9 @@ in the table. See `device/cheetah/CAMERA-PLAN.md`, section 5.2.
   first and falls back to the CPU.
 - No documentation and no test suite. There is no `libcamera-docs` split;
   ALARM's `libcamera-docs` 0.7.2-4 can stay installed.
-- `pkgrel=4.6`, so it sorts above ALARM's 0.7.2-4.
+- `pkgrel=4.26`, so it sorts above ALARM's 0.7.2-4 and earlier
+  Omamobile builds (4.24 added the Edge 50 Fusion sensors; 4.25 adds the
+  four oulu patches 0059-0062; 4.26 adds the POCO F5 OV64B40/IMX355 patch 0063).
 
 ## What the kernel side must provide
 
@@ -183,6 +190,19 @@ Pictures stay noisier and softer at the corners than with Google's ISP.
 | Lens shading | `LensShadingCorrectionEnable` | bool | Only where the tuning file has `LensShading` |
 
 ## Status
+
+0.7.2-4.26 adds 0063 (measured on `marble`, rebased offline onto #1760): OV64B40 and IMX355 sensor helpers, static properties, and uncalibrated simple-IPA tuning stubs. All 63 patches apply cleanly with `patch -Np1 --fuzz=0` to `v0.7.2`, both YAML files parse, and `makepkg --printsrcinfo` matches `.SRCINFO`.
+
+0.7.2-4.25 adds 0059-0062 (offline): MediaTek CAMSV in the simple pipeline,
+oulu S5KJNS/S5K3K1 sensor helpers and properties plus the oulu IMX896 unit
+cell and test-pattern map on top of 0058, frame-start events from the capture
+video node, and an opt-in system DMA-heap preference for software ISP output
+buffers (enabled for MediaTek CAMSV only; the system-heap allocator is created
+lazily only for opted-in pipelines, other pipelines keep CMA-first allocation
+and can opt in with `LIBCAMERA_SOFTISP_SYSTEM_HEAP`). The oulu tuning YAMLs
+and libcamera configuration live in `omamobile-device-oulu`, not in this
+package. Hardware validation on oulu needs the oulu kernel camera drivers and
+device tree.
 
 0.7.2-4.4 (0001-0003) runs on the phone: the ultrawide captures end to end.
 0.7.2-4.18 adds 0049-0052 (2026-10-16): an AGC that predicts the output
