@@ -178,7 +178,7 @@ existed finds them under "Add tiles" too.
 | Dictation | The voice bar (omamobile.voice: `omamobile-voice start`, a second tap `omamobile-voice done`); a start puts the sheet away so the words land in the app underneath. Its chevron (and a long press) opens the voice settings, as Wi-Fi's and Bluetooth's open their pages. "Listening" while it records, "Transcribing…" after. voxtype is an optional Omarchy install (Install > AI > Dictation): "Not installed" without it, "Not running" while `voxtype.service` (user) is inactive |
 | Keyboard | Shows or folds the on-screen keyboard (squeekboard's `sm.puri.OSK0` `SetVisible`); "No keyboard" without it on the session bus |
 | Fingerprint | Opens fingerprint setup (`omamobile.fingerprint`); the status counts this user's fingerprints through fprintd (`omamobile-fp-enroll list`); "No sensor" without fprintd or its device |
-| Brightness slider | `brightnessctl --class=backlight` (the panel backlight; dimmed when there is none) |
+| Brightness slider | `brightnessctl` on the display `omarchy-hw-display` names, or `--class=backlight` when it names none (dimmed when there is no backlight) |
 | Volume slider | PipeWire default sink; tap the speaker glyph to mute |
 
 Tiles whose backend is missing render a dimmed glyph and name over a readable reason ("No modem",
@@ -301,7 +301,8 @@ long-press opens the panel, the back glyph returns to quick settings.
 * **Paired devices**: connected first, then by name, with battery when BlueZ
   has it. **Available devices**: what discovery finds, named devices strongest
   first; address-only devices fold behind "Show N unnamed devices". Discovery
-  runs only while the panel is open; the refresh glyph restarts it.
+  runs only while the panel is open, and a lock closes it (asked every 5
+  seconds); the refresh glyph restarts it.
 * Icons come from the LE appearance, then the class of device, then BlueZ's
   icon name: headphones, speaker, keyboard, mouse, gamepad, phone, computer,
   watch, or a plain Bluetooth glyph.
@@ -931,7 +932,7 @@ back instead; start it further in.
    | Permission sheet (`omamobile.access`) | Closes the request unanswered: nothing is remembered and the app asks again. Only a button allows or refuses for good |
    | Fingerprint setup (`omamobile.fingerprint`) | Its Cancel (stops a running enrollment), or Done after one. Not while polkit asks |
    | Voice settings; the voice bar's check before Ask, and its error (`omamobile.voice`) | Closes; the check's text is discarded, as its Discard |
-   | Home screen (`omamobile.home`), only while it shows with nothing open over it | A sheet goes back one sheet or closes (a widget's unsaved settings are asked about first: Save, or Discard changes), then edit mode ends, then the pages go to the home page |
+   | Home screen (`omamobile.home`), only while it shows with nothing open over it | A sheet goes back one sheet or closes (a widget's unsaved settings are asked about first: Save, or Discard changes; going Home asks as well), then edit mode ends, then the pages go to the home page |
    | A widget's opened screen (`OwlCell.qml`) | Closes, as a tap on its title |
 
 3. **Escape, to whatever has the keyboard focus**: an app, or a shell sheet
@@ -1026,7 +1027,7 @@ history are in [VOICE-PLAN.md](../../../docs/VOICE-PLAN.md).
 * **Settings** (`~/.config/omamobile/voice.json`): the speech model, Power +
   Volume Up, the check before Ask.
 
-IPC: `omarchy-shell shell call omamobile.voice <toggle|start|done|cancel|press|release|keyPress|keyRelease|openSettings|snapshot> ''`.
+IPC: `omarchy-shell shell call omamobile.voice <toggle|start|done|cancel|lock|press|release|keyPress|keyRelease|openSettings|snapshot> ''`.
 
 ## omamobile.access
 

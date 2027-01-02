@@ -49,6 +49,9 @@ Item {
     height: width
     fillMode: Image.PreserveAspectFit
     asynchronous: true
+    // A new size (the phone turned) loads it again: the old picture stays
+    // until the new one is there.
+    retainWhileLoading: true
     sourceSize.width: width * Screen.devicePixelRatio
     sourceSize.height: height * Screen.devicePixelRatio
     source: tile.library ? tile.library.iconSource(tile.desktopEntry ? tile.desktopEntry.icon : "") : ""

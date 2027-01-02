@@ -414,6 +414,37 @@ Item {
       compare(glance().showing, false)
     }
 
+    // What the lock last asked of the on-screen keyboard (patch 0055), and
+    // the call finishing as it does on a phone.
+    function keyboardAsked() {
+      settle()
+      var asked = ""
+      for (var i = 0; i < Quickshell.started.length; i++) {
+        var argv = Quickshell.started[i].map(String)
+        if (argv.indexOf("SetVisible") >= 0) asked = argv[argv.length - 1]
+      }
+      return asked
+    }
+
+    function test_password_asks_for_the_keyboard_at_every_swipe() {
+      Quickshell.responder = function(argv) { return argv.map(String).indexOf("SetVisible") >= 0 ? "" : null }
+      writeFile(".local/state/omarchy/toggles/credential-password", "1\n")
+      settle()
+      for (var i = 0; i < 3; i++) {
+        toPin()
+        compare(keyboardAsked(), "true", "the field brings the keyboard")
+        show()
+        compare(keyboardAsked(), "false", "the glance folds it")
+      }
+    }
+
+    function test_pin_never_asks_for_the_keyboard() {
+      Quickshell.responder = function(argv) { return argv.map(String).indexOf("SetVisible") >= 0 ? "" : null }
+      Quickshell.started = []
+      toPin()
+      verify(keyboardAsked() !== "true")
+    }
+
     function test_failed_attempt_keeps_pin_view() {
       toPin()
       harness.view.authenticatingPassword = true

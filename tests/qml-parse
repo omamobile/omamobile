@@ -1,0 +1,94 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Every QML file in the repository is one the engine can read: no syntax
+# error, no property or handler set or declared twice in one object.
+# Two pull requests that each add the same line to an object merge without a
+# conflict in git, and then the whole file doesn't load on the phone ("Property
+# value set multiple times"). qmllint says nothing about that one.
+#
+# The engine checks this before it looks at the imports, so a file is asked
+# to load as it is, without Quickshell or Omarchy's shell: that the modules
+# aren't here is the expected answer. Templates (*.qml.in) are left to the
+# tests that fill them in. Skips without qmltestrunner.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+
+# Not a bare qmltestrunner, which can be Qt 5's.
+runner=$(command -v qmltestrunner6 || command -v /usr/lib/qt6/bin/qmltestrunner || command -v /usr/lib64/qt6/bin/qmltestrunner || true)
+if [[ -z $runner ]]; then
+  pass "QML files parse # SKIP no qmltestrunner"
+  exit 0
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/home" "$tmp/a b"
+
+# unread FILE...: the engine's message for each file it can't read. A module
+# or type that isn't here is not one, nor a script a test puts beside its own
+# QML file when it runs.
+unread() {
+  python3 -I - "$tmp/tst_parse.qml" "$@" <<'EOF'
+import json, pathlib, sys
+urls = [pathlib.Path(f).resolve().as_uri() for f in sys.argv[2:]]
+open(sys.argv[1], "w").write('''import QtQuick
+import QtTest
+TestCase {
+  name: "parse"
+  function test_parse() {
+    var files = %s
+    for (var i = 0; i < files.length; i++) {
+      var c = Qt.createComponent(files[i], Component.PreferSynchronous)
+      if (c.status !== Component.Ready)
+        c.errorString().split("\\n").forEach(function(l) { if (l) console.log("QML-ERR " + l) })
+    }
+    console.log("QML-DONE " + files.length)
+  }
+}
+''' % json.dumps(urls))
+EOF
+  HOME="$tmp/home" XDG_CACHE_HOME="$tmp/home/.cache" QML_DISABLE_DISK_CACHE=1 \
+    QT_QPA_PLATFORM=offscreen QT_LOGGING_RULES='' QT_FORCE_STDERR_LOGGING=1 timeout 300 \
+    "$runner" -input "$tmp/tst_parse.qml" > "$tmp/out" 2>&1 || true
+  grep -c "QML-DONE $#\$" "$tmp/out" > /dev/null || { cat "$tmp/out" >&2; fail "the engine was asked about all $# files"; }
+  sed -n 's/.*QML-ERR //p' "$tmp/out" |
+    grep -vE '/test/.*\.js: No such file or directory$|: (module "[^"]*" (version [0-9.]+ )?is not installed|module "[^"]*" plugin "[^"]*" not found|Type [A-Za-z0-9_.]+ unavailable|Script .+ unavailable|"[^"]*": no such directory)' || true
+}
+
+# What it finds and what it leaves alone, with a module that isn't here, in
+# a folder with a space in its name.
+bad() {   # bad NAME MESSAGE: the QML on stdin is reported with MESSAGE
+  { printf 'import QtQuick\nimport NotInstalled.Anywhere\n'; cat; } > "$tmp/a b/Case.qml"
+  unread "$tmp/a b/Case.qml" > "$tmp/case"
+  grep -cF -- "$2" "$tmp/case" > /dev/null || fail "$1 is found (got: $(cat "$tmp/case"))"
+}
+bad "a property set twice" "Property value set multiple times" <<'EOF'
+PanelWindow {
+  mask: Region { item: root.opened ? touchable : null }
+  color: "transparent"
+  mask: Region { item: touchArea }
+}
+EOF
+bad "a handler set twice" "Property value set multiple times" <<'EOF'
+Item { onVisibleChanged: a(); onVisibleChanged: b() }
+EOF
+bad "a property declared twice" "Duplicate property name" <<'EOF'
+Item { property int a: 1; property int a: 2 }
+EOF
+bad "a brace that is missing" "Expected token" <<'EOF'
+Item { Item { }
+EOF
+{ printf 'import QtQuick\nimport NotInstalled.Anywhere\nimport "nowhere"\n'
+  printf 'PanelWindow { mask: Region { item: a }\n  Item { id: a; property int b: 1; onBChanged: c() } }\n'; } > "$tmp/a b/Case.qml"
+unread "$tmp/a b/Case.qml" > "$tmp/case"
+[[ ! -s $tmp/case ]] || fail "a file whose modules aren't here is fine (got: $(cat "$tmp/case"))"
+unread "$tmp/a b/Gone.qml" > "$tmp/case"
+[[ -s $tmp/case ]] || fail "a file that isn't there is reported"
+
+mapfile -t files < <(git ls-files '*.qml')
+((${#files[@]} > 50)) || fail "found the repository's QML files"
+unread "${files[@]}" > "$tmp/all"
+[[ ! -s $tmp/all ]] || { sed "s|file://$PWD/||" "$tmp/all" >&2; fail "every QML file can be read by the engine"; }
+pass "every QML file can be read by the engine (${#files[@]} files)"

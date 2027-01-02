@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel 8 Pro (husky) battery, charging and USB-C: bring-up notes and results
 
-Last updated: 2026-12-03. Hands-on tests on one phone by one person (Lef), plus other owners' data where cited and linked, written up in full so that others can check it and reuse it. Everything here is tagged:
+Last updated: 2026-12-25. Hands-on tests on one phone by one person (Lef), plus other owners' data where cited and linked, written up in full so that others can check it and reuse it. Everything here is tagged:
 
 - **Verified** means it was read from a file, a log or the phone and the source is named.
 - **Not verified** means it is an inference, or comes from memory of a datasheet, and says what would settle it.
@@ -179,7 +179,7 @@ A note for UI authors: the charger power supply says `Charging` (fast charge) wh
 
 ### 7.1 What stock does, decoded, and a first safe step (a proposal, nothing implemented)
 
-Read-only research on Google's stock husky device tree (the MP overlay, capacity 0x1356 = 4950 mAh) and Google's GPL charger sources (shusky `bms` repository). The decoded tables were recomputed independently and match.
+Read-only research on Google's stock husky device tree (the MP overlay, capacity 0x1356 = 4950 mAh) and Google's GPL charger sources (shusky `bms` repository). The table is `google,chg-cc-limits` from `zuma-husky-battery.dtsi`; its 46 to 48 and 48 to 55 C rows were wrong here until 2026-12-23 (#761).
 
 Stock's profile (`google,chg-temp-limits`, `google,chg-cv-limits`, `google,chg-cc-limits`; the current limits are percent of the 4950 mAh capacity). Bands 0 to 10, 10 to 20, 20 to 42, 42 to 46, 46 to 48 and 48 to 55 C; voltage tiers 4.20, 4.30, 4.35 and 4.48 V (`fv-max-uv` is 4.48 V):
 
@@ -189,18 +189,18 @@ Stock's profile (`google,chg-temp-limits`, `google,chg-cv-limits`, `google,chg-c
 | 10 to 20 | 3465 mA (0.7 C) | 1485 mA | 1485 mA | 1485 mA |
 | 20 to 42 | 5940 mA (1.2 C) | 5940 mA | 5940 mA | 2475 mA (0.5 C) |
 | 42 to 46 | 4950 mA (1.0 C) | 4950 mA | 4950 mA | 2475 mA |
-| 46 to 48 | 2475 mA | 2475 mA | 2475 mA | no charge |
-| 48 to 55 | no charge | 1485 mA | no charge | no charge |
+| 46 to 48 | 2475 mA | 2475 mA | no charge | no charge |
+| 48 to 55 | 1485 mA | no charge | no charge | no charge |
 
 Adaptive charging by cycle count lowers the 20 to 42 C row from 120 % to 110 % at 300 cycles and 100 % at 1000. The battery defender starts after 21,600 s at 35 C or more and above 4.270 V, drains to 80 %, recharges at 4.250 V and 79 %, and resumes at 29 C or below.
 
-What stock does not do, verified in the source: no JEITA registers are programmed in the charger chip (the hardware thermistor monitor THM2 is off on husky, and it is a USB-connector sensor in any case), and the fast-charge safety timer is disabled. All the bands are software, from the fuel gauge's temperature. Our driver's temperature guard already uses the same band edges (0, 10, 20, 42, 46, 48, 55 C); its tiers (4.20, 4.30 and 4.45 V) and percentages are from the Pixel 7 era and differ, and the log line `band 20-42 C, float 4200 mV, charge 1485000 uA` is its 100 % of 4950 mAh clamped by the device tree's 4.2 V and 1.485 A.
+What stock does not do, verified in the source: no JEITA registers are programmed in the charger chip (the hardware thermistor monitor THM2 is off on husky, and it is a USB-connector sensor in any case), and the fast-charge safety timer is disabled. All the bands are software, from the fuel gauge's temperature. Our driver's temperature guard uses the same band edges (0, 10, 20, 42, 46, 48, 55 C). Since linux-omamobile#265 (2026-11-26, on the published `omamobile` branch, not in a tagged kernel as of 2026-12-25) it has a table for husky with stock's four voltage tiers and the rows above; before that husky ran on the driver's Pixel 7 era table (4.20, 4.30 and 4.45 V, lower percentages), which boards without a table of their own still use. The log line `band 20-42 C, float 4200 mV, charge 1485000 uA` is from before: 100 % of 4950 mAh, clamped by the device tree's 4.2 V and 1.485 A. By the driver's source, husky's table gives 120 % there and the same clamp, so the same two values.
 
 The PCA9468 (0x57) is a 2:1 direct charger fed by USB-PD PPS (10.5 V maximum, 3 A at the adapter), chosen by stock's power manager between 3.4 and 4.35 V battery voltage; it carries the rows above about 3 A, and wireless DC. Without a driver there is no fast charge; the MAX77759's own buck is what stock itself uses above 4.35 V. Not verified: the part's power-on default and the state of its enable GPIO under Linux, so check that before relying on "unconfigured is safe".
 
 Input limit: the charger's `CHGIN_ILIM` code is 0x04 plus (uA minus 125,000) divided by 25,000. Stock votes 500 mA (USB 2) or 900 mA (USB 3) for a standard port and 1.5 A for a charging port after BC1.2 detection, and whatever the contract says for PD. Our 500 and 900 mA are the no-advertisement defaults; without BC1.2 or PD a higher limit on a plain 5 V source would be a guess.
 
-A proposal for review, not implemented: keep the 4.20 V float, and band the current by temperature, for example 0.3 C at 0 to 10 C, 0.5 C at 10 to 20 C, 0.5 C or at most 0.7 C at 20 to 42 C, 0.5 C at 42 to 46 C, 0.3 C at 46 to 48 C, and no charge outside 0 to 48 C. Not to be raised without a review: the float above 4.2 V (it needs the tier switching, full detection, recharge logic, adaptive charging and the defender), the current above 0.7 C, the input limit beyond what the port advertises, and stock's odd 48 to 55 C row. Putting such a table in the driver is a kernel change (its table is hard-coded) for a later PR.
+A proposal for review, not implemented: keep the 4.20 V float, and band the current by temperature, for example 0.3 C at 0 to 10 C, 0.5 C at 10 to 20 C, 0.5 C or at most 0.7 C at 20 to 42 C, 0.5 C at 42 to 46 C, 0.3 C at 46 to 48 C, and no charge outside 0 to 48 C. Not to be raised without a review: the float above 4.2 V (it needs the tier switching, full detection, recharge logic, adaptive charging and the defender), the current above 0.7 C, the input limit beyond what the port advertises, and charging at 48 to 55 C, which stock does at 0.3 C up to 4.20 V. The driver's husky table is stock's, not these lower rows. What holds it down is the device tree's cap (4.20 V, 1.485 A, which is 0.3 C). With the guard on (`temp_guard=1`, the module's default is off), raising the current cap alone lets stock's currents through, up to the new cap, and raising the voltage cap raises the float to the band's highest tier at once (up to 4.48 V at 10 to 46 C). With the guard off the driver programs the cap itself at any battery temperature: no table, and no stop below 0 or from 55 C. The guard doesn't run in s2idle. The lower rows would be a change to the driver's table.
 
 ## 8. USB link lost after an unplug
 

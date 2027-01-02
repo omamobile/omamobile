@@ -133,13 +133,35 @@ Item {
 
   function syncRows(force) {
     if (!opened) return
-    if (holdSync && !force) return
+    if (!force && (holdSync || list.moving || list.contentY < list.originY)) return
     var rows = WifiModel.buildRows(networkObjects, WifiSecurityType.Open, WifiSecurityType.Owe)
     var visible = rows.available.slice()
     if (rows.connected) visible.push(rows.connected)
     savedRows = WifiModel.savedOutOfRange(savedProfiles, visible)
     var next = WifiModel.listEntries(rows, savedRows, wifiOn)
-    if (!WifiModel.sameRows(next, entries)) entries = next
+    if (!WifiModel.sameRows(next, entries)) {
+      var anchor = { index: -1, subOffset: 0 }
+      if (list.contentY > list.originY && entries.length > 0 && list.height > 0) {
+        var probeY = list.contentY + 0.5
+        var item = list.itemAt(list.width / 2, probeY)
+        var anchorIdx = item ? list.indexAt(list.width / 2, probeY) : -1
+        var anchorSub = 0
+        if (item && anchorIdx >= 0) {
+          anchorSub = Math.max(0, list.contentY - item.y)
+        } else {
+          var found = WifiModel.findScrollAnchor(entries, list.contentY - list.originY, list.rowHeights)
+          anchorIdx = found.index
+          anchorSub = found.subOffset
+        }
+        anchor = WifiModel.resolveScrollAnchor(entries, next, anchorIdx, anchorSub)
+      }
+      entries = next
+      if (anchor.index >= 0) {
+        list.positionViewAtIndex(anchor.index, ListView.Beginning)
+        var maxContentY = list.originY + Math.max(0, list.contentHeight - list.height)
+        list.contentY = Math.max(list.originY, Math.min(list.contentY + anchor.subOffset, maxContentY))
+      }
+    }
     checkAction()
   }
 
@@ -620,8 +642,14 @@ Item {
           model: root.entries
           boundsBehavior: Flickable.DragOverBounds
 
+          readonly property var rowHeights: ({
+            header: Math.max(32, Style.space(36)),
+            empty: root.touchSize,
+            row: Math.max(56, Style.space(64))
+          })
           readonly property real pullThreshold: Style.space(70)
           onDragEnded: if (contentY < originY - pullThreshold) root.rescan()
+          onMovingChanged: if (!moving && root.opened) root.syncRows(false)
 
           // Pull-to-refresh cue, above the first row while overscrolled.
           header: Item {
@@ -651,7 +679,7 @@ Item {
             readonly property string failure: root.failureSsid === row.ssid ? root.failureText : ""
 
             width: list.width
-            height: isHeader ? Math.max(32, Style.space(36)) : isEmpty ? root.touchSize : Math.max(56, Style.space(64))
+            height: isHeader ? list.rowHeights.header : isEmpty ? list.rowHeights.empty : list.rowHeights.row
 
             // Section header
             Text {

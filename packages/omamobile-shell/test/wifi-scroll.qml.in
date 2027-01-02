@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "WifiModel.js" as WifiModel
+
+Item {
+  id: root
+  width: 400
+  height: 400
+
+  property bool opened: true
+  property bool wifiOn: true
+  property bool holdSync: false
+  property var networkObjects: []
+  property var savedProfiles: []
+  property var savedRows: []
+  property var entries: []
+  property int rescanCount: 0
+  property int checkActionCalls: 0
+
+  readonly property int touchSize: 48
+
+  function checkAction() { checkActionCalls++ }
+  function rescan() { rescanCount++ }
+
+  SYNC_ROWS
+
+  ListView {
+    id: list
+    anchors.fill: parent
+    clip: true
+    model: root.entries
+    boundsBehavior: Flickable.DragOverBounds
+
+    readonly property var rowHeights: ({
+      header: 36,
+      empty: root.touchSize,
+      row: 64
+    })
+    readonly property real pullThreshold: 70
+    onDragEnded: if (contentY < originY - pullThreshold) root.rescan()
+    onMovingChanged: if (!moving && root.opened) root.syncRows(false)
+
+    delegate: Item {
+      required property var modelData
+      readonly property var row: modelData
+      readonly property bool isHeader: row.kind === "header"
+      readonly property bool isEmpty: row.kind === "empty"
+      width: list.width
+      height: isHeader ? list.rowHeights.header : isEmpty ? list.rowHeights.empty : list.rowHeights.row
+      Text { text: row.ssid || row.text }
+    }
+  }
+
+  TestCase {
+    id: test
+    name: "WifiScroll"
+    when: windowShown
+
+    function makeNets(pairs) {
+      return pairs.map(function(p) {
+        return {
+          name: p[0],
+          signalStrength: p[1],
+          security: WifiSecurityType.Wpa2,
+          connected: !!p[2],
+          known: !!p[2],
+          stateChanging: false
+        }
+      })
+    }
+
+    function topVisible() {
+      var item = list.itemAt(list.width / 2, list.contentY + 0.5)
+      return item ? { ssid: item.row.ssid, kind: item.row.kind, relY: Math.round(item.y - list.contentY) } : null
+    }
+
+    function init() {
+      root.opened = true
+      root.wifiOn = true
+      root.holdSync = false
+      root.rescanCount = 0
+      root.savedProfiles = [{ name: "SavedA", uuid: "u-a" }]
+      root.entries = []
+      root.networkObjects = []
+      waitForRendering(list)
+    }
+
+    function test_top_of_list_stays_at_top() {
+      root.networkObjects = makeNets([["Net1", 0.8], ["Net2", 0.7], ["Net3", 0.6], ["Net4", 0.5], ["Net5", 0.4], ["Net6", 0.3], ["Net7", 0.2]])
+      root.syncRows(true)
+      waitForRendering(list)
+      compare(list.contentY, list.originY)
+
+      root.networkObjects = makeNets([["StrongNew", 0.95], ["Net1", 0.8], ["Net2", 0.7], ["Net3", 0.6], ["Net4", 0.5], ["Net5", 0.4], ["Net6", 0.3], ["Net7", 0.2]])
+      root.syncRows(false)
+      waitForRendering(list)
+      compare(list.contentY, list.originY)
+      compare(root.entries[1].ssid, "StrongNew")
+    }
+
+    function test_scrolled_down_survives_add_reorder_drop_and_self_drop() {
+      var nets = []
+      for (var i = 0; i < 12; i++) nets.push(["Net" + (i < 10 ? "0" + i : i), 0.9 - i * 0.05])
+      root.networkObjects = makeNets(nets)
+      root.syncRows(true)
+      waitForRendering(list)
+
+      // Header (36) + Net00..Net03 (4*64=256) = 292; scroll 20px into Net04
+      list.contentY = list.originY + 312
+      waitForRendering(list)
+      var before = topVisible()
+      compare(before.ssid, "Net04")
+      compare(before.relY, -20)
+
+      // Scan adds a connected network and a strong new network above Net04
+      var added = nets.slice()
+      added[0] = ["Net00", 0.9, true]
+      added.push(["StrongNew", 0.95])
+      root.networkObjects = makeNets(added)
+      root.syncRows(false)
+      waitForRendering(list)
+      var afterAdd = topVisible()
+      compare(afterAdd.ssid, "Net04")
+      compare(afterAdd.relY, -20)
+
+      // Scan reorders networks above and updates Net04 signal strength
+      var reordered = [
+        ["Net00", 0.9, true],
+        ["StrongNew", 0.75],
+        ["Net01", 0.92],
+        ["Net02", 0.88],
+        ["Net03", 0.84],
+        ["Net04", 0.69]
+      ].concat(nets.slice(5))
+      root.networkObjects = makeNets(reordered)
+      root.syncRows(false)
+      waitForRendering(list)
+      var afterReorder = topVisible()
+      compare(afterReorder.ssid, "Net04")
+      compare(afterReorder.relY, -20)
+
+      // Scan drops a network above Net04
+      var droppedAbove = reordered.filter(function(x) { return x[0] !== "Net02" })
+      root.networkObjects = makeNets(droppedAbove)
+      root.syncRows(false)
+      waitForRendering(list)
+      var afterDropAbove = topVisible()
+      compare(afterDropAbove.ssid, "Net04")
+      compare(afterDropAbove.relY, -20)
+
+      // Scan drops Net04 itself -> Net05 takes the top without jumping to index 0
+      var droppedSelf = droppedAbove.filter(function(x) { return x[0] !== "Net04" })
+      root.networkObjects = makeNets(droppedSelf)
+      root.syncRows(false)
+      waitForRendering(list)
+      var afterDropSelf = topVisible()
+      compare(afterDropSelf.ssid, "Net05")
+      compare(afterDropSelf.relY, 0)
+      verify(list.contentY > list.originY)
+    }
+
+    function test_bottom_shrink_clamps_cleanly() {
+      var nets = []
+      for (var i = 0; i < 12; i++) nets.push(["Net" + (i < 10 ? "0" + i : i), 0.9 - i * 0.05])
+      root.networkObjects = makeNets(nets)
+      root.syncRows(true)
+      waitForRendering(list)
+
+      list.positionViewAtEnd()
+      waitForRendering(list)
+      list.positionViewAtEnd()
+      waitForRendering(list)
+      verify(list.atYEnd)
+
+      // Drop bottom networks
+      root.networkObjects = makeNets(nets.slice(0, 8))
+      root.syncRows(false)
+      waitForRendering(list)
+      var maxY = list.originY + Math.max(0, list.contentHeight - list.height)
+      verify(list.contentY <= maxY + 1, "contentY=" + list.contentY + " maxY=" + maxY + " originY=" + list.originY + " ch=" + list.contentHeight)
+      verify(list.contentY >= list.originY - 1, "contentY=" + list.contentY + " originY=" + list.originY)
+
+      // Drop down to shorter than viewport
+      root.networkObjects = makeNets(nets.slice(0, 2))
+      root.syncRows(false)
+      waitForRendering(list)
+      compare(list.contentY, list.originY)
+    }
+
+    function test_moving_and_overscroll_defer_sync() {
+      var nets = []
+      for (var i = 0; i < 10; i++) nets.push(["Net" + i, 0.9 - i * 0.05])
+      root.networkObjects = makeNets(nets)
+      root.syncRows(true)
+      waitForRendering(list)
+      var initialCount = root.entries.length
+
+      // Drag overscroll down for pull-to-refresh; syncRows(false) must defer while overscrolled
+      list.contentY = list.originY - 40
+      root.networkObjects = makeNets(nets.concat([["LateNet", 0.1]]))
+      root.syncRows(false)
+      compare(root.entries.length, initialCount)
+      compare(list.contentY, list.originY - 40)
+
+      // Return to top and trigger moving=false check
+      list.contentY = list.originY
+      root.syncRows(false)
+      compare(root.entries.length, initialCount + 1)
+    }
+  }
+}

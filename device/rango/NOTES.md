@@ -51,3 +51,45 @@ Conventions match `CONTRIBUTING.md` §5.1 / §5.3 and `device/mustang/NOTES.md`:
 
 - **UFS LUNs (`sda`–`sde`)** `[V]`: Adds LUN 4 (`/dev/block/sde` -> `zoned_device`, `host-managed`, ~903.1 GiB) alongside `sda` (~49.9 GiB main + `userdata` ~32.4 GiB), `sdb`/`sdc` (64 MiB Slot A/B early firmware), and `sdd` (4 MiB `devinfo`, `pinfo`, `blenv`, `mfg_data`, `rdbl`). `device/rango/device.conf` keeps `UFS_RW_LUNS` unset so `sdb`/`sdc`/`sdd`/`sde` remain read-only at the block layer (`UFS_RW="boot_b init_boot_b vendor_boot_b vendor_kernel_boot_b dtbo_b userdata"`).
 - **CRITICAL SLOT A WARNING** `[V]`: Captured `bootctl` reports Slot A (`_a`) `is-slot-bootable = 0` (`UNBOOTABLE`) and `abl_a` (`deepspace-17.4-16025385`) is older than `abl_b` (`deepspace-17.4-16119390`), with `_a != _b` across all early bootloader/firmware partitions. On the test device, Stage 2 bring-up ran live on active Slot B as-is without touching Slot A (subsequent stock Android OTAs updated active Slot B to `CP4A.261205.008.B3` / bootloader `deepspace-17.4-16433848` while keeping Slot B active). Per `CONTRIBUTING.md` §3.1 and `docs/RELEASES.md` §3, users doing a clean install must sideload the full OTA twice from stock Android before the first flash so both slots carry matching bootloaders; on a phone whose Slot A stays unbootable/older, never run `fastboot --set-active=a` — returning to stock means flashing matching-or-newer stock factory images to Slot B (`_b`).
+
+### 4.1 Slot flags, devinfo 3.19 (December 2026)
+
+The layout is the one of AOSP's boot control HAL (`device/google/gs-common`, `bootctrl/aidl/DevInfo.h`). `BootControl.cpp` there uses it for every version from 3.3 on. `omamobile-bootctl` is a port of that code; the readings here used a local build of it that accepts 3.19.
+
+**Nothing in this repository marks slot B on this phone, and marking is on hold ([#252](https://github.com/omamobile/omamobile/issues/252)). Please don't set the bit by hand either:** a damaged `devinfo` has no tested way back. The marks below come from a script and later a local service on the phone they were read from; neither is part of this repository.
+
+One phone, bootloader `deepspace-17.4-16433848`. Linux columns: `omamobile-bootctl dump`, decoded. Fastboot columns: `fastboot getvar`. "-" means it was not read.
+
+**Slot B**
+
+| State | Linux: tries / successful / unbootable / active | Fastboot: retry-count / successful / unbootable / current-slot |
+|---|---|---|
+| Activated with `fastboot set_active b`, RAM boot, never marked (7 Dec) `[V]` | 3 / no / no / yes | 3 / - / - / b |
+| Marked in that boot by the first script (8 Dec) `[V]` | 3 / yes / no / yes | - |
+| Marked, after a normal reboot (8 Dec) `[V]` | 3 / yes / no / yes | - |
+| Marked, bootloader entered from Linux (9 Dec) `[V]` | 3 / yes / no / yes | 3 / yes / no / b |
+| Marked with two tries left, bootloader entered from that boot (10 Dec) `[V]` | 2 / yes / no / yes | 2 / yes / no / b |
+| Directly after `fastboot set_active b` in that same bootloader session (10 Dec) `[V]` | - | 3 / no / no / b |
+| Next: RAM boot marked by the first script, then a normal reboot (10 Dec) `[V]` | 3 / yes / no / yes | - |
+| Marked, in the bootloader before a flash (22 Dec twice, 23 Dec) `[V]` | - | 2 / yes / no / b |
+| Directly after `fastboot flash boot_b` in that same session, no `set_active` (the same three times) `[V]` | - | 3 / no / no / b |
+| Then `fastboot flash vendor_kernel_boot_b`, same session (23 Dec) `[V]` | - | 3 / no / no / b |
+| First boot after `fastboot flash boot_b`, before the local service wrote (22 Dec) `[V]` | 2 / no / no / yes | - |
+| Same boot, after it wrote (22 Dec) `[V]` | 2 / yes / no / yes | - |
+| A later boot, with no write in between (22 Dec) `[V]` | 2 / yes / no / yes | - |
+
+**Slot A**, inactive in every row: Linux read 2 tries, successful, bootable in every reading from 8 to 24 December; `fastboot getvar` on 10, 22 and 23 December read `slot-retry-count:a` 2, `slot-successful:a` yes, `slot-unbootable:a` no `[V]`. The `UNBOOTABLE` reading above is from the older Stage 0 capture (#1462), not from these readings; whether it was the same phone is not recorded here.
+
+- **How slot B was first marked under Linux** `[V]`: by an earlier script, not by hand. Stock Android ran on slot B before that and will have marked it itself `[I]`; `set_active b` cleared the mark on 7 December. On 8 December 2026 the script ran once, supervised, in a boot started from fastboot after `set_active b`. The dry run planned one byte, slot B's flags at `0x35`, `0x0c` to `0x0e` (the successful bit). A backup of the partition was saved first, the write was read back, and both read-only flags were restored. After the next normal reboot all slot bytes were the same; 44 other bytes, all outside the slot bytes, had changed.
+- **Later marks** `[V]`: a local service sets the bit in the first boot after a flash. For the one after the flash of 22 December, the flags before the write are read from the backup it saved, those after it from the partition in the same boot. The two differ in exactly one bit of the 8192 bytes, slot B's successful bit.
+- **The mark keeps the tries** `[V]`: unmarked, two boots from flash took the count from 3 to 1. Marked, it stayed at 3 across normal reboots, and later at 2.
+- **A flash of `boot_b` clears the mark and refills the tries** `[V]`: `fastboot getvar` read 2 and yes before it, 3 and no right after it, each of the three times it was read, with no `set_active`. The first boot then read 2, still unmarked, so that boot had used one. `set_active b` does the same `[V]`. After a flash of `vendor_kernel_boot_b` alone the next boot also read unmarked, twice (10 December) `[V]`; nothing was read between that flash and the boot. RAM boots from fastboot without a flash leave the mark: the next normal boot still read marked, for example three times on 22 and 23 December `[V]`.
+- **Bit 3 (`fastboot-ok`)**: set at the first marking, clear in later readings after `set_active b`. Since then it was set and cleared again more than once, last from clear to set between a normal boot and the RAM boot after it (22 December). It is set in the four backups saved after that (22 and 23 December) and in the reading of 24 December. What changes it is not known.
+
+**Way back when slot A doesn't boot.** It never uses slot A:
+
+1. Power off, hold Volume Down and then also Power until Fastboot Mode appears, as `device.conf` documents it. Fastboot was entered by hand on 19 December `[V]`; the record doesn't name the keys. Volume Down alone during a reboot did not work `[V]`.
+2. `fastboot set_active b`: back to 3 tries `[V, from 1 and from 2]`.
+3. Flash the last working boot images to the `_b` partitions and boot `[V]`.
+
+Never activate slot A. Not measured: what the bootloader does when an unmarked slot B has no tries left, what it does when a marked slot B keeps failing, a return to stock on slot B, and repairing a damaged `devinfo`. For a damaged `devinfo` there is **no tested way back**.

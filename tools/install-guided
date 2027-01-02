@@ -1203,7 +1203,11 @@ step_warning() {
     "   phone:" \
     "   $device_page" \
     "" \
-    "${way_back[@]}"
+    "${way_back[@]}" \
+    "" \
+    "4. What you keep on it is not encrypted yet, and the bootloader stays" \
+    "   unlocked. The lock screen doesn't protect a lost or stolen phone:" \
+    "   someone who has it and a computer can read or change what is on it."
   printf '\n'
   ask "    Type yes to go on, or press Enter to stop: "
   [[ $REPLY == yes ]] || stop "Not accepted, so the install stops here."

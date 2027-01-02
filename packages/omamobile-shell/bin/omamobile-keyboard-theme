@@ -276,6 +276,17 @@ def restart_squeekboard():
     """A running squeekboard reads gtk.css again only when it starts."""
     if subprocess.run(["pgrep", "-x", "squeekboard"], capture_output=True).returncode != 0:
         return False
+    if shutil.which("systemctl") and subprocess.run(
+        ["systemctl", "--user", "is-active", "-q", "mobi.phosh.OSK.service"],
+        capture_output=True,
+    ).returncode == 0:
+        # A restart counts against the unit's start limit (5 in 10 s): clear it,
+        # or a few quick theme changes leave the phone without a keyboard.
+        subprocess.run(["systemctl", "--user", "reset-failed", "mobi.phosh.OSK.service"],
+                       capture_output=True)
+        subprocess.run(["systemctl", "--user", "restart", "mobi.phosh.OSK.service"],
+                       capture_output=True)
+        return True
     subprocess.run(["pkill", "-x", "squeekboard"], capture_output=True)
     for _ in range(30):
         if subprocess.run(["pgrep", "-x", "squeekboard"], capture_output=True).returncode != 0:

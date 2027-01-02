@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""tools/gen-credits.py's list logic and the shipped app/credits.json (logins only)."""
+"""tools/gen-credits.py's list logic and the shipped app/credits.json (logins only).
+
+The generator is the repository's, not the package's. makepkg's check() in the
+build container (tools/build-packages) has the package's folder alone, with no
+tools/ above it: only the shipped file is tested there. In a checkout a missing
+generator still fails."""
 import importlib.util, json, os, unittest
 here = os.path.dirname(os.path.abspath(__file__))
-root = os.path.abspath(os.path.join(here, "..", "..", ".."))
-spec = importlib.util.spec_from_file_location("gen_credits", os.path.join(root, "tools", "gen-credits.py"))
-gen = importlib.util.module_from_spec(spec); spec.loader.exec_module(gen)
+tools = os.path.abspath(os.path.join(here, "..", "..", "..", "tools"))
+checkout = os.path.isdir(tools)
+if checkout:
+    spec = importlib.util.spec_from_file_location("gen_credits", os.path.join(tools, "gen-credits.py"))
+    gen = importlib.util.module_from_spec(spec); spec.loader.exec_module(gen)
 
 
+@unittest.skipUnless(checkout, "no tools/ here: the package's folder alone")
 class Build(unittest.TestCase):
     def test_order_duplicates_and_bots(self):
         out = gen.build_credits(["derek", "ann-1", "Derek", "ci[bot]", "bob"])
@@ -26,7 +34,7 @@ class Build(unittest.TestCase):
 
 class Shipped(unittest.TestCase):
     def test_file(self):
-        with open(os.path.join(root, "packages", "omamobile-settings", "app", "credits.json"), encoding="utf-8") as f:
+        with open(os.path.join(here, "..", "app", "credits.json"), encoding="utf-8") as f:
             data = json.load(f)
         self.assertEqual(list(data), ["people"])
         self.assertGreater(len(data["people"]), 5)

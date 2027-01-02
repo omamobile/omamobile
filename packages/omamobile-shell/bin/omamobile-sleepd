@@ -16,8 +16,12 @@
 # and the sleep hook apply) once the screen has been off and the lock secure
 # for OMAMOBILE_SLEEP_AFTER_OFF seconds (30), and again OMAMOBILE_SLEEP_GRACE
 # seconds (5) after a dark resume: a wake that left the screen off (an alarm,
-# the RTC, Bluetooth, the fuel gauge, a volume key). A power-key wake lights
-# the PIN pad (omamobile-keys wake, from here), and a lit screen never sleeps.
+# the RTC, Bluetooth, the fuel gauge, a volume key). A wake by the Wi-Fi (a
+# PCIe PME, or a WLAN wake line: a packet the chip matched while the phone
+# slept, such as a push message) waits OMAMOBILE_SLEEP_NET_GRACE seconds (30)
+# instead, so the message can be fetched once NetworkManager has the link
+# back. A power-key wake lights the PIN pad (omamobile-keys wake, from here),
+# and a lit screen never sleeps.
 # While something below refuses sleep and the screen stays dark, the refusal
 # is checked again every OMAMOBILE_SLEEP_RECHECK seconds (30); the polls in
 # between read only the backlight and the count of completed suspends, so a
@@ -38,6 +42,10 @@ after_off=$(int "${OMAMOBILE_SLEEP_AFTER_OFF:-30}" 30)
 # Never 0: the user may still be reaching for the key (6.1).
 ((after_off >= 5)) || after_off=5
 grace=$(int "${OMAMOBILE_SLEEP_GRACE:-5}" 5)
+# NetworkManager takes a Wi-Fi device that stayed up for its wake triggers
+# down and up again after the resume (about 9 s on the Solana Saga), and the
+# app the message is for runs only after that.
+net_grace=$(int "${OMAMOBILE_SLEEP_NET_GRACE:-30}" 30)
 now_delay=$(int "${OMAMOBILE_SLEEP_NOW_DELAY:-2}" 2)
 # Polls: every 2 s with the screen off and locked, every 5 s otherwise.
 poll=2
@@ -141,6 +149,10 @@ read_count() { local v=; read -r v 2>/dev/null <"$sys/power/suspend_stats/$1"; p
 # No suspend has completed since the watcher last looked (its last_ok), read
 # without starting a process: the quiet polls ask this.
 no_resume() { local v=; read -r v 2>/dev/null <"$sys/power/suspend_stats/success"; [[ ${v:-0} == "$last_ok" ]]; }
+
+# The wake came from the network: the Wi-Fi's PCIe link (PME) or a WLAN
+# wake line, by its IRQ's name in /proc/interrupts (wake_reason's text).
+net_wake() { [[ $1 == *"PCIe PME"* || $1 =~ (wlan|WLAN|wifi|WIFI) ]]; }
 
 wake_reason() {
   local irq name
@@ -252,7 +264,7 @@ watch() {
   trap 'resumed_evt=1 evt=1' USR2
   listen & mon=$!
   trap 'stop_listener' EXIT
-  log "watching: sleep ${after_off} s after the screen goes off behind a secure lock, ${grace} s after a dark resume (toggle omamobile-sleep)"
+  log "watching: sleep ${after_off} s after the screen goes off behind a secure lock, ${grace} s after a dark resume, ${net_grace} s after a network wake (toggle omamobile-sleep)"
   while :; do
     now
     [[ -n ${OMAMOBILE_SLEEPD_STOP_AT:-} ]] && ((t >= OMAMOBILE_SLEEPD_STOP_AT)) && return 0
@@ -297,7 +309,11 @@ watch() {
       # Any wake that leaves the screen off and locked is dark: back to
       # sleep after the grace. A power-key wake lights the screen and
       # resets everything below.
-      off_since=$t deadline=$((t + grace)) cause="dark resume, ${grace} s grace" requested=-1 said=
+      if net_wake "$woke"; then
+        off_since=$t deadline=$((t + net_grace)) cause="network wake, ${net_grace} s grace" requested=-1 said=
+      else
+        off_since=$t deadline=$((t + grace)) cause="dark resume, ${grace} s grace" requested=-1 said=
+      fi
     fi
     if [[ $fail != "$last_fail" ]]; then
       last_fail=$fail

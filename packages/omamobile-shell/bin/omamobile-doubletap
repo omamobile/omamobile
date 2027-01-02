@@ -20,6 +20,11 @@ on the AoC phones), the first touch on a dark screen claims it, and a double
 tap while it reads near is ignored. The sensor runs only from that touch
 until RELEASE_AFTER of no touches. Without the service or the sensor
 nothing changes.
+
+Picking the phone up wakes it the same way, pocket check included, when
+~/.config/omamobile/pickup-wake exists (read at the start of the service)
+and omamobile-sensors offers the gesture. The sensor hub detects it, also
+while the phone sleeps.
 """
 
 import fcntl
@@ -29,6 +34,7 @@ import select
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 try:
@@ -202,6 +208,54 @@ class Proximity:
             pass
 
 
+class Pickup:
+    """omamobile-sensors' "pickup" gesture: fd reads one byte for each. A
+    thread listens on D-Bus; what to do about it is the main loop's."""
+
+    PATH = Proximity.PATH + "/Gestures"
+    IFACE = "org.omamobile.SensorProxy.Gestures1"
+
+    def __init__(self):
+        self.fd, self._write = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+
+    def start(self):
+        if Gio is not None:
+            threading.Thread(target=self._listen, daemon=True).start()
+
+    def _listen(self):
+        context = GLib.MainContext()
+        context.push_thread_default()
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        except GLib.Error as e:
+            print("omamobile-doubletap: no pick up to wake: " + e.message, flush=True)
+            return
+        bus.signal_subscribe(Proximity.NAME, self.IFACE, "Gesture", self.PATH, None,
+                             Gio.DBusSignalFlags.NONE, self._seen)
+        # Claimed again whenever the sensor service (re)starts.
+        Gio.bus_watch_name_on_connection(bus, Proximity.NAME, Gio.BusNameWatcherFlags.NONE, self._claim, None)
+        GLib.MainLoop(context).run()
+
+    def _claim(self, bus, _name, _owner):
+        try:
+            bus.call_sync(Proximity.NAME, self.PATH, self.IFACE, "ClaimGesture", GLib.Variant("(s)", ("pickup",)),
+                          None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
+            print("omamobile-doubletap: picking the phone up wakes it", flush=True)
+        except GLib.Error as e:
+            print("omamobile-doubletap: no pick up to wake: " + e.message, flush=True)
+
+    def _seen(self, *_args):
+        try:
+            os.write(self._write, b"p")
+        except BlockingIOError:
+            pass
+
+
+def pickup_wanted():
+    # the same file the sensor service looks at, which cannot see XDG_CONFIG_HOME
+    return os.path.exists(os.path.expanduser("~/.config/omamobile/pickup-wake"))
+
+
 def wake():
     subprocess.run(["omamobile-keys", "double-tap"], check=False)
 
@@ -233,7 +287,8 @@ def poll_timeout(was_dark, claimed):
     return DARK_IDLE_POLL if (was_dark and not claimed) else DARK_POLL
 
 
-def watch(fd, prox):
+def watch(fd, prox, pickup=None):
+    fds = [fd] + ([pickup.fd] if pickup else [])
     try:
         taps = DoubleTap(DIST_MAX * x_range(fd))
         last_touch = 0.0
@@ -251,10 +306,23 @@ def watch(fd, prox):
             # Nothing to read for a moment: the proximity claim ends after
             # RELEASE_AFTER of no touches, and the screen is looked at again.
             poll = poll_timeout(was_dark, prox.claimed_at is not None)
-            if not select.select([fd], [], [], poll)[0]:
+            ready = select.select(fds, [], [], poll)[0]
+            if not ready:
                 if prox.claimed_at is not None and time.monotonic() - last_touch >= RELEASE_AFTER:
                     prox.release()
                 continue
+            if pickup and pickup.fd in ready:
+                os.read(pickup.fd, 64)
+                if screen_dark(paths=dpms_paths):
+                    last_touch = time.monotonic()
+                    prox.claim()
+                    if prox.near():
+                        print("omamobile-doubletap: proximity near, pick up ignored", flush=True)
+                    else:
+                        print("omamobile-doubletap: picked up", flush=True)
+                        wake()
+                if fd not in ready:
+                    continue
             data = os.read(fd, EVENT.size * 64)
             if not data:
                 return
@@ -277,6 +345,9 @@ def watch(fd, prox):
 def main():
     said = ""
     prox = Proximity()
+    pickup = Pickup() if pickup_wanted() else None
+    if pickup:
+        pickup.start()
 
     def say(text):
         # Once per change, not every WAIT seconds into the journal.
@@ -300,7 +371,7 @@ def main():
             continue
         say("watching " + path)
         try:
-            watch(fd, prox)
+            watch(fd, prox, pickup)
         except OSError as e:
             # Gone (the driver reloaded): look again.
             say("%s: %s" % (path, e))

@@ -25,6 +25,7 @@ Item {
 
   SystemClock {
     id: clock
+    objectName: "agendaWidgetClock"
     enabled: widget.shown
     precision: SystemClock.Hours
   }

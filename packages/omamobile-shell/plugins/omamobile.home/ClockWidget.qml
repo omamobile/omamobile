@@ -39,6 +39,7 @@ Item {
   // Stopped while hidden; it reads the time again when enabled.
   SystemClock {
     id: clock
+    objectName: "homeClockWidgetClock"
     enabled: widget.shown
     precision: SystemClock.Minutes
   }

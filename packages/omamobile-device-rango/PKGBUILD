@@ -11,7 +11,7 @@ optdepends=(
   'bluez-utils: btmgmt tool for bootloader Bluetooth address provisioning'
   'chromium: default Wayland web browser using CHROMIUM_USER_FLAGS'
 )
-provides=(omamobile-device)
+provides=(omamobile-device omamobile-modem-policy omamobile-sitd-policy)
 conflicts=(omamobile-device)
 backup=(etc/pacman.d/omamobile-mirrorlist)
 install=omamobile-device-rango.install

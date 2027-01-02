@@ -14,7 +14,7 @@ then probes its physical sensors, which needs their supplies on
 
 A claim starts sampling on the AoC; the last release stops it.
 
-Streams (the gyroscope) differ from the UI sensors: every sample goes to the
+Streams (gyroscope, accelerometer) differ from the UI sensors: every sample goes to the
 proxy, with its timestamp moved from the AoC's clock to CLOCK_MONOTONIC
 (AocClock), so that a camera can line the samples up with its frames.
 """
@@ -57,8 +57,11 @@ KINDS = {
     'proximity': (usf.SENSOR_PROX, 200_000_000, usf.RPT_ON_CHANGE, True),
     'compass': (SENSOR_ORIENTATION, 200_000_000, usf.RPT_CONTINUOUS, False),  # 5 Hz
 }
+# gesture -> USF sensor type: detectors the AoC runs by itself. Each reports once
+# and is then started again. They may wake the phone from sleep.
+GESTURES = {'pickup': 17, 'double-twist': 18}
 # kind -> USF sensor type, for the sample streams (all physical sensors).
-STREAMS = {'gyro': usf.SENSOR_GYRO}
+STREAMS = {'gyro': usf.SENSOR_GYRO, 'accel_stream': usf.SENSOR_ACCEL}
 CLIENT_ID = 0x4F4D5350   # "OMSP"
 # The AoC's clock and the kernel's boottime, read together by the kernel
 # (aoc.c: arch_timer_read_counter(), then ktime_get_boottime()).
@@ -269,7 +272,7 @@ class AocClock:
 
 
 def stream_samples(batch, clock):
-    """A compact gyroscope batch as [(monotonic ns, x, y, z)]."""
+    """A compact batch of a stream as [(monotonic ns, x, y, z)]."""
     return [(clock.to_monotonic(ts), vals[0], vals[1], vals[2])
             for ts, _acc, vals in batch['samples'] if len(vals) >= 3]
 
@@ -287,6 +290,8 @@ class UsfBackend:
         self._find_streams()
         self.has = {kind: kind in self.handles for kind in KINDS}
         self.has.update({kind: kind in self.stream_info for kind in STREAMS})
+        self.gestures = {name: h for name, stype in GESTURES.items()
+                         for h, info in sorted(self.infos.items(), reverse=True) if info['type'] == stype}
         self.clock = clock or AocClock(get_time=self._aoc_time)
         self.sampling = {}     # kind -> sampling id
         self.kind_of = {}      # sampling id -> kind
@@ -437,6 +442,33 @@ class UsfBackend:
         self._drain(self.client.events)
         self.client.events = []
 
+    def start_gesture(self, name):
+        info = self.infos[self.gestures[name]]
+        sid = self.client.start_sampling(self.gestures[name], info['min_period_ns'], 0,
+                                         rpt_mode=usf.RPT_ONE_SHOT, client_id=CLIENT_ID, non_wakeup=False)
+        self.sampling[name] = sid
+        self.kind_of[sid] = name
+        self._drain(self.client.events)
+        self.client.events = []
+
+    def stop_gesture(self, name):
+        sid = self.sampling.pop(name, None)
+        if sid is None:
+            return
+        self.kind_of.pop(sid, None)
+        try:
+            self.client.stop_sampling(self.gestures[name], sid)
+        except usf.UsfError as e:
+            log(f'stop {name}: {e}')
+        self._drain(self.client.events)
+        self.client.events = []
+
+    def _gesture_seen(self, name):
+        # A one-shot sampling is over once it has reported. Not started again
+        # from here: this may run inside another request's answer.
+        self.kind_of.pop(self.sampling.pop(name, None), None)
+        self.report(name, True)
+
     def _readable(self, fd, cond):
         self._drain(self.client.poll(0))
         return True
@@ -448,6 +480,9 @@ class UsfBackend:
             batch = item[1]
             kind = self.kind_of.get(batch['sampling_id'])
             if not kind or not batch['samples']:
+                continue
+            if kind in GESTURES:
+                self._gesture_seen(kind)
                 continue
             if kind in STREAMS:
                 self.report(kind, stream_samples(batch, self.clock))

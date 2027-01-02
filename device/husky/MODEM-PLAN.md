@@ -1,6 +1,13 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Pixel 8 Pro modem plan (husky, Samsung S5300)
 
+Status (2026-12-25): the hold described below is over. Modem work on this
+phone went on from 2026-12-19, see [NOTES](NOTES.md) under 2026-12-19 for
+what ran and what doesn't work yet. The modem had first booted on it on
+2026-12-13 (omamobile#1271). This is about my phone only: if you want to run
+modem steps on yours, ask derekross first. The text from here on is the plan
+and the record as they stood on 2026-11-08.
+
 Status (2026-11-08): on hold. Stages S1 to S5e have been run; none of them
 hung, oopsed or raised a UFS error (S5c stopped on its own current abort,
 see below). No modem step and no power-line step has been run since S5e
@@ -376,6 +383,8 @@ or the ROM idling. The CP ROM gave no sign of life on any CP2AP line.
 Two battery-only runs, three power-on phases, one phone and one gauge.
 
 ## Current state: on hold
+
+(As of 2026-11-08. The hold is over, see the status at the top.)
 
 - S3, S4, S5a, S5b, S5c, S5d and S5e ran after my question on
   omamobile#472 (2026-11-07 18:04 UTC) and before any answer to it.

@@ -449,7 +449,10 @@ rc=0; sp mics --retry > "$r/out" 2>&1 || rc=$?
 pass "mics: fails cleanly without a card, honours the hang marker, --retry clears it"
 
 u=systemd/omamobile-audio-mics.service
-grep -qx 'Conflicts=omamobile-speaker-protection.service' $u || fail "the mics unit conflicts with protection"
+# With both enabled, systemd starts the unit that has the Conflicts= and drops
+# the other before any condition is checked, so protection must be the one
+! grep -q '^Conflicts=' $u && grep -qx 'Conflicts=omamobile-audio-mics.service' systemd/omamobile-speaker-protection.service ||
+  fail "protection conflicts with the mics unit, not the other way round"
 grep -qx 'ConditionPathExists=!/etc/systemd/system/multi-user.target.wants/omamobile-speaker-protection.service' $u || fail "the mics unit stands down once protection is enabled"
 grep -qx 'ConditionPathExists=!/usr/lib/systemd/system/multi-user.target.wants/omamobile-speaker-protection.service' $u || fail "the mics unit stands down once a device package enables protection"
 grep -qx 'Before=omamobile-speaker-protection.service' $u || fail "the mics unit's mute on stop finishes before protection starts"

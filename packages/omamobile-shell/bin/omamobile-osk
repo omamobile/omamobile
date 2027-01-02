@@ -94,6 +94,8 @@ case ${1:-} in
     # unit (this package's drop-in makes that unit run omamobile-osk), through
     # the unit.
     if systemctl --user is-active -q mobi.phosh.OSK.service 2>/dev/null; then
+      # a restart counts against the start limit (5 in 10 s): clear it first
+      systemctl --user reset-failed mobi.phosh.OSK.service 2>/dev/null
       systemctl --user restart mobi.phosh.OSK.service
       exit
     fi

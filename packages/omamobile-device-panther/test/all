@@ -294,7 +294,59 @@ done
 grep -q 'camera-start-started' "$cam" && grep -q 'sync -f "$marker"' "$cam" || fail "omamobile-camera-start writes and syncs a hang marker"
 cmp -s vendor/modprobe.d/omamobile-camera.conf ../omamobile-device-cheetah/vendor/modprobe.d/omamobile-camera.conf 2>/dev/null \
   || [[ ! -d ../omamobile-device-cheetah ]] || fail "the camera blacklist drifted from the cheetah package"
+if [[ -f ../omamobile-device-cheetah/bin/omamobile-camera-start ]]; then
+  cmp -s <(sed 's/1a450000/1a460000/' bin/omamobile-camera-start) \
+         <(sed 's/ sem1215//' ../omamobile-device-cheetah/bin/omamobile-camera-start) \
+    || fail "omamobile-camera-start drifted from the cheetah package"
+fi
 pass "the camera drivers never autoload; omamobile-camera-start loads them from a timer, on panther's CSIS"
+
+# omamobile-camera-start --check-data and normal start: same check as cheetah (omamobile#927).
+cam_dt=$tmp/cam-dt; cam_fw=$tmp/cam-fw
+mkdir -p "$cam_dt/sensor-a" "$cam_dt/sensor-b" "$cam_dt/phy" "$cam_dt/touch" "$cam_fw/omamobile/camera"
+printf 'omamobile/camera/imx386-uw.bin\0' >"$cam_dt/sensor-a/firmware-name"
+printf 'omamobile/camera/s5kgn1-main.bin\0' >"$cam_dt/sensor-b/firmware-name"
+printf 'omamobile/camera/gs201-dcphy.bin\0' >"$cam_dt/phy/firmware-name"
+printf 'some/other/touch.bin\0' >"$cam_dt/touch/firmware-name"
+cam_check() { OMAMOBILE_DT_BASE=$cam_dt OMAMOBILE_FW_DIR=$cam_fw bash bin/omamobile-camera-start --check-data; }
+rc=0; out=$(cam_check 2>&1) || rc=$?
+[[ $rc == 1 ]] && grep -cx 'omamobile-camera:   omamobile/camera/imx386-uw.bin' <<<"$out" >/dev/null \
+  && grep -cx 'omamobile-camera:   omamobile/camera/s5kgn1-main.bin' <<<"$out" >/dev/null \
+  && grep -cx 'omamobile-camera:   omamobile/camera/gs201-dcphy.bin' <<<"$out" >/dev/null \
+  && ! grep -q 'touch.bin' <<<"$out" && grep -c 'tools/phone-provision' <<<"$out" >/dev/null \
+  || fail "with no camera data every file the device tree names is listed, and nothing else: status $rc / $out"
+touch "$cam_fw/omamobile/camera/imx386-uw.bin" "$cam_fw/omamobile/camera/gs201-dcphy.bin"
+cam_bin=$tmp/cam-bin; cam_marker=$tmp/cam-state/camera-start-started; cam_csis=$tmp/cam-csis
+mkdir -p "$cam_bin" "$cam_csis"
+printf '#!/bin/bash\necho "$*" >>"$CAM_MODPROBE_LOG"\n' >"$cam_bin/modprobe"
+printf '#!/bin/bash\nexit 0\n' >"$cam_bin/udevadm"
+chmod +x "$cam_bin/modprobe" "$cam_bin/udevadm"
+cam_start() {
+  PATH=$cam_bin:$PATH CAM_MODPROBE_LOG=$tmp/cam-modprobe.log \
+    OMAMOBILE_CAMERA_MARKER=$cam_marker OMAMOBILE_CAMERA_CSIS=$cam_csis \
+    OMAMOBILE_DT_BASE=$cam_dt OMAMOBILE_FW_DIR=$cam_fw \
+    bash bin/omamobile-camera-start
+}
+rm -f "$tmp/cam-modprobe.log"
+rc=0; out=$(cam_start 2>&1) || rc=$?
+[[ $rc == 1 && ! -e $cam_marker ]] \
+  && grep -qx 'gs201_csis' "$tmp/cam-modprobe.log" \
+  && ! grep -q 'sem1215' "$tmp/cam-modprobe.log" \
+  && grep -q 'camera drivers loaded;' <<<"$out" \
+  && grep -cx 'omamobile-camera:   omamobile/camera/s5kgn1-main.bin' <<<"$out" >/dev/null \
+  && ! grep -q 'imx386-uw.bin\|dcphy.bin' <<<"$out" \
+  || fail "normal start with missing camera data loads panther's drivers, clears the marker, lists only what is missing and exits 1: status $rc / $out"
+touch "$cam_fw/omamobile/camera/s5kgn1-main.bin"
+rm -f "$tmp/cam-modprobe.log"
+rc=0; out=$(cam_start 2>&1) || rc=$?
+[[ $rc == 0 && ! -e $cam_marker ]] \
+  && grep -qx 'gs201_csis' "$tmp/cam-modprobe.log" \
+  && grep -q 'camera drivers loaded;' <<<"$out" \
+  && ! grep -q 'camera data missing' <<<"$out" \
+  || fail "normal start with all camera data present loads the drivers, clears the marker and exits 0: status $rc / $out"
+rc=0; out=$(OMAMOBILE_DT_BASE=$tmp/no-such-dt OMAMOBILE_FW_DIR=$cam_fw bash bin/omamobile-camera-start --check-data 2>&1) || rc=$?
+[[ $rc == 0 && -z $out ]] || fail "no device tree to read: nothing to check, it succeeds: status $rc / $out"
+pass "omamobile-camera-start checks camera data on --check-data and at the end of a normal start"
 # USB is the last gateway: its route outlives an unplug, so ahead of Wi-Fi
 # it sent IPv4 into a dead cable (seen on raven, 2026-10-28).
 net=vendor/systemd/network/20-usb-gadget.network

@@ -1,0 +1,85 @@
+# Background, lock: a turn of the screen keeps the wallpaper's decode.
+#
+# Since 0036 the old picture stays on screen while the wallpaper is decoded
+# again for the turned size, but the decode itself still runs at each turn,
+# and twice: for the desktop, and for the copy the lock service keeps ready.
+# With a stock 8192x4608 WebP that was 0.6 to 0.9 s of CPU time per turn on a
+# Pixel 6a, in which the turn's animation stalled for 140 to 210 ms at a time.
+#
+# A picture wider than tall has to be decoded as tall as the upright screen
+# anyway, and that covers the screen on its side too: ask for the same size
+# both ways. An upright phone's desktop decode stays as large as it was. A
+# tall picture, and a monitor that is only ever wide, keep the exact size.
+# The lock's copy, at the logical size, takes the longer side both ways.
+#
+# Applies on top of 0036 and 0048, against Omarchy 4.5.0-3. Candidate for
+# upstream Omarchy.
+
+diff --git i/shell/plugins/background/Background.qml w/shell/plugins/background/Background.qml
+index c0f6382..5523654 100644
+--- i/shell/plugins/background/Background.qml
++++ w/shell/plugins/background/Background.qml
+@@ -399,10 +399,21 @@ Item {
+       readonly property int decodeWidth: sized ? Math.ceil(width * screen.devicePixelRatio) : 0
+       readonly property int decodeHeight: sized ? Math.ceil(height * screen.devicePixelRatio) : 0
+ 
++      // A phone's screen: taller than wide, now or before it turned.
++      property bool upright: false
++      onDecodeHeightChanged: if (decodeHeight > decodeWidth) upright = true
++
+       function decodeSize(path) {
+         if (!sized || !path) return Qt.size(0, 0)
+         var native = root.nativeSizes[path]
+         if (native === undefined) return Qt.size(0, 0)
++        // What covers an upright phone with a picture wider than tall covers
++        // it on its side too. Ask for the same decode both ways, so a turn
++        // keeps it. A tall picture would grow, so it follows the screen.
++        if (upright && native.width > 0 && native.width >= native.height) {
++          var side = Math.ceil(Math.max(screen.width, screen.height) * screen.devicePixelRatio)
++          return native.height < side ? Qt.size(native.width, native.height) : Qt.size(side, side)
++        }
+         if (native.width > 0 && (native.width < decodeWidth || native.height < decodeHeight)) return Qt.size(native.width, native.height)
+         return Qt.size(decodeWidth, decodeHeight)
+       }
+diff --git i/shell/plugins/lock/LockView.qml w/shell/plugins/lock/LockView.qml
+index 87af89b..eb0cecc 100644
+--- i/shell/plugins/lock/LockView.qml
++++ w/shell/plugins/lock/LockView.qml
+@@ -271,7 +271,9 @@ Item {
+       // lock, so the first frame has the wallpaper.
+       cached: true
+       constrainDecode: true
+-      decodeSize: Qt.size(width, height)
++      // The longer side both ways, as the service asks for it.
++      readonly property real side: width > 0 && height > 0 ? Math.max(width, height) : 0
++      decodeSize: Qt.size(side, side)
+     }
+ 
+     MultiEffect {
+diff --git i/shell/plugins/lock/Service.qml w/shell/plugins/lock/Service.qml
+index a7c9fa5..3b01bf4 100644
+--- i/shell/plugins/lock/Service.qml
++++ w/shell/plugins/lock/Service.qml
+@@ -627,8 +627,9 @@ Item {
+   // suspending right after locking froze that decode partway: waking showed
+   // the password field on a bare background, then the wallpaper popped in.
+   // Keep each screen's lock wallpaper decoded in the image cache ahead of
+-  // time, as the lock view requests it (same URL, the screen's logical size,
+-  // PreserveAspectCrop), so the lock draws it on its first frame.
++  // time, as the lock view requests it (same URL, the screen's longer side
++  // both ways, so that a turn keeps it, PreserveAspectCrop), so the lock draws
++  // it on its first frame.
+   readonly property string lockWallpaperPath: videoBackground ? videoPosterPath : backgroundPath
+   readonly property string lockWallpaperUrl: lockWallpaperPath && !Util.isVideoPath(lockWallpaperPath)
+     ? Util.fileUrl(lockWallpaperPath) + (backgroundVersion ? "?v=" + backgroundVersion : "")
+@@ -641,8 +642,8 @@ Item {
+       required property var modelData
+       visible: false
+       source: root.lockWallpaperUrl
+-      sourceSize.width: modelData.width
+-      sourceSize.height: modelData.height
++      sourceSize.width: Math.max(modelData.width, modelData.height)
++      sourceSize.height: Math.max(modelData.width, modelData.height)
+       fillMode: Image.PreserveAspectCrop
+       asynchronous: true
+       cache: true

@@ -776,6 +776,17 @@ function transposeLayout(layout, catalog, pages) {
   return fitPages(raw, grid, catalog)
 }
 
+// What a page's cells are, apart from where they sit: one line per item.
+// While it is the same (the phone turned, a tile moved), the page keeps its
+// cells and moves them; a new item or a changed setting builds them again.
+function cellKeys(items) {
+  return (items || []).map(function(item) {
+    var t = copy(item)
+    delete t.x; delete t.y; delete t.w; delete t.h
+    return JSON.stringify(t)
+  }).join("\n")
+}
+
 // ---------------------------------------------------------------- widgets' pure parts
 
 // Open-Meteo's WMO weather codes -> a glyph and words.
@@ -847,6 +858,33 @@ function parseForecast(text) {
     high: daily.temperature_2m_max ? Math.round(daily.temperature_2m_max[0]) : null,
     low: daily.temperature_2m_min ? Math.round(daily.temperature_2m_min[0]) : null
   }
+}
+
+// A weather reading is { key, at, data }: what it was asked for (place and
+// unit), when it came (ms) and parseForecast()'s answer. It counts as current
+// for 30 minutes and is shown, with its age, for 3 hours. The clock can be
+// set back under it (a first time sync): its age is unknown then.
+var WEATHER_FRESH = 30 * 60 * 1000
+var WEATHER_MAX_AGE = 3 * 60 * 60 * 1000
+
+function weatherAge(reading, key, now) {
+  if (!reading || !key || reading.key !== key) return -1
+  var age = now - reading.at
+  return age < -60000 ? -1 : Math.max(0, age)
+}
+function weatherFresh(reading, key, now) {
+  var age = weatherAge(reading, key, now)
+  return age >= 0 && age < WEATHER_FRESH
+}
+function weatherShown(reading, key, now) {
+  var age = weatherAge(reading, key, now)
+  return age >= 0 && age < WEATHER_MAX_AGE ? reading.data : null
+}
+// Said once a refresh is overdue, so not while the 30 minute timer keeps up.
+function weatherAgeText(reading, key, now) {
+  var minutes = Math.floor(weatherAge(reading, key, now) / 60000)
+  if (minutes < 40) return ""
+  return minutes < 60 ? minutes + " min ago" : Math.floor(minutes / 60) + " h ago"
 }
 
 // The agenda widget runs
@@ -1126,9 +1164,9 @@ if (typeof module !== "undefined") {
     findItem: findItem, missingApps: missingApps,
     placeOn: placeOn, addWidget: addWidget, addApp: addApp, removeItem: removeItem, restoreItem: restoreItem,
     moveItem: moveItem, resizeItem: resizeItem, setConfig: setConfig,
-    addPage: addPage, removePage: removePage, movePage: movePage, setHome: setHome, setGrid: setGrid, transposeLayout: transposeLayout,
+    addPage: addPage, removePage: removePage, movePage: movePage, setHome: setHome, setGrid: setGrid, transposeLayout: transposeLayout, cellKeys: cellKeys,
     weatherText: weatherText, localeUnit: localeUnit, geocodeUrl: geocodeUrl, forecastUrl: forecastUrl,
-    parseGeocode: parseGeocode, parseForecast: parseForecast, parseAgenda: parseAgenda, AGENDA_ARGV: AGENDA_ARGV,
+    parseGeocode: parseGeocode, parseForecast: parseForecast, weatherFresh: weatherFresh, weatherShown: weatherShown, weatherAgeText: weatherAgeText, parseAgenda: parseAgenda, AGENDA_ARGV: AGENDA_ARGV,
     monthGrid: monthGrid, commandText: commandText, opensShellSurface: opensShellSurface,
     COVERING_LAYERS: COVERING_LAYERS, layersAfter: layersAfter, homeShown: homeShown, pageShown: pageShown, overdue: overdue
   }

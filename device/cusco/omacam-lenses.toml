@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+# Lens table for the Motorola Edge 50 Fusion (cusco). Focal lengths,
+# apertures and base ISO are the ones that stock Android reports. zoom is
+# the ratio of the focal lengths over the sensor diagonals.
+
+device = "cusco"
+max_zoom = 10.0
+
+[[lens]]
+role = "main"
+name = "Main"
+id = "/base/soc@0/cci@ac15000/i2c-bus@1/camera@10" # Sony IMX896
+zoom = 1.0
+f_number = 1.8
+focal_length_35mm = 23
+focal_length_mm = 5.56
+base_iso = 100
+preview = [2048, 1536]
+still = [4096, 3072]
+autofocus = true
+
+[[lens]]
+role = "ultrawide"
+name = "Ultrawide"
+id = "/base/soc@0/cci@ac15000/i2c-bus@0/camera@39" # GalaxyCore GC13A2
+zoom = 0.68
+f_number = 2.2
+focal_length_35mm = 16
+focal_length_mm = 2.13
+base_iso = 100
+preview = [2104, 1560]
+still = [4208, 3120]
+autofocus = true
+
+[[lens]]
+role = "front"
+name = "Front"
+id = "/base/soc@0/cci@ac16000/i2c-bus@1/camera@10" # Samsung S5KJD1
+zoom = 1.0
+f_number = 2.4
+focal_length_35mm = 25
+focal_length_mm = 3.28
+base_iso = 100
+preview = [1632, 1224]
+still = [3280, 2460]
+autofocus = false
+mirror = true

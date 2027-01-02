@@ -63,7 +63,12 @@ apply() {
     [[ -r $p/cpuinfo_max_freq && -r $p/cpuinfo_min_freq && -w $p/scaling_max_freq && -w $p/scaling_min_freq ]] || continue
     top=$(<"$p/cpuinfo_max_freq") bottom=$(<"$p/cpuinfo_min_freq")
     [[ $top =~ ^[0-9]+$ && $bottom =~ ^[0-9]+$ ]] || continue
-    list=$(cat "$p/scaling_available_frequencies" 2>/dev/null || true)
+    # Only these two need the steps. "balanced" is also what the TERM trap
+    # applies, and there a child would get systemd's TERM as well.
+    list=
+    if [[ $profile == power-saver || $profile == performance ]]; then
+      list=$(cat "$p/scaling_available_frequencies" 2>/dev/null || true)
+    fi
     ceiling=$top floor=$bottom
     case $profile in
       power-saver) ceiling=$(step_below $((top * saver / 100)) "$list") ;;

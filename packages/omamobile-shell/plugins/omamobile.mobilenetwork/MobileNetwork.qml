@@ -157,8 +157,7 @@ Item {
     command: Model.STATUS_ARGV
     stdout: StdioCollector { id: statusOut; waitForEnd: true }
     onExited: {
-      var parsed = Model.parseJson(statusOut.text)
-      root.status = parsed || { installed: false }
+      root.status = Model.statusFrom(statusOut.text)
       root.optimistic = ({})
     }
   }

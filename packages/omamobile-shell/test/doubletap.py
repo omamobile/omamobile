@@ -162,4 +162,33 @@ check("poll_timeout: dark with proximity claim uses fast poll",
 check("poll_timeout: lit screen uses fast poll",
       dt.poll_timeout(False, False) == dt.DARK_POLL and dt.poll_timeout(False, True) == dt.DARK_POLL)
 
+# Picked up: wakes a dark phone, unless it is in a pocket; a lit one is left alone.
+def picked_up(near, dpms):
+    touch, touch_end = os.pipe()
+    pickup, woken = dt.Pickup(), []
+    pickup._seen()
+    pickup._seen()               # two at once are one
+    os.close(touch_end)          # the "touchscreen" ends, so watch() comes back
+    saved = dt.wake, dt.dsi_dpms_paths, dt.lock_dark_unlocked
+    with tempfile.NamedTemporaryFile("w+") as fh:
+        fh.write(dpms)
+        fh.flush()
+        dt.wake, dt.dsi_dpms_paths, dt.lock_dark_unlocked = lambda: woken.append(1), lambda: [fh.name], lambda: None
+        try:
+            dt.watch(touch, FakeProximity(near=near), pickup)
+        finally:
+            dt.wake, dt.dsi_dpms_paths, dt.lock_dark_unlocked = saved
+    return len(woken)
+
+
+check("picked up while dark: wakes once", picked_up(False, "Off\n") == 1)
+check("picked up in a pocket: stays dark", picked_up(True, "Off\n") == 0)
+check("picked up while lit: nothing", picked_up(False, "On\n") == 0)
+with tempfile.TemporaryDirectory() as home:
+    os.environ["HOME"], config = home, home + "/.config"
+    check("pick up to wake is off by default", not dt.pickup_wanted())
+    os.makedirs(config + "/omamobile")
+    open(config + "/omamobile/pickup-wake", "w").close()
+    check("pick up to wake is on with its file", dt.pickup_wanted())
+
 sys.exit(1 if failures else 0)
