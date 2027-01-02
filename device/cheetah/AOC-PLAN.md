@@ -275,6 +275,12 @@ merges cleanly into int; `make modules dtbs` passes in `out-aoc`):
    (`journalctl -u omamobile-sensor-proxy -b -N | grep loaded` for that
    boot).
 
+   Later, unrelated to this experiment's result: the 0.1.3 settle wait is
+   still in the proxy, and while the unit was `Type=dbus` it held
+   `multi-user.target` about 15 s on every boot. omamobile-sensors 0.2.11
+   makes the unit `Type=exec`, so boot no longer waits for it; the
+   journal's `ready:` line is when the bus name is owned.
+
    **C6d** (read-only apart from the AoC's registry RAM): before the
    reboot, `systemctl disable omamobile-sensor-proxy` (the AoC itself still
    starts at boot). Two minutes after boot, start the proxy by hand: the same

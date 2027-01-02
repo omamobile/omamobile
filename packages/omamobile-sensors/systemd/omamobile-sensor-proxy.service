@@ -1,14 +1,28 @@
 # SPDX-License-Identifier: MIT
 # iio-sensor-proxy's D-Bus API from the AoC's sensors, at boot after the AoC
 # (omamobile-aoc.service). Enabled by the package (multi-user.target.wants).
+#
+# Type=exec, not Type=dbus: before it owns the bus name the proxy waits for
+# the AoC to settle (usf_backend.AOC_SETTLE_S, 15 s after the AoC's firmware
+# load), and multi-user.target, ordered after everything it wants, waited
+# those 15 s on every boot. Its clients follow the name instead: autorotate
+# watches it, and the shell and the double tap ask on each use, so the
+# sensors simply show up a little later. The journal's "ready:" line is
+# when the name is owned.
+#
+# Type=dbus added Requires= and After=dbus.socket on its own; they are
+# spelled out below. It also let systemd time out (90 s) a start that never
+# got the name. Type=exec has no such timeout: what stops a stuck start is
+# that every request to the AoC times out (usf.py: 5 s, 10 s for a registry
+# script) and raises, the proxy exits, and Restart=on-failure starts it again.
 [Unit]
 Description=Sensor proxy for the AoC's sensors (net.hadess.SensorProxy)
-Requires=omamobile-aoc.service
-After=omamobile-aoc.service dbus.service
+Requires=omamobile-aoc.service dbus.socket
+After=omamobile-aoc.service dbus.socket dbus.service
 ConditionPathExists=/dev/acd-com.google.usf
 
 [Service]
-Type=dbus
+Type=exec
 BusName=net.hadess.SensorProxy
 ExecStart=/usr/bin/omamobile-sensor-proxy
 Restart=on-failure

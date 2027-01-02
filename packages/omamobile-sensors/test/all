@@ -259,7 +259,33 @@ if command -v dbus-run-session >/dev/null; then
   grep -q "portrait while locked" "$tmp/rot-locked.log" || fail "autorotate holds portrait while the shell is locked"
   if grep -q "transform = 1" "$tmp/rot-locked.log"; then fail "autorotate rotated a locked screen"; fi
   pass "the lock screen stays portrait"
+  # The proxy owns its name late (the unit is Type=exec and the AoC settle
+  # comes first). autorotate already followed the name before that change;
+  # this keeps it that way. The new part is the proxy's "ready:" line. The
+  # Type=exec change itself is guarded by the unit check further down.
+  XDG_STATE_HOME=$tmp/state-late GIO_USE_VFS=local dbus-run-session -- bash -c '
+    timeout 15 python3 lib/autorotate.py --session --dry-run 2> '"$tmp"'/rot-late.log & r=$!
+    sleep 2
+    PYTHONPATH=lib python3 lib/sensor_proxy.py --backend test --session 2> '"$tmp"'/proxy-late.log & p=$!
+    for _ in $(seq 60); do grep -q "transform = 1" '"$tmp"'/rot-late.log && break; sleep 0.2; done
+    kill $r $p; wait' || true
+  grep -q "transform = 1" "$tmp/rot-late.log" || { cat "$tmp/rot-late.log" >&2; fail "autorotate rotates with a proxy that starts after it"; }
+  grep -qx "omamobile-sensor-proxy: ready: net.hadess.SensorProxy on the bus" "$tmp/proxy-late.log" ||
+    fail "the proxy logs when it owns its bus name"
+  pass "a proxy that starts late: autorotate waits for it, the proxy logs when it is ready"
 fi
+
+# The unit doesn't hold boot through the AoC settle: multi-user.target is
+# ordered after what it wants, so a Type=dbus proxy kept it waiting ~15 s.
+unit=systemd/omamobile-sensor-proxy.service
+grep -qx 'Type=exec' "$unit" || fail "the proxy unit is Type=exec"
+if grep -Eq '^(Before=.*multi-user|RequiredBy=)' "$unit"; then
+  fail "the proxy unit holds a target until it is ready"
+fi
+grep -Eq '^Requires=.*dbus\.socket' "$unit" && grep -Eq '^After=.*dbus\.socket' "$unit" ||
+  fail "the proxy unit still needs the bus socket (Type=dbus implied it)"
+grep -qx 'WantedBy=multi-user.target' "$unit" || fail "the proxy still starts at boot"
+pass "the proxy unit starts at boot without holding multi-user.target"
 
 # a gesture of the sensor hub over D-Bus
 if command -v dbus-run-session >/dev/null; then
@@ -275,6 +301,7 @@ sys.argv[1:] = [\"--backend\", \"test\", \"--session\"]; sensor_proxy.main()" "$
   PYTHONPATH=lib python3 -B test/gesture_retry.py 2>/dev/null || fail "a gesture the hub refused is tried again"
   pass "a gesture the hub refused is tried again"
 fi
+
 # the lock check: only a clear "unlocked" from every compositor that answers opens the stream
 mkdir -p "$tmp/lock"
 PYTHONPATH=lib python3 - "$tmp/lock" <<'PY' || fail "lock check"

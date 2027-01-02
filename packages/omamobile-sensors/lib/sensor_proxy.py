@@ -618,7 +618,12 @@ def main(argv=None):
         print(f'{NAME} is owned by another process', file=sys.stderr)
         loop.quit()
 
-    Gio.bus_own_name_on_connection(bus, NAME, Gio.BusNameOwnerFlags.NONE, None, lost)
+    def acquired(conn, name):
+        # The unit is Type=exec (it would hold multi-user.target through the
+        # AoC settle): this line is when clients can use the sensors.
+        print(f'omamobile-sensor-proxy: ready: {name} on the bus', file=sys.stderr, flush=True)
+
+    Gio.bus_own_name_on_connection(bus, NAME, Gio.BusNameOwnerFlags.NONE, acquired, lost)
     GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
     GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
     loop.run()
