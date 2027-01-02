@@ -158,6 +158,8 @@ cmd_pack() {
     echo "omamobile-root" > "$stage/root/etc/omamobile-root-label"
   fi
   chmod 644 "$stage/root/etc/omamobile-ufs-rw"
+  # A development image: keep the init's root shell on the USB serial port
+  : > "$stage/root/etc/omamobile-usb-shell"
   echo "Samsung Galaxy S20 FE (r8q)" > "$stage/root/etc/omamobile-usb-product"
 
   # Stage the named SSH authorized key from the host

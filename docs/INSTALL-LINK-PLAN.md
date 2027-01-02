@@ -97,9 +97,10 @@ Non-goals:
 A freshly flashed development-mode phone: bootloader unlocked, `userdata`
 plain ext4, no user account, `sshd` enabled with no authorized key
 (`rootfs/build-inside`) **[V]**. Anyone holding it with a cable can put it
-in fastboot and write slot B and `userdata`, and the initramfs runs a root
-shell on its USB serial function for the seconds before it hands over
-(`initramfs/init`, the `getty` on `ttyGS0`) **[V]**. The link can't make
+in fastboot and write slot B and `userdata`, and the initramfs of releases
+up to 2026.11.24, and of development builds, runs a root shell on its USB
+serial function for the seconds before it hands over (`initramfs/init`, the
+`getty` on `ttyGS0`; RELEASES §5.2) **[V]**. The link can't make
 that phone resistant to a person who holds it. What it must not do is add
 a way to act on the phone **silently, from any USB host it happens to be
 plugged into**: take the radio backup (the IMEI), plant an account or an

@@ -65,6 +65,8 @@ chmod 755 "$stage/init"
 
 echo xiaomi,dipper > "$stage/etc/omamobile-compatible"
 : > "$stage/etc/omamobile-ufs-rw"
+# A development image: keep the init's root shell on the USB serial port
+: > "$stage/etc/omamobile-usb-shell"
 if [ -n "${OMAMOBILE_NFSROOT:-}" ]; then
   case "$OMAMOBILE_NFSROOT" in
     *[!A-Za-z0-9.:/_-]*|*..*|*//*|:*:*) echo "invalid OMAMOBILE_NFSROOT" >&2; exit 1 ;;

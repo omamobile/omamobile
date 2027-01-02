@@ -368,8 +368,9 @@ The same shared `initramfs/init`, with a release mode (the
 2. **No unauthenticated shell.** The getty on `ttyGS0` runs `/bin/sh` with
    no login, and the `tty1` loop keeps a shell on the screen. On a locked
    phone either one lets a person with a cable record the PIN or write the
-   boot partitions. Release builds drop both. Release builds already drop
-   developer SSH keys (RELEASES §5.2), and **the per-phone
+   boot partitions. Release builds drop both: the `ttyGS0` one
+   is already development-only (RELEASES §5.2), the `tty1` loop is still in
+   every build. Release builds already drop developer SSH keys too, and **the per-phone
    `authorized_keys` cpio that RELEASES §5.2 appends on the phone can't be
    used in secure mode**: it changes `init_boot`'s bytes, and the phone
    can't sign. SSH into the initramfs is development-only.
