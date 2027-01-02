@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Wayne Nilsen <waynenilsen@gmail.com>
+#
+# linux-auto, an Android Auto phone companion and car viewport shell:
+# Blood CLI + C ABI, a GTK4/libadwaita companion, and a landscape car
+# shell. Its own repository carries the full app, desktop entry, icon and
+# systemd user unit; this one builds a pinned GitHub release.
+#
+# Built only when named (tools/build-packages NAMED_ONLY): opt-in, so
+# it is not in the nightly image. An owner who wants Android Auto on
+# the phone builds and installs it themselves.
+#
+# Everything the build needs is in the source arrays: the release, the Blood
+# compiler for the build architecture, and Blood's own repository at the commit
+# linux-auto's package.lock names, which holds the proto package. After makepkg
+# has fetched and checked those, nothing uses the network (BLOOD_OFFLINE) and
+# no upstream install script runs.
+#
+# A new release: see README.md.
+pkgname=linux-auto
+pkgver=0.3.0
+pkgrel=1
+_bloodver=0.0.22
+# package.lock's commit for proto (the v$_bloodver tag)
+_bloodcommit=0d07ddcf89721ce27cff19f8a346029fc0f28937
+pkgdesc="Linux Auto: Android Auto phone + touch-first Omamobile companion"
+arch=(aarch64 x86_64)
+url="https://github.com/waynenilsen/linux-auto"
+# GPL as a whole (COPYING), with an MIT user interface
+license=('GPL-3.0-or-later AND MIT')
+depends=(
+  bluez
+  bluez-libs
+  ffmpeg
+  glib2
+  glibc
+  'gtk4>=4.14'
+  hicolor-icon-theme
+  'libadwaita>=1.5'
+  libx11
+  libxtst
+  libxkbcommon
+  openssl
+  pipewire
+  python
+  python-gobject
+  systemd
+  wayland
+)
+makedepends=(
+  clang
+  git
+  pkgconf
+  python
+)
+optdepends=(
+  'labwc: preferred headless Wayland car display'
+  'sway: Wayland car display fallback'
+  'wlr-randr: set HEADLESS-1 mode'
+  'grim: car-display screenshots'
+  'wf-recorder: fast H.264 capture'
+  'networkmanager: join the head-unit Wi-Fi for wireless Android Auto'
+  'gnome-maps: Maps tile on the car viewport'
+  'omaphone: Phone tile on the car viewport'
+  'omamessages: Messages tile on the car viewport'
+)
+# !makeflags: the static library's recipe takes the libraries out of
+# package.blood while it runs, so with -j the shared library fails to link
+options=('!debug' '!lto' '!strip' '!makeflags')
+_blood_url=https://github.com/anomalyco/blood
+source=("linux-auto-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        "blood-src::git+$_blood_url.git#commit=$_bloodcommit")
+source_x86_64=("$_blood_url/releases/download/v$_bloodver/blood-$_bloodver-linux-x86_64.tar.gz")
+source_aarch64=("$_blood_url/releases/download/v$_bloodver/blood-$_bloodver-linux-arm64.tar.gz")
+sha256sums=('384ae5f886eabfe7cba1ea274c80ee32cda1cd69e5e3ab7f9aeb205d52677011'
+            SKIP) # a git source, pinned by its commit
+# As in the release's own SHA256SUMS.txt
+sha256sums_x86_64=('f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b')
+sha256sums_aarch64=('2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468')
+# The compiler archives have no top directory; prepare() gives them one
+noextract=("blood-$_bloodver-linux-x86_64.tar.gz" "blood-$_bloodver-linux-arm64.tar.gz")
+
+# The pinned compiler, never one from PATH, with its packages from the pinned
+# clone and its caches inside $srcdir
+_blood_env() {
+  export PATH="$srcdir/blood-toolchain:$PATH"
+  export BLOOD_OFFLINE=1 BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+  export BLOOD_PKG_OFFICIAL_REPO="$srcdir/blood-src"
+  export BLOOD_PKG_CACHE="$srcdir/blood-cache/pkgs" BLOOD_CACHE_DIR="$srcdir/blood-cache/build"
+}
+
+prepare() {
+  local arch=$CARCH
+  [[ $arch == aarch64 ]] && arch=arm64
+  rm -rf blood-toolchain blood-cache
+  mkdir -p blood-toolchain blood-cache/{pkgs,build}
+  bsdtar -xf "blood-$_bloodver-linux-$arch.tar.gz" -C blood-toolchain
+
+  cd "linux-auto-$pkgver"
+  _blood_env
+  # Checks each package against package.lock's blake3; a lock that names
+  # another commit must fail here rather than be rewritten
+  cp package.lock "$srcdir/package.lock.release"
+  blood pkg fetch
+  cmp package.lock "$srcdir/package.lock.release"
+}
+
+build() {
+  cd "linux-auto-$pkgver"
+  _blood_env
+  make PREFIX=/usr cli lib
+}
+
+check() {
+  cd "linux-auto-$pkgver"
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=ui \
+    python3 -m unittest discover -s tests/ui -t . -p 'test_*.py'
+}
+
+package() {
+  cd "linux-auto-$pkgver"
+  _blood_env
+  make PREFIX=/usr DESTDIR="$pkgdir" install
+
+  # The rule only tags /dev/usb_accessory with uaccess. 73-seat-late.rules
+  # turns that tag into an ACL, so the rule has to sort before it.
+  mv "$pkgdir/usr/lib/udev/rules.d/"{99,70}-linux-auto-aoa.rules
+}
