@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: MIT
+# Upstream Qualcomm DIAG protocol router (linux-msm/diag), serving QRTR
+# service 4097 and RPMSG peripherals. Required by on-SoC Qualcomm MPSS
+# modems (e.g. SDM636 / ASUS Zenfone 5 x00qd) whose internal diag task
+# triggers a 120-second dog_hb watchdog crash without a DIAG router.
+# Pinned to an upstream commit because linux-msm/diag publishes no tags.
+# Patched so the unauthenticated abstract \0diag Unix socket is disabled
+# by default (-U opts in) and requires root via SO_PEERCRED when enabled.
+
+pkgname=diag-router
+_commit=23c12c167e93215853af4e59c021551767f6fec8
+pkgver=0.r20260709.23c12c1
+pkgrel=2
+pkgdesc='Qualcomm DIAG protocol router over QRTR and RPMSG (linux-msm/diag)'
+arch=(aarch64)
+url='https://github.com/linux-msm/diag'
+license=(BSD-3-Clause)
+depends=(glibc qrtr systemd-libs)
+makedepends=(make)
+source=("diag-$_commit.tar.gz::https://github.com/linux-msm/diag/archive/$_commit.tar.gz"
+        diag-router.service
+        0001-gate-unix-socket-and-require-root-peercred.patch)
+sha256sums=('eb2b9cbc692aefe67272ace1ff78d0c448b514f3785248b1a81655aa5f3c9a35'
+            '07cb01286536442d01e9f1e5bd0db8ea30c8c293746119fc4a6bf7e0f88aca03'
+            '1d8afb1ad799443afe0bfd65e6706a859d79f5dec61846b9b714447cb592e785')
+
+prepare() {
+  cd "diag-$_commit"
+  patch -Np1 -F0 -i "$srcdir/0001-gate-unix-socket-and-require-root-peercred.patch"
+}
+
+build() {
+  make -C "diag-$_commit" prefix=/usr diag-router
+}
+
+package() {
+  cd "diag-$_commit"
+  install -Dm755 diag-router "$pkgdir/usr/bin/diag-router"
+  install -Dm644 ../diag-router.service "$pkgdir/usr/lib/systemd/system/diag-router.service"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

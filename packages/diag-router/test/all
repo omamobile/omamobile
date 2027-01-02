@@ -1,0 +1,89 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline checks for the diag-router package: the PKGBUILD pins the upstream
+# commit tarball, vendored service, and security patch checksums, applies the
+# patch in prepare(), declares qrtr + systemd-libs, and the unit keeps its
+# start limit and hardening without enabling the \0diag Unix client socket.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+fails=0
+fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
+pass() { echo "ok: $*"; }
+
+patch_file=0001-gate-unix-socket-and-require-root-peercred.patch
+
+(
+  # shellcheck disable=SC1091
+  source ./PKGBUILD
+  [[ $pkgname == diag-router ]] || exit 1
+  [[ $pkgver == "$(tr -d ' \n' < version)" ]] || exit 2
+  [[ $_commit =~ ^[0-9a-f]{40}$ ]] || exit 3
+  [[ ${#source[@]} == "${#sha256sums[@]}" ]] || exit 4
+  for i in "${!sha256sums[@]}"; do
+    [[ ${sha256sums[$i]} =~ ^([0-9a-f]{64}|SKIP)$ ]] || exit 5
+    if [[ ${sha256sums[$i]} != SKIP && $i -gt 0 ]]; then
+      [[ ${sha256sums[$i]} == "$(sha256sum "${source[$i]}" | cut -d' ' -f1)" ]] || exit 6
+    fi
+  done
+  [[ ${source[0]} == *"linux-msm/diag/archive/$_commit.tar.gz" ]] || exit 7
+  [[ ${source[2]} == "$patch_file" ]] || exit 8
+  [[ " ${depends[*]} " == *" qrtr "* ]] || exit 9
+  [[ " ${depends[*]} " == *" systemd-libs "* ]] || exit 10
+) && pass "PKGBUILD pins the upstream commit tarball, checksums, patch, and dependencies" \
+  || fail "PKGBUILD check failed (exit $?)"
+
+if grep -q 'patch -Np1 -F0' PKGBUILD; then
+  pass "PKGBUILD applies the security patch with -F0 in prepare()"
+else
+  fail "PKGBUILD must apply $patch_file with patch -Np1 -F0 in prepare()"
+fi
+
+# Verify the security patch gates \0diag behind -U and enforces SO_PEERCRED uid==0.
+if grep -q '^--- a/router/diag.c' "$patch_file" \
+  && grep -q 'if (enable_unix)' "$patch_file" \
+  && grep -q '^--- a/router/unix.c' "$patch_file" \
+  && grep -q 'SO_PEERCRED' "$patch_file" \
+  && grep -q 'cred\.uid != 0' "$patch_file" \
+  && grep -q 'close(client)' "$patch_file"; then
+  pass "patch gates abstract \\0diag behind -U and enforces root SO_PEERCRED"
+else
+  fail "patch missing \\0diag gate or SO_PEERCRED uid==0 enforcement"
+fi
+
+if grep -qE '^ExecStart=/usr/bin/diag-router$' diag-router.service; then
+  pass "unit starts /usr/bin/diag-router without -U (\\0diag disabled)"
+else
+  fail "diag-router.service must run /usr/bin/diag-router without -U"
+fi
+
+if grep -qE '^ExecStart=.*(^|[[:space:]])-U([[:space:]]|$)' diag-router.service; then
+  fail "diag-router.service must not pass -U"
+else
+  pass "unit does not opt into the local \\0diag Unix socket"
+fi
+
+for directive in \
+  'StartLimitIntervalSec=' \
+  'StartLimitBurst=' \
+  'RestrictAddressFamilies=AF_UNIX AF_QIPCRTR AF_NETLINK' \
+  'ProtectSystem=strict' \
+  'ProtectHome=yes' \
+  'PrivateTmp=yes' \
+  'ProtectKernelTunables=yes' \
+  'ProtectKernelModules=yes' \
+  'ProtectKernelLogs=yes' \
+  'ProtectControlGroups=yes' \
+  'ProtectClock=yes' \
+  'DeviceAllow=char-rpmsg_char rw' \
+  'ProtectHostname=yes' \
+  'LockPersonality=yes' \
+  'MemoryDenyWriteExecute=yes' \
+  'NoNewPrivileges=yes'
+do
+  if ! grep -qF "$directive" diag-router.service; then
+    fail "diag-router.service must set $directive"
+  fi
+done
+pass "unit keeps its start limit, address-family restriction, and Protect* hardening"
+
+test "$fails" -eq 0

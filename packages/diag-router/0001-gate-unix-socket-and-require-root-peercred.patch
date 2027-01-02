@@ -1,0 +1,115 @@
+diff -Nru -p a/router/diag.c b/router/diag.c
+--- a/router/diag.c	2026-07-09 21:02:31.000000000 +0200
++++ b/router/diag.c	2026-12-15 10:27:15.004422451 +0100
+@@ -31,6 +31,7 @@
+  */
+ #include <err.h>
+ #include <errno.h>
++#include <stdbool.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -118,12 +119,13 @@ static void usage(void)
+ 	fprintf(stderr,
+ 		"User space application for diag interface\n"
+ 		"\n"
+-		"usage: diag [-hsu]\n"
++		"usage: diag [-hsuU]\n"
+ 		"\n"
+ 		"options:\n"
+ 		"   -h   show this usage\n"
+ 		"   -s   <socket address[:port]>\n"
+ 		"   -u   <uart device name[@baudrate]>\n"
++		"   -U   enable abstract unix socket \\0diag (root clients only)\n"
+ 	);
+ 
+ 	exit(1);
+@@ -135,12 +137,13 @@ int main(int argc, char **argv)
+ 	int host_port = DEFAULT_SOCKET_PORT;
+ 	char *uartdev = NULL;
+ 	int baudrate = DEFAULT_BAUD_RATE;
++	bool enable_unix = false;
+ 	char *token;
+ 	int ret;
+ 	int c;
+ 
+ 	for (;;) {
+-		c = getopt(argc, argv, "hs:u:");
++		c = getopt(argc, argv, "hs:u:U");
+ 		if (c < 0)
+ 			break;
+ 		switch (c) {
+@@ -156,6 +159,9 @@ int main(int argc, char **argv)
+ 			if (token)
+ 				baudrate = atoi(token);
+ 			break;
++		case 'U':
++			enable_unix = true;
++			break;
+ 		default:
+ 		case 'h':
+ 			usage();
+@@ -175,9 +181,11 @@ int main(int argc, char **argv)
+ 
+ 	diag_usb_open("/dev/ffs-diag");
+ 
+-	ret = diag_unix_open();
+-	if (ret < 0)
+-		errx(1, "failed to create unix socket dm\n");
++	if (enable_unix) {
++		ret = diag_unix_open();
++		if (ret < 0)
++			errx(1, "failed to create unix socket dm\n");
++	}
+ 
+ 	peripheral_init();
+ 
+diff -Nru -p a/router/unix.c b/router/unix.c
+--- a/router/unix.c	2026-07-09 21:02:31.000000000 +0200
++++ b/router/unix.c	2026-12-15 10:27:15.004554868 +0100
+@@ -29,12 +29,14 @@
+  * POSSIBILITY OF SUCH DAMAGE.
+  */
+ 
++#define _GNU_SOURCE
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ 
+ #include <fcntl.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <unistd.h>
+ 
+ #include "diag.h"
+ #include "dm.h"
+@@ -43,18 +45,28 @@
+ static int unix_listen(int fd, void *data)
+ {
+ 	struct diag_client *dm;
++	struct ucred cred;
++	socklen_t credlen = sizeof(cred);
+ 	int client;
+ 	int ret;
+ 
+ 	client = accept(fd, NULL, NULL);
+ 	if (client < 0) {
+-		fprintf(stderr, "failed to accept");
++		fprintf(stderr, "failed to accept\n");
++		return 0;
++	}
++
++	if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &credlen) < 0 ||
++	    credlen != sizeof(cred) || cred.uid != 0) {
++		fprintf(stderr, "rejecting non-root unix diag client\n");
++		close(client);
+ 		return 0;
+ 	}
+ 
+ 	ret = fcntl(client, F_SETFL, O_NONBLOCK);
+ 	if (ret < 0) {
+-		fprintf(stderr, "failed to set O_NONBLOCK");
++		fprintf(stderr, "failed to set O_NONBLOCK\n");
++		close(client);
+ 		return 0;
+ 	}
+ 
