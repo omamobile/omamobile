@@ -85,6 +85,21 @@ Item {
     Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.quicksettings", "{}"])
   }
 
+  // Back and the swipe home (omamobile.back's BackLink.js), whoever has the
+  // keyboard.
+  Loader {
+    source: Qt.resolvedUrl("../omamobile.back/BackLinkClient.qml")
+    // qmllint disable missing-property
+    onLoaded: {
+      item.name = "mobile network"
+      item.takesKeyboard = true
+      item.handler = function() { root.goBack() }
+      item.homeHandler = function() { root.dismiss() }
+      item.active = Qt.binding(function() { return root.opened })
+    }
+    // qmllint enable missing-property
+  }
+
   // `shell call omamobile.mobilenetwork snapshot ''`: what the page shows
   // (no numbers or SIM identifiers exist in it).
   function snapshot() {

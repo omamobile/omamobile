@@ -81,6 +81,9 @@ Item {
     source: Qt.resolvedUrl("../omamobile.back/BackLinkClient.qml")
     onLoaded: {
       item.name = "permission sheet"
+      item.tier = "overlay"
+      // Only an answer or Back closes it, never a swipe home.
+      item.homeHandler = false
       item.handler = function() { return root.back() }
       item.active = Qt.binding(function() { return root.opened })
     }

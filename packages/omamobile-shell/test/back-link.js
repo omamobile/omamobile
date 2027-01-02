@@ -143,6 +143,99 @@ test("no owner or no handler is refused; an unknown tier is a surface", () => {
   assert.deepStrictEqual(Array.from(L.names()), [])
 })
 
+test("the Overlay layer goes before the rest, whatever opened when", () => {
+  const L = load(), log = []
+  const sheet = surface(L, "permission sheet", "overlay", log), update = surface(L, "update", "surface", log)
+  sheet.show(); update.show()
+  assert.strictEqual(L.back(), "permission sheet", "the update sheet opened itself under it")
+  assert.strictEqual(L.back(), "update")
+})
+
+test("a surface that isn't ours takes Back from the page under it", () => {
+  const L = load()
+  const page = {}, sheet = {}
+  let hits = 0
+  L.register(page, () => { hits++ }, "surface", "update", undefined, true)
+  for (const ns of ["omarchy-polkit", "omarchy-menu", "omarchy-keyboard-panel"]) {
+    L.layerEvent("openlayer", ns)
+    assert.strictEqual(L.back(), "", ns + " gets the Escape")
+    L.layerEvent("closelayer", ns)
+  }
+  assert.strictEqual(hits, 0)
+  for (const ns of ["osk", "omarchy-notifications", "omarchy-osd", "omarchy-bar", "omamobile-wifi", ""]) L.layerEvent("openlayer", ns)
+  L.layerEvent("closelayer", "omarchy-clipboard")
+  L.layerEvent("workspacev2", "omarchy-menu")
+  assert.strictEqual(L.back(), "update", "nothing of others is open")
+  // A surface that never has the keyboard is asked as before.
+  L.layerEvent("openlayer", "omarchy-menu")
+  L.register(sheet, () => {}, "surface", "voice settings")
+  assert.strictEqual(L.back(), "voice settings")
+})
+
+// A page: closes on the home swipe unless it is told to hold.
+function page(L, name, tier, log) {
+  const p = { hold: false }
+  p.show = () => L.register(p, () => { log.push("back " + name) }, tier, name, () => {
+    if (p.hold) return false
+    log.push(name); L.unregister(p)
+  }, true)
+  return p
+}
+
+test("the home swipe closes every page, the topmost first, and no other surface", () => {
+  const L = load(), log = []
+  assert.strictEqual(L.home(), "")
+  L.register({}, () => { log.push("home screen") }, "surface", "home screen")
+  L.register({}, () => { log.push("keyboard") }, "keyboard", "keyboard")
+  assert.strictEqual(L.pages(), 0)
+  assert.strictEqual(L.home(), "", "neither is a page")
+  page(L, "quick settings", "overlay", log).show(); page(L, "update", "surface", log).show()
+  assert.strictEqual(L.pages(), 2)
+  assert.strictEqual(L.home(), "closed")
+  assert.deepStrictEqual(log, ["quick settings", "update"])
+  assert.strictEqual(L.pages(), 0)
+})
+
+test("a page that must stay holds the swipe, and what is under it stays", () => {
+  const L = load(), log = []
+  const under = page(L, "mobile network", "surface", log), update = page(L, "update", "surface", log)
+  under.show(); update.show(); update.hold = true
+  assert.strictEqual(L.home(), "held")
+  assert.deepStrictEqual(log, [])
+  update.hold = false
+  assert.strictEqual(L.home(), "closed")
+})
+
+test("the home swipe leaves pages alone while something has to be answered", () => {
+  const L = load(), log = []
+  const sheet = {}
+  page(L, "mobile network", "surface", log).show()
+  L.layerEvent("openlayer", "omarchy-polkit")
+  assert.deepStrictEqual([L.pages(), L.home()], [0, "held"])
+  L.layerEvent("closelayer", "omarchy-polkit")
+  L.register(sheet, () => {}, "overlay", "permission sheet", false)
+  assert.deepStrictEqual([L.pages(), L.home()], [0, "held"])
+  L.unregister(sheet)
+  assert.deepStrictEqual([L.pages(), L.home()], [1, "closed"])
+  L.register(sheet, () => {}, "overlay", "permission sheet", false)
+  assert.strictEqual(L.home(), "", "no page: the swipe does what it did")
+})
+
+test("a page whose close throws doesn't keep the others open; watchers hear of each change", () => {
+  const L = load(), log = [], owner = {}
+  let told = 0
+  L.watch(owner, () => { told++ })
+  page(L, "update", "surface", log).show()
+  assert.strictEqual(told, 1)
+  L.register({}, () => {}, "surface", "broken", () => { throw new Error("broken") })
+  assert.strictEqual(L.home(), "closed")
+  assert.deepStrictEqual(log, ["update"])
+  assert.strictEqual(told, 3)
+  L.unwatch(owner)
+  L.clear()
+  assert.strictEqual(told, 3)
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   try { fn(); console.log("ok - back link: " + name) } catch (e) { failed++; console.log("not ok - back link: " + name + "\n  " + (e.stack || e)) }

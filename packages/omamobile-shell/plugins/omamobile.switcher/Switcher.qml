@@ -65,6 +65,27 @@ Item {
     else close()
   }
 
+  // Back and the swipe home (omamobile.back's BackLink.js), whoever has the
+  // keyboard. One level: "Show with…" back to the window's menu, as its Back
+  // row.
+  function backOneLevel() {
+    if (root.actionsOpen && root.actionPage === "pick") root.actionPage = "menu"
+    else if (root.actionsOpen) root.closeActions()
+    else root.dismiss()
+  }
+  Loader {
+    id: backLink
+    source: Qt.resolvedUrl("../omamobile.back/BackLinkClient.qml")
+    onLoaded: {
+      item.name = "recent apps"
+      item.tier = "overlay"
+      item.takesKeyboard = true
+      item.handler = function() { root.backOneLevel() }
+      item.homeHandler = function() { root.dismiss() }
+      item.active = Qt.binding(function() { return root.opened })
+    }
+  }
+
   function switchTo(toplevel) {
     if (toplevel) toplevel.activate()
     dismiss()
@@ -248,6 +269,16 @@ Item {
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
+    // It covers the launcher's strips: the bottom edge is left to them.
+    mask: Region { item: touchArea }
+    Item {
+      id: touchArea
+      anchors.fill: parent
+      anchors.bottomMargin: backLink.item ? backLink.item.homeBand : 0
+      anchors.leftMargin: backLink.item ? backLink.item.leftBand : 0
+      anchors.rightMargin: backLink.item ? backLink.item.rightBand : 0
+    }
+
     onVisibleChanged: if (visible) cards.centreOn(0)
 
     Rectangle {
@@ -265,12 +296,7 @@ Item {
     Item {
       anchors.fill: parent
       focus: root.opened
-      Keys.onEscapePressed: {
-        // One level: "Show with…" back to the window's menu, as its Back row.
-        if (root.actionsOpen && root.actionPage === "pick") root.actionPage = "menu"
-        else if (root.actionsOpen) root.closeActions()
-        else root.dismiss()
-      }
+      Keys.onEscapePressed: root.backOneLevel()
     }
 
     Text {
