@@ -893,6 +893,10 @@ to squeekboard and nothing outside it can select them (docs/VOICE-PLAN.md,
 "The language sheet"). The Emoji key opens Omarchy's emoji picker, and the
 terminal layout comes up on its own in a terminal.
 
+On the lock screen, where the sheet can't show, the globe switches to the next
+language on the list (`omamobile-keys globe`), and English (US) is added when
+none of them has Latin letters: a password could not be typed otherwise.
+
 IPC: `languages|closeLanguages ''`, `pickLanguage|removeLanguage '<layout>'`.
 
 ## omamobile.back

@@ -31,6 +31,9 @@
 #   either volume key while the Camera app (omacam) is in front and the phone
 #                       is unlocked: take a photo (omacam --remote shutter),
 #                       as Android's camera does; held keys take one photo
+#   globe               the on-screen keyboard's language key: the language
+#                       sheet; on the lock screen, where the sheet can't
+#                       show, the next language
 # Hyprland can't bind a chord of two plain keys or a long press that fires
 # while held, so each key reports here and the gesture is worked out from
 # when the keys went down. Hyprland cancels power's release bind once another
@@ -597,8 +600,15 @@ case "${1:-}" in
     lock_phone
     lock_dark
     ;;
+  globe)
+    if locked; then
+      omamobile-keyboard-languages next
+    else
+      omarchy-shell shell call omamobile.keyboard languages ''
+    fi
+    ;;
   *)
-    echo "Usage: omamobile-keys power-down|power-up|volume-down|volume-up|volume-up-release|wake|double-tap|dark-unlocked" >&2
+    echo "Usage: omamobile-keys power-down|power-up|volume-down|volume-up|volume-up-release|wake|double-tap|dark-unlocked|globe" >&2
     exit 1
     ;;
 esac

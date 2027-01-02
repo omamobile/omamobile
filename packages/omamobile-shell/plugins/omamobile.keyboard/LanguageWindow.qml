@@ -7,8 +7,8 @@ import Quickshell.Wayland
 // layer over the keyboard (squeekboard's "osk" surface) and the app, mapped
 // only while the sheet is open or sliding away. It never takes the keyboard
 // focus, so the text field keeps it and squeekboard stays up underneath with
-// the new layout. Not above the lock: Hyprland runs the globe's bind only
-// while unlocked.
+// the new layout. Not above the lock: there the globe switches to the next
+// language instead (bin/omamobile-keys globe).
 PanelWindow {
   id: win
 

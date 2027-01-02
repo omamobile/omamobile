@@ -640,7 +640,7 @@ pass "the keyboard: theme stylesheet, layouts with the action row, its binds"
 # does (test/keyboard-languages.sh). test/keyboard-render draws it in the OWL
 # container.
 if grep -rln 'show_prefs' squeekboard/keyboards; then fail "no layout opens squeekboard's popover"; fi
-grep -c 'o.bind("XF86MediaLanguageMenu", "Keyboard: languages", "omarchy-shell shell call omamobile.keyboard languages '"''"'", { device = osk_only })' hypr/phone.lua >/dev/null \
+grep -c 'o.bind("XF86MediaLanguageMenu", "Keyboard: languages", "omamobile-keys globe", { locked = true, device = osk_only })' hypr/phone.lua >/dev/null \
   || fail "the globe opens the language sheet, from squeekboard only"
 for m in languages closeLanguages; do
   grep -c "function $m() {" "$k" >/dev/null || fail "the keyboard plugin answers $m"

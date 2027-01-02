@@ -87,3 +87,19 @@ langs add 2>/dev/null && fail "add needs a name"
 langs add -x 2>/dev/null && fail "add refuses an option-like name"
 langs bogus 2>/dev/null && fail "an unknown command is refused"
 pass "add appends without switching, writes nothing when present"
+
+# next: the lock screen's globe. The layouts here are empty files, so the
+# keyboard's own are linked in: Greek and Russian have no Latin letters.
+for f in us de fr gr ru; do ln -sf "$PWD/squeekboard/keyboards/$f.yaml" "$t/keyboards/$f.yaml"; done
+after() { echo "$1" >"$t/sources"; langs next; sources; }
+[[ $(after "[('xkb', 'gr'), ('xkb', 'us')]") == "[('xkb', 'us'), ('xkb', 'gr')]" ]] || fail "next switches to the other one: $(sources)"
+[[ $(after "[('xkb', 'gr'), ('xkb', 'de'), ('xkb', 'us')]") == "[('xkb', 'de'), ('xkb', 'us'), ('xkb', 'gr')]" ]] || fail "next goes around the list: $(sources)"
+[[ $(after "[('xkb', 'gr')]") == "[('xkb', 'us'), ('xkb', 'gr')]" ]] || fail "only Greek: next brings Latin letters: $(sources)"
+langs next
+[[ $(sources) == "[('xkb', 'gr'), ('xkb', 'us')]" ]] || fail "and back to Greek: $(sources)"
+[[ $(after "[('xkb', 'gr'), ('xkb', 'ru')]") == "[('xkb', 'ru'), ('xkb', 'us'), ('xkb', 'gr')]" ]] || fail "Greek and Russian: English is added: $(sources)"
+[[ $(after "[('xkb', 'gr'), ('xkb', 'fr')]") == "[('xkb', 'fr'), ('xkb', 'gr')]" ]] || fail "French has Latin letters: nothing is added: $(sources)"
+[[ $(after "[('xkb', 'fr')]") == "[('xkb', 'fr')]" ]] || fail "one language with Latin letters stays alone: $(sources)"
+[[ $(after "[('xkb', 'nofile')]") == "[('xkb', 'us'), ('xkb', 'nofile')]" ]] || fail "a layout we don't carry: English is added: $(sources)"
+[[ $(after "@a(ss) []") == "@a(ss) []" ]] || fail "no sources: squeekboard already shows English: $(sources)"
+pass "next goes around the list and always reaches Latin letters"

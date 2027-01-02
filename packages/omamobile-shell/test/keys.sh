@@ -65,6 +65,25 @@ reset; keys volume-up; keys volume-up; keys volume-up
 
 echo true >"$t/locked"
 reset; keys volume-up; [[ $(cat "$log") == "volume raise" ]] || fail "a locked phone changes the volume, never takes a photo"
+# The on-screen keyboard's globe: the language sheet, or on the lock screen,
+# where the sheet can't show, the next language.
+mv "$t/bin/omarchy-shell" "$t/shell-answers"
+cat >"$t/bin/omarchy-shell" <<STUB
+#!/bin/bash
+[[ \$1 == lock ]] && exec "$t/shell-answers"
+echo "omarchy-shell \$*" >>"$log"
+STUB
+cat >"$t/bin/omamobile-keyboard-languages" <<STUB
+#!/bin/bash
+echo "languages \$*" >>"$log"
+STUB
+chmod +x "$t/bin/omarchy-shell" "$t/bin/omamobile-keyboard-languages"
+reset; keys globe; [[ $(cat "$log") == "languages next" ]] || fail "the globe on the lock screen switches the language"
+echo false >"$t/locked"
+reset; keys globe; [[ $(cat "$log") == "omarchy-shell shell call omamobile.keyboard languages " ]] || fail "the globe opens the language sheet"
+: >"$t/locked"
+reset; keys globe; [[ $(cat "$log") == "omarchy-shell shell call omamobile.keyboard languages " ]] || fail "no answer from the lock: the language stays, the sheet waits under the lock if there is one"
+mv "$t/shell-answers" "$t/bin/omarchy-shell"; rm "$t/bin/omamobile-keyboard-languages"
 # Fast path for non-camera windows: neither python3 nor jq is spawned.
 mkdir -p "$t/no-parser"
 for p in python3 jq; do

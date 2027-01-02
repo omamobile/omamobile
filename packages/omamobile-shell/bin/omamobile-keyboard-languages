@@ -12,6 +12,8 @@
                                                missing; the current one stays
     omamobile-keyboard-languages remove NAME   take NAME off the list (never
                                                the last one)
+    omamobile-keyboard-languages next          switch to the next one on the
+                                               list (the lock screen's globe)
 
 squeekboard 1.43 shows the first entry of org.gnome.desktop.input-sources
 `sources` and re-reads it on every change of that schema
@@ -35,6 +37,8 @@ import ast
 import glob
 import json
 import os
+import re
+import string
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -156,6 +160,28 @@ def add_layout(name):
     write_sources((sources or [("xkb", FALLBACK)]) + [("xkb", name)])
 
 
+def types_latin(name):
+    """Whether the layout's keys have all of a to z."""
+    try:
+        with open(os.path.join(KEYBOARDS, name + ".yaml"), encoding="utf-8") as f:
+            rows = re.findall(r'^\s+- "(.*)"\s*$', f.read(), re.MULTILINE)
+    except OSError:
+        return False
+    return set(string.ascii_lowercase) <= {key for row in rows for key in row.split()}
+
+
+def next_layout():
+    """The next layout to the front, the current one to the end. The
+    language sheet doesn't show above the lock screen, and a password in
+    Latin letters can't be typed on a Greek or Russian layout: with no
+    layout on the list that has them, squeekboard's fallback is added."""
+    sources = read_sources() or [("xkb", FALLBACK)]
+    if not any(n == FALLBACK or types_latin(n) for _, n in sources):
+        sources.append(("xkb", FALLBACK))
+    if len(sources) > 1:
+        write_sources(sources[1:] + sources[:1])
+
+
 def remove_layout(name):
     sources = read_sources()
     kept = [s for s in sources if s[1] != name]
@@ -168,6 +194,9 @@ def remove_layout(name):
 def main(argv):
     if argv[1:] == ["list"]:
         print(json.dumps(listing()))
+        return 0
+    if argv[1:] == ["next"]:
+        next_layout()
         return 0
     verbs = {"set": set_layout, "add": add_layout, "remove": remove_layout}
     if len(argv) == 3 and argv[1] in verbs and argv[2] and not argv[2].startswith("-"):

@@ -211,7 +211,9 @@ o.bind("XF86Keyboard", "Keyboard: hide", "omarchy-shell shell call omamobile.key
 -- squeekboard's own popover, which was mouse-sized, stuck out above the
 -- keyboard's surface where taps didn't land, and offered a GNOME settings
 -- panel the phone doesn't have. XF86MediaLanguageMenu is KEY_LANGUAGE's.
-o.bind("XF86MediaLanguageMenu", "Keyboard: languages", "omarchy-shell shell call omamobile.keyboard languages ''", { device = osk_only })
+-- It works on the lock screen too, where it switches to the next language:
+-- a password in Latin letters can't be typed on a Greek layout.
+o.bind("XF86MediaLanguageMenu", "Keyboard: languages", "omamobile-keys globe", { locked = true, device = osk_only })
 -- Resolving squeekboard's binds by keysym also lets its Ctrl, Alt, Tab,
 -- Delete and F-keys reach Omarchy's own binds, which they never did: Ctrl +
 -- Alt + Delete would close every window, F9 would start Voxtype instead of
