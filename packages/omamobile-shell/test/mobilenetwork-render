@@ -1,0 +1,218 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offscreen review shots of the Mobile network page and its eSIM page
+# (omamobile.mobilenetwork), upright and on its side, in a dark and a light
+# Omarchy theme, with checks that the card, its header and every button
+# stay on screen and that the page's snapshot carries no AID, ICCID digits
+# or name: the real MobileNetwork.qml and EsimPage.qml, the layer-shell
+# window a plain Item, and on PATH a stand-in omamobile-mobile-network that
+# answers status and the eSIM reads from made-up facts (placeholder AIDs,
+# example.com, tails 0000 and 9999). The sheets (Add, progress, preview,
+# result, delete) are set on the page directly; Add with and without the
+# QR buttons (status's esim.qr), and with them but no Camera. Runs inside the OWL conformance container
+# (tests/owl/Dockerfile):
+#
+#   docker run --rm --network none -u "$(id -u):$(id -g)" -v "$PWD:/src" \
+#     -v /usr/share/omarchy/themes:/themes:ro -v /usr/share/omarchy/shell:/omarchy-shell:ro \
+#     omamobile-owl-conformance:p1 bash /src/packages/omamobile-shell/test/mobilenetwork-render /src/logs/mobilenetwork-render
+#
+# or on a phone with Omarchy installed, as the user (it draws offscreen and
+# touches nothing on the phone):
+#
+#   OMAMOBILE_RENDER_SHELL=/usr/share/omarchy/shell OMAMOBILE_RENDER_THEMES=/usr/share/omarchy/themes \
+#     bash packages/omamobile-shell/test/mobilenetwork-render logs/mobilenetwork-render
+#
+# test/all runs it when OMAMOBILE_MN_RENDER names an output directory.
+set -euo pipefail
+out=${1:?Usage: mobilenetwork-render OUTDIR}
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+plugin=${OMAMOBILE_MN_PLUGIN:-$here/../plugins/omamobile.mobilenetwork}
+shell_dir=${OMAMOBILE_RENDER_SHELL:-/omarchy-shell}
+themes=${OMAMOBILE_RENDER_THEMES:-/themes}
+[[ -d $shell_dir && -d $themes ]] || { echo "mobilenetwork-render: needs $shell_dir and $themes (the container's mounts)" >&2; exit 2; }
+command -v quickshell >/dev/null || { echo "mobilenetwork-render: no quickshell" >&2; exit 2; }
+mkdir -p "$out"
+out=$(cd -- "$out" && pwd)
+h=$(mktemp -d "${TMPDIR:-/tmp}/mobilenetwork-harness.XXXXXX")
+trap 'rm -rf -- "$h"' EXIT
+export XDG_RUNTIME_DIR=$h/xdg QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 TZ=Europe/Berlin
+mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+
+for m in Commons Ui services; do cp -r "$shell_dir/$m" "$h/$m"; done
+find "$h/Commons" "$h/Ui" "$h/services" -name '*.qml' -exec sed -i -E \
+  -e 's/(^|[^.[:alnum:]_])Color\./\1Commons.Color./g' \
+  -e '0,/^import qs\.Commons$/s//import qs.Commons\nimport qs.Commons as Commons/' {} +
+for f in "$h"/Commons/*.qml; do grep -c '^import qs.Commons as Commons' "$f" >/dev/null || sed -i '0,/^import QtQuick$/s//import QtQuick\nimport qs.Commons as Commons/' "$f"; done
+cp -r "$plugin" "$h/mobilenetwork"
+sed -i -E \
+  -e '/^    (anchors \{ top: true|exclusionMode:|WlrLayershell\.|color: "transparent")/d' \
+  -e 's/^  PanelWindow \{$/  Item { anchors.fill: parent/' \
+  "$h/mobilenetwork/MobileNetwork.qml"
+grep -c '^  Item { anchors.fill: parent$' "$h/mobilenetwork/MobileNetwork.qml" >/dev/null || { echo "mobilenetwork-render: no PanelWindow to stand in for" >&2; exit 1; }
+cp "$here/mobilenetwork-render.qml" "$h/"
+
+# The stand-in backend: status and the eSIM reads from $h/facts.json, which
+# the harness rewrites per shot; every write verb is refused (none runs).
+mkdir -p "$h/bin"
+cat > "$h/bin/omamobile-mobile-network" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+facts = json.load(open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "facts.json")))
+a = sys.argv[1:]
+if a == ["status"]:
+    print(json.dumps(facts["status"])); sys.exit(0)
+if len(a) == 2 and a[0] == "esim" and a[1] in ("probe", "list", "info"):
+    ev = facts.get(a[1])
+    if ev is not None:
+        print(json.dumps(ev))
+    sys.exit(0)
+sys.exit(2)
+PY
+chmod +x "$h/bin/omamobile-mobile-network"
+
+python3 - "$out" > "$h/job.json" <<'PY'
+import json, sys
+out = sys.argv[1]
+AID1 = "A0000005591010FFFFFFFF8900001000"
+AID2 = "A0000005591010FFFFFFFF8900001100"
+status = {"installed": True, "running": True, "stage": "running", "carrier": "Example", "registration": "home", "tech": "LTE",
+          "signal": 60, "sim": {"state": "ready", "pin_lock": "off"}, "data": {"enabled": True, "up": True, "available": True},
+          "roaming": {"now": False, "allowed": True},
+          "apn": {"in_use": "internet.example", "source": "carrier-database", "configured": "auto", "attach_in_use": "internet.example",
+                  "attach_source": "same", "attach_configured": "auto"},
+          "voice": True, "sms": True, "modem": None, "esim": {"available": True, "qr": {"available": True, "screen": True, "camera": True}}}
+noqr = dict(status, esim={"available": True, "qr": {"available": False, "screen": False, "camera": False}})
+nocamera = dict(status, esim={"available": True, "qr": {"available": True, "screen": True, "camera": False}})
+off = dict(status, running=False, stage="", carrier="", registration="")
+def probe(**o):
+    # omamobile-esim-helper's probe: modem is "on", "off", "refused" or "unsupported".
+    d = {"euicc": True, "stack": 1, "busy": None, "sitd_esim_slot": False, "modem": "on", "restart_needed": False}
+    d.update(o)
+    return {"event": "result", "ok": True, "data": d}
+two = {"event": "result", "ok": True, "data": {"profiles": [
+    {"aid": AID1, "state": "enabled", "nickname": "Work line", "provider": "Example Mobile", "name": "Example 5G", "class": "operational", "iccid_tail": "0000"},
+    {"aid": AID2, "state": "disabled", "nickname": "", "provider": "Travel Co", "name": "Travel Data", "class": "operational", "iccid_tail": "9999"}]}}
+none = {"event": "result", "ok": True, "data": {"profiles": []}}
+info = {"event": "result", "ok": True, "data": {"free_memory": 421888, "sgp22_version": "2.2.0", "profile_version": "2.1.0", "firmware": "1.0.0"}}
+facts = lambda st, pr, li: {"status": st, "probe": pr, "list": li, "info": info}
+def shot(name, w, h, payload, facts, sheet="", **extra):
+    s = {"name": name, "w": w, "h": h, "payload": payload, "facts": facts, "sheet": sheet}
+    s.update(extra)
+    return s
+P, L = (480, 1040), (1040, 480)
+print(json.dumps({"out": out, "shots": [
+    shot("main", *P, "{}", facts(status, probe(), two), want=["Save"]),
+    shot("main-off", *P, "{}", facts(off, probe(), two), want=[]),
+    shot("esim-profiles", *P, '{"page":"esim"}', facts(status, probe(restart_needed=True, sitd_esim_slot=True), two), want=["Add eSIM", "Restart"]),
+    shot("esim-empty", *P, '{"page":"esim"}', facts(status, probe(), none), want=["Add eSIM"]),
+    shot("esim-busy-sitd", *P, '{"page":"esim"}', facts(status, probe(busy="sitd", sitd_esim_slot=True), {"event": "busy", "by": "sitd"}), want=[]),
+    shot("esim-modem-off", *P, '{"page":"esim"}', facts(off, probe(modem="off"), None), want=["Modem switch"]),
+    shot("esim-unsupported", *P, '{"page":"esim"}', facts(off, probe(modem="unsupported", euicc=None), {"event": "error", "stage": "modem", "code": "refused", "detail": "the modem is not on"}), want=[]),
+    shot("esim-none", *P, '{"page":"esim"}', facts(status, probe(euicc=False), None), want=["Retry"]),
+    shot("esim-add", *P, '{"page":"esim"}', facts(status, probe(), two), sheet="add", code="LPA:1$smdp.example.com$PLACEHOLDER-0000",
+         want=["Paste code", "Enter manually", "Camera", "Photo", "Screenshot", "Screen", "Download", "Cancel"]),
+    shot("esim-add-nocamera", *P, '{"page":"esim"}', facts(nocamera, probe(), two), sheet="add", code="LPA:1$smdp.example.com$PLACEHOLDER-0000",
+         want=["Paste code", "Enter manually", "Photo", "Screenshot", "Screen", "Download", "Cancel"]),
+    shot("esim-add-noqr", *P, '{"page":"esim"}', facts(noqr, probe(), two), sheet="add", code="LPA:1$smdp.example.com$PLACEHOLDER-0000",
+         want=["Paste code", "Enter manually", "Download", "Cancel"]),
+    shot("esim-progress", *P, '{"page":"esim"}', facts(status, probe(), two), sheet="progress", step=3, want=["Cancel"]),
+    shot("esim-step7", *P, '{"page":"esim"}', facts(status, probe(), two), sheet="progress", step=7, want=["Cancel"]),
+    shot("esim-preview", *P, '{"page":"esim"}', facts(status, probe(), two), sheet="preview", want=["Install", "Don't install"]),
+    shot("esim-result-error", *P, '{"page":"esim"}', facts(status, probe(), two), sheet="result", error={"stage": "download", "code": "network", "detail": "timeout"},
+         want=["Connect to Wi-Fi", "Try again", "Details", "Done"]),
+    shot("esim-result-ok", *P, '{"page":"esim"}', facts(status, probe(), two), sheet="result", ok=True, want=["Turn on", "Done"]),
+    shot("esim-actions", *P, '{"page":"esim"}', facts(status, probe(), two), sheet="actions", profile=1, want=["Rename", "Delete", "Cancel"]),
+    shot("esim-delete-enabled", *P, '{"page":"esim"}', facts(status, probe(), two), sheet="delete", profile=0, want=["Cancel", "Turn it off first"]),
+    shot("esim-delete", *P, '{"page":"esim"}', facts(status, probe(), two), sheet="delete", profile=1, want=["Cancel", "Delete"]),
+    shot("landscape-esim", *L, '{"page":"esim"}', facts(status, probe(), two), want=["Add eSIM"]),
+    shot("landscape-add", *L, '{"page":"esim"}', facts(status, probe(), two), sheet="add", code="LPA:1$smdp.example.com$PLACEHOLDER-0000",
+         want=["Camera", "Photo", "Screenshot", "Screen", "Download", "Cancel"]),
+]}))
+PY
+nshots=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["shots"]))' "$h/job.json")
+
+status=0
+: > "$out/mobilenetwork-render.txt"
+for theme in tokyo-night catppuccin-latte; do
+  home=$h/home-$theme
+  mkdir -p "$home/.local/state/omarchy/current"
+  ln -sfn "$themes/$theme" "$home/.local/state/omarchy/current/theme"
+  HOME=$home PATH="$h/bin:/usr/bin:/bin" QT_SCALE_FACTOR=3 MN_JOB="$h/job.json" MN_FACTS="$h/facts.json" MN_THEME=$theme \
+    timeout 300 quickshell -p "$h/mobilenetwork-render.qml" > "$h/log-$theme" 2>&1 || true
+  grep -E "shot |geometry |Error|TypeError|ReferenceError" "$h/log-$theme" | grep -vE "hyprctl|delayed function evaluation" | sed -E 's/^.*(shot |geometry |Error|TypeError|ReferenceError)/\1/' >> "$out/mobilenetwork-render.txt" || true
+  python3 - "$h/log-$theme" "$theme" "$nshots" "$h/job.json" <<'PY' || status=1
+import json, re, sys
+log, theme, nshots, job = sys.argv[1], sys.argv[2], int(sys.argv[3]), json.load(open(sys.argv[4]))
+want = {s["name"]: s for s in job["shots"]}
+text = open(log).read()
+bad = [l for l in text.splitlines() if re.search(r"(TypeError|ReferenceError|is not a type|Error:)", l) and "hyprctl" not in l and "delayed function evaluation" not in l]
+geo = {}
+for n, w, h, g in re.findall(r"geometry (\S+) (\d+)x(\d+) (\{.*\})", text):
+    geo[n] = dict(json.loads(g), screen={"x": 0, "y": 0, "w": int(w), "h": int(h)})
+def inside(a, b, tol=0): return a["x"] >= b["x"] - tol and a["y"] >= b["y"] - tol and a["x"] + a["w"] <= b["x"] + b["w"] + tol and a["y"] + a["h"] <= b["y"] + b["h"] + tol
+ok = not bad and len(geo) == nshots
+if len(geo) != nshots: print("not ok - %s: %d of %d shots taken" % (theme, len(geo), nshots))
+for l in bad: print("  " + l[:200])
+def check(name, good, why=""):
+    global ok
+    print("%s - mobilenetwork %s %s%s" % ("ok" if good else "not ok", theme, name, "" if good else ": " + why))
+    ok = ok and good
+for name, g in geo.items():
+    s, screen, parts, buttons, snap = want[name], g["screen"], g["parts"], g["buttons"], g["snapshot"]
+    card = parts.get("mobileNetworkCard")
+    check(name + ": the card fills the screen", card is not None and inside(card, screen, 1), json.dumps(card))
+    page = "esim" if s["payload"] != "{}" else "main"
+    check(name + ": the page is " + page, snap.get("page") == page, json.dumps(snap))
+    head = parts.get("esimHeader" if page == "esim" else "mobileNetworkBack")
+    check(name + ": the header is on the card", head is not None and card is not None and inside(head, card, 1), json.dumps(head))
+    labels = [b["label"] for b in buttons]
+    check(name + ": its buttons show (%s)" % ", ".join(s["want"]), all(l in labels for l in s["want"]), json.dumps(labels))
+    if s["sheet"]:
+        sh = parts.get("esimSheet")
+        check(name + ": the %s sheet is on the card" % s["sheet"], sh is not None and inside(sh, card, 1), json.dumps(sh))
+        in_sheet = [b for b in buttons if sh and inside(b, sh, 1)]
+        check(name + ": the sheet's buttons are on it, at least 44 px", all(b["h"] >= 44 for b in in_sheet) and
+              all(any(b["label"] == l for b in in_sheet) for l in s["want"]), json.dumps(in_sheet))
+    else:
+        check(name + ": every button is on the card, at least 44 px", all(inside(b, card, 1) and b["h"] >= 44 for b in buttons),
+              json.dumps([b for b in buttons if not (inside(b, card, 1) and b["h"] >= 44)][:3]))
+    raw = json.dumps(snap)
+    check(name + ": the snapshot names no profile", not re.search(r"A0000005|[0-9]{4}\"|Work line|Travel|Example Mobile", raw), raw)
+    if name == "main":
+        line = parts.get("mobileNetworkEsim")
+        check(name + ": the SIM line is on the card", line is not None and inside(line, card, 1) and line["h"] >= 44, json.dumps(line))
+    if name == "main-off":
+        check(name + ": the SIM line shows with the modem service off", "mobileNetworkEsim" in parts, json.dumps(sorted(parts)))
+    if name == "esim-busy-sitd":
+        check(name + ": busy with the mobile network, no Add", snap["esim"]["state"] == "busy-sitd" and "Add eSIM" not in labels, raw)
+    if name == "esim-profiles":
+        check(name + ": two profiles, one on, the restart banner", snap["esim"]["profiles"] == 2 and snap["esim"]["enabled"] == 1 and snap["esim"]["restart"], raw)
+        check(name + ": the chip's free space from the helper's info", snap["esim"]["free"] is True, raw)
+        check(name + ": the restart banner is on the card", "esimRestart" in parts and inside(parts["esimRestart"], card, 1), json.dumps(parts.get("esimRestart")))
+    if name == "esim-unsupported":
+        check(name + ": not available, no Retry, no Add", snap["esim"]["state"] == "unsupported" and
+              "Retry" not in labels and "Add eSIM" not in labels, raw + " " + json.dumps(labels))
+    if name == "esim-delete-enabled":
+        d = [b for b in buttons if b["label"] == "Turn it off first"]
+        check(name + ": an enabled profile can't be deleted", len(d) == 1 and d[0]["enabled"] is False, json.dumps(d))
+    if name == "esim-step7":
+        c = [b for b in buttons if b["label"] == "Cancel"]
+        check(name + ": no cancel once the chip is written", len(c) == 1 and c[0]["enabled"] is False, json.dumps(c))
+    if name == "esim-add-noqr":
+        check(name + ": no QR button without zbarimg", not any(l in labels for l in ("Camera", "Photo", "Screenshot", "Screen")), json.dumps(labels))
+    if name == "esim-add-nocamera":
+        check(name + ": no Camera button without the camera scan", "Camera" not in labels, json.dumps(labels))
+    if name in ("esim-add", "landscape-add"):
+        # Four QR buttons: two rows of two upright, one row on its side,
+        # each wide enough for its label.
+        q = [b for b in buttons if b["label"] in ("Camera", "Photo", "Screenshot", "Screen")]
+        rows = 2 if name == "esim-add" else 1
+        check(name + ": four QR buttons in %d row(s), none cut" % rows, len(q) == 4 and len({b["y"] for b in q}) == rows and
+              all(b["w"] >= 140 for b in q), json.dumps(q))
+    if name.endswith("-add") or name.endswith("-add-noqr"):
+        f = parts.get("esimCode")
+        check(name + ": the code field is on the sheet, masked", f is not None and inside(f, parts.get("esimSheet", screen), 1) and g.get("codeMasked") is True, json.dumps([f, g.get("codeMasked")]))
+sys.exit(0 if ok else 1)
+PY
+done
+exit $status

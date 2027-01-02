@@ -13,9 +13,12 @@ import "Readable.js" as Readable
 // Modem switch (on or off at boot), the mobile data and data roaming
 // switches, the APN in use with a field to type one,
 // the attach APN (the one the modem registers with) under Advanced, and
-// whether the SIM's PIN lock is on. Opened from Setup > Mobile network
-// in Omarchy's menu, the Mobile data tile's chevron, or
-// `omarchy-shell shell summon omamobile.mobilenetwork '{}'`.
+// whether the SIM's PIN lock is on, and a SIM line that leads to the eSIM
+// page (EsimPage.qml, a second page in this window) where the eSIM helper
+// is installed. Opened from Setup > Mobile network in Omarchy's menu, the
+// Mobile data tile's chevron, or
+// `omarchy-shell shell summon omamobile.mobilenetwork '{}'`; the payload
+// {"page":"esim"} opens the eSIM page (the tile does that with no modem).
 //
 // Everything goes through omamobile-mobile-network (bin/): `status` while
 // the page is open (every 3 s), `data on|off` (omamobile-sit data),
@@ -43,10 +46,14 @@ Item {
   property bool apnSaved: false
   property bool busy: false
   property bool advancedOpen: false
+  // "" (Mobile network) or "esim" (EsimPage.qml).
+  property string pageName: ""
+  property bool esimProbed: false
   // Switches flip at once and settle on the next status read.
   property var optimistic: ({})
 
   readonly property var page: Model.view(status)
+  readonly property bool esimAvailable: !!status && !!status.esim && status.esim.available === true
   readonly property int touchSize: Math.max(44, Style.space(48))
   readonly property int pad: Style.spacing.panelPadding
   readonly property color foreground: Commons.Color.popups.text
@@ -55,18 +62,25 @@ Item {
   // ---------------------------------------------------------------- host API
 
   function open(payloadJson) {
+    var payload = {}
+    try { payload = JSON.parse(payloadJson || "{}") || {} } catch (error) {}
     opened = true
     apnMessage = ""
     apnError = false
     apnSaved = false
     advancedOpen = false
     optimistic = ({})
+    esimProbed = false
+    if (payload.page === "esim") showEsim()
+    else showMain()
     refresh()
   }
 
   function close() {
     if (!opened) return
     opened = false
+    if (pageName === "esim") esimPage.closing()
+    esimPage.active = false
     apnField.focus = false
     attachField.focus = false
     Quickshell.execDetached(["qs", "ipc", "-p", Quickshell.shellDir, "call", "shell", "call",
@@ -81,6 +95,7 @@ Item {
   // Back, as on the Wi-Fi and Bluetooth pages: this page closes and quick
   // settings, which it was opened from, comes back.
   function goBack() {
+    if (pageName === "esim") { esimPage.goBack(); return }
     dismiss()
     Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.quicksettings", "{}"])
   }
@@ -89,7 +104,25 @@ Item {
   // (no numbers or SIM identifiers exist in it).
   function snapshot() {
     return JSON.stringify({ opened: opened, state: page.state, title: page.title,
-                            data: page.dataText, apnSource: page.apnSource || "" })
+                            data: page.dataText, apnSource: page.apnSource || "",
+                            page: pageName === "esim" ? "esim" : "main", esimAvailable: esimAvailable,
+                            esim: esimPage.snapshot() })
+  }
+
+  // The eSIM page and back: one window, so the activation code's field
+  // keeps this window's keyboard handling.
+  function showEsim() {
+    apnField.focus = false
+    attachField.focus = false
+    pageName = "esim"
+    esimPage.active = true
+    esimPage.opened()
+  }
+
+  function showMain() {
+    if (pageName === "esim") esimPage.closing()
+    esimPage.active = false
+    pageName = ""
   }
 
   // ---------------------------------------------------------------- actions
@@ -159,6 +192,12 @@ Item {
     onExited: {
       root.status = Model.statusFrom(statusOut.text)
       root.optimistic = ({})
+      // The SIM line's summary: one probe per opening (no lpac, no PIN);
+      // status itself never runs the eSIM helper.
+      if (root.opened && root.esimAvailable && !root.esimProbed && root.pageName === "") {
+        root.esimProbed = true
+        esimPage.enqueue("probe")
+      }
     }
   }
 
@@ -193,7 +232,11 @@ Item {
   PanelWindow {
     id: sheetWindow
 
-    visible: root.opened || root.reveal > 0
+    // Hidden while the eSIM page's Screen scan lets the owner drag over a
+    // QR code on what is underneath (slurp, then grim), and while its Camera
+    // scan's viewfinder (omamobile-qr-camera, an ordinary window under this
+    // layer) is up.
+    visible: (root.opened || root.reveal > 0) && !esimPage.capturing
     anchors { top: true; bottom: true; left: true; right: true }
     exclusionMode: ExclusionMode.Normal
     color: "transparent"
@@ -230,9 +273,26 @@ Item {
       focus: root.opened
       Keys.onEscapePressed: root.goBack()
 
+      EsimPage {
+        id: esimPage
+        objectName: "esimPage"
+        anchors.fill: parent
+        anchors.topMargin: card.contentTopInset
+        anchors.rightMargin: card.contentRightInset
+        anchors.bottomMargin: card.contentBottomInset
+        anchors.leftMargin: card.contentLeftInset
+        visible: root.pageName === "esim"
+        qr: Model.qrTools(root.status)
+        z: 1
+        onBackRequested: root.showMain()
+        onCloseRequested: root.dismiss()
+        onModemRequested: { root.showMain(); flick.contentY = 0 }
+      }
+
       MouseArea { anchors.fill: parent }
 
       Item {
+        visible: root.pageName !== "esim"
         anchors.fill: parent
         anchors.topMargin: card.contentTopInset
         anchors.rightMargin: card.contentRightInset
@@ -382,6 +442,71 @@ Item {
               note: root.page.roamingText || ""
               checked: root.value("roaming", root.page.roamingAllowed === true)
               onToggled: root.setRoaming(!checked)
+            }
+
+            // ---------- SIM: the eSIM page, where its helper is installed
+            SectionLabel {
+              visible: root.esimAvailable && (root.page.state === "ready" || root.page.state === "off")
+              text: "SIM"
+            }
+
+            Item {
+              id: esimLine
+              objectName: "mobileNetworkEsim"
+              width: parent.width
+              visible: root.esimAvailable && (root.page.state === "ready" || root.page.state === "off")
+              height: visible ? Math.max(root.touchSize, esimText.implicitHeight + Style.spacing.md * 2) : 0
+              Accessible.role: Accessible.Button
+              Accessible.name: "eSIM"
+
+              Rectangle {
+                anchors.fill: parent
+                radius: Style.cornerRadius
+                color: esimTouch.pressed ? Style.pressedFillFor(root.foreground, Commons.Color.accent) : "transparent"
+              }
+
+              Column {
+                id: esimText
+                anchors.left: parent.left
+                anchors.right: esimChevron.left
+                anchors.rightMargin: Style.spacing.lg
+                anchors.verticalCenter: parent.verticalCenter
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: "eSIM"
+                  color: root.foreground
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                }
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: esimPage.summary
+                  color: root.foreground
+                  opacity: 0.7
+                  font.family: Style.font.family
+                  font.pixelSize: Readable.px(Style.font.caption)
+                  wrapMode: Text.Wrap
+                }
+              }
+
+              Text {
+                id: esimChevron
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "󰅂"
+                color: root.foreground
+                font.family: Style.font.family
+                font.pixelSize: Style.font.title
+              }
+
+              MouseArea {
+                id: esimTouch
+                anchors.fill: parent
+                onClicked: root.showEsim()
+              }
             }
 
             // ---------- APN
@@ -606,72 +731,8 @@ Item {
     }
   }
 
-  component GlyphTap: Item {
-    id: glyphItem
-    property string glyph: ""
-    property color foreground: Commons.Color.popups.text
-    readonly property int touchSize: Math.max(44, Style.space(48))
-    signal tapped()
-    width: glyphItem.touchSize
-    height: glyphItem.touchSize
-
-    Rectangle {
-      anchors.fill: parent
-      radius: Style.cornerRadius
-      color: glyphTouch.pressed ? Style.pressedFillFor(glyphItem.foreground, Commons.Color.accent) : "transparent"
-    }
-
-    Text {
-      anchors.centerIn: parent
-      textFormat: Text.PlainText
-      text: glyphItem.glyph
-      color: glyphItem.foreground
-      font.family: Style.font.family
-      font.pixelSize: Style.font.iconLarge
-    }
-
-    MouseArea {
-      id: glyphTouch
-      anchors.fill: parent
-      onClicked: glyphItem.tapped()
-    }
-  }
-
-  component SheetAction: BorderSurface {
-    id: actionItem
-    property string label: ""
-    property bool primary: false
-    property color foreground: Commons.Color.popups.text
-    readonly property int touchSize: Math.max(44, Style.space(48))
-    signal tapped()
-    height: visible ? actionItem.touchSize : 0
-    radius: Style.cornerRadius
-    opacity: enabled ? 1 : 0.45
-    color: actionTouch.pressed ? Style.pressedFillFor(actionItem.foreground, Commons.Color.accent)
-      : actionItem.primary ? Util.alpha(Commons.Color.accent, Style.selectedFillAlpha)
-      : Style.normalFillFor(actionItem.foreground, Commons.Color.accent)
-    borderSpec: Border.controlSpec(actionItem.primary ? "selected" : "normal", actionItem.foreground, Commons.Color.accent)
-
-    Text {
-      anchors.centerIn: parent
-      width: parent.width - Style.spacing.lg * 2
-      horizontalAlignment: Text.AlignHCenter
-      textFormat: Text.PlainText
-      text: actionItem.label
-      color: actionItem.primary ? Commons.Color.accent : actionItem.foreground
-      font.family: Style.font.family
-      font.pixelSize: Style.font.subtitle
-      font.bold: true
-      elide: Text.ElideRight
-    }
-
-    MouseArea {
-      id: actionTouch
-      anchors.fill: parent
-      enabled: actionItem.enabled
-      onClicked: actionItem.tapped()
-    }
-  }
+  // GlyphTap and SheetAction are files beside this one (EsimPage.qml uses
+  // them too).
 
   component InfoRow: Row {
     id: infoItem

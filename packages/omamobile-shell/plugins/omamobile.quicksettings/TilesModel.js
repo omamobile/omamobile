@@ -230,6 +230,24 @@ function dataIcon(available, enabled, signal) {
   return String.fromCodePoint(bars[Math.max(0, Math.min(3, Math.floor(strength / 25.01)))])
 }
 
+// The Mobile data tile's chevron (and long press) from tile-state.sh's
+// keys: with a modem it opens the Mobile network page; with none, it stays
+// for a modem the owner switched off (data_switch=off: the page turns it
+// back on) and where the eSIM page can run (esim=1: a failed or stopped
+// sitd still leaves the eSIM chip to manage), opening the eSIM page
+// straight away when nothing else on the page would apply.
+function dataDetails(probed) {
+  var p = probed || {}
+  var available = p.data !== undefined && p.data !== "none" && p.data !== ""
+  var switchedOff = !available && p.data_switch === "off"
+  var esim = p.esim === "1"
+  return {
+    details: available || switchedOff || esim,
+    unavailable: !available && (switchedOff || esim),
+    payload: !available && !switchedOff && esim ? '{"page":"esim"}' : "{}"
+  }
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     VERSION: VERSION,
@@ -258,6 +276,7 @@ if (typeof module !== "undefined") {
     dictationStatus: dictationStatus,
     themeName: themeName,
     dataSignal: dataSignal,
-    dataIcon: dataIcon
+    dataIcon: dataIcon,
+    dataDetails: dataDetails
   }
 }

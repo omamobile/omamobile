@@ -11,6 +11,16 @@ SIM line (omamobile-onboarding).
   omamobile-mobile-network modem on|off    the modem stack at boot (omamobile-modem-switch):
                                            off from the next boot; on starts it now if this
                                            boot's modem never started, else after a restart
+  omamobile-mobile-network esim available  whether the eSIM page can run (exit 0) or not (1)
+  omamobile-mobile-network esim probe|info|list
+                                           read the eSIM chip (no PIN)
+  omamobile-mobile-network esim download|notifications|enable AID|disable AID|nickname AID|delete AID
+                                           change it (the polkit PIN); see "esim" below
+  omamobile-mobile-network esim qr photo|screenshot|screen|camera
+                                           an activation code from a QR code (zbarimg): the
+                                           newest photo, the newest screenshot, an area of
+                                           the screen (slurp, grim), or the main camera's live
+                                           view (omamobile-qr-camera); see "esim qr" below
 
 Reads omamobile-sitd's world-readable status (/run/omamobile-sit/state.json),
 its settings (/etc/omamobile/modem-sit.conf, 0644) and, when it runs,
@@ -33,12 +43,88 @@ status:
 installed: the modem stack (omamobile-modem-sit) is on this phone; without
 it the page shows "No modem". signal is 0-100, or -1 when not reported.
 modem: omamobile-modem-switch status (read without root), or null when the
-switch isn't installed.
+switch isn't installed. esim: {"available": bool, "qr": {...}}, the same
+file check as `esim available`, and the QR tools on PATH (see "esim qr");
+status never runs the eSIM helper, so the page's 3 s poll sends no APDU and
+asks polkit nothing.
+
+esim: the eSIM page's relay to omamobile-modem-sit's eSIM helper. Each verb
+runs, as the user, `pkexec /usr/lib/omamobile-sit/omamobile-esim-helper VERB`
+(probe, info, list: polkit action org.omamobile.modem-sit.esim, no PIN)
+or `pkexec ...-helper-write VERB` (download, enable, disable, nickname,
+delete, notifications: org.omamobile.modem-sit.esim-write, the owner's PIN;
+notifications sends the chip's operator notices and removes the sent ones
+from the chip, and the helper runs it after every other write anyway); as root, the helper itself. The helper builds every lpac
+command line; this relay passes only a verb and an AID (32 hex digits).
+stdin is the helper's own (the page writes the JSON lines the helper reads:
+the activation code, the preview answer, a cancel, the delete confirmation,
+the new nickname), so nothing the page types reaches an argv here. The
+helper puts the activation code on lpac's command line, where it can be read
+in /proc/<pid>/cmdline while lpac runs (lpac runs as nobody, and the code's
+matching ID is good for one download); the helper's README says so.
+stdout is the helper's JSON lines, scrubbed again here: no "iccid", "eid",
+"eidValue", "imsi", "msisdn", "imei", "matchingId", "activationCode" or
+"confirmationCode" key, every run of 19 or more digits masked, an LPA: code
+cut to its prefix, a profile kept to aid, state, nickname, provider, name,
+class and iccid_tail, and a line that isn't a JSON object becomes an "lpac"
+error. pkexec refusing (126, 127) with nothing said becomes
+{"event": "error", "stage": "auth", "code": "refused"}. A download runs
+under a logind sleep and idle inhibitor (systemd-inhibit), and a write verb
+ignores SIGTERM and SIGHUP and reads the helper to its end even when nobody
+reads this side any more: stopping half way through an install on the chip
+is the one thing that must not happen. probe adds "modem_refused", the first
+line of /run/omamobile/modem-refused, when the helper's "modem" is "off" or
+"refused" and the helper gave no such line itself.
+
+OMAMOBILE_ESIM_HELPER (tests only, ignored as root): a stand-in for the
+helper, run directly without pkexec, with "<that path>-write" for the write
+verbs; `esim available` then checks only that file.
+
+esim qr: the Add sheet's QR buttons, as the user, with no helper, no pkexec
+and no chip. photo decodes the newest image in the camera's folder (omacam
+saves to $(xdg-user-dir PICTURES)/Camera), screenshot the newest one in
+$OMASNAP_SCREENSHOT_DIR, $OMARCHY_SCREENSHOT_DIR, PICTURES/Screenshots or
+PICTURES (the first that holds one), and screen lets the owner drag over an
+area with slurp (a tap, or an area under 8 px, cancels) and captures it with
+grim, whose PNG goes to zbarimg's stdin through this program's memory, never
+a file (as Omarchy's omarchy-capture-qr does), and camera runs
+omamobile-qr-camera, a viewfinder window on the main rear camera that prints
+the first eSIM code it sees and nothing else (libzbar in its own memory; its
+header says how it picks the camera and parks the lens). zbarimg runs with --nodbus
+(zbar can otherwise announce what it decoded on D-Bus), for QR codes only,
+its stderr discarded. SIGTERM or SIGHUP (the page closing, or the sheet
+cancelled) kills whichever of slurp, grim or zbarimg runs and ends with no
+answer; omamobile-qr-camera gets a SIGTERM and 3 s to release the camera and
+park its lens before it is killed. A relay killed outright takes them along:
+each starts with SIGTERM as its parent-death signal. One JSON line on stdout: {"event": "qr", "source": S, "activation":
+"LPA:..."} for the one symbol that starts with LPA: (whitespace removed, at
+most 255 characters), or {"event": "error", "stage": "qr", "source": S,
+"code": C} with C one of unavailable (no zbarimg, or no grim and slurp for
+screen, or what camera needs: below), no-image, no-qr (for camera: its 120 s
+passed with no eSIM code), several (two different eSIM codes: zbar's order
+isn't reading order, so the owner picks one with screen), not-esim,
+unreadable, capture, cancelled (for camera also Cancel, Escape or the
+window closed), camera-busy (another app holds the camera), no-camera (no
+main rear camera: on the Pixel 7 Pro only its S5KGN1 counts) or camera (it
+failed to start). A QR code that isn't an eSIM code never
+leaves this program, and nothing it decodes goes to stderr, a
+log or the journal: stdout is the page's own pipe, as wl-paste's is for
+Paste code. The page checks the code again (parseActivationCode) before it
+fills the field. status's "esim" carries {"qr": {"available": zbarimg is on
+PATH, "screen": grim and slurp are too, "camera": omamobile-qr-camera is
+on PATH with libzbar, GStreamer's libcamera and videoflip plugins, GTK 4's
+typelib and a bound back camera sensor (a V4L2 subdev whose DT node says
+orientation 1)}}, file checks only, and the page hides the QR buttons by it.
+OMAMOBILE_QR_CAMERA_ROOT (tests only, ignored as root) is a root those
+files are looked for under.
 """
 import configparser
+import ctypes
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -46,6 +132,31 @@ RUN = os.environ.get('OMAMOBILE_SIT_RUN', '/run/omamobile-sit')
 CONFIG = os.environ.get('OMAMOBILE_SIT_CONFIG', '/etc/omamobile/modem-sit.conf')
 HELPER = os.environ.get('OMAMOBILE_SIT_CONFIG_HELPER', '/usr/lib/omamobile-sit/omamobile-sit-config')
 SWITCH = os.environ.get('OMAMOBILE_MODEM_SWITCH', '/usr/lib/omamobile-vendor/omamobile-modem-switch')
+ESIM_HELPER = '/usr/lib/omamobile-sit/omamobile-esim-helper'
+LPAC = '/usr/bin/lpac'
+MODEM_REFUSED = os.environ.get('OMAMOBILE_MODEM_REFUSED', '/run/omamobile/modem-refused')
+ESIM_READ = ('probe', 'info', 'list')
+ESIM_WRITE = ('download', 'notifications')
+ESIM_WRITE_AID = ('enable', 'disable', 'nickname', 'delete')
+AID = re.compile(r'^[0-9A-Fa-f]{32}$')
+HIDDEN_KEYS = {'iccid', 'eid', 'eidvalue', 'imsi', 'msisdn', 'imei', 'matchingid', 'activationcode',
+               'confirmationcode'}
+PROFILE_KEYS = ('aid', 'state', 'nickname', 'provider', 'name', 'class', 'iccid_tail')
+DIGITS = re.compile(r'[0-9]{19,}')
+LPA_CODE = re.compile(r'(?i)LPA:[^\s"]*')
+QR_SOURCES = ('photo', 'screenshot', 'screen', 'camera')
+QR_IMAGES = ('.jpg', '.jpeg', '.png', '.webp')
+QR_TIMEOUT = 30       # zbarimg on a full-resolution photo takes well under a second
+SLURP_TIMEOUT = 120   # the owner dragging over the QR code
+CAMERA = 'omamobile-qr-camera'
+CAMERA_TIMEOUT = 150  # the helper gives up by itself after 120 s
+CAMERA_GRACE = 3      # a stopped helper's time to release the camera and park the lens
+# What the camera scan needs, as files (Arch's paths): libzbar, GStreamer's
+# libcamera source and videoflip (gst-plugins-good), GTK 4's typelib.
+CAMERA_FILES = (('/usr/lib/libzbar.so.0',), ('/usr/lib/gstreamer-1.0/libgstlibcamera.so',),
+                ('/usr/lib/gstreamer-1.0/libgstvideofilter.so',), ('/usr/lib/girepository-1.0/Gtk-4.0.typelib',))
+# The helper's exit codes (its header).
+CAMERA_EXITS = {3: 'no-camera', 4: 'camera-busy', 5: 'cancelled', 6: 'no-qr'}
 
 
 def settings(path=CONFIG):
@@ -169,6 +280,434 @@ def modemmanager():
     return None
 
 
+def esim_helper():
+    """(path, direct): the eSIM helper and whether it runs without pkexec.
+    OMAMOBILE_ESIM_HELPER is for tests and counts only for a non-root caller,
+    so nothing in the environment can point root at another program."""
+    test = os.environ.get('OMAMOBILE_ESIM_HELPER', '')
+    if test and os.geteuid() != 0:
+        return test, True
+    return ESIM_HELPER, os.geteuid() == 0
+
+
+def esim_available():
+    """The helper and lpac are installed: a file check only, as
+    tile-state.sh's esim key (with the test stand-in, only that file)."""
+    helper, direct = esim_helper()
+    if helper != ESIM_HELPER:
+        return os.access(helper, os.X_OK)
+    return os.access(helper, os.X_OK) and os.access(LPAC, os.X_OK)
+
+
+def scrub(value, profile=False):
+    """The helper's event, once more without identifiers: see "esim" above."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            key = str(key)
+            if key.lower() in HIDDEN_KEYS or (profile and key not in PROFILE_KEYS):
+                continue
+            if key == 'iccid_tail' and not re.fullmatch(r'[0-9]{1,4}', str(item)):
+                continue
+            if key == 'aid':
+                # An ISD-P AID (A0000005591010FFFFFFFF89...): kept whole, so
+                # the page can name the profile back to the helper. 32
+                # digits alone would be an EID, so that one is dropped.
+                if isinstance(item, str) and AID.match(item) and re.search(r'[A-Fa-f]', item):
+                    out[key] = item.upper()
+                continue
+            out[key] = scrub(item, profile=(key == 'profiles'))
+        return out
+    if isinstance(value, list):
+        return [scrub(item, profile=profile) for item in value]
+    if isinstance(value, str):
+        return LPA_CODE.sub('LPA:…', DIGITS.sub('…', value))
+    if isinstance(value, (bool, type(None))):
+        return value
+    if isinstance(value, int) and len(str(abs(value))) >= 19:
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    return None
+
+
+def scrub_line(line):
+    try:
+        event = json.loads(line)
+    except ValueError:
+        event = None
+    if not isinstance(event, dict):
+        return dict(event='error', stage='relay', code='lpac', detail='unexpected output')
+    # A list result's data may be the profiles themselves rather than
+    # {"profiles": [...]}: the same allow-list either way.
+    data = event.get('data')
+    if isinstance(data, list):
+        event = dict(event, data=dict(profiles=data))
+    return scrub(event)
+
+
+def modem_refused():
+    try:
+        with open(MODEM_REFUSED, errors='replace') as f:
+            return f.readline().strip()[:120]
+    except OSError:
+        return ''
+
+
+def emit(event, out):
+    """One JSON line to the page; a page that went away is no reason to stop
+    reading the helper (see "esim" above), so a broken pipe just ends the
+    writing."""
+    if out['closed']:
+        return
+    try:
+        sys.stdout.write(json.dumps(event) + '\n')
+        sys.stdout.flush()
+    except (BrokenPipeError, OSError):
+        out['closed'] = True
+        try:
+            sys.stdout = open(os.devnull, 'w')
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- esim qr
+
+def qr_tools():
+    """What the QR buttons can use: zbarimg, grim with slurp for an area of
+    the screen, and the camera scan. PATH lookups and file checks only."""
+    zbar = shutil.which('zbarimg') is not None
+    return dict(available=zbar, screen=zbar and shutil.which('grim') is not None and shutil.which('slurp') is not None,
+                camera=zbar and camera_ready())
+
+
+def camera_root():
+    test = os.environ.get('OMAMOBILE_QR_CAMERA_ROOT', '')
+    return test if test and os.geteuid() != 0 else ''
+
+
+def camera_ready():
+    """omamobile-qr-camera can run: the helper on PATH, its libraries'
+    files, and a bound back camera sensor (see "esim qr" above). Which
+    camera it opens is the helper's choice, made when it runs."""
+    root = camera_root()
+    if shutil.which(CAMERA) is None:
+        return False
+    if not all(any(os.path.exists(root + p) for p in paths) for paths in CAMERA_FILES):
+        return False
+    v4l = root + '/sys/class/video4linux'
+    try:
+        entries = os.listdir(v4l)
+    except OSError:
+        return False
+    for entry in entries:
+        try:
+            with open(os.path.join(v4l, entry, 'device', 'of_node', 'orientation'), 'rb') as f:
+                if f.read(4) == b'\0\0\0\1':
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def pictures_dir():
+    """XDG_PICTURES_DIR from user-dirs.dirs, as xdg-user-dir reads it, or
+    ~/Pictures."""
+    home = os.path.expanduser('~')
+    config = os.environ.get('XDG_CONFIG_HOME') or os.path.join(home, '.config')
+    try:
+        with open(os.path.join(config, 'user-dirs.dirs'), errors='replace') as f:
+            for line in f:
+                m = re.match(r'\s*XDG_PICTURES_DIR\s*=\s*"(.*)"\s*$', line)
+                if m:
+                    path = m.group(1).replace('$HOME', home)
+                    if os.path.isabs(path) and os.path.normpath(path) != home:
+                        return path
+    except OSError:
+        pass
+    return os.path.join(home, 'Pictures')
+
+
+def qr_folders(source):
+    pictures = pictures_dir()
+    if source == 'photo':
+        return [os.path.join(pictures, 'Camera')]
+    dirs = [os.environ.get('OMASNAP_SCREENSHOT_DIR', ''), os.environ.get('OMARCHY_SCREENSHOT_DIR', ''),
+            os.path.join(pictures, 'Screenshots'), pictures]
+    return [d for d in dirs if d]
+
+
+def newest_image(folders):
+    """The newest regular image file in the first folder that has one (not
+    its subfolders, no symlinks), or None."""
+    for folder in folders:
+        best = None
+        try:
+            with os.scandir(folder) as it:
+                for entry in it:
+                    if not entry.name.lower().endswith(QR_IMAGES) or entry.name.startswith('.'):
+                        continue
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        mtime = entry.stat(follow_symlinks=False).st_mtime
+                    except OSError:
+                        continue
+                    if best is None or (mtime, entry.name) > best[0]:
+                        best = ((mtime, entry.name), entry.path)
+        except OSError:
+            continue
+        if best:
+            return best[1]
+    return None
+
+
+class Stopped(BaseException):
+    """SIGTERM or SIGHUP during esim qr (the page closed or cancelled the
+    sheet). A BaseException, so no "except Exception" on the way swallows
+    it, and the running child is killed on the way out."""
+
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+def stop(signum, frame):
+    raise Stopped()
+
+
+PR_SET_PDEATHSIG = 1
+
+
+def child_setup(parent, prctl):
+    """In the forked child before exec: SIGTERM when the relay dies (a
+    kill -9 too), so no QR tool outlives it; the camera helper then
+    releases the camera and parks its lens. A relay already gone before the
+    prctl took is caught by the parent check. Then the stop signals are
+    unblocked again."""
+    if prctl is not None:
+        prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0)
+    if os.getppid() != parent:
+        os._exit(128 + signal.SIGTERM)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+
+
+def libc_prctl():
+    """libc's prctl, loaded in the relay (never in the forked child), or
+    None."""
+    try:
+        return ctypes.CDLL(None, use_errno=True).prctl
+    except (OSError, AttributeError):
+        return None
+
+
+def child(argv, data=None, timeout=QR_TIMEOUT, grace=0):
+    """(returncode, stdout) of one QR tool, its stderr discarded, data on its
+    stdin. The child is started with the stop signals held, so a stop that
+    arrives while it starts still finds it, and on any way out but its own
+    end (a stop, the timeout) it is killed and reaped; with grace, it gets a
+    SIGTERM and that many seconds first (the camera helper parks its lens).
+    A relay that dies without a stop (SIGKILL) takes it along: SIGTERM is
+    its parent-death signal (child_setup)."""
+    parent, prctl = os.getpid(), libc_prctl()
+    signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                preexec_fn=lambda: child_setup(parent, prctl))
+    except BaseException:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+        raise
+    try:
+        # A stop held since the start lands here, with the child known.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+        out, _ = proc.communicate(data, timeout=timeout)
+        return proc.returncode, out
+    finally:
+        if proc.returncode is None:
+            # A second stop must not cut this short: the child is reaped.
+            signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+            if grace:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=grace)
+                except subprocess.TimeoutExpired:
+                    pass
+            if proc.returncode is None:
+                proc.kill()
+                proc.wait()
+
+
+def activation_in(text):
+    """(event fields) for zbarimg's symbols: the one eSIM code (LPA:,
+    whitespace removed, the prefix's case made LPA:), "several" when the
+    image holds two different ones (zbar's order is not reading order, so
+    the relay never picks one for the owner), or "not-esim"."""
+    codes = []
+    for line in text.splitlines():
+        code = re.sub(r'\s+', '', line)
+        if code[:4].lower() == 'lpa:' and len(code) <= 255:
+            code = 'LPA:' + code[4:]
+            if code not in codes:
+                codes.append(code)
+    if len(codes) > 1:
+        return dict(code='several')
+    return dict(activation=codes[0]) if codes else dict(code='not-esim')
+
+
+def zbar(path=None, data=None):
+    """(event fields) for one image, a file or PNG bytes on zbarimg's
+    stdin: activation or an error code."""
+    try:
+        rc, out = child(['zbarimg', '-q', '--raw', '--nodbus', '-Sdisable', '-Sqrcode.enable',
+                         os.path.abspath(path) if path else '-'], data)
+    except (OSError, subprocess.SubprocessError):
+        return dict(code='unreadable')
+    if rc == 4:
+        return dict(code='no-qr')
+    if rc != 0:
+        return dict(code='unreadable')
+    text = out.decode('utf-8', errors='replace')
+    if not text.strip():
+        return dict(code='no-qr')
+    return activation_in(text)
+
+
+def screen_area():
+    """slurp's area ("X,Y WxH"), or None when the owner cancelled."""
+    try:
+        rc, out = child(['slurp', '-f', '%x,%y %wx%h'], timeout=SLURP_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.fullmatch(r'(-?\d+),(-?\d+) (\d+)x(\d+)', out.decode('ascii', errors='replace').strip())
+    if rc != 0 or not m or int(m.group(3)) < 8 or int(m.group(4)) < 8:
+        return None
+    return m.group(0)
+
+
+def qr_screen():
+    """The area goes from grim's stdout to zbarimg's stdin through this
+    process's memory: no file holds it, as in Omarchy's omarchy-capture-qr."""
+    if not qr_tools()['screen']:
+        return dict(code='unavailable')
+    area = screen_area()
+    if area is None:
+        return dict(code='cancelled')
+    try:
+        rc, png = child(['grim', '-g', area, '-t', 'png', '-'])
+    except (OSError, subprocess.SubprocessError):
+        rc, png = 1, b''
+    if rc != 0 or not png:
+        return dict(code='capture')
+    return zbar(data=png)
+
+
+def qr_camera():
+    """The camera helper's one line: its code goes through the same eSIM
+    check as zbarimg's symbols; its exit says why there is none."""
+    if not qr_tools()['camera']:
+        return dict(code='unavailable')
+    try:
+        rc, out = child([CAMERA], timeout=CAMERA_TIMEOUT, grace=CAMERA_GRACE)
+    except subprocess.TimeoutExpired:
+        return dict(code='no-qr')
+    except (OSError, subprocess.SubprocessError):
+        return dict(code='camera')
+    if rc == 0:
+        text = out.decode('utf-8', errors='replace')
+        return activation_in(text) if text.strip() else dict(code='no-qr')
+    return dict(code=CAMERA_EXITS.get(rc, 'camera'))
+
+
+def qr(source):
+    """One event for the Add sheet; see "esim qr" above."""
+    try:
+        if not qr_tools()['available']:
+            result = dict(code='unavailable')
+        elif source == 'screen':
+            result = qr_screen()
+        elif source == 'camera':
+            result = qr_camera()
+        else:
+            image = newest_image(qr_folders(source))
+            result = zbar(image) if image else dict(code='no-image')
+    except Exception:  # noqa: BLE001  never a traceback: it could quote what was decoded
+        result = dict(code='unreadable')
+    if 'activation' in result:
+        return dict(event='qr', source=source, activation=result['activation'])
+    return dict(event='error', stage='qr', source=source, code=result['code'])
+
+
+def esim(argv):
+    verb, rest = argv[0], argv[1:]
+    if verb == 'available':
+        ok = esim_available()
+        print(json.dumps(dict(available=ok)))
+        return 0 if ok else 1
+    if verb == 'qr':
+        if len(rest) != 1 or rest[0] not in QR_SOURCES:
+            return usage()
+        # The page stops a scan with SIGTERM (closed, or the sheet
+        # cancelled): stop slurp, grim, zbarimg or the camera helper and say
+        # nothing.
+        for sig in STOP_SIGNALS:
+            signal.signal(sig, stop)
+        try:
+            event = qr(rest[0])
+        except Stopped:
+            return 128 + signal.SIGTERM
+        emit(event, dict(closed=False))
+        return 0 if event['event'] == 'qr' else 1
+    if verb in ESIM_READ + ESIM_WRITE:
+        if rest:
+            return usage()
+    elif verb in ESIM_WRITE_AID:
+        if len(rest) != 1 or not AID.match(rest[0]):
+            return usage()
+    else:
+        return usage()
+    out = dict(closed=False)
+    if not esim_available():
+        emit(dict(event='error', stage='start', code='unavailable', detail='the eSIM helper is not installed'), out)
+        return 1
+    write = verb not in ESIM_READ
+    helper, direct = esim_helper()
+    command = [helper + ('-write' if write else ''), verb] + [a.upper() for a in rest]
+    if not direct:
+        command = ['pkexec'] + command
+    if verb == 'download' and shutil.which('systemd-inhibit'):
+        command = ['systemd-inhibit', '--what=sleep:idle', '--who=eSIM', '--why=Installing an eSIM profile',
+                   '--mode=block'] + command
+    if write:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE)
+    except OSError:
+        emit(dict(event='error', stage='start', code='unavailable', detail='the eSIM helper could not start'), out)
+        return 1
+    said = False
+    for raw in proc.stdout:
+        line = raw.decode('utf-8', errors='replace').strip()
+        if not line:
+            continue
+        event = scrub_line(line)
+        if verb == 'probe' and event.get('event') == 'result' and isinstance(event.get('data'), dict):
+            data = event['data']
+            if data.get('modem') in ('off', 'refused') and not data.get('modem_refused'):
+                data['modem_refused'] = modem_refused()
+        said = True
+        emit(event, out)
+    rc = proc.wait()
+    if rc in (126, 127) and not direct and not said:
+        emit(dict(event='error', stage='auth', code='refused', detail='permission refused'), out)
+    return rc
+
+
+def usage():
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
 def configure(key, value):
     helper = [HELPER, 'set', key, value]
     command = helper if os.geteuid() == 0 else ['pkexec'] + helper
@@ -178,8 +717,10 @@ def configure(key, value):
 def main(argv):
     if argv == ['status']:
         state = public_state()
-        print(json.dumps(describe(installed(), state, settings(), data_active(),
-                                  modemmanager() if state is not None else None, switch_status())))
+        view = describe(installed(), state, settings(), data_active(),
+                        modemmanager() if state is not None else None, switch_status())
+        view['esim'] = dict(available=esim_available(), qr=qr_tools())
+        print(json.dumps(view))
         return 0
     if len(argv) == 2 and argv[0] == 'modem' and argv[1] in ('on', 'off'):
         return switch(argv[1] == 'on')
@@ -191,8 +732,9 @@ def main(argv):
         return configure('apn', argv[1].strip())
     if len(argv) == 2 and argv[0] == 'attach-apn':
         return configure('attach_apn', argv[1].strip())
-    print(__doc__, file=sys.stderr)
-    return 2
+    if len(argv) >= 2 and argv[0] == 'esim':
+        return esim(argv[1:])
+    return usage()
 
 
 if __name__ == '__main__':

@@ -1542,7 +1542,7 @@ python3 -c 'import json; assert {"id": "omamobile.mobilenetwork"} in json.load(o
 grep -c 'add_plugin omamobile.mobilenetwork' bin/omamobile-setup-user >/dev/null || fail "existing users get the Mobile network page"
 grep -c '"setup.mobile-network".*"when":"test -x \\/usr\\/lib\\/omamobile-sit\\/omamobile-sit-config".*summon omamobile.mobilenetwork' bin/omamobile-setup-user >/dev/null ||
   fail "Setup > Mobile network opens the page, only with the modem stack"
-grep -c '"omarchy-shell", "shell", "summon", "omamobile.mobilenetwork", "{}"' plugins/omamobile.quicksettings/QuickSettings.qml >/dev/null ||
+grep -c '"omarchy-shell", "shell", "summon", "omamobile.mobilenetwork", detailsView.payload' plugins/omamobile.quicksettings/QuickSettings.qml >/dev/null ||
   fail "the Mobile data tile's chevron opens the page"
 grep -c 'exclusionMode: ExclusionMode.Normal' $m >/dev/null || fail "the APN field stays above the on-screen keyboard"
 if grep -nE 'execDetached\(\[.*(pkexec|omamobile-sit-config)' $m; then fail "the page changes settings only through omamobile-mobile-network"; fi
@@ -1563,13 +1563,61 @@ tool = importlib.util.module_from_spec(spec)
 loader.exec_module(tool)
 if not tool.qmllint_path() or not os.path.isdir(os.path.join(tool.OMARCHY_PATH, "shell")):
     sys.exit(0)
-lint = tool.run_qmllint([os.path.abspath("plugins/omamobile.mobilenetwork/MobileNetwork.qml")])
 noise = ("is not creatable", "QProcess::ExitStatus")
-bad = lint["errors"] + [w for w in lint["warnings"] if not any(n in w for n in noise)]
+bad = []
+for qml in ("MobileNetwork.qml", "EsimPage.qml", "SheetAction.qml", "GlyphTap.qml"):
+    lint = tool.run_qmllint([os.path.abspath("plugins/omamobile.mobilenetwork/" + qml)])
+    bad += lint["errors"] + [w for w in lint["warnings"] if not any(n in w for n in noise)]
 for line in bad:
     print("  " + line)
 sys.exit(1 if bad else 0)
 PY
+# The eSIM page (EsimPage.qml): every change goes through the relay
+# (omamobile-mobile-network esim, pkexec inside it), whatever the page types
+# goes to the helper's stdin, never an argv, and the GUI has no purge, no
+# EID and no button that stops the mobile network.
+e=plugins/omamobile.mobilenetwork/EsimPage.qml
+grep -c 'stdinEnabled: true' $e >/dev/null && grep -c 'actionProc.write(actionProc.first)' $e >/dev/null ||
+  fail "the eSIM page answers the helper on its stdin"
+if grep -nE '"pkexec"|omamobile-esim-helper|\["lpac"|"/usr/bin/lpac"' $e; then fail "the eSIM page runs only omamobile-mobile-network esim"; fi
+if grep -niE 'purge|eidValue|"eid"|systemctl' $e plugins/omamobile.mobilenetwork/MobileNetworkModel.js; then
+  fail "no purge, no EID and no service control on the eSIM page"
+fi
+grep -c 'Model.esimArgv(verb, aid)' $e >/dev/null || fail "the eSIM verbs' argv come from the model (a verb and an AID)"
+grep -c 'page.probe = Model.probeBusy(page.probe, e.by)' $e >/dev/null ||
+  fail "a busy read keeps the last probe (its modem word) and only marks the chip held"
+grep -c 'onClicked: if (page.sheet !== "progress") page.cancelSheet()' $e >/dev/null || fail "a tap beside the progress sheet never cancels a download"
+# The Add sheet's QR buttons: only where zbarimg is (Screen only with grim
+# and slurp), through the relay alone, and nothing the page reads is logged.
+# A skip of the real decoding (no qrencode or zbarimg) is shown, not hidden.
+qr_out=$(python3 -B test/esim-qr.py 2>&1) || { printf '%s\n' "$qr_out"; fail "omamobile-mobile-network esim qr"; }
+sed -n '/^esim-qr: skipping/p' <<<"$qr_out"
+grep -c 'visible: page.sheet === "add" && page.qr.available$' $e >/dev/null && grep -c 'visible: page.qr.screen$' $e >/dev/null ||
+  fail "the QR buttons hide without zbarimg, and Screen without grim and slurp"
+grep -c 'qr: Model.qrTools(root.status)' $m >/dev/null || fail "the eSIM page's QR buttons follow status's esim.qr"
+grep -c 'visible: (root.opened || root.reveal > 0) && !esimPage.capturing' $m >/dev/null || fail "the window steps aside for a Screen scan"
+if grep -nE '"(zbarimg|grim|slurp)"' $e $m; then fail "the eSIM page scans only through omamobile-mobile-network esim qr"; fi
+if grep -nE 'console\.|print\(' $e; then fail "the eSIM page logs nothing (activation codes)"; fi
+grep -cE '^ +zbar +#' PKGBUILD >/dev/null && grep -cE '^ +grim slurp +#' PKGBUILD >/dev/null || fail "zbar, grim and slurp are omamobile-shell's dependencies"
+# The Camera QR scan (omamobile-qr-camera): the helper's frame logic, camera
+# choice and lens park without a camera (real decoding skipped, and shown,
+# without qrencode or libzbar); the relay's camera source is in esim-qr.py.
+python3 -B -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' bin/omamobile-qr-camera || fail "omamobile-qr-camera parses"
+cam_out=$(python3 -B test/qr-camera.py 2>&1) || { printf '%s\n' "$cam_out"; fail "omamobile-qr-camera"; }
+sed -n '/^qr-camera: skipping/p' <<<"$cam_out"
+grep -c 'visible: page.qr.camera$' $e >/dev/null || fail "the Camera button hides without the camera scan (status's esim.qr.camera)"
+grep -c 'readonly property bool capturing: qrProc.running && (qrProc.source === "screen" || qrProc.source === "camera")' $e >/dev/null ||
+  fail "the window steps aside for the Camera scan's viewfinder"
+if grep -nE '"omamobile-qr-camera"' $e $m; then fail "the eSIM page scans only through omamobile-mobile-network esim qr"; fi
+# The helper says what it decoded on stdout alone: stderr gets only the
+# headless counts, and nothing calls the journal or syslog.
+[[ $(grep -c 'file=sys.stderr' bin/omamobile-qr-camera) == 1 ]] && ! grep -nE 'import (logging|syslog)|systemd\.journal' bin/omamobile-qr-camera ||
+  fail "omamobile-qr-camera logs nothing it decodes"
+grep -cE '^ +gtk4 gst-plugins-base gst-plugins-good +#' PKGBUILD >/dev/null && grep -c '"gst-plugin-libcamera: ' PKGBUILD >/dev/null ||
+  fail "the Camera QR scan's packages are omamobile-shell's (gst-plugin-libcamera optional)"
+if [[ -n ${OMAMOBILE_MN_RENDER:-} ]]; then
+  bash test/mobilenetwork-render "$OMAMOBILE_MN_RENDER" >/dev/null || fail "Mobile network and eSIM page render"
+fi
 pass "Mobile network page"
 bash -n bin/omamobile-sleepd || fail "omamobile-sleepd parses"
 bash test/sleepd.sh || fail "omamobile-sleepd"

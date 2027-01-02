@@ -137,6 +137,24 @@ test("the Mobile data icon shows bars, crossed out only with no modem, data off 
   assert.ok(/icon: TilesModel\.dataIcon\(available, enabled, root\.probed\.data_signal\)/.test(qml), "the tile uses it")
 })
 
+test("the Mobile data chevron: a modem, a modem switched off, or the eSIM page", () => {
+  const d = (text) => M.dataDetails(M.parseProbe(text))
+  assert.deepStrictEqual(d("data=on\nesim=1"), { details: true, unavailable: false, payload: "{}" }, "a modem: Mobile network")
+  assert.deepStrictEqual(d("data=off\nesim=0"), { details: true, unavailable: false, payload: "{}" })
+  assert.deepStrictEqual(d("data=none\nesim=0"), { details: false, unavailable: false, payload: "{}" }, "nothing to open")
+  assert.deepStrictEqual(d("data=none"), { details: false, unavailable: false, payload: "{}" }, "an older probe without esim")
+  assert.deepStrictEqual(d("data=none\nesim=1"), { details: true, unavailable: true, payload: '{"page":"esim"}' },
+                         "no modem (sitd failed or stopped) but the eSIM helper: the eSIM page")
+  assert.deepStrictEqual(d("data=none\ndata_switch=off\nesim=1"), { details: true, unavailable: true, payload: "{}" },
+                         "switched off: Mobile network, where the switch is")
+  assert.deepStrictEqual(d("data=none\ndata_switch=off\nesim=0"), { details: true, unavailable: true, payload: "{}" })
+  assert.strictEqual(d("data=none\nesim=yes").details, false, "only 1 counts")
+  assert.strictEqual(M.dataDetails(null).details, false)
+  const qml = fs.readFileSync(path.join(__dirname, "../plugins/omamobile.quicksettings/QuickSettings.qml"), "utf8")
+  assert.ok(qml.includes("readonly property var detailsView: TilesModel.dataDetails(root.probed)"), "the tile uses it")
+  assert.ok(qml.includes('"omarchy-shell", "shell", "summon", "omamobile.mobilenetwork", detailsView.payload]'), "with its payload")
+})
+
 test("parseProbe reads key=value lines and ignores the rest", () => {
   const values = M.parseProbe("airplane=off\nhotspot=on\n\ngarbage\nBAD=x\ntheme_name=tokyo-night\ndata_status=Op LTE\nairplane=on\n")
   assert.deepStrictEqual(values, { airplane: "on", hotspot: "on", theme_name: "tokyo-night", data_status: "Op LTE" })

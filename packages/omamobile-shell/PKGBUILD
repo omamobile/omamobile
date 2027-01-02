@@ -16,12 +16,17 @@ depends=(omarchy omamobile-apps 'omamobile-omarchy>=0.1.11' 'omamobile-owl-widge
          iproute2 jq  # omamobile-sleepd: ss for SSH sessions; jq also for omamobile-keys
          # Both are in Omarchy's base package list, which root images install.
          dnsmasq  # the Hotspot tile: NetworkManager's shared mode hands out addresses with it
+         zbar  # the eSIM page's QR buttons (zbarimg); in Omarchy's base package list too, hidden without it
+         grim slurp  # the eSIM page's Screen QR scan; both in Omarchy's base package list too
+         gtk4 gst-plugins-base gst-plugins-good  # the eSIM page's Camera QR scan (omamobile-qr-camera): its window,
+                # videoconvert/videoscale/appsink and videoflip; xdg-desktop-portal-gnome and omacam pull them in anyway
          foot xdg-terminal-exec  # guard for hand-built/partial installations
          xdg-desktop-portal-gnome)  # the file chooser (portal/hyprland-portals.conf)
 checkdepends=(nodejs)  # test/weather.py runs HomeModel.js under node
 optdepends=('fprintd: fingerprint setup and unlock (with omamobile-fingerprint)'
             'omamobile-voice: the speech model for voice input, so Voxtype works with no download (the root image has it)'
-            'voxtype-bin: voice input (the root image has it; or Install > AI > Dictation)')
+            'voxtype-bin: voice input (the root image has it; or Install > AI > Dictation)'
+            "gst-plugin-libcamera: the eSIM page's Camera QR scan (the root image has it; the button hides without it)")
 backup=(etc/xdg/xdg-desktop-portal/hyprland-portals.conf)
 install=omamobile-shell.install
 

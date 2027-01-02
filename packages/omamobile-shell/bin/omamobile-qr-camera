@@ -1,0 +1,734 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""The eSIM page's Camera QR scan: a live viewfinder from the phone's main
+rear camera that ends as soon as it sees one eSIM activation code.
+
+  omamobile-qr-camera            the viewfinder window; the code on stdout
+  omamobile-qr-camera --which    the camera it would open, as JSON (no stream)
+  omamobile-qr-camera --headless [--timeout S]
+                                 the same stream with no window: frame and
+                                 decode counts and the lens before and after
+                                 as JSON on stderr, never what was decoded
+
+omamobile-mobile-network runs it for `esim qr camera`, through the same
+child() as zbarimg, so a stop from the page reaches it as SIGTERM.
+
+The camera: libcamera's cameras through GStreamer's libcamera device
+provider, never by index. On a board whose main camera is known (the Pixel 7
+Pro, google,gs201-cheetah: the S5KGN1 at camera-sensor@3d) it is that
+sensor, and none other: without it the scan ends "no camera" rather than
+opening the ultrawide. Elsewhere it is the back camera with a focus lens (the
+DT lens-focus link), the largest sensor among them (pixel array times cell
+size), or the largest back camera; never a front one.
+
+The stream: libcamerasrc (continuous autofocus) at 1024x768, a tee to the
+viewfinder (turned upright from libcamera's Rotation, scaled to 480x640,
+GTK 4, the newest frame only) and to a GRAY8 appsink that keeps only the
+newest frame. A thread decodes at most four frames a second with libzbar
+(ctypes, QR codes only, its own memory: no file, no D-Bus). The first frame
+with exactly one eSIM code (LPA:, the relay's own rule) ends the scan: the
+stream stops, the lens is parked, and the code is written to stdout, the
+relay's pipe, and nowhere else. A QR code that isn't an eSIM code, or two
+different eSIM codes in view, only change the hint under the viewfinder;
+neither is printed, logged or kept.
+
+The lens: the AK7375 on the main camera stays where autofocus left it once
+the stream ends (WirePlumber keeps the lens's subdev open, so nothing powers
+it down), and a big jump clicks. libcamera's manual LensPosition, set while
+the stream runs, didn't reach the lens on this phone (2026-12-14: only the
+first value set together with AfMode manual moved it), so the lens is parked
+after the camera is released, through its V4L2 subdev: focus_absolute down
+in steps of 64 codes, 2 ms apart, ending at 0. The subdev is the one whose DT
+node the sensor's lens-focus names and whose name is ak7375; another lens
+driver is left alone (the telephoto's SEM1215 can hang its bus).
+
+The window holds an idle inhibitor while it is up (Wayland's idle-inhibit
+on its own surface through GtkApplication, which the shell's idle lock
+respects; logind's idle lock where the display isn't Wayland), so the lock
+doesn't come up over a live camera after the shell's 60 s. A window out of
+sight for AWAY_GRACE seconds ends the scan as cancelled: unmapped or
+suspended once it had been shown, or without the keyboard once it had it
+(the session lock takes it, as does the screen going off or another app).
+The relay's end ends it too: its pipe on stdout hanging up (or erroring) is
+a cancel, and the relay starts it with SIGTERM as its parent-death signal.
+
+Exit: 0 with the code on stdout; 3 no main rear camera; 4 the camera is
+held by another app (its lens is left alone); 5 cancelled (Cancel, Escape
+or the back gesture, the window closed or out of sight, the relay gone); 6
+timed out with no code; 1 the camera failed or the decoder raised, or
+GStreamer's libcamera, GTK 4 or libzbar is missing; 128+N on SIGTERM,
+SIGHUP or SIGINT. Every way out but 0 prints nothing, and every way out
+after the camera opened parks the lens.
+"""
+import ctypes
+import fcntl
+import json
+import os
+import re
+import signal
+import stat
+import struct
+import sys
+import threading
+import time
+
+EXIT_FAILED, EXIT_NO_CAMERA, EXIT_BUSY, EXIT_CANCELLED, EXIT_TIMEOUT = 1, 3, 4, 5, 6
+TIMEOUT = 120               # seconds with no eSIM code before the scan gives up
+DECODE_INTERVAL = 0.25      # at most four decodes a second
+WIDTH, HEIGHT = 1024, 768   # the stream (4:3, as the sensor); the decoder's frame
+VIEW_W, VIEW_H = 480, 640   # the viewfinder, upright
+LENS_STEP, LENS_PAUSE = 64, 0.002
+AWAY_GRACE = 5              # seconds out of sight before the scan ends as cancelled
+APP_ID = 'org.omamobile.QrCamera'
+PARK_LENSES = ('ak7375',)
+# Boards whose main camera is known by its sensor (libcamera's Model).
+KNOWN_MAIN = {'google,gs201-cheetah': 's5kgn1'}
+DT = '/sys/firmware/devicetree'
+V4L = '/sys/class/video4linux'
+V4L2_CID_FOCUS_ABSOLUTE = 0x009a090a
+VIDIOC_G_CTRL, VIDIOC_S_CTRL = 0xc008561b, 0xc008561c
+ZBAR_QRCODE, ZBAR_CFG_ENABLE = 64, 0
+Y800 = 0x30303859
+
+HINTS = {
+    'look': "Point the camera at the carrier's eSIM QR code.",
+    'not-esim': "That QR code isn't an eSIM code.",
+    'several': 'More than one eSIM code is in view. Point at just one.',
+}
+
+
+# ---------------------------------------------------------------- what a frame says
+
+def esim_codes(texts):
+    """The eSIM codes among zbar's symbols, as the relay's activation_in
+    reads them: whitespace removed, the prefix's case made LPA:, at most 255
+    characters, each code once."""
+    codes = []
+    for text in texts:
+        for line in str(text).splitlines():
+            code = re.sub(r'\s+', '', line)
+            if code[:4].lower() == 'lpa:' and len(code) <= 255:
+                code = 'LPA:' + code[4:]
+                if code not in codes:
+                    codes.append(code)
+    return codes
+
+
+def verdict(texts):
+    """(kind, code) for one frame's symbols: ('code', C) for exactly one
+    eSIM code, ('several', None), ('not-esim', None) for QR codes with none,
+    ('none', None) for no QR code at all."""
+    codes = esim_codes(texts)
+    if len(codes) == 1:
+        return 'code', codes[0]
+    if codes:
+        return 'several', None
+    return ('not-esim' if any(str(t).strip() for t in texts) else 'none'), None
+
+
+class Zbar:
+    """libzbar's image scanner for QR codes only, on GRAY8 frames in memory."""
+
+    def __init__(self, path='libzbar.so.0'):
+        z = self.z = ctypes.CDLL(path)
+        p = ctypes.c_void_p
+        z.zbar_image_scanner_create.restype = p
+        z.zbar_image_scanner_set_config.argtypes = [p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        z.zbar_image_scanner_destroy.argtypes = [p]
+        z.zbar_image_create.restype = p
+        z.zbar_image_set_format.argtypes = [p, ctypes.c_ulong]
+        z.zbar_image_set_size.argtypes = [p, ctypes.c_uint, ctypes.c_uint]
+        z.zbar_image_set_data.argtypes = [p, p, ctypes.c_ulong, p]
+        z.zbar_scan_image.argtypes = [p, p]
+        z.zbar_image_first_symbol.argtypes = [p]
+        z.zbar_image_first_symbol.restype = p
+        z.zbar_symbol_next.argtypes = [p]
+        z.zbar_symbol_next.restype = p
+        z.zbar_symbol_get_type.argtypes = [p]
+        z.zbar_symbol_get_data.argtypes = [p]
+        z.zbar_symbol_get_data.restype = ctypes.c_void_p
+        z.zbar_symbol_get_data_length.argtypes = [p]
+        z.zbar_symbol_get_data_length.restype = ctypes.c_uint
+        z.zbar_image_destroy.argtypes = [p]
+        self.scanner = z.zbar_image_scanner_create()
+        z.zbar_image_scanner_set_config(self.scanner, 0, ZBAR_CFG_ENABLE, 0)
+        z.zbar_image_scanner_set_config(self.scanner, ZBAR_QRCODE, ZBAR_CFG_ENABLE, 1)
+
+    def scan(self, gray, width, height):
+        """The text of every QR code in a GRAY8 frame (width*height bytes)."""
+        if len(gray) < width * height:
+            return []
+        z = self.z
+        buf = ctypes.create_string_buffer(bytes(gray[:width * height]), width * height)
+        image = z.zbar_image_create()
+        texts = []
+        try:
+            z.zbar_image_set_format(image, Y800)
+            z.zbar_image_set_size(image, width, height)
+            z.zbar_image_set_data(image, ctypes.cast(buf, ctypes.c_void_p), width * height, None)
+            if z.zbar_scan_image(self.scanner, image) > 0:
+                sym = z.zbar_image_first_symbol(image)
+                while sym:
+                    if z.zbar_symbol_get_type(sym) == ZBAR_QRCODE:
+                        n = z.zbar_symbol_get_data_length(sym)
+                        texts.append(ctypes.string_at(z.zbar_symbol_get_data(sym), n).decode('utf-8', errors='replace'))
+                    sym = z.zbar_symbol_next(sym)
+        finally:
+            z.zbar_image_destroy(image)
+        return texts
+
+
+# ---------------------------------------------------------------- which camera
+
+def read_text(path):
+    try:
+        with open(path, 'rb') as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def board(root=''):
+    """The board's compatible strings."""
+    raw = read_text(root + DT + '/base/compatible') or b''
+    return [c.decode('ascii', 'replace') for c in raw.split(b'\0') if c]
+
+
+def dt_node(camera_id, root=''):
+    """The sysfs DT folder of a camera whose libcamera id is its sensor's
+    DT path (/base/...), or None."""
+    if not camera_id.startswith('/base/') or '..' in camera_id.split('/'):
+        return None
+    path = root + DT + camera_id
+    return path if os.path.isdir(path) else None
+
+
+def lens_device(camera_id, root=''):
+    """(/dev/v4l-subdevN, name) of the lens the sensor's DT lens-focus
+    names, or (None, ''). Matched by the lens node's phandle, never by
+    number: the 7 Pro has two AK7375s."""
+    node = dt_node(camera_id, root)
+    want = read_text(node + '/lens-focus') if node else None
+    if not want or len(want) != 4:
+        return None, ''
+    try:
+        entries = sorted(os.listdir(root + V4L))
+    except OSError:
+        return None, ''
+    for entry in entries:
+        if not entry.startswith('v4l-subdev'):
+            continue
+        if read_text('%s%s/%s/device/of_node/phandle' % (root, V4L, entry)) == want:
+            name = (read_text('%s%s/%s/name' % (root, V4L, entry)) or b'').decode('ascii', 'replace').strip()
+            return '/dev/' + entry, name
+    return None, ''
+
+
+def describe(camera_id, props, root=''):
+    """One camera from the device provider's properties: id, model,
+    location, rotation, sensor area (nm², 0 when not given) and whether a
+    lens is linked."""
+    def get(key, default=None):
+        try:
+            return props.get(key) if hasattr(props, 'get') else default
+        except Exception:  # noqa: BLE001
+            return default
+    location = str(get('api.libcamera.Location') or '').lower().replace('cameralocation', '')
+    size, cell = get('api.libcamera.PixelArraySize'), get('api.libcamera.UnitCellSize')
+    try:
+        area = int(size[0]) * int(size[1]) * int(cell[0]) * int(cell[1])
+    except (TypeError, ValueError, IndexError):
+        area = 0
+    try:
+        rotation = int(get('api.libcamera.Rotation') or 0)
+    except (TypeError, ValueError):
+        rotation = 0
+    node = dt_node(camera_id, root)
+    return dict(id=camera_id, model=str(get('api.libcamera.Model') or ''), location=location,
+                rotation=rotation, area=area, lens=bool(node and read_text(node + '/lens-focus')))
+
+
+def select_camera(cameras, compatibles):
+    """The main rear camera (see the header), or None."""
+    for compatible in compatibles:
+        if compatible in KNOWN_MAIN:
+            want = KNOWN_MAIN[compatible]
+            return next((c for c in cameras if c.get('model') == want), None)
+    back = [c for c in cameras if c.get('location') == 'back']
+    pool = [c for c in back if c.get('lens')] or back
+    if not pool:
+        return None
+    best = max(c.get('area', 0) for c in pool)
+    return next(c for c in pool if c.get('area', 0) == best)
+
+
+def flip_method(rotation):
+    """videoflip's method that turns libcamera's Rotation upright (the
+    7 Pro's main camera, 90, as Snapshot shows it upright)."""
+    return {90: 'clockwise', 180: 'rotate-180', 270: 'counterclockwise'}.get(rotation % 360, 'none')
+
+
+def camera_props(text):
+    """The libcamera properties a device's GstStructure string carries
+    (arrays such as PixelArraySize as lists of ints: PyGObject can't read a
+    GstValueArray without gst-python)."""
+    out = {}
+    for key, value in re.findall(r'(api\.libcamera\.\w+)=\([\w]+\)(<[^>]*>|"(?:[^"\\]|\\.)*"|[^,;]*)', text):
+        value = value.strip()
+        if value.startswith('<'):
+            try:
+                out[key] = [int(v) for v in value.strip('<> ').split(',')]
+            except ValueError:
+                pass
+        elif value.startswith('"'):
+            out[key] = value[1:-1]
+        else:
+            try:
+                out[key] = int(value)
+            except ValueError:
+                out[key] = value
+    return out
+
+
+def gst_cameras(Gst):
+    """Every libcamera camera, through GStreamer's libcamera device provider."""
+    provider = Gst.DeviceProviderFactory.get_by_name('libcameraprovider')
+    if provider is None:
+        return []
+    out = []
+    provider.start()
+    try:
+        for device in provider.get_devices():
+            props = device.get_properties()
+            out.append(describe(device.get_display_name(), camera_props(props.to_string() if props else '')))
+    finally:
+        provider.stop()
+    return out
+
+
+# ---------------------------------------------------------------- the lens
+
+def lens_steps(start, step=LENS_STEP):
+    """The focus_absolute values that bring a lens from start to 0: never
+    more than step apart (from start too), the last one 0; none at 0."""
+    start = int(start)
+    if start <= 0:
+        return []
+    return list(range(start - step, 0, -step)) + [0]
+
+
+def focus(fd, value=None):
+    """Read focus_absolute, or set it to value; the value read or set."""
+    req = bytearray(struct.pack('=Ii', V4L2_CID_FOCUS_ABSOLUTE, 0 if value is None else int(value)))
+    fcntl.ioctl(fd, VIDIOC_G_CTRL if value is None else VIDIOC_S_CTRL, req)
+    return struct.unpack('=Ii', bytes(req))[1]
+
+
+def read_lens(device, name):
+    """focus_absolute of a parkable lens (read only), or None."""
+    if not device or not any(n in name for n in PARK_LENSES):
+        return None
+    try:
+        fd = os.open(device, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        return focus(fd)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def park_lens(device, name, sleep=time.sleep):
+    """Step the lens down to 0 (see the header): (before, after), or
+    (None, None) without a parkable lens. Never raises."""
+    if not device or not any(n in name for n in PARK_LENSES):
+        return None, None
+    try:
+        fd = os.open(device, os.O_RDWR | os.O_CLOEXEC)
+    except OSError:
+        return None, None
+    try:
+        before = focus(fd)
+        for value in lens_steps(before):
+            focus(fd, value)
+            sleep(LENS_PAUSE)
+        return before, focus(fd)
+    except OSError:
+        return None, None
+    finally:
+        os.close(fd)
+
+
+# ---------------------------------------------------------------- the scan
+
+def requirements():
+    """Import GStreamer (and GTK for the window) and libzbar; None when a
+    piece is missing."""
+    os.environ.setdefault('LIBCAMERA_LOG_LEVELS', '*:ERROR')
+    try:
+        import gi
+        gi.require_version('Gst', '1.0')
+        gi.require_version('GstApp', '1.0')
+        from gi.repository import Gst, GLib
+        from gi.repository import GstApp  # noqa: F401  appsink's try_pull_sample
+        Gst.init(None)
+        if Gst.ElementFactory.find('libcamerasrc') is None:
+            return None
+        return Gst, GLib, Zbar()
+    except (ImportError, ValueError, OSError, AttributeError):
+        return None
+
+
+def unix_signal_add(GLib):
+    """GLib's unix signal source: GLibUnix's where PyGObject has it (the
+    real GLib only), else GLib.unix_signal_add."""
+    if getattr(GLib, '__name__', '') == 'gi.repository.GLib':
+        try:
+            from gi.repository import GLibUnix
+            return GLibUnix.signal_add
+        except ImportError:
+            pass
+    return GLib.unix_signal_add
+
+
+def pipe_out(fd=1):
+    """stdout is a pipe or a socket (the relay's), whose hang-up means the
+    reader is gone."""
+    try:
+        mode = os.fstat(fd).st_mode
+    except OSError:
+        return False
+    return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
+
+
+class Scan:
+    """The stream, the decoder thread and the way out (see the header)."""
+
+    def __init__(self, Gst, GLib, zbar, camera, headless=False, timeout=TIMEOUT):
+        self.Gst, self.GLib, self.zbar, self.camera = Gst, GLib, zbar, camera
+        self.headless, self.timeout = headless, timeout
+        self.loop = GLib.MainLoop()
+        self.lock = threading.Lock()
+        self.running = True
+        self.code = None
+        self.status = EXIT_TIMEOUT
+        self.frames = self.decodes = 0
+        # Set at the first frame: only a scan that had the camera parks the
+        # lens (a busy camera's lens belongs to the app that holds it).
+        self.streamed = False
+        self.hint = 'look'
+        self.on_hint = None
+        self.on_frame = None
+        self.on_stop = []  # called once at the stop, before the lens is parked (the idle hold)
+        self.view_pending = False  # a viewfinder frame waits for the GUI: drop the next
+        self.lens = lens_device(camera['id'])
+        self.lens_start = self.lens_before = self.lens_after = None
+        name = camera['id'].replace('\\', '\\\\').replace('"', '\\"')
+        view = ('fakesink sync=false' if headless else
+                'videoflip method=%s ! videoscale ! video/x-raw,width=%d,height=%d ! '
+                'appsink name=view max-buffers=1 drop=true sync=false emit-signals=true'
+                % (flip_method(camera.get('rotation', 0)),
+                   *((VIEW_W, VIEW_H) if camera.get('rotation', 0) % 180 else (VIEW_H, VIEW_W))))
+        self.pipeline = Gst.parse_launch(
+            'libcamerasrc name=src camera-name="%s" af-mode=continuous ! '
+            'video/x-raw,format=BGRx,width=%d,height=%d ! tee name=t '
+            't. ! queue leaky=downstream max-size-buffers=1 ! %s '
+            't. ! queue leaky=downstream max-size-buffers=1 ! videoconvert ! video/x-raw,format=GRAY8 ! '
+            'appsink name=scan max-buffers=1 drop=true sync=false' % (name, WIDTH, HEIGHT, view))
+        self.sink = self.pipeline.get_by_name('scan')
+        if not headless:
+            self.pipeline.get_by_name('view').connect('new-sample', self.view_sample)
+        bus = self.pipeline.get_bus()
+        bus.add_signal_watch()
+        bus.connect('message::error', self.bus_error)
+        bus.connect('message::state-changed', self.state_changed)
+
+    def start(self):
+        self.lens_start = read_lens(*self.lens)
+        add = unix_signal_add(self.GLib)
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            add(self.GLib.PRIORITY_HIGH, sig, self.stop, 128 + sig)
+        self.GLib.timeout_add_seconds(self.timeout, self.stop, EXIT_TIMEOUT)
+        if pipe_out():
+            # The relay gone (killed, or its pipe closed): nobody reads the
+            # code, so the scan ends as cancelled.
+            cond = self.GLib.IOCondition
+            self.GLib.io_add_watch(1, self.GLib.PRIORITY_HIGH, cond.HUP | cond.ERR, self.hangup)
+        if self.pipeline.set_state(self.Gst.State.PLAYING) == self.Gst.StateChangeReturn.FAILURE:
+            # The bus says why (busy, or another failure) on the next turn.
+            self.status = EXIT_FAILED
+        threading.Thread(target=self.decode_loop, daemon=True).start()
+
+    def hangup(self, *_):
+        self.stop(EXIT_CANCELLED)
+        return False
+
+    def bus_error(self, bus, message):
+        error, _ = message.parse_error()
+        text = (error.message or '').lower()
+        busy = (error.matches(self.Gst.resource_error_quark(), int(self.Gst.ResourceError.BUSY))
+                or 'in use' in text or 'busy' in text or 'acquire' in text)
+        self.stop(EXIT_BUSY if busy else EXIT_FAILED)
+
+    def state_changed(self, bus, message):
+        if message.src == self.pipeline and message.parse_state_changed()[1] == self.Gst.State.PLAYING:
+            self.streamed = True
+
+    def view_sample(self, sink):
+        sample = sink.emit('pull-sample')
+        if sample is None or self.on_frame is None or self.view_pending:
+            return self.Gst.FlowReturn.OK
+        caps = sample.get_caps().get_structure(0)
+        buf = sample.get_buffer()
+        data = buf.extract_dup(0, buf.get_size())
+        self.view_pending = True
+        self.GLib.idle_add(self.deliver, data, caps.get_value('width'), caps.get_value('height'))
+        return self.Gst.FlowReturn.OK
+
+    def deliver(self, data, width, height):
+        self.view_pending = False
+        if self.running:
+            self.on_frame(data, width, height)
+        return False
+
+    def decode_loop(self):
+        try:
+            self.decode_frames()
+        except Exception:  # noqa: BLE001  a decoder that raises ends the scan (and parks the lens)
+            self.GLib.idle_add(self.stop, EXIT_FAILED)
+
+    def decode_frames(self):
+        last = 0.0
+        while self.running:
+            sample = self.sink.try_pull_sample(200 * self.Gst.MSECOND)
+            if sample is None:
+                continue
+            self.frames += 1
+            self.streamed = True
+            wait = DECODE_INTERVAL - (time.monotonic() - last)
+            if wait > 0:
+                continue
+            last = time.monotonic()
+            caps = sample.get_caps().get_structure(0)
+            buf = sample.get_buffer()
+            gray = buf.extract_dup(0, buf.get_size())
+            texts = self.zbar.scan(gray, caps.get_value('width'), caps.get_value('height'))
+            self.decodes += 1
+            kind, code = verdict(texts)
+            del texts, gray
+            if kind == 'code':
+                self.GLib.idle_add(self.found, code)
+                return
+            if kind != 'none':
+                self.GLib.idle_add(self.show_hint, kind)
+
+    def show_hint(self, kind):
+        if self.hint != kind:
+            self.hint = kind
+            if self.on_hint:
+                self.on_hint(HINTS[kind])
+            self.GLib.timeout_add(2500, self.reset_hint, kind)
+        return False
+
+    def reset_hint(self, kind):
+        if self.hint == kind:
+            self.hint = 'look'
+            if self.on_hint:
+                self.on_hint(HINTS['look'])
+        return False
+
+    def found(self, code):
+        if self.running:
+            self.code = code
+            self.stop(0)
+        return False
+
+    def stop(self, status):
+        """Release the camera, park the lens, end the loop: once."""
+        with self.lock:
+            if not self.running:
+                return False
+            self.running = False
+        self.status = status
+        for release in self.on_stop:
+            try:
+                release()
+            except Exception:  # noqa: BLE001  never in the way of the camera's release
+                pass
+        self.pipeline.set_state(self.Gst.State.NULL)
+        if self.streamed:
+            self.lens_before, self.lens_after = park_lens(*self.lens)
+        self.loop.quit()
+        return False
+
+
+class Presence:
+    """Ends the scan as cancelled when its window is out of sight for
+    grace seconds (see the header). update() takes the window's state;
+    unmapped or suspended counts only after it was mapped, without the
+    keyboard only after it had it, so a slow first map or a window that
+    never gets the keyboard doesn't end the scan."""
+
+    def __init__(self, scan, GLib, grace=AWAY_GRACE):
+        self.scan, self.GLib, self.grace = scan, GLib, grace
+        self.mapped_once = self.active_once = False
+        self.timer = None
+
+    def update(self, mapped, active, suspended=False):
+        self.mapped_once = self.mapped_once or mapped
+        self.active_once = self.active_once or (mapped and active)
+        away = (self.mapped_once and (not mapped or suspended)) or (self.active_once and not active)
+        if away and self.timer is None and self.scan.running:
+            self.timer = self.GLib.timeout_add_seconds(self.grace, self.expire)
+        elif not away and self.timer is not None:
+            self.GLib.source_remove(self.timer)
+            self.timer = None
+
+    def expire(self):
+        self.timer = None
+        self.scan.stop(EXIT_CANCELLED)
+        return False
+
+
+def logind_idle(Gio, GLib):
+    """A block-mode idle inhibitor from logind: a function that ends it."""
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    reply, fds = bus.call_with_unix_fd_list_sync(
+        'org.freedesktop.login1', '/org/freedesktop/login1', 'org.freedesktop.login1.Manager', 'Inhibit',
+        GLib.Variant('(ssss)', ('idle', 'Omamobile', 'Scanning an eSIM QR code', 'block')),
+        GLib.VariantType.new('(h)'), Gio.DBusCallFlags.NONE, 5000, None, None)
+    fd = fds.get(reply.unpack()[0])
+    return lambda: os.close(fd)
+
+
+def hold_idle(win, app, Gtk, Gdk, Gio, GLib, logind=logind_idle):
+    """An idle inhibitor for the window while it is up (see the header): a
+    function that ends it, or None when neither way is there."""
+    display = Gdk.Display.get_default()
+    wayland = display is not None and 'Wayland' in type(display).__gtype__.name
+    if wayland and app is not None:
+        cookie = app.inhibit(win, Gtk.ApplicationInhibitFlags.IDLE, 'Scanning an eSIM QR code')
+        if cookie:
+            return lambda: app.uninhibit(cookie)
+    try:
+        return logind(Gio, GLib)
+    except Exception:  # noqa: BLE001  no logind, or polkit said no: the scan runs unheld
+        return None
+
+
+def application(Gtk, Gio, GLib):
+    """A registered GtkApplication for the window (the Wayland idle
+    inhibitor goes through it), or None."""
+    try:
+        app = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
+        return app if app.register(None) else None
+    except Exception:  # noqa: BLE001  no session bus: logind's inhibitor instead
+        return None
+
+
+def window(scan, Gtk, Gdk, GLib, Gio):
+    """A plain GTK 4 window (the phone's rules maximize it): the viewfinder,
+    a hint, Cancel. Escape (the back gesture) and closing it cancel, as
+    does its being out of sight (Presence); it holds an idle inhibitor."""
+    app = application(Gtk, Gio, GLib)
+    win = Gtk.Window(title='Scan eSIM QR code', decorated=False)
+    if app is not None:
+        win.set_application(app)
+    css = Gtk.CssProvider()
+    css.load_from_string('window, .viewfinder { background: #000; } '
+                         '.hint { color: #fff; font-size: 17px; padding: 12px; } '
+                         '.cancel { font-size: 18px; min-height: 52px; margin: 12px; }')
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    picture = Gtk.Picture(vexpand=True, hexpand=True, can_shrink=True)
+    picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+    picture.add_css_class('viewfinder')
+    hint = Gtk.Label(label=HINTS['look'], wrap=True, justify=Gtk.Justification.CENTER)
+    hint.add_css_class('hint')
+    cancel = Gtk.Button(label='Cancel')
+    cancel.add_css_class('cancel')
+    cancel.connect('clicked', lambda *_: scan.stop(EXIT_CANCELLED))
+    box.append(picture)
+    box.append(hint)
+    box.append(cancel)
+    win.set_child(box)
+    keys = Gtk.EventControllerKey()
+    keys.connect('key-pressed', lambda c, keyval, code, state:
+                 scan.stop(EXIT_CANCELLED) or True if keyval == Gdk.KEY_Escape else False)
+    win.add_controller(keys)
+    win.connect('close-request', lambda *_: scan.stop(EXIT_CANCELLED) or False)
+
+    def frame(data, width, height):
+        picture.set_paintable(Gdk.MemoryTexture.new(width, height, Gdk.MemoryFormat.B8G8R8X8, GLib.Bytes.new(data), width * 4))
+    scan.on_frame = frame
+    scan.on_hint = hint.set_label
+    presence = Presence(scan, GLib)
+    suspended = hasattr(win, 'is_suspended')
+
+    def seen(*_):
+        presence.update(win.get_mapped(), win.is_active(), suspended and win.is_suspended())
+    for name in ('map', 'unmap', 'notify::is-active') + (('notify::suspended',) if suspended else ()):
+        win.connect(name, seen)
+    win.present()
+    release = hold_idle(win, app, Gtk, Gdk, Gio, GLib)
+    if release is not None:
+        scan.on_stop.append(release)
+    return win
+
+
+def main(argv):
+    headless = '--headless' in argv
+    timeout = TIMEOUT
+    if '--timeout' in argv:
+        try:
+            timeout = max(1, min(TIMEOUT, int(argv[argv.index('--timeout') + 1])))
+        except (ValueError, IndexError):
+            return 2
+    parts = requirements()
+    if parts is None:
+        return EXIT_FAILED
+    Gst, GLib, zbar = parts
+    camera = select_camera(gst_cameras(Gst), board())
+    if '--which' in argv:
+        if camera:
+            lens = lens_device(camera['id'])
+            print(json.dumps(dict(camera, lens_device=lens[0], lens_name=lens[1])))
+        return 0 if camera else EXIT_NO_CAMERA
+    if camera is None:
+        return EXIT_NO_CAMERA
+    GLib.set_prgname(APP_ID)
+    GLib.set_application_name('Scan eSIM QR code')
+    if not headless:
+        try:
+            import gi
+            gi.require_version('Gtk', '4.0')
+            gi.require_version('Gdk', '4.0')
+            from gi.repository import Gtk, Gdk, Gio
+            if not Gtk.init_check():
+                return EXIT_FAILED
+        except (ImportError, ValueError):
+            return EXIT_FAILED
+    scan = Scan(Gst, GLib, zbar, camera, headless=headless, timeout=timeout)
+    win = None if headless else window(scan, Gtk, Gdk, GLib, Gio)
+    scan.start()
+    try:
+        scan.loop.run()
+    finally:
+        scan.stop(scan.status)  # never leaves the camera held or the lens raised
+    if win is not None:
+        win.destroy()
+    if headless:
+        print(json.dumps(dict(camera=camera['model'], id=camera['id'], frames=scan.frames, decodes=scan.decodes,
+                              lens=scan.lens[0], lens_start=scan.lens_start, lens_before=scan.lens_before, lens_after=scan.lens_after,
+                              status=scan.status, found=scan.code is not None)), file=sys.stderr)
+    if scan.status == 0 and scan.code:
+        sys.stdout.write(scan.code + '\n')
+        sys.stdout.flush()
+        return 0
+    return scan.status or EXIT_FAILED
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

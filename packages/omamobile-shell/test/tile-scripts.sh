@@ -12,7 +12,7 @@ pass() { printf 'ok - %s\n' "$1"; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fake=$tmp/bin; basic=$tmp/basic; log=$tmp/log
 mkdir -p "$fake" "$basic" "$tmp/home/.local/state/omarchy/current" "$tmp/state"
-for tool in sh awk sort cat head grep mkdir rm timeout printf; do
+for tool in sh awk sort cat head grep mkdir rm timeout printf id; do
   ln -s "$(command -v "$tool")" "$basic/$tool"
 done
 : >"$log"
@@ -52,6 +52,8 @@ for line in airplane=off hotspot=off powerprofile=balanced theme_mode=dark theme
             nightlight=off stayawake=off record=none data=none dictation=none; do
   grep -cx "$line" <<<"$out" >/dev/null || fail "tile-state.sh prints $line (got: $(tr '\n' ' ' <<<"$out"))"
 done
+# esim reads the real files (the phone running the tests may have them).
+grep -cxE "esim=[01]" <<<"$out" >/dev/null || fail "tile-state.sh prints esim=0 or 1 (got: $(tr '\n' ' ' <<<"$out"))"
 pass "tile-state.sh reads every probed tile"
 
 # Airplane on blocks the radios, remembers which were on, leaves NFC alone;
@@ -223,6 +225,27 @@ out=$(no_modem)
 [[ $(grep -c '^data_' <<<"$out") -eq 0 ]] || fail "an empty reason file prints no status (got: $(tr '\n' ' ' <<<"$out"))"
 rm -f "$tmp/state/refused"
 pass "tile-state.sh shows why the modem didn't start when there is no modem"
+
+# eSIM: a file check only (the helper and lpac executable); the test
+# stand-in replaces both, and runs nothing. As root the stand-in would not
+# count, so this runs only where the tests run as a user.
+if [[ $(id -u) != 0 ]]; then
+  esim_run() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" OMAMOBILE_ESIM_HELPER="$tmp/esim-helper" \
+    PATH="$fake:$basic" sh "$dir/tile-state.sh"; }
+  grep -cx "esim=0" <<<"$(esim_run)" >/dev/null || fail "no eSIM helper: esim=0"
+  printf '#!/bin/sh\necho ran >>%s\n' "$log" >"$tmp/esim-helper"
+  grep -cx "esim=0" <<<"$(esim_run)" >/dev/null || fail "a helper that isn't executable: esim=0"
+  chmod +x "$tmp/esim-helper"
+  out=$(esim_run)
+  grep -cx "esim=1" <<<"$out" >/dev/null || fail "an executable helper: esim=1 (got: $(tr '\n' ' ' <<<"$out"))"
+  [[ $(grep -c '^esim=' <<<"$out") -eq 1 ]] || fail "one esim line"
+  grep -cx ran "$log" >/dev/null && fail "the probe never runs the eSIM helper"
+  pass "tile-state.sh reports whether the eSIM page can run, without running anything"
+else
+  pass "tile-state.sh reports whether the eSIM page can run # SKIP as root"
+fi
+grep -cF '[ -x "$esim_helper" ] && [ -x /usr/bin/lpac ]' "$dir/tile-state.sh" >/dev/null ||
+  fail "the real check is the helper and lpac, as omamobile-mobile-network esim available"
 
 # Dictation: voxtype is an optional install, so no voxtype is "none", a
 # stopped user service "down" (whatever its stale state file says), and the

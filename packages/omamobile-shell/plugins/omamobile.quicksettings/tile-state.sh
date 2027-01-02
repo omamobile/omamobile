@@ -30,6 +30,14 @@
 #                 Mobile network page) has the modem off for this boot: the
 #                 tile stays dimmed but keeps its chevron, so the page that
 #                 turns it back on can be reached; absent otherwise
+#   esim          1 when the eSIM page can run: omamobile-modem-sit's eSIM
+#                 helper (/usr/lib/omamobile-sit/omamobile-esim-helper) and
+#                 /usr/bin/lpac are executable; 0 otherwise. A file check
+#                 only: no root, no helper run, nothing sent to the modem.
+#                 It keeps the Mobile data tile's chevron with no modem, so
+#                 the eSIM page can be reached. OMAMOBILE_ESIM_HELPER (tests
+#                 only, ignored as root) stands in for both files, as in
+#                 omamobile-mobile-network
 #   dictation     voxtype: on while recording, busy while transcribing, off
 #                 when idle; down when its user service isn't running, none
 #                 without voxtype (in the root image; Remove > Dictation
@@ -91,6 +99,16 @@ if have omamobile-screenrecord && have wf-recorder; then
   echo "record=$(t omamobile-screenrecord status || echo off)"
 else
   echo "record=none"
+fi
+
+# esim: the same check as `omamobile-mobile-network esim available`.
+esim_helper=/usr/lib/omamobile-sit/omamobile-esim-helper
+if [ -n "${OMAMOBILE_ESIM_HELPER:-}" ] && [ "$(id -u 2>/dev/null || echo 0)" != 0 ]; then
+  if [ -x "$OMAMOBILE_ESIM_HELPER" ]; then echo "esim=1"; else echo "esim=0"; fi
+elif [ -x "$esim_helper" ] && [ -x /usr/bin/lpac ]; then
+  echo "esim=1"
+else
+  echo "esim=0"
 fi
 
 # dictation: the daemon writes idle, recording or transcribing to its state

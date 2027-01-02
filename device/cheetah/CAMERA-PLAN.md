@@ -3746,6 +3746,49 @@ copy in /tmp, not installed):**
     1080p stream and converge. The front camera, with a ceiling light in
     view, held its exposure, the light's glow counting as highlights.
 
+**CAM5.4, the eSIM page's Camera QR scan (2026-12-14, `7.3.0-rc6-omamobile-g00860bdedea4`, this PR's local build of omamobile-shell, numbered 0.2.179 at the time and before the merge of upstream main; it ships as 0.2.225):**
+`omamobile-qr-camera` streams the main camera (S5KGN1, libcamerasrc with
+continuous AF, 1024x768) until it reads one eSIM code.
+- **The lens stays where AF left it.** The main camera's AK7375 read
+  `focus_absolute` 3110 after a stream ended: WirePlumber keeps the lens
+  subdev open, so the driver never powers it down, and the next big jump
+  clicks.
+- **libcamera's manual `LensPosition` doesn't park it.** Set through
+  libcamerasrc while streaming, it reached the lens only once, as the
+  first value set together with `AfMode` manual; later values didn't
+  move it. So the helper parks after the camera is released, through the
+  lens's own V4L2 subdev (the one the sensor's `lens-focus` names, and
+  only an ak7375): down in steps of 64 codes, 2 ms apart, ending at 0.
+- **A busy camera's lens is left alone:** a run that never got a frame
+  (omacam holds the camera) doesn't touch it.
+- **Continuous AF's first move at stream start is one 0 → 511 jump,** an
+  audible click. That belongs in the IPA's AF (ramp the first move); not
+  fixed here.
+- The development runs left the lens at 2048, 143 and 84; each was parked
+  by hand with the loop below. Headless runs of the final helper (8 s and
+  10 s, fakesink) parked it from 1446 and 716 to 0 themselves, the second
+  ended by its reader going away (exit 5, cancelled).
+
+Runbook (owner, on the phone; the scan shows a window and moves the lens:
+announce it). Lens subdev: `L=$(omamobile-qr-camera --which | jq -r .lens_device)`.
+
+| Step | Command / action | Expect (pass) | Stop | Risk |
+| --- | --- | --- | --- | --- |
+| Q0 | `pgrep -x omacam`; `omamobile-qr-camera --which` | omacam not running; the JSON names `s5kgn1`, `lens_name` `ak7375 0-000c` | another sensor or lens named | none (no stream) |
+| Q1 | `v4l2-ctl -d $L -C focus_absolute` | a number; note it (0 if parked) | the read errors | none (read) |
+| Q2 | Settings → Mobile network → eSIM → Add eSIM → Camera | a viewfinder upright within 2 s; at most one click at start (the AF jump above) | no picture in 5 s, or the phone stalls | low |
+| Q3 | point it at `qrencode -t ANSIUTF8 'LPA:1$smdp.example.com$TEST-1234'` on the laptop | the window closes, the code field holds the placeholder code; nothing is downloaded until Add is pressed (don't) | a download starts by itself | low |
+| Q4 | Camera again, at `qrencode -t ANSIUTF8 'https://example.org/'` | the hint says it isn't an eSIM code; the scan goes on | the URL lands in the field or the journal | low |
+| Q5 | Cancel; then Camera again and the back gesture | the window closes, the sheet says cancelled, no error | the window stays or the camera stays held (`fuser /dev/media*`) | low |
+| Q6 | Camera, then leave the phone untouched 70 s | no lock over the viewfinder (the idle inhibitor); the scan ends at 120 s | the lock screen over a live viewfinder | low |
+| Q7 | Camera, then a short press of Power (screen off, lock) | the scan ends as cancelled within about 5 s of the lock | the camera still streams after 10 s (`pgrep -f omamobile-qr-camera`) | low |
+| Q8 | start omacam, then Camera from the page | "camera busy"; omacam unaffected | omacam's preview breaks | low |
+| Q9 | after each of Q3-Q7: `v4l2-ctl -d $L -C focus_absolute` | 0 | not 0 | none (read) |
+
+Rollback for any step: `pkill omamobile-qr-camera` (SIGTERM: it releases
+the camera and parks), then park by hand if Q9 isn't 0:
+`v=$(v4l2-ctl -d $L -C focus_absolute | cut -d' ' -f2); while [ "$v" -gt 0 ]; do v=$((v > 64 ? v - 64 : 0)); v4l2-ctl -d $L -c focus_absolute=$v; sleep 0.002; done`.
+
 ### CAM5.5: 60 fps on the main and telephoto cameras. Risk: medium (DMA)
 
 Kernel: omamobile-camera `9e5c1a218` ("media: i2c: s5kgn1: let VBLANK shorten

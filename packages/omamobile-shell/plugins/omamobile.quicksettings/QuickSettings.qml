@@ -1105,13 +1105,16 @@ Item {
     function toggle() { if (available) root.runTileAction("mobile-data", !enabled) }
     // The chevron (and a long press): the Mobile network page
     // (omamobile.mobilenetwork), through the CLI, since a plugin only
-    // summons its own panels. Shown with a modem, and with one the owner
-    // switched off on that page, which is where it is switched back on.
-    readonly property bool details: available || detailsUnavailable
-    readonly property bool detailsUnavailable: !available && root.probed.data_switch === "off"
+    // summons its own panels. Shown with a modem, with one the owner
+    // switched off on that page, which is where it is switched back on,
+    // and where the eSIM page can run (esim=1): with no modem at all that
+    // opens the eSIM page itself ({"page":"esim"}, TilesModel.dataDetails).
+    readonly property var detailsView: TilesModel.dataDetails(root.probed)
+    readonly property bool details: detailsView.details
+    readonly property bool detailsUnavailable: detailsView.unavailable
     function openDetails() {
       root.dismiss()
-      Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.mobilenetwork", "{}"])
+      Quickshell.execDetached(["omarchy-shell", "shell", "summon", "omamobile.mobilenetwork", detailsView.payload])
     }
   }
 
