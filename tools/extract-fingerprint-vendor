@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # extract-fingerprint-vendor: build the fingerprint chroot's Android files for
 # the Pixel 7 Pro (cheetah), the Pixel 7 (-d panther), the Pixel 8 Pro
-# (-d husky) or, with -d tegu or -d stallion, the Pixel 9a or Pixel 10a out
+# (-d husky), with -d tegu or -d stallion the Pixel 9a or Pixel 10a, or with
+# -d komodo the Pixel 9 Pro XL (Qualcomm's ultrasonic sensor) out
 # of a Google factory image, on
 # the user's own machine.
 #
@@ -63,7 +64,7 @@ Usage: extract-fingerprint-vendor [-d DEVICE] [-o OUTDIR] [-w WORKDIR] [-f] SOUR
 
   SOURCE   Google factory zip (DEVICE-*-factory-*.zip) or the
            image-DEVICE-*.zip inside it
-  -d NAME  cheetah (default), panther, lynx, husky, tegu or stallion
+  -d NAME  cheetah (default), panther, lynx, husky, tegu, stallion or komodo
   -o DIR   output directory (default: ./out/fingerprint-vendor)
   -w DIR   scratch directory for vendor.img and system.img, about 2.5 GB
            (default: a temp dir in \$TMPDIR)
@@ -114,7 +115,25 @@ case $DEVICE in
     [[ $DEVICE == stallion ]] && VENDOR_FILES=(firmware/g7b.app build.prop)
     [[ $DEVICE == husky ]] && VENDOR_FILES=(firmware/g7.app build.prop)
     ;;
-  *) die "unknown device '$DEVICE' (cheetah, panther, lynx, husky, tegu, stallion)" ;;
+  komodo)
+    # The Pixel 9 Pro XL: Qualcomm's ultrasonic sensor, its service
+    # qfp-daemon (the AIDL HAL, with libqfp* and the "suez" sensor clients
+    # in its closure) and the qfs.app TA; Trusty KeyMint and Gatekeeper as
+    # on the 9a (device/komodo/FINGERPRINT-PLAN.md).
+    VENDOR_BINS=(
+      bin/hw/qfp-daemon
+      bin/hw/android.hardware.gatekeeper-service.trusty
+      bin/hw/android.hardware.security.keymint-service.rust.trusty
+      bin/storageproxyd
+      bin/trusty_apploader
+      bin/vndservicemanager
+    )
+    VENDOR_FILES=(firmware/qfs.app build.prop)
+    # the init scripts: storageproxyd's mapping (init.zumapro.board.rc) and
+    # qfp-daemon's service and props, which the runner's komodo case follows
+    VENDOR_DIRS+=(etc/init)
+    ;;
+  *) die "unknown device '$DEVICE' (cheetah, panther, lynx, husky, tegu, stallion, komodo)" ;;
 esac
 # Copy replaces $OUT/root and writes $OUT/MANIFEST, so OUT=/ would remove /root
 source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/lib/out-dir.sh" || die "can't load lib/out-dir.sh"
@@ -354,16 +373,22 @@ while read -r l; do
   [[ -e "$t" ]] || die "dangling symlink in the chroot: ${l#"$root"/} -> $(readlink "$l")"
 done < <(find "$root" -type l)
 
-# Sanity checks: the TA is a signed Trusty app; the HAL is the Goodix one.
+# Sanity checks: the TA is a signed Trusty app; the HAL is the expected one.
 case $DEVICE in
   tegu) ta=g7a.app ;;
   stallion) ta=g7b.app ;;
+  komodo) ta=qfs.app ;;
   *) ta=g7.app ;;
 esac
 head -c 64 "$root/vendor/firmware/$ta" | grep -ac TrustyApp >/dev/null ||
   die "$ta does not look like a Trusty application package"
-grep -aq 'g7_trusty' "$root/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.goodix" ||
-  die "the fingerprint HAL is not the Goodix G7 one"
+if [[ $DEVICE == komodo ]]; then
+  grep -aq 'IQfpExtendedFingerprint' "$root/vendor/bin/hw/qfp-daemon" ||
+    die "qfp-daemon is not Qualcomm's fingerprint service"
+else
+  grep -aq 'g7_trusty' "$root/vendor/bin/hw/android.hardware.biometrics.fingerprint-service.goodix" ||
+    die "the fingerprint HAL is not the Goodix G7 one"
+fi
 
 (cd "$root" && find . -type f -printf '%m %P\n' | LC_ALL=C sort -k2 |
   while read -r mode path; do

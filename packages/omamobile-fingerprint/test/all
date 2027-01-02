@@ -51,7 +51,7 @@ grep -c 'PANEL=1080x2424 PANEL_HZ=120 PANEL_STATE="On: 1080x2424@120" LHBM_FIRST
 grep -c -- '--lhbm-first "\$LHBM_FIRST"' lib/omamobile-fp-chroot >/dev/null || fail "the runner passes the circle order"
 # Under set -u, each phone's case sets every value the spawn line uses.
 cases=$(sed -n '/^case \$DEVICE in/,/^esac/p' lib/omamobile-fp-chroot)
-for d in cheetah tegu stallion panther husky; do
+for d in cheetah tegu stallion panther husky komodo; do
   DEVICE=$d TOUCH_NAME=x bash -uc "$cases"'
     [[ -n $PANEL && -n $PANEL_HZ && -n $PANEL_STATE && -n $LHBM_FIRST && -n $TOUCH_NAME ]]' ||
     fail "$d: the case leaves a panel value unset"
@@ -74,6 +74,22 @@ DEVICE=husky bash -uc "$cases"'
      $PANEL_NAME == google-hk3.20800a && $TOUCH_NAME == "SALIXP Touchscreen" && $MAP_STORES == 0 &&
      $PANEL_HZ == 120 && $PANEL_STATE == "On: 1344x2992@120" && $LHBM_FIRST == 1 ]]' ||
   fail "husky's TA, KeyMint, panel, rate, state line, circle order and touchscreen"
+# The Pixel 9 Pro XL: found by its board, Qualcomm's TA and nodes, its own
+# panel, no circle, the 9a's mapped stores, postEvent v1, and --komodo for
+# the bridge.
+grep -c '\*google,zumapro-komodo\*) echo komodo' lib/omamobile-fp-chroot >/dev/null || fail "komodo not detected"
+grep -c '^ro.hardware=komodo$' lib/props-komodo.conf >/dev/null || fail "props-komodo.conf"
+grep -c '^persist.vendor.qfp.cmd_ver=352:1$' lib/props-komodo.conf >/dev/null || fail "props-komodo.conf: cmd_ver"
+DEVICE=komodo TOUCH_NAME=x bash -uc "$cases"'
+  [[ $TA == qfs.app && $KEYMINT == *keymint-service.rust.trusty && $PANEL == 1344x2992 &&
+     $PANEL_NAME == google-km4.20a8a00a && $MAP_STORES == 1 && $LHBM_FIRST == 0 &&
+     $HAL == /vendor/bin/hw/qfp-daemon && $FP_MODULE == qcom_qbt && $TA_PORT == qfs &&
+     "${FP_NODES[*]}" == "qbt_fd qbt_ipc" && $LAST_STAGE == bridge ]]' ||
+  fail "komodo's TA, KeyMint, panel, stores, HAL, nodes and stages"
+grep -c 'DEVICE == komodo ]]; then bridge_args=(--komodo 1)' lib/omamobile-fp-chroot >/dev/null ||
+  fail "the runner passes --komodo to the bridge on komodo"
+grep -c 'DEVICE == komodo && ( $stage == hal || $stage == bridge ) ]] && ! fp_nodes_present' lib/omamobile-fp-chroot >/dev/null ||
+  fail "komodo stops before preflight without its sensor nodes"
 grep -c '^ro.hardware=' lib/props.conf >/dev/null && fail "props.conf keeps a phone's ro.hardware"
 for f in lib/omamobile-tipc-probe lib/omamobile-fp-ctl; do
   python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$f" || fail "python: $f"

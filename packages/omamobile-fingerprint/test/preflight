@@ -23,6 +23,7 @@
 #   the path overrides      -> ignored without OMAMOBILE_FP_TEST=1
 #   the inner start         -> refused without this boot's preflight token
 #   the 9a without tdp.img  -> refused
+#   komodo without tdp.img  -> refused
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 RUNNER=$PWD/lib/omamobile-fp-chroot
@@ -262,6 +263,13 @@ DEV=tegu pf && fail "tegu without tdp.img: refused"
 mkdir -p "$S"; head -c 512 /dev/urandom > "$S/tdp.img"
 DEV=tegu pf || { cat "$t/out"; fail "tegu with tdp.img passes"; }
 pass "the 9a: refused without its TDP image"
+
+# komodo maps its stores as the 9a does
+phone
+DEV=komodo pf && fail "komodo without tdp.img: refused"
+mkdir -p "$S"; head -c 512 /dev/urandom > "$S/tdp.img"
+DEV=komodo pf || { cat "$t/out"; fail "komodo with tdp.img passes"; }
+pass "komodo: refused without its TDP image"
 
 # post_upgrade: an older runner's proxy still running sets a marker that
 # blocks a second proxy and that no token can pass
