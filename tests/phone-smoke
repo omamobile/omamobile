@@ -48,6 +48,37 @@ for line in "${zp[@]}"; do
 done
 pass "on a 7 Pro (gs201) each zumapro line is new"
 
+# Lines known on the Saga (osom,ingot) alone, and new elsewhere
+printf 'osom,ingot\0qcom,sm8475\0' > "$t/compat-ingot"
+ig=('[    4.268551] qcom-smem 80900000.memory: Found an unknown type of DRAM info struct (size = 492)'
+    '[    5.990040] qcom_pmic_glink pmic-glink: Failed to create device link (0x180) with supplier 1-0042 for /pmic-glink/connector@0'
+    '[    8.514178] failed to announce new service'
+    '[    8.515268] failed while handling packet from 0:-2'
+    '[   11.748701] qcom-apm gprsvc:service:2:1: CMD timeout for [1001021] opcode'
+    '[   11.797884] qcom-soundwire 3250000.soundwire: din-ports (2) mismatch with controller (3)'
+    '[   11.812109] qcom-soundwire 3210000.soundwire: din-ports (0) mismatch with controller (1)')
+printf '%s\n' "${ig[@]}" > "$t/log"
+out=$(tools/phone-smoke --compatible-from "$t/compat-ingot" --errors-from "$t/log")
+has 'ok|1|kernel health|' && has '7 error lines in dmesg (7 known, 0 new)' && ! has 'new dmesg errors' \
+  || fail "on a Saga (osom,ingot) the ingot lines are known"
+pass "on a Saga (osom,ingot) the ingot lines are known"
+for line in "${ig[@]}"; do
+  printf '%s\n' "$line" > "$t/log"
+  out=$(tools/phone-smoke --compatible-from "$t/compat-stallion" --errors-from "$t/log")
+  has '0 known, 1 new' && has 'new dmesg errors' || fail "on a 10a (zumapro) an ingot line is new: $line"
+done
+pass "on a 10a (zumapro) each ingot line is new"
+printf '%s\n' '[   20.000001] qcom-apm gprsvc:service:2:1: CMD timeout for [1001006] opcode' > "$t/log"
+out=$(tools/phone-smoke --compatible-from "$t/compat-ingot" --errors-from "$t/log")
+has '0 known, 1 new' && has 'new dmesg errors' || fail "on a Saga another APM opcode's timeout is new"
+pass "on a Saga another APM opcode's timeout is new"
+mm2='[   14.883829]  MultiMedia2 Playback: ASoC: no backend DAIs enabled for MultiMedia2 Playback, possibly missing ALSA mixer-based routing or UCM profile'
+printf '%s\n' "$mm2" > "$t/log"
+out=$(tools/phone-smoke --compatible-from "$t/compat-ingot" --errors-from "$t/log")
+has '(1 known, of them ASoC no backend DAIs (PipeWire probe) x1, 0 new)' && ! has 'new dmesg errors' \
+  || fail "one MultiMedia no-backend-DAIs line (PipeWire's probe) is known and counted"
+pass "one MultiMedia no-backend-DAIs line (PipeWire's probe) is known and counted"
+
 run "$dais"
 has 'ok|1|kernel health|' && has '(1 known, of them ASoC no backend DAIs (PipeWire probe) x1, 0 new)' \
   && ! has 'new dmesg errors' || fail "one no-backend-DAIs line (PipeWire's probe) is known and counted"

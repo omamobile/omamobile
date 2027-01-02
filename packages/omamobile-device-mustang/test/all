@@ -721,6 +721,7 @@ run_tcg() {
   PROC_DIR="$tcg_root/proc" \
   STATE_FILE="$tcg_root/run/state" \
   PERSIST_FILE="$tcg_root/run/persist" \
+  DISPLAY_LEVEL_FILE="$tcg_root/run/display-level" \
   LOG_FILE="$tcg_root/run/log" \
   SHUTDOWN_RECORD_FILE="$tcg_root/var/last-thermal-shutdown.json" \
   NOW_EPOCH_OVERRIDE="$now_s" \

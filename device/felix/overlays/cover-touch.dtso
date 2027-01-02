@@ -6,8 +6,9 @@
  * its driver masks the in-band interrupts it shares with the main PMIC.
  * It does not set regulator-always-on: the salixp driver holds LDO25M
  * and LDO26M. The inner panel and its touch controller stay off. salixp
- * is blacklisted from autoload. Applied with fdtoverlay; the felix DTB is
- * built with -@.
+ * loads by itself once its node is enabled (omamobile-device-felix 0.1.16).
+ * Applied with fdtoverlay; the felix DTB is built with -@. A kernel with
+ * "gs201-felix: enable the cover touch" needs no overlay.
  */
 /dts-v1/;
 /plugin/;

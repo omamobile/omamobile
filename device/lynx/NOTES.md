@@ -3,6 +3,24 @@
 
 Findings from real hardware, newest first. Tracking issue: #36.
 
+## 2026-12-28: the modem on a 7a in daily testing
+
+One phone, one network, our own builds on top of `main` (on 2026-12-30 the
+kernel was `7.3.0-rc6-omamobile-push1-g8198cfe1bdcf`), with the modem's device
+tree overlays added: `main`'s `device.conf` doesn't turn the modem on yet. Set
+up by `omamobile-modem` and `omamobile-modem-sit` with the lynx settings (#1615).
+
+- **Past the link stages of 2026-12-17:** M2.2 to M2.4, M3.3, M3.4 and M4.1
+  passed on 2026-12-17. With a SIM the modem registers on LTE.
+- **Mobile data** works, and switches off and back on.
+- **Calls** ring and are answered. Sound in both directions needs a `[audio]`
+  card set by hand: the package ships call audio off. One first call was silent
+  on the far side, later ones weren't; the cause is unknown.
+- **Texts:** not tried.
+- **At boot** (`omamobile-modem-boot.target`): in about 28 starts over two days,
+  every one registered by itself 73 to 250 s after power-on, except one start
+  that lasted only three minutes. Every one of those starts stopped cleanly.
+
 ## 2026-12-25: the AoC and its sensors at boot (overlay `aoc-core-test`)
 
 One boot on `7.3.0-rc6-omamobile-push1-g803b30935455`: the `omamobile` branch at

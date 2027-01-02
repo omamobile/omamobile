@@ -1178,6 +1178,17 @@ if [[ -n ${OMAMOBILE_UPDATE_RENDER:-} ]]; then
   bash test/update-render "$OMAMOBILE_UPDATE_RENDER" >/dev/null || fail "update sheet render"
 fi
 pass "update sheet"
+# A long warning wraps down from its glyph, never up over the row above.
+rc=0
+out=$(python3 -B test/info-row.py plugins/omamobile.update/Update.qml plugins/omamobile.mobilenetwork/MobileNetwork.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "wrapped info rows # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "wrapped info rows (test/info-row.py)"
+else
+  pass "a wrapped info row keeps to its own height (update sheet, mobile network)"
+fi
 # Its progress page ends when the run it follows was killed.
 rc=0
 out=$(python3 -B test/update-progress.py plugins/omamobile.update/Update.qml 2>&1) || rc=$?

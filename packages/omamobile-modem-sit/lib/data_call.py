@@ -247,6 +247,22 @@ def setup_payload(cid, radio_technology, pdu_session, apn, *, ims=False, ip_type
     return bytes(full[12:])
 
 
+# Android's DataFailCause MATCH_ALL_RULE_NOT_ALLOWED. The Pixel 6 series'
+# S5123 answers it within 10 ms to a 983-byte setup for any APN but the attach
+# bearer's, whatever the match-all byte (0x105) says; in the 638-byte form it
+# reads that byte: 1 brings the bearer up, 0 gets 2253 (Pixel 6a, 2026-12-31).
+MATCH_ALL_NOT_ALLOWED = 2253
+
+
+def short_form(payload):
+    """setup_payload()'s request in stock's 638-byte form (form byte 0xf5 = 1),
+    which its RIL sends for an older radio HAL: the same fields, without the
+    traffic-descriptor extension."""
+    short = bytearray(payload[:638 - 12])
+    short[0xf5 - 12] = 1
+    return bytes(short)
+
+
 # The P-CSCF request type, as stock's GetPcscfReqType maps the APN protocol:
 # IP 1, IPV6 2, IPV4V6 3.
 PCSCF_REQUEST = {'ipv4': 1, 'ipv6': 2, 'ipv4v6': 3}
@@ -543,8 +559,13 @@ def activate(client, apn, *, ims=False, ip_type=None, apn_types=None, lte_access
         print('data setup access RAT', rat, 'registered RAT', state[3], 'PDU session ID', session, flush=True)
         if apn_types is not None:
             print(f'data setup APN types 0x{apn_types:x} (from the data profile)', flush=True)
-        result = client.request(0x0600, setup_payload(requested_cid, rat, session, apn, ims=ims,
-                                                      ip_type=ip_type, apn_types=apn_types), timeout=45)
+        payload = setup_payload(requested_cid, rat, session, apn, ims=ims, ip_type=ip_type, apn_types=apn_types)
+        result = client.request(0x0600, payload, timeout=45)
+        if len(result) >= 4 and struct.unpack_from('<HBB', result)[::2] == (MATCH_ALL_NOT_ALLOWED, 0):
+            # Refused by the modem itself, nothing held: once more in the
+            # short form.
+            print('setup refused with 2253; asking again in the 638-byte form', flush=True)
+            result = client.request(0x0600, short_form(payload), timeout=45)
         if len(result) < 132:
             raise RuntimeError('unexpected data-call layout')
         status, cid, raw_active, pdp = struct.unpack_from('<HBBB', result)

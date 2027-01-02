@@ -38,8 +38,10 @@ TestCase {
  id:root;name:"BackThresholdFeedback";when:windowShown;visible:true;width:100;height:100
  property int ticks:0
  property int backs:0
+ property int stays:0
  function haptic(){ticks++}
  function back(){backs++}
+ QtObject {id:went;function restart(){stays++}function stop(){}}
  QtObject {id:win;property bool rightEdge:false}
  QtObject {id:centroid;property point position:Qt.point(0,20)}
  QtObject {
@@ -52,11 +54,11 @@ TestCase {
  onArmedChanged: ARMED
  onActiveChanged: ACTIVE
  }
- function init(){swipe.armed=false;swipe.active=false;ticks=0;backs=0;win.rightEdge=false}
- function test_oncePerGesture(){swipe.active=true;swipe.armed=true;compare(ticks,1);swipe.armed=false;swipe.armed=true;compare(ticks,1);swipe.active=false;compare(backs,1)}
+ function init(){swipe.armed=false;swipe.active=false;ticks=0;backs=0;stays=0;win.rightEdge=false}
+ function test_oncePerGesture(){swipe.active=true;swipe.armed=true;compare(ticks,1);swipe.armed=false;swipe.armed=true;compare(ticks,1);swipe.active=false;compare(backs,1);compare(stays,1)}
  function test_unarmedAndInactive(){swipe.active=true;compare(ticks,0);swipe.active=false;compare(backs,0);swipe.armed=true;compare(ticks,0)}
  function test_nextGestureAndBothEdges(){for(var edge=0;edge<2;edge++){win.rightEdge=edge===1;swipe.active=true;swipe.armed=true;compare(ticks,edge+1);swipe.active=false;compare(backs,edge+1);swipe.armed=false}}
- function test_retreatBeforeRelease(){swipe.active=true;swipe.armed=true;swipe.armed=false;swipe.active=false;compare(ticks,1);compare(backs,0)}
+ function test_retreatBeforeRelease(){swipe.active=true;swipe.armed=true;swipe.armed=false;swipe.active=false;compare(ticks,1);compare(backs,0);compare(stays,0)}
 }
 '''.replace('ARMED',h['armed']).replace('ACTIVE',h['active'])
 runner = (shutil.which("qmltestrunner6")

@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""perf-compare: is the phone slower than it was, or than stock Android (#1533)?
+
+  tools/perf-compare launch --app COMMAND --class CLASS --device NAME [--runs N] [--hz HZ] > FILE
+  tools/perf-compare launch-android --app PACKAGE/ACTIVITY --device NAME [--runs N] [--hz HZ] > FILE
+  tools/perf-compare report [--threshold PERCENT] [--fail-on-slower] BASELINE CANDIDATE
+
+`launch` runs on the phone, as the user of the session, from a terminal in
+it. It starts COMMAND N times (default 10) and times each start until
+Hyprland maps a window of CLASS, then ends what it started. Close the app
+first: a program that hands over to a running copy gives a warm start, and a
+start that finds such a window is refused. `launch-android` does a cold start
+through adb: it force-stops the app before each start, so nothing unsaved may
+be open in it, and takes the TotalTime of `am start -W`.
+
+A file is JSON lines. The first describes the run: device, system, build,
+refresh_hz (null when --hz is not given). Each other line is one try: test,
+boundary (what the clock started and stopped on), and ms, or failed with the
+reason. Tries of other tests (a scroll, Quick Settings, wake), however they
+were timed, may be added by hand in the same form, with the optional counts
+frames and dropped. The files name no phone: no serial number and no account.
+
+`report` puts two files side by side: median, 95th percentile (the slow
+tail), failed tries and dropped frames. It compares only like with like. A
+different device, refresh rate or boundary is "not comparable", and a test
+of #1533's list that neither file has is "untested". "SLOWER" and "faster"
+need 5 good tries on both sides, a median that moved by the threshold
+(default 20 %) and by a frame, and middle halves that don't overlap;
+otherwise it is "same" or "noisy".
+"""
+import argparse
+import json
+import math
+import os
+import re
+import shlex
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import time
+
+WANTED = ("input-to-frame", "scroll", "keyboard-open", "quick-settings-open",
+          "launch-cold", "launch-warm", "app-switch", "wake", "unlock")
+MIN_RUNS = 5
+MAPPED = "process start to window mapped"
+DRAWN = "activity start to first frame drawn (am start -W TotalTime)"
+
+
+def die(message):
+    sys.exit(f"perf-compare: {message}")
+
+
+def header(args, system, build):
+    print(json.dumps({"perf": 1, "device": args.device, "system": system,
+                      "build": build, "refresh_hz": args.hz}), flush=True)
+
+
+def result(test, boundary, ms=None, failed=None):
+    row = {"test": test, "boundary": boundary}
+    row.update({"ms": round(ms, 1)} if failed is None else {"failed": failed})
+    print(json.dumps(row), flush=True)
+
+
+# --- launch ---
+
+def wait_for_window(events, wanted, deadline):
+    """True when Hyprland says a window of class `wanted` opened in time."""
+    data = b""
+    while (left := deadline - time.monotonic()) > 0:
+        events.settimeout(left)
+        try:
+            piece = events.recv(4096)
+        except socket.timeout:
+            break
+        if not piece:
+            die("Hyprland closed its event socket")
+        data += piece
+        *lines, data = data.split(b"\n")
+        for line in lines:
+            # openwindow>>ADDRESS,WORKSPACE,CLASS,TITLE
+            name, _, rest = line.decode(errors="replace").partition(">>")
+            fields = rest.split(",", 3)
+            if name == "openwindow" and len(fields) > 2 and fields[2] == wanted:
+                return True
+    return False
+
+
+def has_window(wanted):
+    out = subprocess.run(["hyprctl", "-j", "clients"], capture_output=True, text=True)
+    try:
+        return any(c.get("class") == wanted for c in json.loads(out.stdout))
+    except ValueError:
+        die("hyprctl gave no list of windows")
+
+
+def launch(args):
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not signature or not runtime:
+        die("no Hyprland session here: run it from a terminal on the phone")
+    path = f"{runtime}/hypr/{signature}/.socket2.sock"
+    command = shlex.split(args.app)
+    if not command:
+        die("--app needs a command")
+    header(args, "omamobile", os.uname().release)
+    for _ in range(args.runs):
+        if has_window(args.window_class):
+            die(f"a window of class {args.window_class} is open: close it first")
+        app = None
+        try:
+            with socket.socket(socket.AF_UNIX) as events:
+                events.connect(path)
+                start = time.monotonic()
+                try:
+                    app = subprocess.Popen(command, start_new_session=True,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError as e:
+                    die(f"{command[0]}: {e.strerror}")
+                opened = wait_for_window(events, args.window_class, start + args.timeout)
+                took = (time.monotonic() - start) * 1000
+        finally:
+            if app is not None:
+                # Only what this tool started: the group is the program's own
+                try:
+                    os.killpg(app.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    app.wait(5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(app.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    app.wait()
+        result(f"launch-cold:{args.window_class}", MAPPED, took,
+               None if opened else f"no window in {args.timeout:g} s")
+        time.sleep(args.pause)
+
+
+def adb(*command):
+    out = subprocess.run(["adb", "shell", shlex.join(command)], capture_output=True, text=True)
+    if out.returncode:
+        die(f"adb: {(out.stderr or out.stdout).strip()}")
+    return out.stdout
+
+
+def launch_android(args):
+    if not re.fullmatch(r"[\w.]+/[\w.$]+", args.app):
+        die("--app takes PACKAGE/ACTIVITY")
+    package = args.app.split("/")[0]
+    header(args, "android", adb("getprop", "ro.build.id").strip())
+    for _ in range(args.runs):
+        adb("am", "force-stop", package)
+        time.sleep(args.pause)
+        out = adb("am", "start", "-W", "-n", args.app)
+        took = re.search(r"^TotalTime: (\d+)$", out, re.M)
+        cold = re.search(r"^LaunchState: COLD$", out, re.M)
+        failed = None if took and cold else "no cold start reported"
+        result(f"launch-cold:{package}", DRAWN, float(took[1]) if took else None, failed)
+
+
+# --- report ---
+
+def load(path):
+    rows = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for number, line in enumerate(f, 1):
+                if line.strip():
+                    row = json.loads(line)
+                    if not isinstance(row, dict):
+                        raise ValueError("not an object")
+                    rows.append((number, row))
+    except OSError as e:
+        die(f"{path}: {e.strerror}")
+    except ValueError as e:
+        die(f"{path}: not JSON lines: {e}")
+    if not rows or rows[0][1].get("perf") != 1:
+        die(f"{path}: the first line doesn't describe a run")
+    head, tests = rows[0][1], {}
+    for key in ("device", "system", "build"):
+        if not head.get(key):
+            die(f"{path}: the first line has no {key}")
+    hz = head.get("refresh_hz")
+    if hz is not None and (isinstance(hz, bool) or not isinstance(hz, (int, float))
+                           or not math.isfinite(hz) or hz <= 0):
+        die(f"{path}: refresh_hz must be a positive finite number or null")
+    for number, row in rows[1:]:
+        ms = row.get("ms")
+        good = (isinstance(ms, (int, float)) and not isinstance(ms, bool)
+                and math.isfinite(ms) and ms >= 0)
+        if not row.get("test") or not row.get("boundary") or good == bool(row.get("failed")):
+            die(f"{path}:{number}: a try has test, boundary, and either ms or failed")
+        frames = row.get("frames", 0)
+        dropped = row.get("dropped", 0)
+        for name, value in (("frames", frames), ("dropped", dropped)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                die(f"{path}:{number}: {name} must be a non-negative integer")
+        t = tests.setdefault(row["test"], {"boundary": set(), "ms": [], "failed": 0,
+                                           "frames": 0, "dropped": 0})
+        t["boundary"].add(row["boundary"])
+        if good:
+            t["ms"].append(ms)
+        else:
+            t["failed"] += 1
+        t["frames"] += frames
+        t["dropped"] += dropped
+    return head, tests
+
+
+def p95(values):
+    """The nearest-rank 95th percentile: a time that was really measured."""
+    return sorted(values)[-(-95 * len(values) // 100) - 1]
+
+
+def verdict(heads, a, b, threshold):
+    """What the two sides of one test say, and how far the median moved."""
+    if a is None or b is None:
+        return "only in " + ("candidate" if a is None else "baseline"), None
+    if heads[0]["device"] != heads[1]["device"]:
+        return "not comparable: different devices", None
+    hz = [h.get("refresh_hz") for h in heads]
+    if None in hz or hz[0] != hz[1]:
+        return "not comparable: refresh rates differ or are unknown", None
+    if a["boundary"] != b["boundary"] or len(a["boundary"]) != 1:
+        return "not comparable: timed between different points", None
+    if min(len(a["ms"]), len(b["ms"])) < MIN_RUNS:
+        return f"too few good tries (need {MIN_RUNS})", None
+    was, now = statistics.median(a["ms"]), statistics.median(b["ms"])
+    frame_ms = 1000 / hz[0]
+    if abs(now - was) < frame_ms:
+        return "same", (now - was) / was * 100 if was else 0.0
+    if was == 0:
+        (a1, _, a3), (b1, _, b3) = (statistics.quantiles(t["ms"], n=4, method="inclusive")
+                                    for t in (a, b))
+        if a1 <= b3 and b1 <= a3:
+            return "noisy", None
+        return ("SLOWER" if now > 0 else "faster"), None
+    moved = (now - was) / was * 100
+    if abs(moved) < threshold:
+        return "same", moved
+    (a1, _, a3), (b1, _, b3) = (statistics.quantiles(t["ms"], n=4, method="inclusive")
+                                for t in (a, b))
+    if a1 <= b3 and b1 <= a3:
+        return "noisy", moved
+    return ("SLOWER" if moved > 0 else "faster"), moved
+
+
+def cell(t):
+    if t is None:
+        return "-"
+    out = f"{statistics.median(t['ms']):.0f} / {p95(t['ms']):.0f} ms" if t["ms"] else "no time"
+    out += f", {len(t['ms'])} tries"
+    if t["failed"]:
+        out += f", {t['failed']} failed"
+    if t["frames"]:
+        out += f", {t['dropped']} of {t['frames']} frames dropped"
+    return out
+
+
+def report(args):
+    (head_a, a), (head_b, b) = load(args.baseline), load(args.candidate)
+    rows = []
+    for test in sorted(a.keys() | b.keys()):
+        said, moved = verdict((head_a, head_b), a.get(test), b.get(test), args.threshold)
+        rows.append((test, said, moved))
+    # The biggest slowdowns first (unbounded percent above finite), then the rest by name
+    rows.sort(key=lambda r: (r[1] != "SLOWER",
+                             0 if r[1] == "SLOWER" and r[2] is None else 1,
+                             -(r[2] or 0) if r[1] == "SLOWER" else 0, r[0]))
+    for name, h in (("Baseline", head_a), ("Candidate", head_b)):
+        rate = f"{h['refresh_hz']:g} Hz" if h.get("refresh_hz") else "refresh rate unknown"
+        print(f"{name}: {h['device']}, {h['system']} {h['build']}, {rate}")
+    print("\n| Test | Baseline (median / p95) | Candidate (median / p95) | Result |")
+    print("| --- | --- | --- | --- |")
+    for test, said, moved in rows:
+        said += f" ({moved:+.0f} %)" if moved is not None else ""
+        print(f"| {test} | {cell(a.get(test))} | {cell(b.get(test))} | {said} |")
+    seen = {t.split(":")[0] for t in a.keys() | b.keys()}
+    print("\nUntested: " + (", ".join(t for t in WANTED if t not in seen) or "none"))
+    if args.fail_on_slower and any(r[1] == "SLOWER" for r in rows):
+        sys.exit(1)
+
+
+def positive(text):
+    value = float(text)
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError("must be above zero")
+    return value
+
+
+def count(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="mode", required=True)
+    for name, run in (("launch", launch), ("launch-android", launch_android)):
+        p = sub.add_parser(name)
+        p.set_defaults(run=run)
+        p.add_argument("--app", required=True)
+        if name == "launch":
+            p.add_argument("--class", dest="window_class", required=True)
+            p.add_argument("--timeout", type=positive, default=20)
+        p.add_argument("--device", required=True)
+        p.add_argument("--runs", type=count, default=10)
+        p.add_argument("--hz", type=positive)
+        p.add_argument("--pause", type=positive, default=2)
+    p = sub.add_parser("report")
+    p.set_defaults(run=report)
+    p.add_argument("baseline")
+    p.add_argument("candidate")
+    p.add_argument("--threshold", type=positive, default=20)
+    p.add_argument("--fail-on-slower", action="store_true")
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,69 @@
+From c9c207bfd3d389ad74d7ce723d244983c8b5fd0c Mon Sep 17 00:00:00 2001
+From: Mikhail Mlhcnn <mikhail@advnirr.org>
+Date: Wed, 23 Sep 2026 18:21:38 +0300
+Subject: [PATCH] panfrost: add the missing v11 cases to the arch switches
+
+pan_mod_get_handler(), pandecode_cs_binary() and pandecode_cs_trace() were
+not updated when v11 got wired up, so on a v11 GPU they hit
+UNREACHABLE("Unsupported arch") as soon as an image modifier is looked up
+or a command stream is dumped with PANVK_DEBUG=dump/trace. The v11
+variants they dispatch to are already built.
+
+Fixes: 9ff413aa28e ("panfrost: build v11 support")
+Assisted-by: Claude Code (Claude Opus 5.5)
+Reviewed-by: Aksel Hjerpbakk <aksel.hjerpbakk@arm.com>
+Reviewed-by: Christoph Pillmayer <christoph.pillmayer@arm.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44659>
+---
+ src/panfrost/genxml/decode_common.c | 6 ++++++
+ src/panfrost/lib/pan_mod.h          | 3 +++
+ 2 files changed, 9 insertions(+)
+
+diff --git a/src/panfrost/genxml/decode_common.c b/src/panfrost/genxml/decode_common.c
+index d09ea2156052..96ee55b0e8c7 100644
+--- a/src/panfrost/genxml/decode_common.c
++++ b/src/panfrost/genxml/decode_common.c
+@@ -446,6 +446,9 @@ pandecode_cs_binary(struct pandecode_context *ctx, uint64_t bin_gpu_va,
+    case 10:
+       pandecode_cs_binary_v10(ctx, bin_gpu_va, size);
+       break;
++   case 11:
++      pandecode_cs_binary_v11(ctx, bin_gpu_va, size);
++      break;
+    case 12:
+       pandecode_cs_binary_v12(ctx, bin_gpu_va, size);
+       break;
+@@ -472,6 +475,9 @@ pandecode_cs_trace(struct pandecode_context *ctx, uint64_t trace_gpu_va,
+    case 10:
+       pandecode_cs_trace_v10(ctx, trace_gpu_va, size, gpu_id);
+       break;
++   case 11:
++      pandecode_cs_trace_v11(ctx, trace_gpu_va, size, gpu_id);
++      break;
+    case 12:
+       pandecode_cs_trace_v12(ctx, trace_gpu_va, size, gpu_id);
+       break;
+diff --git a/src/panfrost/lib/pan_mod.h b/src/panfrost/lib/pan_mod.h
+index 971d20cc6d81..a898b583a03a 100644
+--- a/src/panfrost/lib/pan_mod.h
++++ b/src/panfrost/lib/pan_mod.h
+@@ -106,6 +106,7 @@ const struct pan_mod_handler *pan_mod_get_handler_v6(uint64_t modifier);
+ const struct pan_mod_handler *pan_mod_get_handler_v7(uint64_t modifier);
+ const struct pan_mod_handler *pan_mod_get_handler_v9(uint64_t modifier);
+ const struct pan_mod_handler *pan_mod_get_handler_v10(uint64_t modifier);
++const struct pan_mod_handler *pan_mod_get_handler_v11(uint64_t modifier);
+ const struct pan_mod_handler *pan_mod_get_handler_v12(uint64_t modifier);
+ const struct pan_mod_handler *pan_mod_get_handler_v13(uint64_t modifier);
+ const struct pan_mod_handler *pan_mod_get_handler_v14(uint64_t modifier);
+@@ -126,6 +127,8 @@ pan_mod_get_handler(unsigned arch, uint64_t modifier)
+       return pan_mod_get_handler_v9(modifier);
+    case 10:
+       return pan_mod_get_handler_v10(modifier);
++   case 11:
++      return pan_mod_get_handler_v11(modifier);
+    case 12:
+       return pan_mod_get_handler_v12(modifier);
+    case 13:
+-- 
+GitLab
+

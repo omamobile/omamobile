@@ -759,6 +759,7 @@ run_tcg() {
   PROC_DIR="$tcg_root/proc" \
   STATE_FILE="$tcg_root/run/state" \
   PERSIST_FILE="$tcg_root/run/persist" \
+  DISPLAY_LEVEL_FILE="$tcg_root/run/display-level" \
   LOG_FILE="$tcg_root/run/log" \
   SHUTDOWN_RECORD_FILE="$tcg_root/var/last-thermal-shutdown.json" \
   NOW_EPOCH_OVERRIDE="$now_s" \
@@ -912,6 +913,9 @@ grep -qx 'tier=WARM' "$tcg_root/run/state"
 grep -qx 'inhibit-charge' "$tcg_root/psy/max77779-charger/charge_behaviour"
 grep -qx '500000' "$tcg_root/psy/max77779-charger/input_current_limit"
 grep -qx '7' "$tcg_root/thermal/cooling_device0/cur_state"
+
+"$pkg_dir/test/display-cap.sh"
+"$pkg_dir/test/display-cap-random.py"
 
 echo "ok - omamobile-device-rango laguna-graphics-start, uwsm env.d, chromium-flags.conf, reboot-to, bluetooth coex/addr, and thermal-charger-guard"
 

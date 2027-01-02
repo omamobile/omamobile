@@ -14,6 +14,45 @@ GOODCONF=/etc/omamobile/modem-efs-good   # one line: name of the good set under 
 KEEP=${OMAMOBILE_EFS_KEEP:-12}
 FILES="modem_fs1 modem_fs2 modem_fsc modem_fsg oem_dycnvbk oem_stanvbk"
 QMI="qmicli -p -d qrtr://0"
+
+# Refuse a path that is a block or char device, lives under /dev, or
+# resolves onto a device node. Restore destinations must be regular
+# files in the userspace copy directory. EFS handling stays read-only
+# on those copies: this never opens a partition.
+refuse_if_partition() {
+	local p=$1 real parent preal
+	[ -n "$p" ] || { log "refusing empty path"; return 1; }
+	case $p in
+		/dev|/dev/*) log "refusing partition path $p"; return 1 ;;
+	esac
+	if [ -b "$p" ] || [ -c "$p" ]; then
+		log "refusing device node $p"
+		return 1
+	fi
+	if [ -e "$p" ] || [ -L "$p" ]; then
+		real=$(readlink -f -- "$p") || { log "cannot resolve $p"; return 1; }
+	else
+		parent=$(dirname -- "$p")
+		preal=$(readlink -f -- "$parent") || { log "cannot resolve parent of $p"; return 1; }
+		real=$preal/$(basename -- "$p")
+	fi
+	case $real in
+		/dev|/dev/*) log "refusing path $p resolved to $real"; return 1 ;;
+	esac
+	if [ -e "$real" ] || [ -L "$real" ]; then
+		if [ -b "$real" ] || [ -c "$real" ]; then
+			log "refusing path $p resolved to device $real"
+			return 1
+		fi
+	fi
+	return 0
+}
+
+# Tests source this file with OMAMOBILE_MODEM_LIB=1 to reach the guard.
+if [ "${OMAMOBILE_MODEM_LIB:-}" = 1 ]; then
+	return 0
+fi
+
 ipa_up() {
 	# The modem asserts on its first LTE bearer without an IPA data path, and a
 	# crashed boot can leave the copies bad. No IPA node or no probe: no modem.
@@ -42,6 +81,8 @@ next_seq() {
 snapshot() {
 	# Consistent snapshot of the live copies: fs1/fs2 hashes equal before and after the tar.
 	local d i a b ok="" ts
+	refuse_if_partition "$EFS" || return 1
+	refuse_if_partition "$SNAPS" || return 1
 	install -d -m 700 "$SNAPS"
 	for i in 1 2 3; do
 		# Date for people only; "nosync" while the clock is before 2024.
@@ -104,12 +145,18 @@ efs-prepare)
 	systemctl -q is-active omamobile-rmtfs.service && { log "rmtfs already running; refusing to restore"; exit 1; }
 	[ -r "$GOODCONF" ] || { log "no $GOODCONF"; exit 1; }
 	g=$GOODDIR/$(tr -cd 'A-Za-z0-9._-' < "$GOODCONF")
+	refuse_if_partition "$g" || exit 1
+	refuse_if_partition "$EFS" || exit 1
 	[ -s "$g/modem-efs.tar" ] && ( cd "$g" && sha256sum -c --quiet SHA256SUMS ) || { log "good set $(basename "$g") missing or fails its SHA256SUMS"; exit 1; }
 	snapshot prev-end || { log "no consistent prev-end snapshot; copies untouched"; exit 1; }
 	t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 	tar xf "$g/modem-efs.tar" -C "$t" || exit 1
 	src=$(cd "$t/modem-efs" && sha256sum $FILES) || exit 1
-	for f in $FILES; do cp "$t/modem-efs/$f" "$EFS/$f.new" && mv "$EFS/$f.new" "$EFS/$f" || exit 1; done
+	for f in $FILES; do
+		refuse_if_partition "$EFS/$f" || exit 1
+		refuse_if_partition "$EFS/$f.new" || exit 1
+		cp "$t/modem-efs/$f" "$EFS/$f.new" && mv "$EFS/$f.new" "$EFS/$f" || exit 1
+	done
 	sync
 	[ "$(cd "$EFS" && sha256sum $FILES)" = "$src" ] || { log "restore verify FAILED"; exit 1; }
 	log "restored good set $(basename "$g"): fs1 $(echo "$src" | awk '$2=="modem_fs1"{print substr($1,1,10)}') fs2 $(echo "$src" | awk '$2=="modem_fs2"{print substr($1,1,10)}')" ;;

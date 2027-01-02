@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+# Optional Orange France (MCC/MNC 208/01) mobile data profile.
+# The default dodge profile stays omamobile-cellular.nmconnection with
+# APN internet. Copy this file only when the SIM is Orange France.
+# Sources are in ORANGE-FR.md. IPv4 stays auto because Orange's
+# roaming protocol is IPv4v6; this matches the default profile's
+# [ipv4] + [ipv6] pattern with route-metric=700.
+# UNTESTED (needs phone).
+[connection]
+id=orange-fr-cellular
+type=gsm
+autoconnect=true
+autoconnect-priority=-5
+autoconnect-retries=0
+
+[gsm]
+apn=orange
+username=orange
+password=orange
+sim-operator-id=20801
+
+[ipv4]
+method=auto
+route-metric=700
+
+[ipv6]
+method=auto
+addr-gen-mode=stable-privacy
+route-metric=700

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-device-x00qd
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile device support for the ASUS Zenfone 5 (X00QD): storage guard, USB networking, native DSI/Adreno 509, and RAM Wi-Fi"
+arch=(aarch64)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+depends=(bash systemd omamobile-keyring i2c-tools qrtr rmtfs tqftpserv pd-mapper)
+provides=(omamobile-device)
+conflicts=(omamobile-device)
+backup=(etc/pacman.d/omamobile-mirrorlist)
+install=omamobile-device-x00qd.install
+
+build() {
+  :
+}
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  "$startdir/install" "$pkgdir"
+}

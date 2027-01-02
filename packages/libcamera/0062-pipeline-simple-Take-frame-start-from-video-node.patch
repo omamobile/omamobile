@@ -1,0 +1,74 @@
+From 5269a45f90b4ba9da8fd24d36c75ae3dcf1f0bea Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Thu, 31 Dec 2026 12:53:58 -0700
+Subject: [PATCH] pipeline: simple: Take frame start from the video node
+
+Let the simple pipeline handler take V4L2_EVENT_FRAME_SYNC from the
+capture video node when no subdevice emits it, for receivers where the
+receiver and DMA engine are one device such as MediaTek CAMSV. Inert with
+the current mtk-camsv driver, which does not queue the event yet; needed
+once CAMSV frame-start events are added so DelayedControls applies sensor
+exposure and gain at frame start.
+
+Based on Serlk/titan2-camera patch 0002.
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+Co-Authored-By: Serlk <22211586+Serlk@users.noreply.github.com>
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ src/libcamera/pipeline/simple/simple.cpp | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 1efdde2..5fb7e1f 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -345,7 +345,7 @@ public:
+ 	std::list<Entity> entities_;
+ 	std::unique_ptr<CameraSensor> sensor_;
+ 	V4L2VideoDevice *video_;
+-	V4L2Subdevice *frameStartEmitter_;
++	V4L2Device *frameStartEmitter_;
+ 
+ 	std::vector<Configuration> configs_;
+ 	std::map<PixelFormat, std::vector<const Configuration *>> formats_;
+@@ -693,6 +693,17 @@ int SimpleCameraData::init()
+ 		break;
+ 	}
+ 
++	/*
++	 * Otherwise, the capture video node may signal the frame start
++	 * itself, when the receiver and the DMA engine are one device.
++	 */
++	if (!frameStartEmitter_ && video_->supportsFrameStartEvent()) {
++		LOG(SimplePipeline, Debug)
++			<< "Using frameStart signal from video node "
++			<< video_->deviceNode();
++		frameStartEmitter_ = video_;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -1691,7 +1702,7 @@ int SimplePipelineHandler::start(Camera *camera, const ControlList *controls)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+ 	V4L2VideoDevice *video = data->video_;
+-	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
++	V4L2Device *frameStartEmitter = data->frameStartEmitter_;
+ 	int ret;
+ 
+ 	data->startControls_.reset();
+@@ -1771,7 +1782,7 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
+ {
+ 	SimpleCameraData *data = cameraData(camera);
+ 	V4L2VideoDevice *video = data->video_;
+-	V4L2Subdevice *frameStartEmitter = data->frameStartEmitter_;
++	V4L2Device *frameStartEmitter = data->frameStartEmitter_;
+ 
+ 	if (frameStartEmitter) {
+ 		frameStartEmitter->setFrameStartEnabled(false);
+-- 
+2.98.0
+

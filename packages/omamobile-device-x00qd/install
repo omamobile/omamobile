@@ -1,0 +1,55 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Stage omamobile-device-x00qd into DESTDIR.
+#   ./install DESTDIR
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+destination=${1:?Usage: ./install DESTDIR}
+[[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+
+install -Dm755 bin/omamobile-x00qd-diag \
+  "$destination/usr/bin/omamobile-x00qd-diag"
+install -Dm755 bin/x00qd-display-init \
+  "$destination/usr/bin/x00qd-display-init"
+install -Dm755 bin/x00qd-wifi-init \
+  "$destination/usr/bin/x00qd-wifi-init"
+install -Dm644 hypr/device.lua \
+  "$destination/usr/share/omamobile/hypr/device.lua"
+install -Dm644 vendor/udev/rules.d/10-omamobile-storage.rules \
+  "$destination/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+install -Dm644 vendor/udev/rules.d/70-omamobile-x00qd-gpu.rules \
+  "$destination/usr/lib/udev/rules.d/70-omamobile-x00qd-gpu.rules"
+install -Dm644 vendor/sysctl.d/20-x00qd-quiet.conf \
+  "$destination/usr/lib/sysctl.d/20-x00qd-quiet.conf"
+install -Dm644 vendor/systemd/network/20-usb-gadget.network \
+  "$destination/usr/lib/systemd/network/20-usb-gadget.network"
+install -Dm644 vendor/systemd/logind.conf.d/10-omamobile-power-key.conf \
+  "$destination/usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf"
+install -Dm644 vendor/systemd/sleep.conf.d/10-omamobile.conf \
+  "$destination/usr/lib/systemd/sleep.conf.d/10-omamobile.conf"
+install -Dm644 vendor/systemd/zram-generator.conf.d/10-x00qd-lz4.conf \
+  "$destination/usr/lib/systemd/zram-generator.conf.d/10-x00qd-lz4.conf"
+install -Dm644 vendor/systemd/system/x00qd-display-init.service \
+  "$destination/usr/lib/systemd/system/x00qd-display-init.service"
+install -Dm644 vendor/systemd/system/sddm.service.d/10-x00qd-display.conf \
+  "$destination/usr/lib/systemd/system/sddm.service.d/10-x00qd-display.conf"
+install -Dm644 vendor/systemd/system/rmtfs.service.d/10-omamobile-x00qd.conf \
+  "$destination/usr/lib/systemd/system/rmtfs.service.d/10-omamobile-x00qd.conf"
+install -Dm644 vendor/systemd/system/x00qd-wifi-init.service \
+  "$destination/usr/lib/systemd/system/x00qd-wifi-init.service"
+install -Dm644 vendor/NetworkManager/conf.d/10-omamobile-usb.conf \
+  "$destination/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+install -Dm644 vendor/NetworkManager/conf.d/20-x00qd-wifi.conf \
+  "$destination/usr/lib/NetworkManager/conf.d/20-x00qd-wifi.conf"
+install -Dm644 vendor/modprobe.d/omamobile-x00qd.conf \
+  "$destination/usr/lib/modprobe.d/omamobile-x00qd.conf"
+install -Dm644 vendor/environment.d/20-omamobile-x00qd.conf \
+  "$destination/usr/lib/environment.d/20-omamobile-x00qd.conf"
+install -Dm644 device.conf \
+  "$destination/usr/share/omamobile/device.conf"
+install -Dm644 etc/omamobile-mirrorlist \
+  "$destination/etc/pacman.d/omamobile-mirrorlist"
+install -Dm644 LICENSE \
+  "$destination/usr/share/licenses/omamobile-device-x00qd/LICENSE"
+install -Dm644 version \
+  "$destination/usr/share/omamobile/device-x00qd/version"

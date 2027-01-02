@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=ASUS Zenfone 5 (X00QD) WCN3990 RAM-only Wi-Fi initialization
+After=systemd-udevd.service NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/x00qd-wifi-init
+
+[Install]
+WantedBy=multi-user.target

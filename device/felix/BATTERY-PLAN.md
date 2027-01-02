@@ -38,8 +38,8 @@ On `omamobile-felix-reboot-mode`:
   next to husky's.
 - `gs201-felix.dts`: USI15 and the secondary cell's `fuel-gauge@36`;
   `kernel/configs/omamobile.config`: `CONFIG_BATTERY_MAX1720X=m`.
-- `max1720x_battery.c`: clear the alert bits instead of setting them
-  (upstream since 4ad5c726706f).
+- `max1720x_battery.c`: clear the alert bits instead of setting them (the
+  bug is in mainline since 4ad5c726706f).
 
 ## Gates
 

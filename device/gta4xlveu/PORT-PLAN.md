@@ -14,10 +14,11 @@ The descriptor stays on `BOOT_METHOD=ram-only` with empty `BOOT_IMAGES` and
    the partitions an installer may write (`boot`; `dtbo` is an open question, as
    Samsung's ABL needs an overlay that fits the mainline device tree), the way
    into Download Mode by the buttons, and the forced restart.
-2. The backup completed with the four partitions it lacks
+2. Done 2026-12-27: the backup completed with the four partitions it lacked
    ([notes](NOTES.md#boot-chain-and-what-is-on-the-tablet-contributingmd-31)).
-3. The stock firmware for the installed bootloader downloaded and checked again,
-   and the way back to stock written down step by step and rehearsed.
+3. The stock firmware for the installed bootloader downloaded and checked again
+   (done 2026-12-27), and the way back to stock written down step by step and
+   rehearsed (not done).
 4. The shared storage guard working on this tablet, in place of its own.
 5. A decision between fastboot and Download Mode as the install route. The bootloader
    answers `fastboot getvar`; whether `fastboot boot` and `fastboot flash` work, and

@@ -63,9 +63,10 @@ one acquisition. SELinux denied access to the runtime link flags.
 The trace establishes the path taken during that run. Persistent
 supplier identity and physical isolation remain unproven.
 
-The trial records list each attempt as separately approved. Each
-fixture boot followed a fresh verified nine-partition backup. All
-attempts returned to stock A.
+Adrien Lacombe separately approved each v106–v115 attempt, including
+the first v108 rescue and its retry. The [individual records](https://github.com/adrienlacombe/omarchy-mobile/commit/15d47d46f297a55a29e07bf51b1e933ce0bdc569)
+name the approver. Each of the ten fixture boots followed a fresh
+verified nine-partition backup. All attempts returned to stock A.
 
 **Mainline.** Check ownership before each acquisition, including
 reuse, and balance each reference independently. During rollback,

@@ -6,9 +6,10 @@ model `24091RPADC`, the Chinese version, with 8 GB of RAM and 128 GB of UFS. Wha
 run or read on that tablet, and the date says when; an inference is marked [I]. Nothing here names
 the tablet: no serial, MAC addresses or network names.
 
-**Where the port stands:** the shared `initramfs/init` runs from memory with `fastboot boot`, with
-every partition read-only. There is no Arch root yet, so no Omarchy session. `device.conf` is
-`ram-only`: `bin/omamobile` and `tools/install-phone` refuse the tablet.
+**Where the port stands:** linux-omamobile's own kernel starts from memory in two stages, with the boot screen, the
+keys and USB ([BRINGUP-M1.md](BRINGUP-M1.md)). The shared `initramfs/init` has also run from memory, with every partition
+read-only, on an older kernel that carries the whole port ("Kernel" below). There is no Arch root yet, so no Omarchy
+session. `device.conf` is `ram-only`: `bin/omamobile` and `tools/install-phone` refuse the tablet.
 
 ## Hardware
 
@@ -29,13 +30,19 @@ Two traps for other units:
   one (`o81_42_02_0b`, this unit). In the stock dtbo of `OS2.0.206.0.VOYCNXM` the two nodes differ only
   in the panel's on-command, its ID and its name. The kernel below selects the CSOT command sequence.
   The touch firmware is per panel vendor as well.
-- **Memory size.** The device tree is built into the kernel, so the bootloader doesn't correct it. On this
+- **Memory size.** A device tree that is built into the kernel is not corrected by the bootloader. (The two-stage image
+  copies the bootloader's map at every boot instead.) On this
   8 GB unit stock's kernel log shows memory ending at `0x9ffffffff`. A device tree written for the
   12 GB model reaches `0xb00000000` and hands the kernel 4 GiB that doesn't exist.
 
 ## Kernel
 
-Outside linux-omamobile: [`7z0423arsenova/linux`, branch `muyu-v7.4-rc3`](https://github.com/7z0423arsenova/linux/tree/muyu-v7.4-rc3)
+The port moves to linux-omamobile in batches. The first,
+[linux-omamobile#513](https://github.com/omamobile/linux-omamobile/pull/513), has the SoC's clocks, pins, interconnect and
+device tree, and the board with the boot screen, the keys and USB 2.0.
+
+The whole port, which the entries of 2026-12-25 are about, is outside it:
+[`7z0423arsenova/linux`, branch `muyu-v7.4-rc3`](https://github.com/7z0423arsenova/linux/tree/muyu-v7.4-rc3)
 at `4225b5d65ab9`, Linux 7.4-rc3 plus 41 commits:
 
 - 36 from [yym108/xiaomi-pad-7-pro-mainline-linux](https://github.com/yym108/xiaomi-pad-7-pro-mainline-linux)
@@ -48,8 +55,8 @@ at `4225b5d65ab9`, Linux 7.4-rc3 plus 41 commits:
 Config: that port's `kernel/muyu_slim.config`, then [`kernel.config`](kernel.config). The image that ran
 also had game controller and container options on, which this test doesn't use.
 
-What keeps it out of linux-omamobile for now: the tree is based on 7.4-rc3 and linux-omamobile on
-7.3-rc6, and the 36 commits carry no `Signed-off-by:` from their author.
+It is based on 7.4-rc3 and linux-omamobile on 7.3-rc6. The author of the 36 commits
+[signed them off](https://github.com/omamobile/omamobile/pull/1582#issuecomment-8172400030) on 2026-12-29.
 
 ## Boot chain
 
@@ -59,7 +66,10 @@ What keeps it out of linux-omamobile for now: the tree is based on 7.4-rc3 and l
 - **`fastboot boot` takes a header-v4 image** on the unlocked bootloader. The image has a kernel and no
   ramdisk: the `Image` with the DTB appended, OS version 14.0.0 and patch level 2025-08, as in stock's
   `boot`.
-- **Everything is inside the `Image`.** The initramfs is built in (`CONFIG_INITRAMFS_FORCE` ignores the
+- **Two stages.** The image of [BRINGUP-M1.md](BRINGUP-M1.md) needs no change to the kernel: a first kernel runs on stock's
+  device tree, copies the bootloader's memory map into ours and starts the real one with `kexec`.
+- **The image of 2026-12-25 had everything inside the `Image`.** The initramfs is built in (`CONFIG_INITRAMFS_FORCE`
+  ignores the
   bootloader's), the command line is forced, and `setup_machine_fdt()` reads a device tree linked into the
   kernel instead of the bootloader's. So stock's `dtbo` and `vendor_boot` stay as they are.
 - **A plain image on `boot_b` doesn't start.** Stock's `vbmeta` has a chain descriptor for `boot` (and for
@@ -91,6 +101,49 @@ SHA-256 sums. The copy is kept off GitHub.
 `ddr`; `sde` both slots' `boot`, `init_boot`, `vendor_boot`, `dtbo`, `vbmeta`, `modem` and bootloader firmware; `sdf`
 `modemst1`, `modemst2`, `fsg`, `fsc` and `persist`. With `boot_b` on `sde`, a slot-B install needs
 `UFS_RW_LUNS="sde"`.
+
+## 2026-12-30: linux-omamobile's kernel, in two stages
+
+`fastboot boot` of three images, each with the kernel of
+[linux-omamobile#513](https://github.com/omamobile/linux-omamobile/pull/513) at `919cd34404d2`, unchanged
+(`7.3.0-rc6-muyu-m1+`). Nothing was flashed. The first two had a test system in stage 2 that reports over USB, so their
+stage 2 was built with some more options (USB gadget, power key, reboot reason); the third is what
+[`chainload/build`](chainload/build) makes.
+
+| Item | With the purgatory's check | Without it | From `chainload/build` |
+| --- | --- | --- | --- |
+| SHA-256 of `boot.img` | `4643edf40f8b…` | `93a87cc61f28…` | `a9f02b5b77d9…` |
+| Memory regions copied by stage 1 | 18 | 18 | not read |
+| Stage 1, until the jump | 0.68 s | 0.37 s | not read |
+| USB network answers after `fastboot boot` | 22 s | 4 s | no USB in this image |
+
+- **The purgatory's check costs about 18 s.** Between the two kernels it hashes the second one, its initramfs and its device
+  tree again, with the caches off. The first two images also differ in a few options, but the time isn't in the kernels:
+  stage 1 jumps after 0.68 and 0.37 s, and stage 2 has its USB gadget 0.2 s after its start in both. Stage 1 has no
+  device that writes to memory, and a mismatch would only make it hang, so stage 1 uses `--no-checks`.
+- **The bootloader's ramdisk:** it gives stage 1 an lz4 ramdisk of 22 MB that isn't in our image, stock's from
+  `vendor_boot` [I]. Stage 1 ignores it (`CONFIG_INITRAMFS_FORCE`).
+- **Stage 1's log** is in stock's ramoops region, and stage 2 finds it in `pstore`. After a restart into the installed
+  system the region was empty, in the one case where I looked.
+- **Stage 2:** 8 CPUs at up to 2016, 2803 and 2918 MHz, 7.24 GiB of memory, the console on the panel at 3200x2136, the power
+  and volume keys registered, USB at high speed, 37 temperature zones between 27 and 37 C, no error in the log. PSCI's
+  OS-initiated mode works after `kexec`: the cluster entered its idle state 274 times in the first half minute, and the
+  firmware refused 11 more tries.
+- **The keys** were pressed by hand on the first version of linux-omamobile#513, in a test system that started without
+  stage 1: a local change had built the device tree into the kernel. Power and both volume keys arrive.
+- **Restart into fastboot** from stage 2 works with `CONFIG_NVMEM_REBOOT_MODE`: fastboot answered 7 s later.
+- **The image from `chainload/build`** showed its title, `8 of 8` CPUs, `0` disks and the countdown on the panel.
+- **Twice more in the evening**, with the second version of linux-omamobile#513 (tree `9470baa0723c`) and the test
+  system, at 20:26 with the scripts as they are now (`boot.img` `289f7e3c24d5…`): the test system reports the same as
+  above, USB after 4 s. Nobody looked at the screen in these two. At rest the cluster spent 91 % of 12 seconds in its
+  idle state (101 entries, none refused). The error detection of the last level cache (`qcom_edac`) starts, gets its
+  interrupt, and counts no errors.
+- **Once more on 2026-12-31**, after linux-omamobile#513 was rebased onto `3f8b3272b8b2` (tree `19635a56eda5`, `boot.img`
+  `216a0e8b8ec3…`), with the same scripts and test system: the same parts work, and the kernel log has the same lines as the
+  evening before. USB answered after 4 s. At rest the cluster spent 92 % of 12 seconds in its idle state (115 entries, none
+  refused). Nobody looked at the screen.
+- **When stage 1 fails**, it logs why and restarts after 20 seconds. Tried in QEMU with a device tree without a memory node
+  and with a `/proc` that can't be mounted, not on the tablet.
 
 ## 2026-12-25: memory-only first light
 
@@ -143,7 +196,8 @@ Omamobile does yet.
 
 ## Not tested, and next steps
 
-- **Not tested:** an Arch root and the Omarchy session, the buttons, pairing, sound by ear, sensors, cameras, suspend,
+- **Not tested:** an Arch root and the Omarchy session, pairing, sound by ear, sensors, cameras, suspend,
   the charging rate, the fingerprint sensor, any other unit, the Tianma panel, the 12 GB model.
-- **Next:** an NFS root (`OMAMOBILE_NFSROOT`), which still writes nothing to the tablet. The kernel needs `CONFIG_NFS_FS` for it.
+- **Next:** the display, the GPU, touch and Wi-Fi for linux-omamobile, one pull request each; then an NFS root
+  (`OMAMOBILE_NFSROOT`), which still writes nothing to the tablet. The kernel needs `CONFIG_NFS_FS` for it.
 - **Before any slot-B install:** a §3.1 entry for the tablet, `boot` with an AVB footer, and the slot flag in the GPT.

@@ -66,5 +66,5 @@ wait(1100)
 assert len(heard) == n, 'heard after the switch went off'
 open(SWITCH, 'w').close()
 call(other, 'ClaimGesture', 'pickup')
-other.close_sync()                   # leaving the bus ends the claim too
-wait(700)
+wait(700)                            # detections run: the log no longer ends in "stopped"
+other.close_sync()                   # leaving the bus ends the claim too: test/all sees that the detections stop

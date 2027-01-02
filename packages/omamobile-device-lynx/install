@@ -18,6 +18,10 @@ install -Dm644 vendor/systemd/system/omamobile-boot-success.service \
 install -d "$destination/usr/lib/systemd/system/multi-user.target.wants"
 ln -sfn ../omamobile-boot-success.service \
   "$destination/usr/lib/systemd/system/multi-user.target.wants/omamobile-boot-success.service"
+# The one switch for the modem stack at boot; the units it wants are skipped
+# until the modem is provisioned. Off: systemctl mask omamobile-modem-boot.target
+ln -sfn ../omamobile-modem-boot.target \
+  "$destination/usr/lib/systemd/system/multi-user.target.wants/omamobile-modem-boot.target"
 install -Dm755 bin/omamobile-usb-rescue "$destination/usr/bin/omamobile-usb-rescue"
 install -Dm644 vendor/systemd/system/omamobile-usb-rescue.service \
   "$destination/usr/lib/systemd/system/omamobile-usb-rescue.service"
