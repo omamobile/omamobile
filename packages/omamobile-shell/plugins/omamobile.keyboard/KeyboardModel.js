@@ -11,7 +11,11 @@
 // (and a second double tap could re-show it on the way: "random"). So the
 // plugin remembers that it showed the keyboard, and puts such a keyboard
 // away when the home screen comes up. A keyboard squeekboard showed on its
-// own is left to squeekboard, which hides it when the field goes away.
+// own is squeekboard's to hide when the field goes away. That doesn't always
+// happen on the way home (seen on a Pixel 6a, going home from a terminal),
+// so one that was up when the home screen came and hasn't gone LEFT_OVER_MS
+// later is put away too. Only one that was up already: a keyboard that shows
+// at home belongs to a field there, such as the drawer's search.
 
 // Whether the keyboard is still one shown by hand after a visibility report
 // from omamobile-osk-watch: hiding ends it, showing keeps what we knew.
@@ -32,6 +36,49 @@ function homeOnScreen(workspace) {
 // arriving after it) doesn't matter.
 function shouldHide(shownByHand, visible, home) {
   return !!(shownByHand && visible && home)
+}
+
+// Asked when the home screen comes up, and again LEFT_OVER_MS later if the
+// keyboard didn't change in between.
+var LEFT_OVER_MS = 400
+
+function mayBeLeftOver(visible, home) {
+  return !!(visible && home)
+}
+
+// The workspace to give that keyboard back on: the app's, left for another,
+// empty one. 0 when the app closed instead (home is its own workspace, now
+// empty, or its workspace has no windows left): whatever opens there next is
+// another app.
+function leftOpenOn(lastAppWorkspace, homeWorkspace, windows) {
+  return lastAppWorkspace > 0 && lastAppWorkspace !== homeWorkspace && windows.length > 0 ? lastAppWorkspace : 0
+}
+
+// A window's address, with or without 0x.
+function windowAddress(address) {
+  return String(address || "").trim().replace(/^0x/, "").toLowerCase()
+}
+
+// The addresses of a workspace's windows, and whether one is among them (the
+// one a closewindow event names). When one of them closes, the keyboard is
+// forgotten. The address alone wouldn't tell a later window from the app's:
+// Hyprland's are pointers and come up again.
+function windowsOn(workspaces, id) {
+  var list = (workspaces && workspaces.values) || []
+  for (var i = 0; i < list.length; i++) {
+    if (!list[i] || list[i].id !== id || !list[i].toplevels) continue
+    return (list[i].toplevels.values || []).map(function(w) { return windowAddress(w && w.address) })
+  }
+  return []
+}
+function holdsWindow(windows, address) {
+  return windows.indexOf(windowAddress(address)) >= 0
+}
+
+// Back on that workspace first, with no other app in between (a change of
+// app moves the focus, and squeekboard follows it again).
+function shouldRestore(leftOpen, workspace, visible) {
+  return leftOpen > 0 && workspace === leftOpen && !visible
 }
 
 // The pill's double tap: show the keyboard when it is down, hide it when
@@ -97,6 +144,9 @@ function addRows(listing) {
 
 if (typeof module !== "undefined") {
   module.exports = { shownByHandAfter: shownByHandAfter, homeOnScreen: homeOnScreen, shouldHide: shouldHide,
+                     LEFT_OVER_MS: LEFT_OVER_MS, mayBeLeftOver: mayBeLeftOver,
+                     leftOpenOn: leftOpenOn, shouldRestore: shouldRestore,
+                     windowsOn: windowsOn, holdsWindow: holdsWindow,
                      TOGGLE_SETTLE_MS: TOGGLE_SETTLE_MS, toggleTarget: toggleTarget,
                      parseListing: parseListing, languageRows: languageRows, addRows: addRows }
 }

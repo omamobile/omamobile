@@ -41,7 +41,40 @@ test("the order doesn't matter: shown by hand just after home came up", () => {
   assert.deepStrictEqual(p.calls, [true, false])
 })
 
-test("a keyboard squeekboard showed for a text field is left to squeekboard", () => {
+test("a field's keyboard still up a moment after home came is left over", () => {
+  assert.strictEqual(M.mayBeLeftOver(true, true), true)
+  assert.strictEqual(M.mayBeLeftOver(false, true), false)   // squeekboard hid it
+  assert.strictEqual(M.mayBeLeftOver(true, false), false)   // an app is in front
+  assert(M.LEFT_OVER_MS >= 200 && M.LEFT_OVER_MS <= 1000)
+})
+
+test("a left over keyboard comes back with its app, and only with it", () => {
+  const left = M.leftOpenOn(9, 16, ["aa"])
+  assert.strictEqual(left, 9)
+  assert.strictEqual(M.shouldRestore(left, 9, false), true)
+  assert.strictEqual(M.shouldRestore(left, 9, true), false)   // it is up already
+  assert.strictEqual(M.shouldRestore(left, 8, false), false)  // another app
+  assert.strictEqual(M.shouldRestore(0, 9, false), false)     // nothing left over
+  assert.strictEqual(M.leftOpenOn(9, 9, ["aa"]), 0)           // the app closed
+  assert.strictEqual(M.leftOpenOn(9, 16, []), 0)              // and here too
+  assert.strictEqual(M.leftOpenOn(0, 1, ["aa"]), 0)
+})
+
+test("the windows of the app's workspace, and a closing one among them", () => {
+  const ws = { values: [{ id: 1, toplevels: { values: [{ address: "55aa01" }, { address: "0x55AA02" }] } },
+                        { id: 2, toplevels: { values: [] } }] }
+  const windows = M.windowsOn(ws, 1)
+  assert.deepStrictEqual(windows, ["55aa01", "55aa02"])
+  assert.deepStrictEqual(M.windowsOn(ws, 2), [])
+  assert.deepStrictEqual(M.windowsOn(ws, 7), [])
+  assert.deepStrictEqual(M.windowsOn(null, 1), [])
+  assert.strictEqual(M.holdsWindow(windows, "55aa02"), true)
+  assert.strictEqual(M.holdsWindow(windows, "0x55aa01"), true)
+  assert.strictEqual(M.holdsWindow(windows, "55aa03"), false)
+  assert.strictEqual(M.holdsWindow([], "55aa01"), false)
+})
+
+test("a keyboard squeekboard showed for a text field gets its moment to go by itself", () => {
   const p = plugin()
   p.report(true)              // a field took focus
   p.goHome(true)

@@ -199,10 +199,61 @@ Item {
     setVisible(false)
   }
   onOskOpenChanged: {
+    // It went away by itself, or a field on the home screen (the drawer's
+    // search) has just shown it: nothing is left over.
+    leftOver.stop()
     shownByHand = KeyboardModel.shownByHandAfter(shownByHand, oskOpen)
     checkHome()
   }
-  onHomeOnScreenChanged: checkHome()
+  onHomeOnScreenChanged: {
+    checkHome()
+    if (KeyboardModel.mayBeLeftOver(oskOpen, homeOnScreen)) leftOver.restart()
+    else leftOver.stop()
+  }
+
+  // A text field's keyboard that was up on the way home and is still up a
+  // moment later (KeyboardModel.js): put it away.
+  Timer {
+    id: leftOver
+    interval: KeyboardModel.LEFT_OVER_MS
+    onTriggered: {
+      if (!KeyboardModel.mayBeLeftOver(root.oskOpen, root.homeOnScreen)) return
+      console.log("omamobile.keyboard: home screen up, hiding the keyboard an app left open")
+      root.leftOpenWindows = KeyboardModel.windowsOn(Hyprland.workspaces, root.lastAppWorkspace)
+      root.leftOpenOn = KeyboardModel.leftOpenOn(root.lastAppWorkspace, root.workspaceId, root.leftOpenWindows)
+      root.setVisible(false)
+    }
+  }
+
+  // The app whose keyboard that was never saw its field lose focus, so going
+  // back to it brings no keyboard by itself: show it again there, once. As
+  // squeekboard's own, not by hand, so the next way home does the same.
+  readonly property int workspaceId: Hyprland.focusedWorkspace ? Hyprland.focusedWorkspace.id : 0
+  // In one binding, not from homeOnScreen: that one updates after workspaceId,
+  // and home would pass for an app in between.
+  readonly property int appWorkspace: !Hyprland.focusedWorkspace || KeyboardModel.homeOnScreen(Hyprland.focusedWorkspace)
+    ? 0 : Hyprland.focusedWorkspace.id
+  property int lastAppWorkspace: 0
+  property int leftOpenOn: 0
+  property var leftOpenWindows: []
+  onAppWorkspaceChanged: {
+    if (appWorkspace <= 0) return
+    var show = KeyboardModel.shouldRestore(leftOpenOn, appWorkspace, oskOpen)
+    leftOpenOn = 0
+    lastAppWorkspace = appWorkspace
+    if (!show) return
+    console.log("omamobile.keyboard: back in the app, showing its keyboard again")
+    setVisible(true)
+    shownByHand = false
+  }
+  // That app closed from the home screen (Recents): the next one to open gets
+  // its workspace number, and not its keyboard.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (event.name === "closewindow" && KeyboardModel.holdsWindow(root.leftOpenWindows, event.data)) root.leftOpenOn = 0
+    }
+  }
 
   Process {
     id: oskWatch

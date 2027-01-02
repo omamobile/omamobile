@@ -596,7 +596,9 @@ k=plugins/omamobile.keyboard/Keyboard.qml
 grep -c 'import "KeyboardModel.js" as KeyboardModel' "$k" >/dev/null || fail "the keyboard plugin imports its model"
 grep -c 'readonly property bool homeOnScreen: KeyboardModel.homeOnScreen(Hyprland.focusedWorkspace)' "$k" >/dev/null || fail "the keyboard plugin follows the home screen"
 grep -c 'if (!KeyboardModel.shouldHide(shownByHand, oskOpen, homeOnScreen)) return' "$k" >/dev/null || fail "the keyboard plugin hides by the model's rule"
-grep -c 'onHomeOnScreenChanged: checkHome()' "$k" >/dev/null && grep -c 'shownByHand = KeyboardModel.shownByHandAfter(shownByHand, oskOpen)' "$k" >/dev/null \
+grep -c 'if (KeyboardModel.mayBeLeftOver(oskOpen, homeOnScreen)) leftOver.restart()' "$k" >/dev/null || fail "a keyboard an app left open is checked when home comes up"
+grep -c 'if (!KeyboardModel.mayBeLeftOver(root.oskOpen, root.homeOnScreen)) return' "$k" >/dev/null || fail "and put away only if it is still up over home"
+grep -A1 'onHomeOnScreenChanged: {' "$k" | grep -cx '    checkHome()' >/dev/null && grep -c 'shownByHand = KeyboardModel.shownByHandAfter(shownByHand, oskOpen)' "$k" >/dev/null \
   || fail "the rule is checked when the home screen or the keyboard changes"
 grep -A3 'function setVisible(visible) {' "$k" | grep -c 'shownByHand = visible' >/dev/null || fail "showing by hand is remembered"
 grep -c 'var show = KeyboardModel.toggleTarget(oskOpen, lastRequest, Date.now() - lastRequestAt)' "$k" >/dev/null || fail "a second double tap hides the keyboard, even before the first show is reported"
@@ -604,6 +606,14 @@ if command -v node >/dev/null; then
   node test/keyboard-model.js >/dev/null || { node test/keyboard-model.js; fail "keyboard model"; }
 fi
 pass "a keyboard shown by hand goes away on the home screen"
+rc=0; out=$(bash test/keyboard-left-open 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "a keyboard an app left open # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" | grep -vE '^(PASS|QDEBUG)' >&2; fail "a keyboard an app left open (test/keyboard-left-open)"
+else
+  pass "a keyboard an app left open is put away on the home screen and comes back with that app only"
+fi
 
 # The keyboard in the Omarchy theme and its action row (Mic, Paste, Emoji,
 # Hide): the stylesheet from a sample theme, the layouts as

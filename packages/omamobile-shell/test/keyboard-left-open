@@ -1,0 +1,42 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The keyboard an app left open on the way home (omamobile.keyboard),
+# offscreen in qmltestrunner: the real Keyboard.qml with Quickshell, Hyprland
+# and the language sheet's window stubbed. It is put away over the home
+# screen and comes back with its app, never with another one that opens on
+# the same workspace. No compositor, no Quickshell. Exits 77 without
+# qmltestrunner.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+plugin=$here/../plugins/omamobile.keyboard
+runner=$(command -v qmltestrunner6 || command -v /usr/lib/qt6/bin/qmltestrunner || command -v /usr/lib64/qt6/bin/qmltestrunner || command -v qmltestrunner || true)
+[[ -n $runner ]] || { echo "keyboard-left-open: no qmltestrunner" >&2; exit 77; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/keyboard" "$work/omamobile.back"
+cp "$plugin/Keyboard.qml" "$plugin/KeyboardModel.js" "$work/keyboard/"
+cat > "$work/keyboard/LanguageWindow.qml" <<'QML'
+import QtQuick
+QtObject {
+  property bool opened: false
+  property var listing: null
+  signal picked(string name)
+  signal removed(string name)
+  signal dismissed()
+  function back() { return false }
+}
+QML
+cat > "$work/omamobile.back/BackLinkClient.qml" <<'QML'
+import QtQuick
+QtObject {
+  property string name: ""
+  property string tier: ""
+  property var handler: null
+  property bool active: false
+}
+QML
+cp "$here/keyboard-left-open.qml" "$work/tst_keyboard_left_open.qml"
+
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
+exec "$runner" -import "$here/qml-stubs" -input "$work/tst_keyboard_left_open.qml"
