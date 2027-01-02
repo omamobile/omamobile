@@ -5,12 +5,21 @@
 #
 #   omamobile-set-pin           open a terminal to set or change it
 #   omamobile-set-pin --type    print this user's choice: pin or password
-#   omamobile-set-pin --change  change the PIN with no terminal UI: reads the
-#                               current, new and new-again PIN on stdin, one
-#                               per line, and hands them to passwd. For
-#                               callers that have their own page (Settings)
-#                               and for the tests. It doesn't record the
-#                               PIN-or-password choice or touch the toggles.
+#   omamobile-set-pin --change [pin|password]
+#                               change it with no terminal UI: reads the
+#                               current, the new and the new one again on
+#                               stdin, one per line, and hands them to
+#                               passwd. For callers that have their own page
+#                               (Settings) and for the tests. With a type,
+#                               the choice is recorded once passwd has
+#                               changed it. Without one the new one is a PIN
+#                               and nothing is recorded.
+#   omamobile-set-pin --check   reads the current one on stdin and says
+#                               whether it is right; changes nothing
+# Exit status of --change and --check: 0 done, 75 unknown (it may or may not
+# have changed), 76 the current one is wrong, 77 the current one is right but
+# passwd didn't take the new one, 78 changed but the choice could not be
+# saved, others: nothing changed.
 # (A phone without one is pointed here by omamobile-onboarding at login.)
 #
 # The choice decides how the phone asks for it, like Android: a PIN gets the
@@ -22,11 +31,13 @@
 #
 # Once one exists, the phone locks right after it starts (lock-on-start).
 #
-# A PIN is digits only, at least 4 long. It is read here twice without echo,
-# then fed to passwd in a pseudo-terminal (echo off), the way Settings'
-# pin.py does; PAM is left as it is. Anything over 512 bytes is refused here
-# before passwd starts (PAM's conversation buffer, PAM_MAX_RESP_SIZE).
-# A password goes straight to passwd.
+# A PIN is digits only, at least 4 long. A password is at least 6 characters
+# of what the English on-screen keyboard has: A to Z, a to z, digits, space
+# and the ASCII symbols. passwd would take three letters, or Greek ones that
+# may not be there on the lock screen. Either is read here twice without echo, then fed
+# to passwd in a pseudo-terminal (echo off); PAM is left as it is. Anything
+# over 511 bytes is refused here before passwd starts: PAM's conversation
+# buffer (PAM_MAX_RESP_SIZE) is 512 with the closing zero.
 set -u
 
 passwd=/usr/bin/passwd
@@ -42,10 +53,10 @@ current_type() {
 
 # Record TYPE (pin or password) and set Omarchy's toggles to match.
 record_type() {
-  mkdir -p "$(dirname "$record")" "$toggles"
-  printf '%s\n' "$1" >"$record.new" && mv "$record.new" "$record"
+  mkdir -p "$(dirname "$record")" "$toggles" &&
+    printf '%s\n' "$1" >"$record.new" && mv "$record.new" "$record" || return
   # the lock's number pad and the prompts' 123/ABC switch: a touch phone
-  touch "$toggles/lock-keypad"
+  touch "$toggles/lock-keypad" || return
   if [[ $1 == password ]]; then
     touch "$toggles/credential-password"
   else
@@ -57,25 +68,51 @@ record_type() {
 # other output (errors such as a refused PIN) is passed on to stderr. The
 # secrets go to python NUL-separated, never as arguments. If passwd sits
 # silent on something that is not a known prompt for $pin_wait seconds it is
-# killed and the change fails. Once both new PINs are sent it is never
+# killed and the change fails. Once both new ones are sent it is never
 # killed: it gets $pin_done_wait seconds to finish, and if it doesn't the
-# owner is told the PIN may or may not have changed. That is exit status 75,
+# owner is told it may or may not have changed. That is exit status 75,
 # which passwd never uses, and --inner offers no retry for it. A detached cat
 # holds the terminal open until passwd is done.
+# Whether the current or the new one was wrong is taken from the prompt
+# passwd had reached, not from its words. --check stops at the prompt for the
+# new one: passwd only asks that once the current one was right.
 pin_wait=${OMAMOBILE_PIN_WAIT:-15}
 pin_done_wait=${OMAMOBILE_PIN_DONE_WAIT:-60}
-change_pin() {
-  if [[ ! $2 =~ ^[0-9]{4,}$ ]]; then
-    echo "The PIN must be at least 4 digits, digits only." >&2; return 1
+bytes() { local LC_ALL=C; echo ${#1}; }
+new_problem() {  # new_problem TYPE NEW: why NEW can't be one, or nothing
+  local LC_ALL=C
+  if [[ $1 == pin ]]; then
+    [[ $2 =~ ^[0-9]{4,}$ ]] || echo "The PIN must be at least 4 digits, digits only."
+  elif [[ $2 == *[!\ -~]* ]]; then
+    echo "Use letters A to Z, digits and symbols. Others may not be on the lock screen's keyboard."
+  elif (( ${#2} < 6 )); then
+    echo "The password must be at least 6 characters."
   fi
-  if [[ $2 != "$3" ]]; then
-    echo "The two PINs do not match." >&2; return 1
+}
+change_secret() {  # change_secret TYPE CURRENT NEW AGAIN
+  local problem
+  problem=$(new_problem "$1" "$3")
+  if [[ -n $problem ]]; then
+    echo "$problem" >&2; return 1
   fi
-  if (( $(LC_ALL=C; echo ${#1}) > 512 || $(LC_ALL=C; echo ${#2}) > 512 )); then
-    echo "The PIN or password is too long: at most 512 bytes." >&2; return 1
+  if [[ $3 != "$4" ]]; then
+    [[ $1 == pin ]] && echo "The two PINs do not match." >&2 || echo "The two passwords do not match." >&2
+    return 1
   fi
-  printf '%s\0%s\0' "$1" "$2" | PASSWD=$passwd WAIT=$pin_wait DONE=$pin_done_wait python3 -I -c '
-import os, pty, re, select, signal, sys, termios
+  if (( $(bytes "$2") > 511 || $(bytes "$3") > 511 )); then
+    echo "The PIN or password is too long: at most 511 bytes." >&2; return 1
+  fi
+  run_passwd change "$2" "$3"
+}
+check_current() {  # check_current CURRENT
+  if (( $(bytes "$1") > 511 )); then
+    echo "The PIN or password is too long: at most 511 bytes." >&2; return 76
+  fi
+  run_passwd check "$1" ""
+}
+run_passwd() {  # run_passwd change|check CURRENT NEW
+  printf '%s\0%s\0' "$2" "$3" | MODE=$1 PASSWD=$passwd WAIT=$pin_wait DONE=$pin_done_wait python3 -I -c '
+import os, pty, re, select, signal, sys, termios, time
 old, new = sys.stdin.buffer.read().split(b"\0")[:2]
 wait = float(os.environ["WAIT"]); done = float(os.environ["DONE"])
 def echo_off(fd):
@@ -94,17 +131,32 @@ try:
 except termios.error:
     pass
 buf = b""
-retyped = False
+sent_current = asked_new = retyped = False
+check = os.environ["MODE"] == "check"
+def stop():
+    # closing the terminal ends passwd at its prompt; kill it if that fails
+    os.close(fd)
+    for _ in range(50):
+        if os.waitpid(pid, os.WNOHANG)[0]:
+            return
+        time.sleep(0.1)
+    os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0)
+def say(t):
+    # the page that asked may be gone: then nobody reads this, and it must not
+    # end us before the change is done and its outcome is returned
+    try:
+        print(t, file=sys.stderr, flush=True)
+    except OSError:
+        os.dup2(os.open("/dev/null", os.O_WRONLY), 2)
 def show(b):
     t = b.decode(errors="replace").strip()
     if t:
-        print(t, file=sys.stderr)
+        say(t)
 while True:
     if not select.select([fd], [], [], done if retyped else wait)[0]:
         show(buf)
         if retyped:
-            print("passwd did not finish after the retype: the PIN may or may not have changed, try the new one first. The PIN-or-password choice was not recorded.", file=sys.stderr)
-            sys.stderr.flush()
+            say("passwd did not finish after the retype: the PIN or password may or may not have changed, try the new one first. The PIN-or-password choice was not recorded.")
             old = new = None
             if os.fork() == 0:
                 # a detached cat holds the pty open and drains it until
@@ -118,7 +170,7 @@ while True:
                 os.execvp("cat", ["cat"])
                 os._exit(0)
             sys.exit(75)
-        print("passwd asked something unexpected and was stopped.", file=sys.stderr)
+        say("passwd asked something unexpected and was stopped.")
         os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); sys.exit(1)
     try:
         chunk = os.read(fd, 4096)
@@ -133,21 +185,45 @@ while True:
         continue
     pre = buf[:m.start()]
     show(pre[:pre.rfind(b"\n") + 1])
-    if m.group(1) == b"retype":
+    if m.group(1) == b"new":
+        if check:
+            stop()
+            if not sent_current:
+                say("No PIN or password is set yet.")
+            sys.exit(0 if sent_current else 1)
+        asked_new = True
+    elif m.group(1) == b"retype":
         retyped = True
+    else:
+        sent_current = True
     os.write(fd, (old if m.group(1) in (b"current", b"old") else new) + b"\n"); buf = b""
 show(buf)
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+if rc == 0 and not check:
+    sys.exit(0)
+if rc < 0 and retyped:
+    say("passwd was killed after the retype: the PIN or password may or may not have changed, try the new one first.")
+    sys.exit(75)
+sys.exit(77 if asked_new else 76 if sent_current else 1)
 '
 }
 
-# Ask for the PIN in the terminal, then change it.
-ask_pin() {
-  local old new again
+# change_secret, then the choice, only once passwd has changed it.
+change_and_record() {  # change_and_record TYPE CURRENT NEW AGAIN
+  change_secret "$@" || return
+  record_type "$1" && return
+  echo "It was changed, but the PIN-or-password choice could not be saved." >&2
+  return 78
+}
+
+# Ask for the PIN or password in the terminal, then change it.
+ask_secret() {  # ask_secret TYPE
+  local old new again what=PIN
+  [[ $1 == password ]] && what=password
   IFS= read -rsp "Current PIN or password (Enter if none): " old; echo
-  IFS= read -rsp "New PIN: " new; echo
-  IFS= read -rsp "New PIN again: " again; echo
-  change_pin "$old" "$new" "$again"
+  IFS= read -rsp "New $what: " new; echo
+  IFS= read -rsp "New $what again: " again; echo
+  change_and_record "$1" "$old" "$new" "$again"
 }
 
 case "${1:-}" in
@@ -166,28 +242,21 @@ case "${1:-}" in
       echo "Use digits only: the lock screen opens on a number pad."
     else
       type=password
+      echo "At least 6 characters: letters A to Z, digits and symbols."
       echo "The lock screen opens on the keyboard; 123 switches to a number pad."
     fi
     echo
-    if [[ $type == pin ]]; then
-      while true; do
-        ask_pin; rc=$?
-        (( rc == 0 )) && break
-        if (( rc == 75 )); then
-          # passwd may still be running: never start a second one
-          echo "Do not retry now. Wait a minute, then check with: passwd -S"
-          exit 1
-        fi
-        echo
-        gum confirm "Try again?" || exit 1
-      done
-    else
-      until "$passwd"; do
-        echo
-        gum confirm "Try again?" || exit 1
-      done
-    fi
-    record_type "$type"
+    while true; do
+      ask_secret "$type"; rc=$?
+      (( rc == 0 || rc == 78 )) && break
+      if (( rc == 75 )); then
+        # passwd may still be running: never start a second one
+        echo "Do not retry now. Wait a minute, then check with: passwd -S"
+        exit 1
+      fi
+      echo
+      gum confirm "Try again?" || exit 1
+    done
     mkdir -p "$toggles"
     touch "$toggles/lock-on-start"
     echo
@@ -195,8 +264,17 @@ case "${1:-}" in
     echo "Your phone now locks after it starts."
     ;;
   --change)
+    [[ ${2:-} == "" || $2 == pin || $2 == password ]] || { echo "Usage: omamobile-set-pin --change [pin|password]" >&2; exit 2; }
     IFS= read -rs old; IFS= read -rs new; IFS= read -rs again
-    change_pin "$old" "$new" "$again"
+    if [[ -n ${2:-} ]]; then
+      change_and_record "$2" "$old" "$new" "$again"
+    else
+      change_secret pin "$old" "$new" "$again"
+    fi
+    ;;
+  --check)
+    IFS= read -rs old
+    check_current "$old"
     ;;
   --type)
     current_type
@@ -205,7 +283,7 @@ case "${1:-}" in
     exec omarchy-launch-floating-terminal-with-presentation "omamobile-set-pin --inner"
     ;;
   *)
-    echo "Usage: omamobile-set-pin [--type | --change]" >&2
+    echo "Usage: omamobile-set-pin [--type | --change [pin|password] | --check]" >&2
     exit 1
     ;;
 esac

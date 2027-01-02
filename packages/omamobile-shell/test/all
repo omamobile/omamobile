@@ -782,7 +782,7 @@ read -rp "Current password: " a; read -rp "New password: " b; read -rp "Retype n
 STUB
 out=$(printf '0123\n4321\n4321\n' | timeout 10 bash "$fake/set-pin" --change 2>&1) && fail "the echo stub fails the change"
 [[ $out == *refused* && $out != *4321* && $out != *0123* ]] || fail "no PIN is ever echoed back: $out"
-# a password that is not UTF-8 gets through, and 512 bytes is the most
+# a password that is not UTF-8 gets through, and 511 bytes is the most
 cat >"$fake/passwd" <<'STUB'
 #!/bin/bash
 read -rsp "Current password: " a; read -rsp "New password: " b; read -rsp "Retype new password: " c
@@ -791,13 +791,14 @@ STUB
 rm -f "$fake/got"
 printf '\xff\xfe\n4321\n4321\n' | timeout 10 bash "$fake/set-pin" --change || fail "a non-UTF-8 current password does not crash the change"
 [[ -s $fake/got ]] || fail "the non-UTF-8 current password reaches passwd"
-max=$(printf '7%.0s' {1..512}); over=${max}7; rm -f "$fake/got"
-printf '0000\n%s\n%s\n' "$max" "$max" | timeout 10 bash "$fake/set-pin" --change || fail "a 512-digit PIN is set"
+max=$(printf '7%.0s' {1..511}); over=${max}7; rm -f "$fake/got"
+printf '0000\n%s\n%s\n' "$max" "$max" | timeout 10 bash "$fake/set-pin" --change || fail "a 511-digit PIN is set"
 rm -f "$fake/got"
-printf '0000\n%s\n%s\n' "$over" "$over" | timeout 10 bash "$fake/set-pin" --change 2>/dev/null && fail "513 digits are refused"
+printf '0000\n%s\n%s\n' "$over" "$over" | timeout 10 bash "$fake/set-pin" --change 2>/dev/null && fail "512 digits are refused"
 [[ ! -e $fake/got ]] || fail "a too-long PIN never reaches passwd"
 rm -rf "$fake"
 grep -c 'namespace = "^osk\$" }, above_lock = 2' hypr/phone.lua >/dev/null || fail "the on-screen keyboard works above the lock"
+bash test/set-pin.sh >/dev/null || { bash test/set-pin.sh; fail "omamobile-set-pin"; }
 pass "PIN or password"
 
 # Home screens: enabled for new and existing users, and the widget files the
