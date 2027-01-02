@@ -56,9 +56,14 @@ function known(id) {
   return false
 }
 
-function label(id) {
+// Text in the language picked under Setup > Language: the QML passes its
+// catalog's lookup (Commons.Translations' t, key then English) as tr. Without
+// one, as in the node tests, the English below is the text.
+function english(key, text) { return text }
+
+function label(id, tr) {
   for (var i = 0; i < CATALOG.length; i++)
-    if (CATALOG[i].id === id) return CATALOG[i].label
+    if (CATALOG[i].id === id) return (tr || english)("tile." + id, CATALOG[i].label)
   return String(id)
 }
 
@@ -188,22 +193,24 @@ function parseProbe(text) {
 }
 
 // Status lines for the probed tiles, from parseProbe's object.
-function powerStatus(profile) {
-  if (profile === "power-saver") return "On"
-  if (profile === "performance") return "Off · performance"
-  if (profile === "balanced") return "Off"
-  return "No power profiles"
+function powerStatus(profile, tr) {
+  var t = tr || english
+  if (profile === "power-saver") return t("status.on", "On")
+  if (profile === "performance") return t("status.offPerformance", "Off · performance")
+  if (profile === "balanced") return t("status.off", "Off")
+  return t("status.noPowerProfiles", "No power profiles")
 }
 
 // The Dictation tile's status from tile-state.sh's dictation key: voxtype
 // missing, installed but its daemon not running, idle, recording, or
 // transcribing what was recorded.
-function dictationStatus(state) {
-  if (state === "on") return "Listening"
-  if (state === "busy") return "Transcribing…"
-  if (state === "off") return "Off"
-  if (state === "down") return "Not running"
-  return "Not installed"
+function dictationStatus(state, tr) {
+  var t = tr || english
+  if (state === "on") return t("status.listening", "Listening")
+  if (state === "busy") return t("status.transcribing", "Transcribing…")
+  if (state === "off") return t("status.off", "Off")
+  if (state === "down") return t("status.notRunning", "Not running")
+  return t("status.notInstalled", "Not installed")
 }
 
 function themeName(name) {
@@ -237,6 +244,7 @@ if (typeof module !== "undefined") {
     DEFAULT_LAYOUT: DEFAULT_LAYOUT,
     QUICK_COUNT: QUICK_COUNT,
     PAGE_SIZE: PAGE_SIZE,
+    english: english,
     known: known,
     label: label,
     defaults: defaults,

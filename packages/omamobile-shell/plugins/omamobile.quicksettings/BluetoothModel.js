@@ -161,21 +161,28 @@ function entry(kind, fields) {
   return e
 }
 
+// tr: the QML's catalog lookup (key, English), as TilesModel.label's.
+function english(key, text) { return text }
+
 // The panel's one flat list. Every entry has every field.
-function listEntries(lists, showUnnamed, enabled) {
+function listEntries(lists, showUnnamed, enabled, tr) {
+  var t = tr || english
   var entries = []
   if (!enabled) return entries
   var value = lists || { paired: [], available: [], unnamed: [] }
   if (value.paired.length > 0) {
-    entries.push(entry("header", { text: "Paired devices" }))
+    entries.push(entry("header", { text: t("bluetooth.paired", "Paired devices") }))
     for (var i = 0; i < value.paired.length; i++) entries.push(entry("device", value.paired[i]))
   }
-  entries.push(entry("header", { text: "Available devices" }))
+  entries.push(entry("header", { text: t("bluetooth.available", "Available devices") }))
   for (var j = 0; j < value.available.length; j++) entries.push(entry("device", value.available[j]))
   if (value.available.length === 0 && (value.unnamed.length === 0 || !showUnnamed))
-    entries.push(entry("empty", { text: "Searching for devices…" }))
+    entries.push(entry("empty", { text: t("bluetooth.searching", "Searching for devices…") }))
   if (value.unnamed.length > 0) {
-    entries.push(entry("more", { text: (showUnnamed ? "Hide " : "Show ") + value.unnamed.length + " unnamed device" + (value.unnamed.length === 1 ? "" : "s") }))
+    var one = value.unnamed.length === 1
+    var more = showUnnamed ? (one ? t("bluetooth.hideUnnamedOne", "Hide %1 unnamed device") : t("bluetooth.hideUnnamedMany", "Hide %1 unnamed devices"))
+                           : (one ? t("bluetooth.showUnnamedOne", "Show %1 unnamed device") : t("bluetooth.showUnnamedMany", "Show %1 unnamed devices"))
+    entries.push(entry("more", { text: more.replace("%1", function() { return value.unnamed.length }) }))
     if (showUnnamed)
       for (var k = 0; k < value.unnamed.length; k++) entries.push(entry("device", value.unnamed[k]))
   }
@@ -201,24 +208,26 @@ function longPressActions(row) {
   return [row.connected ? "disconnect" : "connect", "rename", "forget"]
 }
 
-function rowStatus(row, busyKind, failure) {
+function rowStatus(row, busyKind, failure, tr) {
+  var t = tr || english
   if (!row) return ""
   if (failure) return failure
-  if (busyKind === "pair" || row.pairing) return "Pairing…"
-  if (busyKind === "connect") return "Connecting…"
-  if (busyKind === "disconnect") return "Disconnecting…"
-  if (busyKind === "forget") return "Forgetting…"
+  if (busyKind === "pair" || row.pairing) return t("bluetooth.pairing", "Pairing…")
+  if (busyKind === "connect") return t("bluetooth.connecting", "Connecting…")
+  if (busyKind === "disconnect") return t("bluetooth.disconnecting", "Disconnecting…")
+  if (busyKind === "forget") return t("bluetooth.forgetting", "Forgetting…")
   var battery = batteryText(row.battery)
-  if (row.connected) return battery ? "Connected · " + battery : "Connected"
-  if (row.paired) return battery ? "Paired · " + battery : "Paired"
-  return row.named ? "" : "No name"
+  var state = row.connected ? t("bluetooth.connected", "Connected") : row.paired ? t("bluetooth.pairedStatus", "Paired") : ""
+  if (state) return battery ? state + " · " + battery : state
+  return row.named ? "" : t("bluetooth.noName", "No name")
 }
 
-function visibilityText(seconds) {
+function visibilityText(seconds, tr) {
+  var t = tr || english
   var value = Math.max(0, Math.floor(Number(seconds) || 0))
   var minutes = Math.floor(value / 60)
   var rest = value % 60
-  return "Visible for " + minutes + ":" + (rest < 10 ? "0" : "") + rest
+  return t("bluetooth.visibleFor", "Visible for %1").replace("%1", function() { return minutes + ":" + (rest < 10 ? "0" : "") + rest })
 }
 
 // ---------------------------------------------------------------- pairing window
@@ -238,22 +247,23 @@ function pairableWanted(state) {
 // ---------------------------------------------------------------- errors
 
 // BlueZ error name and message (from the agent helper) -> what to show.
-function errorMessage(op, name, message) {
+function errorMessage(op, name, message, tr) {
+  var t = tr || english
   var error = String(name || "")
   var text = String(message || "")
-  if (/AuthenticationCanceled/.test(error)) return "Pairing canceled"
-  if (/AuthenticationRejected|Rejected$/.test(error)) return "Pairing rejected"
-  if (/AuthenticationFailed/.test(error)) return "Pairing failed. Check the code"
-  if (/AuthenticationTimeout/.test(error)) return "Pairing timed out"
-  if (/page-timeout|Page Timeout|Host is down|DoesNotExist|UnknownObject/i.test(error + " " + text)) return "Device out of range"
-  if (/refused/i.test(text)) return "Connection refused"
-  if (/profile-unavailable/i.test(text)) return "Paired. Nothing to connect to"
-  if (/NotReady|not powered/i.test(error + " " + text)) return "Bluetooth is off"
-  if (/InProgress/.test(error)) return "Already in progress"
-  if (/NoReply|Timeout/i.test(error)) return op === "pair" ? "Pairing timed out" : "Connection timed out"
-  if (/ConnectionAttemptFailed/.test(error)) return "Couldn't connect. Is it in range?"
-  if (op === "disconnect") return "Couldn't disconnect"
-  return op === "pair" ? "Pairing failed" : "Couldn't connect"
+  if (/AuthenticationCanceled/.test(error)) return t("bluetooth.pairingCanceled", "Pairing canceled")
+  if (/AuthenticationRejected|Rejected$/.test(error)) return t("bluetooth.pairingRejected", "Pairing rejected")
+  if (/AuthenticationFailed/.test(error)) return t("bluetooth.pairingFailedCode", "Pairing failed. Check the code")
+  if (/AuthenticationTimeout/.test(error)) return t("bluetooth.pairingTimedOut", "Pairing timed out")
+  if (/page-timeout|Page Timeout|Host is down|DoesNotExist|UnknownObject/i.test(error + " " + text)) return t("bluetooth.outOfRange", "Device out of range")
+  if (/refused/i.test(text)) return t("bluetooth.connectionRefused", "Connection refused")
+  if (/profile-unavailable/i.test(text)) return t("bluetooth.nothingToConnect", "Paired. Nothing to connect to")
+  if (/NotReady|not powered/i.test(error + " " + text)) return t("bluetooth.isOff", "Bluetooth is off")
+  if (/InProgress/.test(error)) return t("bluetooth.inProgress", "Already in progress")
+  if (/NoReply|Timeout/i.test(error)) return op === "pair" ? t("bluetooth.pairingTimedOut", "Pairing timed out") : t("bluetooth.connectionTimedOut", "Connection timed out")
+  if (/ConnectionAttemptFailed/.test(error)) return t("bluetooth.couldNotConnectRange", "Couldn't connect. Is it in range?")
+  if (op === "disconnect") return t("bluetooth.couldNotDisconnect", "Couldn't disconnect")
+  return op === "pair" ? t("bluetooth.pairingFailed", "Pairing failed") : t("bluetooth.couldNotConnect", "Couldn't connect")
 }
 
 // Errors that mean the operation is already done.
@@ -283,27 +293,29 @@ function padPasskey(value) {
 
 // An agent request -> the sheet that answers it. `input` is "" (buttons
 // only), "pin" (text) or "passkey" (digits); `display` is a code to show.
-function requestSheet(request) {
+function requestSheet(request, tr) {
+  var t = tr || english
   var r = request || {}
+  var who = r.label || r.address
   switch (r.type) {
   case "confirm":
-    return { title: "Pair with " + (r.label || r.address) + "?", body: "Make sure this code shows on both devices.",
-             display: padPasskey(r.passkey), input: "", accept: "Pair", answer: true }
+    return { title: t("bluetooth.pairWithAsk", "Pair with %1?").replace("%1", function() { return who }), body: t("bluetooth.bodyConfirm", "Make sure this code shows on both devices."),
+             display: padPasskey(r.passkey), input: "", accept: t("bluetooth.pair", "Pair"), answer: true }
   case "authorize":
-    return { title: "Pair with " + (r.label || r.address) + "?", body: "It's asking to pair with this phone.",
-             display: "", input: "", accept: "Pair", answer: true }
+    return { title: t("bluetooth.pairWithAsk", "Pair with %1?").replace("%1", function() { return who }), body: t("bluetooth.bodyAuthorize", "It's asking to pair with this phone."),
+             display: "", input: "", accept: t("bluetooth.pair", "Pair"), answer: true }
   case "display-passkey":
-    return { title: "Pairing with " + (r.label || r.address), body: "Type this code on the keyboard, then press Enter.",
+    return { title: t("bluetooth.pairingWith", "Pairing with %1").replace("%1", function() { return who }), body: t("bluetooth.bodyTypePasskey", "Type this code on the keyboard, then press Enter."),
              display: padPasskey(r.passkey), entered: Number(r.entered) || 0, input: "", accept: "", answer: false }
   case "display-pin":
-    return { title: "Pairing with " + (r.label || r.address), body: "Enter this PIN on the device.",
+    return { title: t("bluetooth.pairingWith", "Pairing with %1").replace("%1", function() { return who }), body: t("bluetooth.bodyEnterPinThere", "Enter this PIN on the device."),
              display: String(r.pin || ""), input: "", accept: "", answer: false }
   case "pin":
-    return { title: "Pair with " + (r.label || r.address), body: "Enter the device's PIN (often 0000 or 1234).",
-             display: "", input: "pin", accept: "Pair", answer: true }
+    return { title: t("bluetooth.pairWith", "Pair with %1").replace("%1", function() { return who }), body: t("bluetooth.bodyPin", "Enter the device's PIN (often 0000 or 1234)."),
+             display: "", input: "pin", accept: t("bluetooth.pair", "Pair"), answer: true }
   case "passkey":
-    return { title: "Pair with " + (r.label || r.address), body: "Enter the 6-digit passkey shown on the device.",
-             display: "", input: "passkey", accept: "Pair", answer: true }
+    return { title: t("bluetooth.pairWith", "Pair with %1").replace("%1", function() { return who }), body: t("bluetooth.bodyPasskey", "Enter the 6-digit passkey shown on the device."),
+             display: "", input: "passkey", accept: t("bluetooth.pair", "Pair"), answer: true }
   }
   return null
 }
@@ -326,7 +338,8 @@ function replyCommand(request, accept, value) {
 // The pairing flow as a small state machine over helper events and user
 // actions. State: { phase, address, request }. Phases: "idle", "pairing"
 // (Pair sent), "prompt" (a sheet is up), "done", "failed".
-function pairingStep(state, event) {
+function pairingStep(state, event, tr) {
+  var t = tr || english
   var s = state || { phase: "idle", address: "", request: null, error: "" }
   var e = event || {}
   var next = { phase: s.phase, address: s.address, request: s.request, error: "" }
@@ -341,15 +354,15 @@ function pairingStep(state, event) {
   if (e.event === "answered") {
     next.request = s.request && s.request.type && /^display/.test(s.request.type) ? s.request : null
     next.phase = next.request ? "prompt" : "pairing"
-    if (!e.accept) return { phase: "failed", address: s.address, request: null, error: "Pairing canceled" }
+    if (!e.accept) return { phase: "failed", address: s.address, request: null, error: t("bluetooth.pairingCanceled", "Pairing canceled") }
     return next
   }
   if (e.event === "cancel") {
-    return s.phase === "idle" ? s : { phase: "failed", address: s.address, request: null, error: "Pairing canceled" }
+    return s.phase === "idle" ? s : { phase: "failed", address: s.address, request: null, error: t("bluetooth.pairingCanceled", "Pairing canceled") }
   }
   if (e.event === "result" && e.address === s.address) {
     if (e.ok || isHarmless(e.error)) return { phase: "done", address: e.address, request: null, error: "" }
-    return { phase: "failed", address: e.address, request: null, error: errorMessage(e.op, e.error, e.message) }
+    return { phase: "failed", address: e.address, request: null, error: errorMessage(e.op, e.error, e.message, tr) }
   }
   if (e.event === "reset") return { phase: "idle", address: "", request: null, error: "" }
   return s

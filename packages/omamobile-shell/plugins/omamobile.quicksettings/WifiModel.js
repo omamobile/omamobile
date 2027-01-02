@@ -167,26 +167,31 @@ function longPressActions(row) {
   return actions
 }
 
-function rowStatus(row, busyKind, failure) {
+// tr: the QML's catalog lookup (key, English), as TilesModel.label's.
+function english(key, text) { return text }
+
+function rowStatus(row, busyKind, failure, tr) {
+  var t = tr || english
   if (!row) return ""
   if (failure) return failure
-  if (busyKind === "connect") return "Connecting…"
-  if (busyKind === "disconnect") return "Disconnecting…"
-  if (busyKind === "forget") return "Forgetting…"
-  if (row.connected) return "Connected"
-  if (row.known) return "Saved"
-  return row.secured ? "Secured" : "Open"
+  if (busyKind === "connect") return t("wifi.connecting", "Connecting…")
+  if (busyKind === "disconnect") return t("wifi.disconnecting", "Disconnecting…")
+  if (busyKind === "forget") return t("wifi.forgetting", "Forgetting…")
+  if (row.connected) return t("wifi.connected", "Connected")
+  if (row.known) return t("wifi.saved", "Saved")
+  return row.secured ? t("wifi.secured", "Secured") : t("wifi.open", "Open")
 }
 
 // ConnectionFailReason -> message. `reasons` maps the enum's names to its
 // values so this stays plain JS.
-function failureMessage(reason, needsCredentials, reasons) {
+function failureMessage(reason, needsCredentials, reasons, tr) {
+  var t = tr || english
   var r = reasons || {}
-  if (needsCredentials && (reason === r.NoSecrets || reason === r.WifiAuthTimeout)) return "Wrong password"
-  if (reason === r.WifiNetworkLost) return "Network out of range"
-  if (reason === r.WifiClientDisconnected) return "Disconnected"
-  if (reason === r.WifiClientFailed) return "Connection failed"
-  return "Couldn't connect"
+  if (needsCredentials && (reason === r.NoSecrets || reason === r.WifiAuthTimeout)) return t("wifi.wrongPassword", "Wrong password")
+  if (reason === r.WifiNetworkLost) return t("wifi.outOfRange", "Network out of range")
+  if (reason === r.WifiClientDisconnected) return t("wifi.disconnected", "Disconnected")
+  if (reason === r.WifiClientFailed) return t("wifi.connectionFailed", "Connection failed")
+  return t("wifi.couldNotConnect", "Couldn't connect")
 }
 
 // A wrong password reopens the password sheet so it can be typed again.
@@ -203,11 +208,12 @@ function nmcliConnectArgv(ssid, ifname) {
   return argv
 }
 
-function nmcliFailureMessage(stderr) {
+function nmcliFailureMessage(stderr, tr) {
+  var t = tr || english
   var text = String(stderr || "")
-  if (/secrets were required|802-1x|psk|password|authentication/i.test(text)) return "Wrong password"
-  if (/no network with ssid/i.test(text)) return "Network out of range"
-  return "Couldn't connect"
+  if (/secrets were required|802-1x|psk|password|authentication/i.test(text)) return t("wifi.wrongPassword", "Wrong password")
+  if (/no network with ssid/i.test(text)) return t("wifi.outOfRange", "Network out of range")
+  return t("wifi.couldNotConnect", "Couldn't connect")
 }
 
 // The picker's one flat list: section headers, network rows and saved
@@ -219,21 +225,22 @@ function entry(kind, fields) {
   return e
 }
 
-function listEntries(rows, saved, wifiOn) {
+function listEntries(rows, saved, wifiOn, tr) {
+  var t = tr || english
   var entries = []
   if (!wifiOn) return entries
   var value = rows || { connected: null, available: [] }
   if (value.connected) {
-    entries.push(entry("header", { text: "Connected" }))
+    entries.push(entry("header", { text: t("wifi.connected", "Connected") }))
     entries.push(entry("network", value.connected))
   }
-  entries.push(entry("header", { text: "Available networks" }))
+  entries.push(entry("header", { text: t("wifi.available", "Available networks") }))
   var available = value.available || []
   for (var i = 0; i < available.length; i++) entries.push(entry("network", available[i]))
-  if (available.length === 0) entries.push(entry("empty", { text: "Searching for networks…" }))
+  if (available.length === 0) entries.push(entry("empty", { text: t("wifi.searching", "Searching for networks…") }))
   var profiles = saved || []
   if (profiles.length > 0) {
-    entries.push(entry("header", { text: "Saved, not in range" }))
+    entries.push(entry("header", { text: t("wifi.savedOutOfRange", "Saved, not in range") }))
     for (var j = 0; j < profiles.length; j++)
       entries.push(entry("saved", { ssid: profiles[j].name, uuid: profiles[j].uuid, known: true }))
   }
