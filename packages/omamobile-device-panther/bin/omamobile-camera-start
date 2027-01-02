@@ -15,7 +15,9 @@
 #      libcamera (and PipeWire's libcamera plugin) find.
 # Nothing streams until an application asks. A marker is written and synced
 # first and removed at the end: if a boot hangs here, the next boot leaves
-# the cameras off; "omamobile-camera-start --retry" tries again.
+# the cameras off; "omamobile-camera-start --retry" tries again. A restart of
+# the phone in the middle of this is no hang: the unit's ExecStopPost
+# (--stopped) then removes the marker.
 #
 # The sensors and the DC-PHY read their settings from files that
 # tools/extract-camera-data makes from the owner's own factory image; the
@@ -54,6 +56,18 @@ report_camera_data() {
   return 1
 }
 
+# ExecStopPost. Exit 143 is the trap below: this run wrote the marker, and the
+# driver call it was in returned after the SIGTERM. systemd calls a start that
+# ran into a timeout "timeout" whatever its exit status, and a stop that ended
+# in SIGKILL "timeout" or "signal": those keep the marker.
+stopped() {
+  [[ ${SERVICE_RESULT:-} == exit-code && ${EXIT_STATUS:-} == 143 && -e $marker ]] || return 0
+  finish
+  log "stopped during the start (not a hang); the next boot starts the cameras"
+}
+finish() { rm -f "$marker"; sync -f "${marker%/*}"; }
+
+[[ ${1:-} == --stopped ]] && { stopped; exit 0; }
 [[ ${1:-} == --check-data ]] && { report_camera_data; exit; }
 
 [[ ${1:-} == --retry ]] && rm -f "$marker"
@@ -67,6 +81,9 @@ if [[ ! -e $csis ]]; then
   exit 0
 fi
 
+# bash runs this only once the current command has returned, so a driver call
+# that never does still ends in systemd's SIGKILL.
+trap 'exit 143' TERM
 mkdir -p "${marker%/*}"
 date -Is > "$marker" && sync -f "$marker"
 
@@ -81,8 +98,7 @@ udevadm settle -t 10
 load imx386 s5kgn1 ak7375 phy_gs201_mipi_dcphy_rx gs201_csis
 udevadm settle -t 10
 
-rm -f "$marker"
-sync -f "${marker%/*}"
+finish
 n=$(ls -d /sys/bus/media/devices/media* 2>/dev/null | wc -l)
 log "camera drivers loaded; $n media devices"
 report_camera_data || exit 1

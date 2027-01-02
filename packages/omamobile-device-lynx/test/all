@@ -357,3 +357,6 @@ r=vendor/udev/rules.d/80-omamobile-bt-addr.rules
 grep -c '^ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci\[0-9\]\*", ENV{DEVTYPE}=="host", .*omamobile-bt-addr@%k\.service"$' "$r" >/dev/null ||
   fail "the Bluetooth address rule matches controllers only (DEVTYPE host), not their connections"
 pass "the Bluetooth address rule matches controllers only, not their connections"
+
+test/start-stop || fail "test/start-stop"
+pass "a stop during the AoC's or the display's start removes the hang marker, a timeout or a SIGKILL keeps it"

@@ -5,7 +5,9 @@
 # for autoload) so it probes after the gate. Hang-safe: a marker written and
 # synced before modprobe stops the next boot from trying a load that never
 # returned; --retry clears it. Lynx also ships S6E3FC3 panels.
-#   omamobile-lynx-display-start [--retry]
+# A restart of the phone in the middle of this is no hang: the unit's
+# ExecStopPost (--stopped) then removes the marker.
+#   omamobile-lynx-display-start [--retry | --stopped]
 # OMAMOBILE_LYNX_ROOT: a scratch root for the package tests.
 set -uo pipefail
 
@@ -48,10 +50,22 @@ restore_brightness() {
   done
 }
 
+# ExecStopPost. Exit 143 is the trap below: this run wrote the marker, and the
+# driver call it was in returned after the SIGTERM. systemd calls a start that
+# ran into a timeout "timeout" whatever its exit status, and a stop that ended
+# in SIGKILL "timeout" or "signal": those keep the marker.
+stopped() {
+  [[ ${SERVICE_RESULT:-} == exit-code && ${EXIT_STATUS:-} == 143 && -e $marker ]] || return 0
+  finish
+  log "stopped during the start (not a hang); the next boot starts the display"
+}
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+
 case ${1:-} in
   '') ;;
   --retry) rm -f "$marker" ;;
-  *) log "usage: omamobile-lynx-display-start [--retry]"; exit 2 ;;
+  --stopped) stopped; exit 0 ;;
+  *) log "usage: omamobile-lynx-display-start [--retry | --stopped]"; exit 2 ;;
 esac
 
 if [[ -e $marker ]]; then
@@ -64,6 +78,9 @@ if [[ ${1:-} != --retry ]] && loaded gs_decon; then
   exit 0
 fi
 
+# bash runs this only once the current command has returned, so a driver call
+# that never does still ends in systemd's SIGKILL.
+trap 'exit 143' TERM
 mkdir -p "$state"
 printf '%s display\n' "$(date -Is)" > "$marker"
 sync -f "$marker" 2>/dev/null || sync
@@ -96,6 +113,5 @@ else
   log "up: display"
 fi
 
-rm -f "$marker"
-sync -f "$state" 2>/dev/null || sync
+finish
 exit $status

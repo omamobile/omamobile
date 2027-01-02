@@ -10,6 +10,8 @@ Type=oneshot
 TimeoutStartSec=60
 RemainAfterExit=yes
 ExecStart=/usr/bin/omamobile-lynx-display-start
+# a stop during the start (a restart of the phone) removes its hang marker
+ExecStopPost=/usr/bin/omamobile-lynx-display-start --stopped
 
 [Install]
 WantedBy=multi-user.target

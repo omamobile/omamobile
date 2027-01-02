@@ -354,3 +354,6 @@ net=vendor/systemd/network/20-usb-gadget.network
 metric=$(sed -n '/^\[Route\]/,/^\[/{s/^Metric=//p}' "$net")
 [[ ${metric:-0} -gt 700 ]] || fail "usb0's gateway goes after Wi-Fi (600) and mobile data (700)"
 pass "USB is the last gateway"
+
+test/start-stop || fail "test/start-stop"
+pass "a stop during the AoC's or the cameras' start removes the hang marker, a timeout or a SIGKILL keeps it"

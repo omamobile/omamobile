@@ -9,4 +9,8 @@ ConditionPathExists=/sys/bus/platform/devices/1a450000.csis
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/omamobile-camera-start
+# a stop during the start (a restart of the phone) removes its hang marker
+ExecStopPost=/usr/bin/omamobile-camera-start --stopped
 RemainAfterExit=yes
+# a hung driver call ends here, which keeps the marker, not at the restart
+TimeoutStartSec=120

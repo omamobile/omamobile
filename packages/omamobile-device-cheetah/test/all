@@ -602,3 +602,6 @@ rc=0; out=$(cam_start 2>&1) || rc=$?
   && ! grep -q 'camera data missing' <<<"$out" \
   || fail "normal start with all camera data present loads the drivers, clears the marker and exits 0: status $rc / $out"
 pass "omamobile-camera-start normal start loads the drivers, clears the marker, and fails on its last line only when camera data is missing"
+
+test/start-stop || fail "test/start-stop"
+pass "a stop during the AoC's or the cameras' start removes the hang marker, a timeout or a SIGKILL keeps it"
