@@ -30,6 +30,9 @@ Item {
         id: homeSheets
         property bool settingsUnsaved: false
         property int asked: 0
+        // The word that counted as unsaved is gone from its field.
+        property bool dropped: false
+        function hasUnsaved() { if (dropped) settingsUnsaved = false; return settingsUnsaved }
         function askDiscard() { asked++ }
     }
     LANDSCAPE
@@ -76,6 +79,15 @@ Item {
             root.settingsId = "n1";
             root.page = 0;
             homeSheets.asked = 0;
+            homeSheets.dropped = false;
+        }
+        function test_homeCountsAgain_data() { return [{ tag: "goHome" }, { tag: "close" }] }
+        function test_homeCountsAgain(data) {
+            homeSheets.settingsUnsaved = true;
+            homeSheets.dropped = true;
+            root[data.tag]();
+            compare(root.sheet, "");
+            compare(homeSheets.asked, 0);
         }
         function test_homeKeepsUnsavedEdits() {
             homeSheets.settingsUnsaved = true;

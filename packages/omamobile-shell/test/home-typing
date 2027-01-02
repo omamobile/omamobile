@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# What is typed into the home screen's sheets is what their buttons save, also
+# the word the on-screen keyboard is still composing, and leaving without them
+# asks about it: the real HomeSheets.qml,
+# offscreen, with Omarchy's modules stubbed (test/qml-stubs). QML can't send an
+# input method's events, so home-typing.cpp does. No compositor, no
+# Quickshell. Exits 77 without a C++ compiler or Qt's headers.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+plugin=$here/../plugins/omamobile.home
+command -v g++ >/dev/null && pkg-config --exists Qt6Quick Qt6Test 2>/dev/null || { echo "home-typing: no g++ or Qt headers" >&2; exit 77; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp -r "$plugin" "$work/home"
+cp "$here/home-typing.qml" "$work/"
+read -ra flags <<<"$(pkg-config --cflags --libs Qt6Quick Qt6Test)"
+g++ -std=c++17 -fPIC -o "$work/home-typing" "$here/home-typing.cpp" "${flags[@]}"
+
+mkdir -m 700 "$work/runtime"
+export XDG_RUNTIME_DIR=$work/runtime
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 QT_QUICK_CONTROLS_STYLE=Basic QT_FORCE_STDERR_LOGGING=1
+timeout 60 "$work/home-typing" "$work/home-typing.qml" "$here/qml-stubs"

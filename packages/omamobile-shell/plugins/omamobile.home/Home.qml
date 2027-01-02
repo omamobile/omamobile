@@ -1024,7 +1024,7 @@ Item {
   // Edit mode ended from outside (Home, a turn of the phone, the host): a
   // widget's settings with unsaved edits stay open.
   function leaveEditing() {
-    if (homeSheets.settingsUnsaved) editing = false
+    if (homeSheets.hasUnsaved()) editing = false
     else setEditing(false)
   }
 
