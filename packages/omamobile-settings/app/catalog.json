@@ -39,6 +39,13 @@
         "page": "services"
       },
       {
+        "id": "datetime",
+        "title": "Date & time",
+        "detail": "Automatic time and time zone",
+        "icon": "clock",
+        "page": "datetime"
+      },
+      {
         "id": "about",
         "title": "About this device",
         "detail": "System, software and storage",
@@ -92,6 +99,10 @@
   },
   "services": {
     "title": "Services",
+    "rows": []
+  },
+  "datetime": {
+    "title": "Date & time",
     "rows": []
   }
 }

@@ -59,6 +59,14 @@ private slots:
             v.write("case $1 in start) printf '%s\\n' '{\"services\":[" + (dir == QByteArray("on") ? up + "]}" : down + "],\"error\":\"it did not start\"}")
                     + "' ;; *) printf '%s\\n' '{\"services\":[" + down + "]}' ;; esac\n");
         }
+        // "list" and "find" answer with a page of zones, every other verb with the clock
+        for (const char *dir : {"on", "off"}) {
+            QFile d(stubs(dir) + "/datetime.sh");
+            QVERIFY(d.open(QIODevice::WriteOnly));
+            d.write("case $1 in list | find) printf '%s\\n' '{\"zones\":[{\"i\":2,\"name\":\"Europe/Athens\",\"c\":\"1234\"}],\"total\":1,\"more\":false}' ;; *) printf '%s\\n' '"
+                    + QByteArray(dir == QByteArray("on") ? R"({"available":true,"ntp":true,"canNtp":true,"synced":true,"timezone":"Europe/Athens","time":"2026-11-21 14:03","offset":"+0200"})"
+                                                         : R"({"available":false})") + "' ;; esac\n");
+        }
         // "rec": a charger that starts with no limit, takes every set, and logs each call's arguments
         QVERIFY(QDir(m_stubs.path()).mkpath("rec"));
         QFile rec(stubs("rec") + "/charge.sh");
@@ -70,22 +78,22 @@ private slots:
     void probeShowsTheBatteryRowOnlyWhenTheBackendSaysAvailable() {
         Backend on;
         on.setBackendDir(stubs("on"));
-        QCOMPARE(on.rows().size(), 5);
-        QTRY_COMPARE(on.rows().size(), 6);
+        QCOMPARE(on.rows().size(), 6);
+        QTRY_COMPARE(on.rows().size(), 7);
         Backend off;
         off.setBackendDir(stubs("off"));
         off.setToolAvailable("charge", true);
-        QTRY_COMPARE(off.rows().size(), 5); // the probe's answer clears it
+        QTRY_COMPARE(off.rows().size(), 6); // the probe's answer clears it
     }
     void navigationRejectsUnknownAndHiddenActions() {
         Backend backend;
         backend.setBackendDir(stubs("off"));
         QVERIFY(backend.catalogProblems().isEmpty());
-        QCOMPARE(backend.rows().size(), 5); // the Battery row waits for the charge backend, absent here
+        QCOMPARE(backend.rows().size(), 6); // the Battery row waits for the charge backend, absent here
         backend.setToolAvailable("charge", true);
-        QCOMPARE(backend.rows().size(), 6);
+        QCOMPARE(backend.rows().size(), 7);
         backend.setToolAvailable("charge", false);
-        QCOMPARE(backend.rows().size(), 5);
+        QCOMPARE(backend.rows().size(), 6);
         QVERIFY(!backend.navigate("recording"));
         backend.activate("arbitrary-command");
         QCOMPARE(backend.page(), QString("root"));
@@ -325,6 +333,303 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(page.get(), "refresh"));
         QTRY_VERIFY(!page->property("busy").toBool());
         QCOMPARE(page->property("status").toString(), stub == "on" ? QString("Needs attention: Bluetooth") : after);
+    }
+    void dateTimePageIsFoundBySearchAndGoesBack() {
+        Backend backend;
+        backend.setBackendDir(stubs("off"));
+        backend.search("time zone");
+        QCOMPARE(backend.rows().size(), 1);
+        backend.activate("datetime");
+        QCOMPARE(backend.page(), QString("datetime"));
+        QCOMPARE(backend.title(), QString("Date & time"));
+        backend.back();
+        QCOMPARE(backend.page(), QString("root"));
+    }
+    void dateTimePageShowsTheBackendAnswer_data() {
+        QTest::addColumn<QString>("stub");
+        QTest::newRow("available") << "on";
+        QTest::newRow("not available") << "off";
+    }
+    void dateTimePageShowsTheBackendAnswer() {
+        QFETCH(QString, stub);
+        ActionRunner runner;
+        runner.setBackendDir(stubs(stub));
+        Backend backend;
+        backend.setBackendDir(stubs(stub));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        QQmlComponent component(&engine, QUrl("qrc:/DateTimePage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        // the page sends two requests (the clock and the zone list); wait for both answers
+        if (stub == "on") QTRY_VERIFY(page->property("available").toBool() && page->property("zones").toList().size() == 1);
+        else QTRY_VERIFY(page->property("status").toString().startsWith("This phone's clock settings"));
+        QVERIFY(!page->property("busy").toBool());
+        if (stub == "on") {
+            QVERIFY(page->property("ntp").toBool());
+            QCOMPARE(page->property("timezone").toString(), QString("Europe/Athens"));
+            QCOMPARE(page->property("clock").toString(), QString("2026-11-21 14:03"));
+            QCOMPARE(page->property("zones").toList().size(), 1); // the list is read on open
+            QCOMPARE(page->property("zones").toList().first().toMap().value("name").toString(), QString("Europe/Athens"));
+        } else {
+            QVERIFY(!page->property("available").toBool());
+        }
+        QVariant wordResult;
+        // "Show more" appends: the model is not reset, so the list keeps its place
+        if (stub == "on") {
+            auto *model = page->findChild<QObject *>("zoneModel");
+            QVERIFY(model);
+            QSignalSpy reset(model, SIGNAL(modelReset()));
+            QSignalSpy inserted(model, SIGNAL(rowsInserted(QModelIndex, int, int)));
+            const int gen = page->property("zonesGen").toInt();
+            QMetaObject::invokeMethod(page.get(), "apply",
+                QVariant(QVariantMap{{"zones", QVariantList{QVariantMap{{"i", 3}, {"name", "Europe/Berlin"}, {"c", 5}}}}, {"more", false}, {"total", 2}}),
+                QVariant(QString("zones%1:1").arg(gen)));
+            QCOMPARE(reset.count(), 0);
+            QCOMPARE(inserted.count(), 1);
+            QCOMPARE(model->property("count").toInt(), 2);
+        }
+        // a read that ends while a set waits for the password is dropped; the set's own answer is used
+        QMetaObject::invokeMethod(page.get(), "request", QVariant(QString("set")), QVariant(QStringList{"ntp", "on"}));
+        page->setProperty("kinds", QVariantMap()); // the stub would answer this call too; the test applies the answers itself
+        QCOMPARE(page->property("setsPending").toInt(), 1);
+        QVERIFY(page->property("busy").toBool());
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"available", true}, {"timezone", "Asia/Tokyo"}}), QVariant(QString("get0")));
+        QVERIFY(page->property("timezone").toString() != "Asia/Tokyo");
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"available", true}, {"timezone", "Asia/Tokyo"}}), QVariant(QString("set")));
+        QCOMPARE(page->property("setsPending").toInt(), 0);
+        QCOMPARE(page->property("timezone").toString(), QString("Asia/Tokyo"));
+        QTRY_VERIFY(!page->property("busy").toBool());
+        // a search dropped while a set waits runs again after the set's answer, also when that answer is an error
+        QMetaObject::invokeMethod(page.get(), "request", QVariant(QString("set")), QVariant(QStringList{"ntp", "off"}));
+        page->setProperty("kinds", QVariantMap());
+        const int genBefore = page->property("zonesGen").toInt();
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"zones", QVariantList{}}, {"total", 0}}),
+                                  QVariant(QString("zones%1:0").arg(genBefore)));
+        QVERIFY(page->property("needSearch").toBool());
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"error", "could not change automatic time"}}), QVariant(QString("set")));
+        QVERIFY(!page->property("needSearch").toBool());
+        QCOMPARE(page->property("zonesGen").toInt(), genBefore + 1);
+        QCOMPARE(page->property("setStatus").toString(), QString("could not change automatic time"));
+        // the replayed search's answer must not erase that line
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"zones", QVariantList{}}, {"total", 0}}),
+                                  QVariant(QString("zones%1:0").arg(genBefore + 1)));
+        QCOMPARE(page->property("setStatus").toString(), QString("could not change automatic time"));
+        QCOMPARE(page->property("listStatus").toString(), QString("No time zone matches."));
+        QTRY_VERIFY(!page->property("busy").toBool());
+        // a clock read sent before the set (generation 0) that ends after it must not overwrite the set's result
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"available", true}, {"timezone", "UTC"}}), QVariant(QString("get0")));
+        QCOMPARE(page->property("timezone").toString(), QString("Asia/Tokyo"));
+        // a failed read later keeps the page and the last values, with an error line
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"available", false}}), QVariant(QString("get2")));
+        QVERIFY(page->property("available").toBool());
+        QCOMPARE(page->property("timezone").toString(), QString("Asia/Tokyo"));
+        QVERIFY(page->property("status").toString().contains("last values"));
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"error", "x"}}), QVariant(QString("get2")));
+        QVERIFY(page->property("available").toBool());
+        // the query is folded to ASCII lowercase letters and digits, in words of at most 16
+        for (const auto &c : QList<QPair<QString, QString>>{{QString::fromUtf8("São"), "sao"}, {QString::fromUtf8("Zürich"), "zurich"},
+                                                           {QString::fromUtf8("Ålesund Ø ß"), "alesundoss"}, {"New York", "newyork"}}) {
+            QVariant w;
+            QMetaObject::invokeMethod(page.get(), "word", Q_RETURN_ARG(QVariant, w), QVariant(c.first));
+            QCOMPARE(w.toString(), c.second);
+        }
+        QVariant parts;
+        QMetaObject::invokeMethod(page.get(), "words", Q_RETURN_ARG(QVariant, parts), QVariant(QString(40, 'a') + " b"));
+        QCOMPARE(parts.toStringList(), (QStringList{QString(16, 'a'), QString(16, 'a'), QString(8, 'a') + "b"}));
+        QMetaObject::invokeMethod(page.get(), "words", Q_RETURN_ARG(QVariant, parts), QVariant(QString(100, 'a')));
+        QCOMPARE(parts.toStringList().size(), 4);   // cut at 64 characters
+        // non-Latin text strips to nothing, so the search falls back to the full list
+        QMetaObject::invokeMethod(page.get(), "word", Q_RETURN_ARG(QVariant, wordResult), QVariant(QString::fromUtf8("Αθήνα")));
+        QCOMPARE(wordResult.toString(), QString());
+        // a backend error is shown, and the page stays usable
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"error", "could not change the time zone"}}), QVariant(QString("set")));
+        QCOMPARE(page->property("setStatus").toString(), QString("could not change the time zone"));
+        QVERIFY(!page->property("busy").toBool());
+    }
+    void dateTimePageStaysUsableDuringARead() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        Backend backend;
+        backend.setBackendDir(stubs("on"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        QQmlComponent component(&engine, QUrl("qrc:/DateTimePage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        QTRY_COMPARE(page->property("zones").toList().size(), 1);
+        QTRY_VERIFY(!page->property("busy").toBool());
+        auto *on = page->findChild<QObject *>("automaticOn");
+        QVERIFY(on);
+        QVERIFY(on->property("enabled").toBool());
+        // the clock's read every 5 s does not take the buttons away; a change that waits for the password does
+        QMetaObject::invokeMethod(page.get(), "refresh");
+        QVERIFY(page->property("busy").toBool());
+        QVERIFY(on->property("enabled").toBool());
+        QTRY_VERIFY(!page->property("busy").toBool());
+        QMetaObject::invokeMethod(page.get(), "request", QVariant(QString("set")), QVariant(QStringList{"ntp", "on"}));
+        QVERIFY(!on->property("enabled").toBool());
+        QTRY_VERIFY(on->property("enabled").toBool());
+        // "Show more" waits for the running search, so one list never gets another search's rows
+        auto *list = page->findChild<QObject *>("zoneList");
+        QVERIFY(list);
+        auto *more = list->property("footerItem").value<QObject *>();
+        QVERIFY(more);
+        QVERIFY(more->property("enabled").toBool());
+        QMetaObject::invokeMethod(page.get(), "search", QVariant(0));
+        QVERIFY(!more->property("enabled").toBool());
+        QTRY_VERIFY(more->property("enabled").toBool());
+        // what a search said stays when the clock is read again
+        auto apply = [&page](const QVariantMap &r, const QString &kind) {
+            QMetaObject::invokeMethod(page.get(), "apply", QVariant(r), QVariant(kind));
+        };
+        const QString gen = QString::number(page->property("zonesGen").toInt());
+        apply({{"zones", QVariantList{}}, {"total", 0}}, "zones" + gen + ":0");
+        QCOMPARE(page->property("listStatus").toString(), QString("No time zone matches."));
+        QMetaObject::invokeMethod(page.get(), "refresh");
+        QTRY_VERIFY(!page->property("busy").toBool());
+        QCOMPARE(page->property("listStatus").toString(), QString("No time zone matches."));
+        // a search that failed offers no "Show more" for the old list, and the next clock read asks again
+        page->setProperty("more", true);
+        apply({{"error", "cannot read the time zone list"}}, "zones" + gen + ":0");
+        QVERIFY(!page->property("more").toBool());
+        QCOMPARE(page->property("listStatus").toString(), QString("cannot read the time zone list"));
+        QMetaObject::invokeMethod(page.get(), "refresh");
+        QTRY_COMPARE(page->property("listStatus").toString(), QString());
+        QCOMPARE(page->property("zones").toList().size(), 1);
+    }
+    void dateTimeSearchMakesRoomAndBackLeavesIt() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        Backend backend;
+        backend.setBackendDir(stubs("on"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        QQmlComponent component(&engine, QUrl("qrc:/DateTimePage.qml"));
+        QQuickWindow window;
+        // a 360x800 phone with the on-screen keyboard up: what Main.qml's header leaves
+        window.resize(320, 300);
+        window.show();
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        auto *item = qobject_cast<QQuickItem *>(page.get());
+        QVERIFY(item);
+        item->setParentItem(window.contentItem());
+        item->setSize(window.size());
+        QTRY_COMPARE(page->property("zones").toList().size(), 1);
+        auto *field = page->findChild<QQuickItem *>("zoneField");
+        auto *list = page->findChild<QQuickItem *>("zoneList");
+        auto *clock = page->findChild<QQuickItem *>("clockLabel");
+        QVERIFY(field && list && clock);
+        QVERIFY(clock->isVisible());
+        QVERIFY(!page->property("canGoBack").toBool());
+        // on its side the phone has less room still: the page scrolls to the end of the list
+        item->setHeight(236);
+        QTRY_VERIFY(page->property("interactive").toBool());
+        QVERIFY(list->height() >= 120);
+        QVERIFY(list->y() + list->height() <= page->property("contentHeight").toReal() + 0.5);
+        // a drag on the list goes on to the page when the list fits or is at its end, and moves only the list elsewhere
+        const qreal end = page->property("contentHeight").toReal() - item->height();
+        auto *bar = page->findChild<QObject *>("pageBar");
+        QVERIFY(bar);
+        auto drag = [&](int by) {
+            const QPoint from = list->mapToScene(QPointF(list->width() / 2, by > 0 ? 20 : 60)).toPoint();
+            QTest::mousePress(&window, Qt::LeftButton, {}, from);
+            for (int i = 1; i <= 12; i++) QTest::mouseMove(&window, from + QPoint(0, by * i / 12), 10);
+            QCOMPARE(bar->property("opacity").toReal() > 0, page->property("moving").toBool());
+            QTest::mouseRelease(&window, Qt::LeftButton, {}, from + QPoint(0, by));
+            QTRY_VERIFY(!page->property("moving").toBool() && !list->property("moving").toBool());
+        };
+        QTRY_COMPARE(bar->property("opacity").toReal(), 0.0);
+        page->setProperty("contentY", end);
+        drag(60);
+        QVERIFY(page->property("contentY").toReal() < end);
+        auto *model = page->findChild<QAbstractListModel *>("zoneModel");
+        QVERIFY(model);
+        for (int i = 1; i < 30; i++)
+            QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"zones", QVariantList{QVariantMap{{"i", i}, {"name", QString("Zone/%1").arg(i)}, {"c", "1"}}}}, {"total", 30}}),
+                                      QVariant(QString("zones%1:%2").arg(page->property("zonesGen").toInt()).arg(i)));
+        QTRY_COMPARE(model->rowCount(), 30);
+        QTRY_VERIFY(list->property("contentHeight").toReal() > 1000);   // 30 rows laid out
+        page->setProperty("contentY", end);
+        drag(60);   // the list is at its top
+        QVERIFY(page->property("contentY").toReal() < end);
+        QCOMPARE(list->property("contentY").toReal(), 0.0);
+        const qreal middle = 600;
+        list->setProperty("contentY", middle);
+        page->setProperty("contentY", end);
+        drag(60);
+        QCOMPARE(page->property("contentY").toReal(), end);
+        QVERIFY(list->property("contentY").toReal() < middle);
+        QMetaObject::invokeMethod(list, "positionViewAtEnd");
+        const qreal bottom = list->property("contentY").toReal();
+        page->setProperty("contentY", end - 40);
+        drag(-60);
+        QVERIFY(page->property("contentY").toReal() > end - 40);
+        QCOMPARE(list->property("contentY").toReal(), bottom);
+        // with the keyboard up as well a search scrolls too: one that starts further down shows its field
+        item->setHeight(150);
+        page->setProperty("contentY", end);
+        field->forceActiveFocus();
+        QTRY_VERIFY(!clock->isVisible());
+        QVERIFY(page->property("interactive").toBool());
+        QTRY_COMPARE(page->property("contentY").toReal(), 0.0);
+        QTRY_VERIFY(field->mapToItem(item, QPointF(0, 0)).y() >= 0 && field->mapToItem(item, QPointF(0, field->height())).y() <= item->height());
+        QMetaObject::invokeMethod(page.get(), "goBack");
+        item->setHeight(window.height());
+        field->forceActiveFocus();
+        QVERIFY(page->property("canGoBack").toBool());
+        QVERIFY(!clock->isVisible());
+        QTRY_VERIFY(!page->property("interactive").toBool());
+        // the whole list is inside the page, with room for three zones
+        QTRY_VERIFY(list->y() + list->height() <= item->height() + 0.5);
+        QTRY_VERIFY2(list->height() >= 3 * 48, qPrintable(QString::number(list->height())));
+        // a tap on a zone takes the focus: nothing may move under the finger
+        list->forceActiveFocus();
+        QVERIFY(!clock->isVisible());
+        field->setProperty("text", "ath");
+        QMetaObject::invokeMethod(page.get(), "goBack");
+        QVERIFY(clock->isVisible());
+        QCOMPARE(field->property("text").toString(), QString());
+        QVERIFY(!page->property("canGoBack").toBool());
+        // a zone that was set leaves the search, a refused one doesn't
+        field->forceActiveFocus();
+        page->setProperty("setsPending", 1);
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"error", "could not change the time zone"}}), QVariant(QString("set")));
+        QVERIFY(page->property("searching").toBool());
+        page->setProperty("setsPending", 1);
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(QVariantMap{{"available", true}, {"timezone", "Europe/Athens"}}), QVariant(QString("set")));
+        QVERIFY(!page->property("searching").toBool());
+    }
+    void runnerKnowsDatetimeAndRejectsNames() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        QSignalSpy done(&runner, &ActionRunner::finished);
+        const int ok = runner.run("datetime", {"timezone", "2", "1234"});
+        const int slash = runner.run("datetime", {"timezone", "Europe/Athens", "1234"});
+        QTRY_COMPARE(done.count(), 2);
+        for (const auto &call : done) {
+            if (call.at(2).toInt() == ok) QCOMPARE(call.at(1).toMap().value("timezone").toString(), QString("Europe/Athens"));
+            else QCOMPARE(call.at(1).toMap().value("error").toString(), QString("bad argument"));
+        }
+        Q_UNUSED(slash);
+    }
+    void runnerAllowsLongFindOnlyForDatetime() {
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        QSignalSpy done(&runner, &ActionRunner::finished);
+        const int six = runner.run("datetime", {"find", "0", "aa", "bb", "cc", "dd"});
+        const int seven = runner.run("datetime", {"find", "0", "aa", "bb", "cc", "dd", "ee"});
+        const int charge = runner.run("charge", {"a", "b", "c", "d"});
+        QTRY_COMPARE(done.count(), 3);
+        for (const auto &call : done) {
+            const int id = call.at(2).toInt();
+            if (id == six) QCOMPARE(call.at(1).toMap().value("error").toString(), QString());
+            else if (id == seven || id == charge) QCOMPARE(call.at(1).toMap().value("error").toString(), QString("unknown action"));
+        }
     }
     void runnerKnowsChargeAndRejectsOthers() {
         ActionRunner runner;

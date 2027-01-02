@@ -64,6 +64,14 @@ that is down (after `reset-failed`, so one that crashed too often isn't refused)
 polkit rule `50-omamobile-settings-services.rules` lets the active local user in `wheel` start and reset-failed four
 system units and nothing else: no stop, no restart. Sound is the user's own systemd and needs no rule.
 
+A Date & time page shows the local time and zone, turns automatic time on or off, and sets the time zone from a
+searchable list. `backends/datetime.sh` calls `timedatectl`, every call under `timeout`, and reads the result back after
+each change. The runner passes only `[a-z0-9]` words, so a zone travels as its place in `timedatectl list-timezones` plus a
+`cksum` checksum of its name, and a list that changed in between is refused. A search is the text folded to plain letters
+and digits ("newyork" finds America/New_York, "São" finds Sao_Paulo). Both changes use systemd's own polkit actions, so the
+shell's administrator prompt asks for the PIN or password; Settings adds no rule. While a zone is searched, the clock and
+the automatic time make room for the list, and Back leaves the search first.
+
 Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management (beyond the Apps list) and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.
