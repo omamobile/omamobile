@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# UNTESTED (needs phone).
+[Unit]
+Description=Enable dodge Wi-Fi WoWLAN
+After=omamobile-wifi-ath12k.service NetworkManager.service
+Wants=omamobile-wifi-ath12k.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/omamobile-dodge-wowlan
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

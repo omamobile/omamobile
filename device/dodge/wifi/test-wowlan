@@ -1,0 +1,87 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Offline test for omamobile-dodge-wowlan. Fake iw and a fake
+# /sys/class/ieee80211 tree. No phone, no real radio.
+set -eu
+
+ROOT=$(unset CDPATH; cd -- "$(dirname -- "$0")" && pwd)
+HELPER=$ROOT/omamobile-dodge-wowlan
+fail() { echo "not ok - $*" >&2; exit 1; }
+pass() { echo "ok - $*"; }
+
+[ -x "$HELPER" ] || fail "helper is executable"
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+# Fake iw: records argv, fails when IW_FAIL=1.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/iw" <<'EOF'
+#!/bin/sh
+echo "iw $*" >> "${IW_LOG:?}"
+if [ "${IW_FAIL:-0}" = 1 ]; then
+	echo "iw: simulated failure" >&2
+	exit 1
+fi
+exit 0
+EOF
+chmod 755 "$TMP/bin/iw"
+
+run_helper() {
+	OMAMOBILE_SYSFS=$1 \
+	OMAMOBILE_WOWLAN_TRIES=${OMAMOBILE_WOWLAN_TRIES:-4} \
+	OMAMOBILE_WOWLAN_SLEEP=0 \
+	IW_LOG=$TMP/iw.log \
+	PATH="$TMP/bin:$PATH" \
+	"$HELPER"
+}
+
+# --- success: phy appears, iw succeeds ---
+SYS=$TMP/sys-ok
+mkdir -p "$SYS/class/ieee80211/phy0"
+: > "$TMP/iw.log"
+if ! run_helper "$SYS" >"$TMP/out" 2>"$TMP/err"; then
+	fail "success path exited non-zero: $(cat "$TMP/err")"
+fi
+grep -c 'phy phy0 wowlan enable magic-packet disconnect' "$TMP/iw.log" >/dev/null \
+	|| fail "success path did not call iw wowlan enable"
+pass "success: fake phy and iw"
+
+# --- timeout: no phy ---
+SYS=$TMP/sys-empty
+mkdir -p "$SYS/class/ieee80211"
+: > "$TMP/iw.log"
+if run_helper "$SYS" >"$TMP/out" 2>"$TMP/err"; then
+	fail "timeout path succeeded with no phy"
+fi
+grep -c 'no ieee80211 phy' "$TMP/out" "$TMP/err" >/dev/null \
+	|| fail "timeout path lacked a diagnostic"
+[ ! -s "$TMP/iw.log" ] || fail "timeout path called iw"
+pass "timeout: no phy"
+
+# --- iw missing ---
+SYS=$TMP/sys-ok
+mkdir -p "$TMP/no-iw"
+for c in sh basename sleep; do
+	ln -sf "$(command -v "$c")" "$TMP/no-iw/$c"
+done
+: > "$TMP/iw.log"
+if OMAMOBILE_SYSFS=$SYS OMAMOBILE_WOWLAN_TRIES=1 OMAMOBILE_WOWLAN_SLEEP=0 \
+	PATH="$TMP/no-iw" "$HELPER" >"$TMP/out" 2>"$TMP/err"; then
+	fail "missing iw succeeded"
+fi
+grep -c 'iw missing' "$TMP/out" "$TMP/err" >/dev/null \
+	|| fail "missing iw lacked a diagnostic"
+pass "iw missing fails"
+
+# --- iw failure propagates ---
+SYS=$TMP/sys-ok
+: > "$TMP/iw.log"
+if IW_FAIL=1 run_helper "$SYS" >"$TMP/out" 2>"$TMP/err"; then
+	fail "iw failure was swallowed"
+fi
+grep -c 'wowlan enable failed' "$TMP/out" "$TMP/err" >/dev/null \
+	|| fail "iw failure lacked a diagnostic"
+pass "iw failure propagates"
+
+echo "ok - omamobile-dodge-wowlan offline tests"
