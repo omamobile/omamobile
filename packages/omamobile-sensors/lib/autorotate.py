@@ -180,6 +180,8 @@ class Rotator:
 
     def _changed(self, conn, sender, path, iface, signal_name, params):
         _iface, changed, _ = params.unpack()
+        if changed.get('HasAccelerometer') is True and not self.claimed:
+            self._update_claim()
         if 'AccelerometerOrientation' in changed and self.claimed:
             self._rotate(changed['AccelerometerOrientation'])
 

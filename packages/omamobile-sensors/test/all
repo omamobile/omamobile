@@ -240,6 +240,22 @@ assert r.returncode == 1 and 'timed out' in r.stderr, r
 PY
 pass "hyprctl timeout and OSError"
 
+# late HasAccelerometer=True signal (e.g. Qualcomm SLPI registry load after boot) claims accelerometer
+PYTHONPATH=lib python3 - <<'PY' || fail "late HasAccelerometer claim"
+import autorotate as a
+from gi.repository import GLib
+
+rot = a.Rotator.__new__(a.Rotator)
+rot.claimed = False
+calls = []
+rot._update_claim = lambda: calls.append('claim')
+rot._rotate = lambda o: calls.append(('rotate', o))
+params = GLib.Variant('(sa{sv}as)', (a.NAME, {'HasAccelerometer': GLib.Variant('b', True)}, []))
+rot._changed(None, None, a.PATH, 'org.freedesktop.DBus.Properties', 'PropertiesChanged', params)
+assert calls == ['claim'], calls
+PY
+pass "late HasAccelerometer claim"
+
 PYTHONPATH=lib python3 -B test/autorotate_reload.py || fail "autorotate after a config reload"
 pass "autorotate applies the rotation again after a Hyprland config reload"
 
