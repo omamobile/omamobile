@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+// The USB and Bluetooth tethering tiles without a password, as on a phone:
+// the active local user in wheel may start and stop
+// omamobile-tether@usb.service and omamobile-tether@bluetooth.service. Any
+// other verb and every other unit still ask.
+polkit.addRule(function(action, subject) {
+  var unit = action.lookup("unit");
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      subject.local && subject.active && subject.isInGroup("wheel") &&
+      (unit == "omamobile-tether@usb.service" || unit == "omamobile-tether@bluetooth.service") &&
+      (action.lookup("verb") == "start" || action.lookup("verb") == "stop")) {
+    return polkit.Result.YES;
+  }
+});

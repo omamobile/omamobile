@@ -1,0 +1,127 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-tether usb|bluetooth start|stop|status: share the phone's
+# internet over the USB cable or Bluetooth (PAN), as Android's tethering
+# tiles do. Run as root by omamobile-tether@usb.service and
+# omamobile-tether@bluetooth.service; "status" works for any user.
+#
+# Traffic from a tethered device leaves through the phone's default route
+# (mobile data or Wi-Fi), masqueraded, as with the hotspot (omamobile-hotspot).
+#
+# USB: the gadget link usb0 keeps its 172.16.42.1 (20-usb-gadget.network);
+#   dnsmasq hands out 172.16.42.10-50 with the phone as gateway and DNS, so
+#   a computer that asks for an address gets online through the phone. A
+#   host with a static 172.16.42.2 (the development setup) is left alone.
+# Bluetooth: a NetworkManager profile, "Bluetooth tethering" (NAP on the
+#   bridge pan0, 10.42.44.1/24), with the same dnsmasq on 10.42.44.10-50. A device has to be paired and trusted first (the
+#   Bluetooth panel's agent trusts what the owner accepts); it then connects
+#   to the phone's "network access point" (on a computer: join the network,
+#   on Android: "Internet access" in the device's settings).
+# Either way ufw, when active, gets DHCP, DNS and forwarding allowed on the
+# link while the tether is on.
+set -euo pipefail
+
+RUN=${OMAMOBILE_TETHER_RUN:-/run/omamobile-tether}
+say() { printf 'omamobile-tether: %s\n' "$*" >&2; }
+
+USB_IF=usb0 USB_NET=172.16.42
+BT_IF=pan0 BT_CON="Bluetooth tethering" BT_NET=10.42.44
+
+ufw_active() { command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; }
+
+ufw_open() { # IFACE
+  ufw_active || return 0
+  ufw allow in on "$1" to any port 67 proto udp comment omamobile-tether >/dev/null
+  ufw allow in on "$1" to any port 53 comment omamobile-tether >/dev/null
+  ufw route allow in on "$1" comment omamobile-tether >/dev/null
+}
+
+ufw_close() { # IFACE
+  ufw_active || return 0
+  ufw delete allow in on "$1" to any port 67 proto udp >/dev/null 2>&1 || true
+  ufw delete allow in on "$1" to any port 53 >/dev/null 2>&1 || true
+  ufw route delete allow in on "$1" >/dev/null 2>&1 || true
+}
+
+# Forwarding goes back off when nothing shares a link any more: neither
+# tether, nor the hostapd hotspot, nor a NetworkManager "shared" connection
+# (its nm-shared-* table). Called after the caller's own part is gone.
+forwarding_off_if_idle() {
+  local unit
+  for unit in omamobile-tether@usb.service omamobile-tether@bluetooth.service omamobile-hotspot.service; do
+    [[ $unit == "omamobile-tether@$1.service" ]] && continue
+    systemctl is-active --quiet "$unit" 2>/dev/null && return 0
+  done
+  nft list tables 2>/dev/null | grep -q ' nm-shared-' && return 0
+  sysctl -qw net.ipv4.ip_forward=0
+}
+
+# DHCP, DNS and masquerading on IFACE for NET.0/24, the phone at NET.1. Both
+# links use this (also Bluetooth, which NetworkManager could share itself):
+# NetworkManager's "shared" dnsmasq listens on port 67 of every interface
+# and then takes the other tether's DHCP requests.
+share_start() { # NAME IFACE NET
+  install -d -m 0700 "$RUN/$1"
+  ufw_open "$2"
+  dnsmasq --conf-file=/dev/null --interface="$2" --bind-interfaces --listen-address="$3.1" \
+    --except-interface=lo --dhcp-range="$3.10,$3.50,1h" --dhcp-option=3,"$3.1" \
+    --dhcp-option=6,"$3.1" --pid-file="$RUN/$1/dnsmasq.pid" --dhcp-leasefile="$RUN/$1/leases" ||
+    { say "dnsmasq failed"; return 1; }
+  sysctl -qw net.ipv4.ip_forward=1
+  nft -f - <<NFT
+table ip omamobile_tether_$1 {
+  chain post { type nat hook postrouting priority srcnat; iifname "$2" oifname != "$2" masquerade; }
+  chain mss { type filter hook forward priority mangle; iifname "$2" tcp flags syn / syn,rst tcp option maxseg size set rt mtu; }
+}
+NFT
+}
+
+share_stop() { # NAME IFACE
+  [[ -s $RUN/$1/dnsmasq.pid ]] && kill "$(cat "$RUN/$1/dnsmasq.pid")" 2>/dev/null || true
+  nft delete table ip "omamobile_tether_$1" 2>/dev/null || true
+  ufw_close "$2"
+  rm -rf "${RUN:?}/$1"
+  forwarding_off_if_idle "$1"
+}
+
+usb_start() {
+  [[ -d /sys/class/net/$USB_IF ]] || { say "no USB network link ($USB_IF)"; exit 1; }
+  share_start usb "$USB_IF" "$USB_NET" || { usb_stop; exit 1; }
+  say "USB tethering on ($USB_IF)"
+}
+
+usb_stop() { share_stop usb "$USB_IF"; }
+
+bt_start() {
+  # The tile can be tapped with Bluetooth off, as Android's can.
+  rfkill unblock bluetooth 2>/dev/null || true
+  busctl set-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered b true 2>/dev/null || true
+  # NetworkManager registers the NAP with BlueZ and adds each client's bnep
+  # link to the bridge; the address is fixed, the rest is share_start's.
+  if ! nmcli -t -f NAME connection show | grep -qxF "$BT_CON"; then
+    nmcli connection add type bluetooth con-name "$BT_CON" ifname "$BT_IF" bluetooth.type nap \
+      ipv4.method manual ipv4.addresses "$BT_NET.1/24" ipv6.method ignore connection.autoconnect no >/dev/null
+  fi
+  nmcli connection up "$BT_CON" >/dev/null || { say "NetworkManager could not start $BT_CON"; bt_stop; exit 1; }
+  share_start bluetooth "$BT_IF" "$BT_NET" || { bt_stop; exit 1; }
+  say "Bluetooth tethering on ($BT_IF)"
+}
+
+bt_stop() {
+  share_stop bluetooth "$BT_IF"
+  nmcli connection down "$BT_CON" >/dev/null 2>&1 || true
+}
+
+status() { # usb|bluetooth
+  if systemctl is-active --quiet "omamobile-tether@$1.service" 2>/dev/null; then echo on; else echo off; fi
+}
+
+link=${1:-} verb=${2:-}
+case $link:$verb in
+  usb:start) usb_start ;;
+  usb:stop) usb_stop ;;
+  bluetooth:start) bt_start ;;
+  bluetooth:stop) bt_stop ;;
+  usb:status | bluetooth:status) status "$link" ;;
+  *) sed -n 3,6p "$0" >&2; exit 2 ;;
+esac

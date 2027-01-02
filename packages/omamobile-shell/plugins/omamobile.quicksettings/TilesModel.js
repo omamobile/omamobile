@@ -18,6 +18,8 @@ var CATALOG = [
   { id: "mobile-data", label: "Mobile data" },
   { id: "airplane", label: "Airplane mode" },
   { id: "hotspot", label: "Hotspot" },
+  { id: "usb-tether", label: "USB tethering" },
+  { id: "bluetooth-tether", label: "Bluetooth tethering" },
   { id: "dnd", label: "Do not disturb" },
   { id: "torch", label: "Torch" },
   { id: "rotation-lock", label: "Rotation lock" },
