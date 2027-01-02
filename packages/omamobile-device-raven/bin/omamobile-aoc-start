@@ -21,7 +21,9 @@
 # A marker is written and synced before any of it, and removed at the end. If
 # a boot hangs here, the next one finds the marker and leaves the AoC off;
 # "omamobile-aoc-start --retry" tries again.
-#   omamobile-aoc-start [--retry]
+# A restart of the phone in the middle of this is no hang: the unit's
+# ExecStopPost (--stopped) then removes the marker.
+#   omamobile-aoc-start [--retry | --stopped]
 set -uo pipefail
 
 state=/var/lib/omamobile
@@ -33,9 +35,21 @@ rails=0
 
 log() { echo "omamobile-aoc: $*"; }
 
+# ExecStopPost. Exit 143 is the trap below: this run wrote the marker, and the
+# driver call it was in returned after the SIGTERM. systemd calls a start that
+# ran into a timeout "timeout" whatever its exit status, and a stop that ended
+# in SIGKILL "timeout" or "signal": those keep the marker.
+stopped() {
+  [[ ${SERVICE_RESULT:-} == exit-code && ${EXIT_STATUS:-} == 143 && -e $marker ]] || return 0
+  finish
+  log "stopped during the start (not a hang); the next boot starts the AoC"
+}
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+
 for arg; do
   case $arg in
     --retry) rm -f "$marker" ;;
+    --stopped) stopped; exit 0 ;;
     --no-rails) rails=0 ;;
     *) log "unknown argument $arg"; exit 2 ;;
   esac
@@ -75,11 +89,13 @@ if [[ -z $fw ]]; then
   exit 1
 fi
 
+# bash runs this only once the current command has returned, so a driver call
+# that never does still ends in systemd's SIGKILL.
+trap 'exit 143' TERM
 mkdir -p "$state"
 date -Is > "$marker"
 sync -f "$marker" 2>/dev/null || sync
 
-finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
 fail() { log "$*"; finish; exit 1; }
 
 # 1. Trusty
