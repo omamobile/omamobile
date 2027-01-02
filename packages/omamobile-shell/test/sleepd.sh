@@ -9,6 +9,7 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 F=$t/bin; mkdir -p "$F" "$t/sys/power/suspend_stats" "$t/sys/class/backlight/panel" "$t/proc" "$t/home"
+ln -s ../clock "$t/proc/uptime"
 fail() { printf 'not ok - %s\n' "$1" >&2; sed 's/^/# /' "$t/log" "$t/out" >&2 2>/dev/null; exit 1; }
 fake() { printf '#!/bin/bash\nT=%q\n%s\n' "$t" "$2" >"$F/$1"; chmod +x "$F/$1"; }
 
@@ -70,12 +71,12 @@ reset() {
 # Watch until the fake clock reaches 1000 + $1.
 watch() {
   env HOME="$t/home" PATH="$F:$PATH" OMAMOBILE_SLEEP_SYSFS="$t/sys" OMAMOBILE_SLEEP_PROCFS="$t/proc" \
-    OMAMOBILE_SLEEP_CLOCK="$t/clock" OMAMOBILE_SLEEPD_STOP_AT=$((1000 + $1)) "${@:2}" \
+    OMAMOBILE_SLEEPD_STOP_AT=$((1000 + $1)) "${@:2}" \
     bash "$here/bin/omamobile-sleepd" >"$t/out" 2>&1
 }
 sleepd() {
   env HOME="$t/home" PATH="$F:$PATH" OMAMOBILE_SLEEP_SYSFS="$t/sys" OMAMOBILE_SLEEP_PROCFS="$t/proc" \
-    OMAMOBILE_SLEEP_CLOCK="$t/clock" bash "$here/bin/omamobile-sleepd" "$@"
+    bash "$here/bin/omamobile-sleepd" "$@"
 }
 suspends() { grep -c '^systemctl suspend' "$t/log" || true; }
 first_at() { sed -n 's/^systemctl suspend at //p' "$t/log" | sed -n 1p; }
@@ -271,7 +272,7 @@ esac'
 # Without the event the 20 s real hang below would outlast the 10 s limit.
 watchto() {
   timeout 10 env HOME="$t/home" PATH="$F:$PATH" OMAMOBILE_SLEEP_SYSFS="$t/sys" OMAMOBILE_SLEEP_PROCFS="$t/proc" \
-    OMAMOBILE_SLEEP_CLOCK="$t/clock" OMAMOBILE_SLEEPD_STOP_AT=$((1000 + $1)) bash "$here/bin/omamobile-sleepd" >"$t/out" 2>&1
+    OMAMOBILE_SLEEPD_STOP_AT=$((1000 + $1)) bash "$here/bin/omamobile-sleepd" >"$t/out" 2>&1
 }
 lit='echo 0 >"%s"; echo true >"%s"; touch "%s"\n'
 pkey() { reset; mkfifo "$t/evt"; echo 111 >"$t/wake_irq"; printf "$lit" "$t/sys/class/backlight/panel/bl_power" "$t/dpms" "$t/hang" >"$t/on_resume"; echo "$1" >"$t/evts"; }
@@ -294,6 +295,9 @@ sleep 0.5; pgrep -f "cat $t/evt" >/dev/null && fail "event: the listener's busct
 rm -f "$t/evt" "$t/evts"
 echo "ok - sleepd: logind's PrepareForSleep(false) ends the wait at once, true is ignored, the poll is the fallback, nothing is left running"
 
+# The time is the first number of /proc/uptime, without its fraction.
+echo "1031.97 8000.15" >"$t/clock"; watch 31 || fail "reads the uptime as the kernel writes it"
+grep -c 'line [0-9]' "$t/out" >/dev/null && fail "reads the uptime without an error"
 reset; out=$(sleepd check) || fail "check: exit 0 when nothing stops sleep"
 [[ $out == "nothing stops sleep" ]] || fail "check: says so ($out)"
 echo true >"$t/dpms"; echo 0 >"$t/sys/class/backlight/panel/bl_power"

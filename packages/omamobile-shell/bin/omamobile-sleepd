@@ -60,7 +60,7 @@ recheck=$(int "${OMAMOBILE_SLEEP_RECHECK:-30}" 30)
 # A request that didn't lead to a sleep (logind refused, or the suspend failed)
 # is repeated no sooner than this.
 retry=30
-# Test hooks: a fake /sys and /proc, a clock file, and when to stop watching.
+# Test hooks: a fake /sys and /proc, and when to stop watching.
 sys=${OMAMOBILE_SLEEP_SYSFS:-/sys}
 proc=${OMAMOBILE_SLEEP_PROCFS:-/proc}
 stay_awake=$HOME/.local/state/omarchy/indicators/stay-awake  # omarchy-toggle-idle
@@ -68,13 +68,10 @@ unit=omamobile-sleepd.service
 
 log() { echo "omamobile-sleepd: $*"; }
 
-clock() {
-  if [[ -n ${OMAMOBILE_SLEEP_CLOCK:-} ]]; then cat "$OMAMOBILE_SLEEP_CLOCK"; else printf '%(%s)T\n' -1; fi
-}
-# The same into $t, without starting a process.
-now() {
-  if [[ -n ${OMAMOBILE_SLEEP_CLOCK:-} ]]; then read -r t <"$OMAMOBILE_SLEEP_CLOCK"; else printf -v t '%(%s)T' -1; fi
-}
+# Seconds since the boot, time asleep included, into $t without starting a
+# process. Not the time of day: when that is set back, the phone would stay awake
+# until it has caught up.
+now() { read -r t _ <"$proc/uptime"; t=${t%.*}; }
 
 enabled() { omarchy-toggle-enabled omamobile-sleep; }
 
