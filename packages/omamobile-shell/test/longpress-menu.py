@@ -171,6 +171,7 @@ check("a sheet on another monitor does not count", lp.Hyprland(other_mon).target
 check("a press below every window (the dock) does nothing", h.target(0.5, 0.99) is None)
 for cls in ("chrome-web.whatsapp.com__-Default", "brave-app.hey.com__-Default", "chromium-x.com__home-Profile_1"):
     check("a web app (%s) counts" % cls, lp.CLASSES.match(cls) is not None)
+check("Brave Origin counts", lp.CLASSES.match("brave-origin") is not None)
 for cls in ("chrome", "brave-browser-nightly-extra x", "signal", "code-oss", "foot"):
     check("%s is not a Chromium-family window" % cls, lp.CLASSES.match(cls) is None)
 foot = dict(brave, **{"class": "foot"})

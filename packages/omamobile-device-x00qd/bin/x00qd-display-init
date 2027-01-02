@@ -1,0 +1,71 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Early display & GPU init for ASUS Zenfone 5 (X00QD) before SDDM starts.
+# If Adreno 509 firmware is staged in RAM, load native MIPI DSI + msm DRM/KMS
+# and expose the msm_mdp card to SDDM/Hyprland. Otherwise fall back cleanly to
+# simpledrm + Mesa llvmpipe.
+set -euo pipefail
+
+run_env=/run/x00qd-drm.env
+run_env_dir=/run/environment.d
+run_env_conf=$run_env_dir/90-x00qd-drm.conf
+mkdir -p "$run_env_dir"
+
+write_env() {
+  printf '%s\n' "$@" > "$run_env"
+  printf '%s\n' "$@" > "$run_env_conf"
+}
+
+has_gpu_fw() {
+  [[ -r /lib/firmware/qcom/a512_zap.mdt || -r /usr/lib/firmware/qcom/a512_zap.mdt ]]
+}
+
+find_msm_card() {
+  local uev card
+  for uev in /sys/class/drm/card[0-9]*/device/uevent; do
+    [[ -r $uev ]] || continue
+    if grep -qx 'DRIVER=msm_mdp' "$uev" 2>/dev/null; then
+      card=$(basename "$(dirname "$(dirname "$uev")")")
+      printf '/dev/dri/%s\n' "$card"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if has_gpu_fw; then
+  modprobe -q qcom-wled || true
+  modprobe -q edt-ft5x06 || true
+  modprobe -q panel-asus-x00qd-r63350-tm || true
+  modprobe -q msm || true
+
+  msm_card=""
+  for _ in $(seq 1 40); do
+    if msm_card=$(find_msm_card) && [[ -c $msm_card && -c /dev/dri/renderD128 ]]; then
+      break
+    fi
+    msm_card=""
+    sleep 0.2
+  done
+
+  if [[ -n $msm_card ]]; then
+    write_env \
+      "AQ_DRM_DEVICES=$msm_card" \
+      "WLR_NO_HARDWARE_CURSORS=1"
+    if [[ -d /sys/class/devfreq/5000000.gpu ]]; then
+      echo simple_ondemand > /sys/class/devfreq/5000000.gpu/governor 2>/dev/null || true
+      echo 266000000 > /sys/class/devfreq/5000000.gpu/min_freq 2>/dev/null || true
+      echo 430000000 > /sys/class/devfreq/5000000.gpu/max_freq 2>/dev/null || true
+    fi
+    echo "x00qd-display-init: native msm_mdp ready on $msm_card + /dev/dri/renderD128"
+    exit 0
+  fi
+  echo "x00qd-display-init: warning: msm_mdp did not appear in time; falling back to simpledrm" >&2
+fi
+
+write_env \
+  "AQ_DRM_DEVICES=/dev/dri/card0" \
+  "LIBGL_ALWAYS_SOFTWARE=1" \
+  "GALLIUM_DRIVER=llvmpipe" \
+  "WLR_NO_HARDWARE_CURSORS=1"
+echo "x00qd-display-init: fallback simpledrm + llvmpipe configured"

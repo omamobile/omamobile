@@ -178,10 +178,23 @@ def database(path):
     for table in ('received', 'parts'):
         if 'data' not in {c[1] for c in db.execute(f'PRAGMA table_info({table})')}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN data TEXT NOT NULL DEFAULT ''")
+    # The bytes of a Unicode part, as hex.
+    if 'utf16' not in {c[1] for c in db.execute('PRAGMA table_info(parts)')}:
+        db.execute("ALTER TABLE parts ADD COLUMN utf16 TEXT NOT NULL DEFAULT ''")
     # A request interrupted by a process restart must never be retried blindly.
     db.execute("UPDATE outgoing SET state='unknown', error='Delivery uncertain after service restart; check with the recipient' WHERE state='sending'")
     db.commit()
     return db
+
+
+def join_text(parts):
+    """The text of a long SMS. A sender may cut an emoji (two UTF-16 units)
+    between two parts, so all-Unicode parts are joined as bytes, then decoded.
+    Not with a part of odd length (it would shift all that follow) or one
+    stored before its bytes were kept."""
+    if all(p['utf16'] and len(p['utf16']) % 4 == 0 for p in parts):
+        return bytes.fromhex(''.join(p['utf16'] for p in parts)).decode('utf-16-be', errors='replace')
+    return ''.join(p['text'] for p in parts)
 
 
 def sms_digest(number, timestamp, concat, text, data):
@@ -466,19 +479,20 @@ class Service:
                 return
             concat = sms.pop('concat')
             data = sms.pop('data').hex()
+            utf16 = sms.pop('utf16').hex()
             sms.pop('port')
             digest = sms_digest(sms['number'], sms['timestamp'], concat, sms['text'], data)
             if self.db.execute('SELECT 1 FROM shown WHERE digest=?', (digest,)).fetchone():
                 print('SMS delivered again; already shown', flush=True)
             elif concat:
                 ref, total, seq = concat
-                self.db.execute('INSERT OR IGNORE INTO parts(id,sender,reference,total,seq,text,timestamp,received,data) VALUES (?,?,?,?,?,?,?,?,?)',
-                                (key, sms['number'], ref, total, seq, sms['text'], sms['timestamp'], time.time(), data))
+                self.db.execute('INSERT OR IGNORE INTO parts(id,sender,reference,total,seq,text,timestamp,received,data,utf16) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                                (key, sms['number'], ref, total, seq, sms['text'], sms['timestamp'], time.time(), data, utf16))
                 parts = self.db.execute('SELECT * FROM parts WHERE sender=? AND reference=? AND total=? AND received>? ORDER BY received',
                                         (sms['number'], ref, total, time.time()-86400)).fetchall()
                 by_seq = {p['seq']: p for p in parts}
                 if len(by_seq) == total:
-                    sms['text'] = ''.join(by_seq[i]['text'] for i in range(1, total+1))
+                    sms['text'] = join_text([by_seq[i] for i in range(1, total+1)])
                     data = ''.join(by_seq[i]['data'] for i in range(1, total+1))
                     sms['timestamp'] = by_seq[1]['timestamp']
                     self.db.execute('INSERT OR IGNORE INTO received(id,number,text,timestamp,data) VALUES (?,?,?,?,?)',

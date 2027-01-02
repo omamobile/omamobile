@@ -1,0 +1,169 @@
+From 7062886a6cd42fa8c8767f965842b416eaadd954 Mon Sep 17 00:00:00 2001
+From: H0R1Z0N <5923207+H0R1Z0N@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 04:33:58 -0500
+Subject: [PATCH 59/60] libcamera: Add the Sony IMX355 and IMX363 sensors
+
+The cameras of the Google Pixel 3a. The black level is measured: 64 at 10
+bits on both, in the dark at the shortest exposure and 1x gain.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/ipa/libipa/camera_sensor_helper.cpp       | 26 +++++++++++++++
+ src/ipa/simple/data/imx355.yaml               | 19 +++++++++++
+ src/ipa/simple/data/imx363.yaml               | 23 +++++++++++++
+ src/ipa/simple/data/meson.build               |  2 ++
+ .../sensor/camera_sensor_properties.cpp       | 32 +++++++++++++++++++
+ 5 files changed, 102 insertions(+)
+ create mode 100644 src/ipa/simple/data/imx355.yaml
+ create mode 100644 src/ipa/simple/data/imx363.yaml
+
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index 8c7aa3d..883383d 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -630,6 +630,32 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx335", CameraSensorHelperImx335)
+ 
++class CameraSensorHelperImx355 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx355()
++	{
++		/* 64 at 10 bits, measured on the Pixel 3a's front camera. */
++		blackLevel_ = 4096;
++		/* From the kernel driver: 1024 / (1024 - code). */
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx355", CameraSensorHelperImx355)
++
++class CameraSensorHelperImx363 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx363()
++	{
++		/* 64 at 10 bits, measured on the Pixel 3a's back camera. */
++		blackLevel_ = 4096;
++		/* 512 / (512 - code), the driver offers codes 0 to 480 (16x). */
++		gain_ = AnalogueGainLinear{ 0, 512, -1, 512 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx363", CameraSensorHelperImx363)
++
+ class CameraSensorHelperImx386 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/ipa/simple/data/imx355.yaml b/src/ipa/simple/data/imx355.yaml
+new file mode 100644
+index 0000000..c2afcc4
+--- /dev/null
++++ b/src/ipa/simple/data/imx355.yaml
+@@ -0,0 +1,19 @@
++# SPDX-License-Identifier: CC0-1.0
++#
++# Sony IMX355 (the Pixel 3a's front camera), not calibrated: no colour matrix.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++      blackLevel: 4096
++  - Awb:
++  - Adjust:
++      contrast: 1.2
++      saturation: 1.1
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++...
+diff --git a/src/ipa/simple/data/imx363.yaml b/src/ipa/simple/data/imx363.yaml
+new file mode 100644
+index 0000000..920d338
+--- /dev/null
++++ b/src/ipa/simple/data/imx363.yaml
+@@ -0,0 +1,23 @@
++# SPDX-License-Identifier: CC0-1.0
++#
++# Sony IMX363 (the Pixel 3a's back camera), not calibrated: no colour matrix.
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++      blackLevel: 4096
++  - Awb:
++  - Adjust:
++      contrast: 1.2
++      saturation: 1.1
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++  # Contrast autofocus through the module's LC898219XI lens (0-1450)
++  - Af:
++      coarseSteps: 8
++      fineSteps: 32
++...
+diff --git a/src/ipa/simple/data/meson.build b/src/ipa/simple/data/meson.build
+index 0d758f8..3a89f98 100644
+--- a/src/ipa/simple/data/meson.build
++++ b/src/ipa/simple/data/meson.build
+@@ -2,6 +2,8 @@
+ 
+ conf_files = files([
+     'gc13a2.yaml',
++    'imx355.yaml',
++    'imx363.yaml',
+     'imx386.yaml',
+     'imx896.yaml',
+     's5k3j1.yaml',
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index b00faad..25209a0 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -271,6 +271,38 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 			.testPatternModes = {},
+ 			.sensorDelays = { },
+ 		} },
++		{ "imx355", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "imx363", {
++			.unitCellSize = { 1400, 1400 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "imx386", {
+ 			.unitCellSize = { 1250, 1250 },
+ 			.testPatternModes = {
+-- 
+2.98.0
+

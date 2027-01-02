@@ -69,7 +69,7 @@ class ServiceTests(unittest.TestCase):
     def deliver_sms(self, text, second=0, reference=1, part=None, month=9):
         """One SMS indication with the service centre's time 2026-<month>-29 12:34:<second>."""
         head=bytes([5,0,3,*part]) if part else b''
-        body=head+text.encode('utf-16-be')
+        body=head+(text if isinstance(text,bytes) else text.encode('utf-16-be','surrogatepass'))
         swap=lambda n: n%10<<4|n//10
         data=(bytes.fromhex('07912120550521f3')+bytes([0x40 if part else 0])+bytes.fromhex('0b912120550521f30008')
               +bytes([0x62,swap(month),0x92,0x21,0x43,swap(second),0,len(body)])+body)
@@ -108,6 +108,24 @@ class ServiceTests(unittest.TestCase):
             now.return_value+=2*86400
             self.deliver_sms('two',2,part=(7,2,2)); self.deliver_sms('one ',1,part=(7,2,1))
         self.assertEqual(self.shown_texts(),['one two'])
+    def test_an_emoji_cut_between_two_parts_is_whole(self):
+        halves=('one \ud83d',1,1),('\ude42 two',2,2)
+        for reference,order in enumerate((halves,halves[::-1])):
+            for text,seq,second in order: self.deliver_sms(text,second+10*reference,part=(reference,2,seq))
+        # delivered again, it is still the same text
+        for text,seq,second in halves: self.deliver_sms(text,second,part=(0,2,seq))
+        self.assertEqual(self.shown_texts(),['one 🙂 two']*2)
+    def test_broken_unicode_still_gives_a_readable_text(self):
+        self.deliver_sms('half \ud83d',1)
+        self.deliver_sms(b'\x00a\x00',2,part=(1,2,1)); self.deliver_sms('bc',3,part=(1,2,2))
+        self.deliver_sms('x \ud83d',4,part=(2,2,1)); self.deliver_sms('y',5,part=(2,2,2))
+        self.assertEqual(self.shown_texts(),['half \ufffd','a\ufffdbc','x \ufffdy'])
+    def test_a_part_from_before_the_upgrade_joins_as_text(self):
+        self.db.execute('ALTER TABLE parts DROP COLUMN utf16'); self.db.commit()
+        self.db.execute("INSERT INTO parts VALUES ('old','+12025550123',1,2,1,'one ','2026-09-29T12:34:01+00:00',?,'')",(app_service.time.time(),))
+        self.db.commit(); app_service.database(self.root/'db').close()
+        self.deliver_sms('two 🙂',2,part=(1,2,2))
+        self.assertEqual(self.shown_texts(),['one two 🙂'])
     def test_shown_sms_are_remembered_after_an_upgrade_and_up_to_a_limit(self):
         self.db.execute('DROP TABLE shown'); self.db.commit()     # a database from before 0.3.66
         app_service.database(self.root/'db').close()

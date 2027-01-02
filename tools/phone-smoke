@@ -321,8 +321,32 @@ zumapro_known_errors=(
   # the kernel's NCI core logs instead of handling
   'nci: nci_ntf_packet: unknown ntf opcode 0x107'
 )
+# The Solana Saga (ingot, SM8475) only: lines from shared Qualcomm drivers,
+# each understood on this board but a fault's message on another.
+ingot_known_errors=(
+  # the SM8450 SoundWire nodes the board takes from sm8450.dtsi give one input
+  # port fewer than the SM8475 controllers report; the driver keeps the
+  # device tree's count. fix: SM8475 port counts and their qcom,ports-* tables
+  'qcom-soundwire [0-9a-f]+\.soundwire: din-ports \([0-9]+\) mismatch with controller \([0-9]+\)'
+  # the USB-C connector and its mux each name the other; fw_devlink fixes the
+  # cycle and DisplayPort alt mode works, but the link from the connector
+  # to the mux can't be made
+  'qcom_pmic_glink pmic-glink: Failed to create device link \(0x180\) with supplier [0-9]+-0042 for /pmic-glink/connector@0'
+  # this bootloader's DRAM info block, which the kernel doesn't parse
+  'qcom-smem [0-9a-f]+\.memory: Found an unknown type of DRAM info struct'
+  # q6prm asks the ADSP's APM whether it is ready (APM_CMD_GET_SPF_STATE)
+  # before it is; the 5 s wait times out, the probe defers and the sound card
+  # binds on the retry. Another opcode's timeout stays new
+  'qcom-apm gprsvc:service:[0-9]+:[0-9]+: CMD timeout for \[1001021\] opcode'
+  # the QRTR name service's broadcast of a new local service while the
+  # remote processors come up (0 to 3 pairs a boot, 6 to 9 s); every QMI
+  # service answers afterwards
+  '^failed to announce new service$'
+  '^failed while handling packet from 0:-2$'
+)
 # The board's compatible strings: board_compat, read in the boot section
 [[ $board_compat == *" google,zumapro "* ]] && known_errors+=("${zumapro_known_errors[@]}")
+[[ $board_compat == *" osom,ingot "* ]] && known_errors+=("${ingot_known_errors[@]}")
 # Known lines that stay visible: "ceiling|label|regex". Each is counted and
 # named in the kernel health row; with a ceiling, the lines beyond it count as
 # new errors (an empty ceiling means no limit, only the count).
@@ -334,7 +358,7 @@ counted_errors=(
   # PipeWire opens every PCM while it probes the card, before the UCM verb has
   # set the routes: once per boot. The same line is a broken UCM route's own
   # message, which repeats at every playback, so a second one is new.
-  '1|ASoC no backend DAIs (PipeWire probe)|audio_playback[0-9]+: ASoC: no backend DAIs enabled for audio_playback[0-9]+'
+  '1|ASoC no backend DAIs (PipeWire probe)|(audio_playback[0-9]+|MultiMedia[0-9]+ Playback): ASoC: no backend DAIs enabled for (audio_playback[0-9]+|MultiMedia[0-9]+ Playback)'
   # A UFS DME set that fails around s2idle and recovers, with no I/O errors
   # (on every 7 Pro boot in the 2026-11-02 phone-smoke reports; the same set
   # shows in the 9a's resumes, device/tegu/SLEEP-PLAN.md S1). Storage that
@@ -497,7 +521,11 @@ else
 fi
 if [[ -d /sys/class/bluetooth/hci0 ]]; then
   powered=$(busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered 2>/dev/null | awk '{print $2}')
-  check ok 0 "Bluetooth" "hci0, powered ${powered:-unknown}"
+  if [[ -n $powered ]]; then
+    check ok 0 "Bluetooth" "hci0, powered $powered"
+  else
+    check 'not ok' 0 "Bluetooth" "hci0 has no BlueZ adapter"
+  fi
 else
   check skip 0 "Bluetooth" "no controller"
 fi

@@ -1,0 +1,423 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Anderson <gchrisanderson@gmail.com>
+Date: Sat, 26 Dec 2026 19:04:49 -0800
+Subject: [PATCH] hexagonrpcd: write only the registry, never follow its links,
+ no built-in properties
+
+The SM8450 series serves the registry writable by giving every mapped
+directory the write operations. Once DIR/sensors/persist/registry exists,
+the other mapped trees (the sensor configs, the DSP libraries) take writes
+too, with only file permissions in the way, and a symbolic link inside the
+registry is followed out of the tree.
+
+Give the write operations to a separate set, hexagonfs_mapped_rw_ops,
+which rpcd_builder uses for the registry alone. Everything opened or created
+below it is opened with O_NOFOLLOW, segment by segment. The other mapped
+trees keep no write operations, so a write there fails as it did before
+the series; they may still hold links (socinfo).
+
+sns_registry answered from the Galaxy Tab S8+'s properties when a device
+has no DIR/sensors/properties, so another phone would tell its sensor hub it
+is that tablet. Drop the built-in table: without the file every property is
+answered empty, as property_get() does for an unset one.
+
+tests/test_hexagonfs checks that the read-only sets have no write
+operations, that a file created in the registry is writable, and that a link
+there is neither opened nor created through.
+
+Co-authored-by: Perplexity <noreply@perplexity.ai>
+---
+ hexagonrpcd/hexagonfs.h        |   1 +
+ hexagonrpcd/hexagonfs_mapped.c | 112 +++++++++++++++------------------
+ hexagonrpcd/rpcd_builder.c     |  18 +++++-
+ hexagonrpcd/sns_registry.c     |  26 ++------
+ tests/test_hexagonfs.c         |  81 ++++++++++++++++++++++++
+ 5 files changed, 155 insertions(+), 83 deletions(-)
+
+diff --git a/hexagonrpcd/hexagonfs.h b/hexagonrpcd/hexagonfs.h
+index e24b4b5..b5839ce 100644
+--- a/hexagonrpcd/hexagonfs.h
++++ b/hexagonrpcd/hexagonfs.h
+@@ -75,6 +75,7 @@ struct hexagonfs_fd {
+ 
+ extern struct hexagonfs_file_ops hexagonfs_mapped_ops;
+ extern struct hexagonfs_file_ops hexagonfs_mapped_or_empty_ops;
++extern struct hexagonfs_file_ops hexagonfs_mapped_rw_ops;
+ extern struct hexagonfs_file_ops hexagonfs_mapped_sysfs_ops;
+ extern struct hexagonfs_file_ops hexagonfs_plat_subtype_name_ops;
+ extern struct hexagonfs_file_ops hexagonfs_virt_dir_ops;
+diff --git a/hexagonrpcd/hexagonfs_mapped.c b/hexagonrpcd/hexagonfs_mapped.c
+index 400800f..4703e2b 100644
+--- a/hexagonrpcd/hexagonfs_mapped.c
++++ b/hexagonrpcd/hexagonfs_mapped.c
+@@ -79,15 +79,17 @@ err:
+ 	return ret;
+ }
+ 
+-static int mapped_openat(struct hexagonfs_fd *dir,
+-			 const char *segment,
+-			 bool expect_dir,
+-			 struct hexagonfs_fd **out)
++static int mapped_openat_with(struct hexagonfs_fd *dir,
++			      const char *segment,
++			      bool expect_dir,
++			      int extra_flags,
++			      struct hexagonfs_file_ops *child_ops,
++			      struct hexagonfs_fd **out)
+ {
+ 	struct mapped_ctx *dir_ctx = dir->data;
+ 	struct hexagonfs_fd *fd;
+ 	struct mapped_ctx *ctx;
+-	int flags = O_RDONLY;
++	int flags = O_RDONLY | extra_flags;
+ 	int ret;
+ 
+ 	ctx = malloc(sizeof(struct mapped_ctx));
+@@ -113,7 +115,7 @@ static int mapped_openat(struct hexagonfs_fd *dir,
+ 
+ 	fd->is_assigned = false;
+ 	fd->up = dir;
+-	fd->ops = &hexagonfs_mapped_ops;
++	fd->ops = child_ops;
+ 	fd->data = ctx;
+ 
+ 	*out = fd;
+@@ -127,12 +129,37 @@ err:
+ 	return ret;
+ }
+ 
+-/* The physical directory behind a mapped file descriptor, or NULL for any other backend. */
++static int mapped_openat(struct hexagonfs_fd *dir,
++			 const char *segment,
++			 bool expect_dir,
++			 struct hexagonfs_fd **out)
++{
++	return mapped_openat_with(dir, segment, expect_dir, 0,
++				  &hexagonfs_mapped_ops, out);
++}
++
++/*
++ * The writable tree (the registry): every path segment is opened with
++ * O_NOFOLLOW, so a symbolic link inside it is never followed out of the
++ * tree, and what is opened below it stays writable. The other mapped trees
++ * are read-only and may hold links (socinfo).
++ */
++static int mapped_rw_openat(struct hexagonfs_fd *dir,
++			    const char *segment,
++			    bool expect_dir,
++			    struct hexagonfs_fd **out)
++{
++	return mapped_openat_with(dir, segment, expect_dir, O_NOFOLLOW,
++				  &hexagonfs_mapped_rw_ops, out);
++}
++
++/*
++ * The physical directory behind a writable mapped file descriptor, or NULL
++ * for any other backend: only the registry tree takes writes.
++ */
+ static struct mapped_ctx *mapped_ctx_of(struct hexagonfs_fd *fd)
+ {
+-	if (fd->ops != &hexagonfs_mapped_ops
+-	 && fd->ops != &hexagonfs_mapped_or_empty_ops
+-	 && fd->ops != &hexagonfs_mapped_sysfs_ops)
++	if (fd->ops != &hexagonfs_mapped_rw_ops)
+ 		return NULL;
+ 
+ 	return fd->data;
+@@ -162,7 +189,7 @@ static int mapped_create(struct hexagonfs_fd *dir,
+ 	}
+ 
+ 	ctx->fd = openat(dir_ctx->fd, name,
+-			 O_RDWR | O_CLOEXEC
++			 O_RDWR | O_CLOEXEC | O_NOFOLLOW
+ 			 | (flags & (O_CREAT | O_TRUNC | O_APPEND)),
+ 			 0644);
+ 	if (ctx->fd == -1) {
+@@ -174,7 +201,7 @@ static int mapped_create(struct hexagonfs_fd *dir,
+ 
+ 	fd->is_assigned = false;
+ 	fd->up = dir;
+-	fd->ops = &hexagonfs_mapped_ops;
++	fd->ops = &hexagonfs_mapped_rw_ops;
+ 	fd->data = ctx;
+ 
+ 	*out = fd;
+@@ -400,51 +427,6 @@ static int mapped_or_empty_readdir(struct hexagonfs_fd *fd,
+ 	}
+ }
+ 
+-static int mapped_or_empty_create(struct hexagonfs_fd *dir,
+-				  const char *name,
+-				  int flags,
+-				  struct hexagonfs_fd **out)
+-{
+-	if (dir->data)
+-		return mapped_create(dir, name, flags, out);
+-	else
+-		return -ENOENT;
+-}
+-
+-static int mapped_or_empty_unlink(struct hexagonfs_fd *dir, const char *name)
+-{
+-	if (dir->data)
+-		return mapped_unlink(dir, name);
+-	else
+-		return -ENOENT;
+-}
+-
+-static int mapped_or_empty_rename(struct hexagonfs_fd *dir, const char *name,
+-				  struct hexagonfs_fd *newdir, const char *newname)
+-{
+-	if (dir->data)
+-		return mapped_rename(dir, name, newdir, newname);
+-	else
+-		return -ENOENT;
+-}
+-
+-static ssize_t mapped_or_empty_write(struct hexagonfs_fd *fd, size_t size,
+-				     const void *in)
+-{
+-	if (fd->data)
+-		return mapped_write(fd, size, in);
+-	else
+-		return -ENOENT;
+-}
+-
+-static int mapped_or_empty_truncate(struct hexagonfs_fd *fd, off_t len)
+-{
+-	if (fd->data)
+-		return mapped_truncate(fd, len);
+-	else
+-		return -ENOENT;
+-}
+-
+ static int mapped_or_empty_seek(struct hexagonfs_fd *fd, off_t off, int whence)
+ {
+ 	if (fd->data)
+@@ -511,6 +493,17 @@ struct hexagonfs_file_ops hexagonfs_mapped_ops = {
+ 	.readdir = mapped_readdir,
+ 	.seek = mapped_seek,
+ 	.stat = mapped_stat,
++};
++
++/* The same, writable, for the registry only (rpcd_builder). */
++struct hexagonfs_file_ops hexagonfs_mapped_rw_ops = {
++	.close = mapped_close,
++	.from_dirent = mapped_from_dirent,
++	.openat = mapped_rw_openat,
++	.read = mapped_read,
++	.readdir = mapped_readdir,
++	.seek = mapped_seek,
++	.stat = mapped_stat,
+ 	.create = mapped_create,
+ 	.write = mapped_write,
+ 	.truncate = mapped_truncate,
+@@ -526,11 +519,6 @@ struct hexagonfs_file_ops hexagonfs_mapped_or_empty_ops = {
+ 	.readdir = mapped_or_empty_readdir,
+ 	.seek = mapped_or_empty_seek,
+ 	.stat = mapped_or_empty_stat,
+-	.create = mapped_or_empty_create,
+-	.write = mapped_or_empty_write,
+-	.truncate = mapped_or_empty_truncate,
+-	.unlink = mapped_or_empty_unlink,
+-	.rename = mapped_or_empty_rename,
+ };
+ 
+ struct hexagonfs_file_ops hexagonfs_mapped_sysfs_ops = {
+diff --git a/hexagonrpcd/rpcd_builder.c b/hexagonrpcd/rpcd_builder.c
+index bd3c53b..967ca0f 100644
+--- a/hexagonrpcd/rpcd_builder.c
++++ b/hexagonrpcd/rpcd_builder.c
+@@ -91,6 +91,22 @@ static struct hexagonfs_dirent *hfs_map(const char *name, const char *path)
+ 	return file;
+ }
+ 
++/* Like hfs_map(), but writable: only for the registry. */
++static struct hexagonfs_dirent *hfs_map_rw(const char *name, const char *path)
++{
++	struct hexagonfs_dirent *file;
++
++	file = malloc(sizeof(struct hexagonfs_dirent));
++	if (file == NULL)
++		return NULL;
++
++	file->name = name;
++	file->ops = &hexagonfs_mapped_rw_ops;
++	file->u.phys = path;
++
++	return file;
++}
++
+ static struct hexagonfs_dirent *hfs_map_or_empty(const char *name, const char *path)
+ {
+ 	struct hexagonfs_dirent *file;
+@@ -147,7 +163,7 @@ static struct hexagonfs_dirent *build_persist_dir(const char *prefix,
+ 
+ 			return hfs_mkdir("persist", 1,
+ 					hfs_mkdir("sensors", 1,
+-						hfs_map("registry", sns_persist)
++						hfs_map_rw("registry", sns_persist)
+ 					)
+ 				);
+ 		}
+diff --git a/hexagonrpcd/sns_registry.c b/hexagonrpcd/sns_registry.c
+index 0061254..9592482 100644
+--- a/hexagonrpcd/sns_registry.c
++++ b/hexagonrpcd/sns_registry.c
+@@ -34,13 +34,12 @@
+ /*
+  * The Snapdragon Sensor Core opens this interface at boot and asks for
+  * Android system properties. On Android the skeleton answers from
+- * property_get(); here the answers come from a fixed table. Unknown names
+- * get an empty string, which is what property_get() returns for an unset
+- * property.
+- *
+- * A device can set its own answers in DIR/sensors/properties (DIR is the
+- * -R directory), one "name=value" per line, '#' for comments. Those are
+- * looked up first; the table below is the fallback.
++ * property_get(); here a device sets its answers in DIR/sensors/properties
++ * (DIR is the -R directory), one "name=value" per line, '#' for comments.
++ * There is no built-in table: another device's answers would tell the
++ * sensor hub it runs on that device. Unknown names, and every name on a
++ * device without the file, get an empty string, which is what
++ * property_get() returns for an unset property.
+  */
+ struct sns_registry_property {
+ 	const char *name;
+@@ -52,14 +51,6 @@ struct sns_registry_file {
+ 	struct sns_registry_property *props;
+ };
+ 
+-static const struct sns_registry_property sns_registry_properties[] = {
+-	{ "ro.revision", "4" },
+-	{ "ro.boot.hardware", "qcom" },
+-	{ "ro.hardware", "qcom" },
+-	{ "ro.product.model", "SM-X800" },
+-	{ "ro.product.device", "gts8pwifi" },
+-};
+-
+ static const char *sns_registry_lookup(const struct sns_registry_file *file,
+ 				       const char *name)
+ {
+@@ -72,11 +63,6 @@ static const char *sns_registry_lookup(const struct sns_registry_file *file,
+ 		}
+ 	}
+ 
+-	for (i = 0; i < HRPC_ARRAY_SIZE(sns_registry_properties); i++) {
+-		if (!strcmp(sns_registry_properties[i].name, name))
+-			return sns_registry_properties[i].value;
+-	}
+-
+ 	return NULL;
+ }
+ 
+diff --git a/tests/test_hexagonfs.c b/tests/test_hexagonfs.c
+index 38e767d..fff54d4 100644
+--- a/tests/test_hexagonfs.c
++++ b/tests/test_hexagonfs.c
+@@ -19,8 +19,10 @@
+  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ 
++#include <errno.h>
+ #include <fcntl.h>
+ #include <stdbool.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+@@ -83,6 +85,81 @@ static int test_mapped_seq_read(const char *path)
+ 	return 0;
+ }
+ 
++/*
++ * Only the registry tree (hexagonfs_mapped_rw_ops) takes writes, and it never
++ * follows a symbolic link; the other mapped trees are read-only.
++ */
++static int test_mapped_writes(void)
++{
++	char tmpl[] = "/tmp/test_hexagonfs.XXXXXX";
++	char path[64], outside[64];
++	struct hexagonfs_fd dir = { .is_assigned = true, .up = NULL };
++	struct hexagonfs_fd *out;
++	const char *dirname;
++	int ret = 1;
++
++	dirname = mkdtemp(tmpl);
++	if (dirname == NULL)
++		return 1;
++
++	snprintf(outside, sizeof(outside), "%s.outside", dirname);
++	snprintf(path, sizeof(path), "%s/link", dirname);
++	if (symlink(outside, path))
++		goto out;
++
++	/* Read-only: no write operations at all. */
++	if (hexagonfs_mapped_ops.create != NULL || hexagonfs_mapped_ops.write != NULL
++	 || hexagonfs_mapped_ops.truncate != NULL || hexagonfs_mapped_ops.unlink != NULL
++	 || hexagonfs_mapped_ops.rename != NULL
++	 || hexagonfs_mapped_or_empty_ops.create != NULL
++	 || hexagonfs_mapped_or_empty_ops.write != NULL
++	 || hexagonfs_mapped_sysfs_ops.create != NULL
++	 || hexagonfs_mapped_sysfs_ops.write != NULL) {
++		fprintf(stderr, "a read-only mapping has a write operation\n");
++		goto out;
++	}
++
++	dir.ops = &hexagonfs_mapped_rw_ops;
++	if (hexagonfs_mapped_rw_ops.from_dirent(dirname, true, &dir.data))
++		goto out;
++
++	/* A new file in the registry is writable, and so is what it opens. */
++	if (hexagonfs_mapped_rw_ops.create(&dir, "new", O_CREAT, &out)) {
++		fprintf(stderr, "create in the registry failed\n");
++		goto out_close;
++	}
++	if (out->ops != &hexagonfs_mapped_rw_ops || out->ops->write(out, 3, "abc") != 3) {
++		fprintf(stderr, "a file created in the registry is not writable\n");
++		goto out_close;
++	}
++	out->ops->close(out->data);
++	free(out);
++
++	/* The link is not followed: neither opened nor created through. */
++	if (hexagonfs_mapped_rw_ops.openat(&dir, "link", false, &out) != -ELOOP) {
++		fprintf(stderr, "openat followed a link in the registry\n");
++		goto out_close;
++	}
++	if (hexagonfs_mapped_rw_ops.create(&dir, "link", O_CREAT, &out) != -ELOOP
++	 || access(outside, F_OK) == 0) {
++		fprintf(stderr, "create followed a link in the registry\n");
++		goto out_close;
++	}
++
++	ret = 0;
++
++out_close:
++	hexagonfs_mapped_rw_ops.close(dir.data);
++out:
++	unlink(outside);
++	snprintf(path, sizeof(path), "%s/link", dirname);
++	unlink(path);
++	snprintf(path, sizeof(path), "%s/new", dirname);
++	unlink(path);
++	rmdir(dirname);
++	return ret;
++}
++
+ int main(int argc, const char **argv)
+ {
+ 	int ret;
+@@ -94,5 +171,9 @@ int main(int argc, const char **argv)
+ 	if (ret)
+ 		return ret;
+ 
++	ret = test_mapped_writes();
++	if (ret)
++		return ret;
++
+ 	return 0;
+ }
+-- 
+2.56.0
+

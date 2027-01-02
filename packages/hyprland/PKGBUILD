@@ -42,6 +42,9 @@
 #  - pkgrel 3.7: no source change, a rebuild against Arch Linux ARM's
 #    hyprgraphics 0.8.0 (libhyprgraphics.so=7, built 2026-12-06), which
 #    replaced 0.7.0 (so=6); 3.5 still needed so=6 (#1302).
+#  - pkgrel 3.9: no source change, a rebuild against Arch Linux ARM's
+#    hyprgraphics 0.9.0 (libhyprgraphics.so=8, built 2026-12-28), which
+#    replaced 0.8.0 (so=7); 3.7 still needed so=7 (#1739).
 #  - arch=(aarch64) only.
 #  - build() runs the two cmake steps of `make release` itself, with
 #    CMAKE_SKIP_RPATH (Arch's Makefile sed) and the job count from MAKEFLAGS
@@ -52,7 +55,7 @@
 
 pkgname=(hyprland hyprpm)
 pkgver=0.57.0
-pkgrel=3.7
+pkgrel=3.9
 pkgdesc='a highly customizable dynamic tiling Wayland compositor (Omamobile: DPMS retry, rotation hold, lock surface follows a turn)'
 arch=(aarch64)
 url="https://github.com/hyprwm/Hyprland"

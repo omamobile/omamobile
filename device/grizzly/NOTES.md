@@ -526,6 +526,12 @@ scan.
 
 ## Current UFS status
 
+On D1, UFS logical unit 0 appeared as `sda` in v107 and `sdc` in the
+[first v108 rescue](https://github.com/adrienlacombe/omarchy-mobile/blob/15d47d46f297a55a29e07bf51b1e933ce0bdc569/device/grizzly/TRIALS-M1.md#attended-v108-rescue-stopped-at-snapshot-validation).
+The reader stopped before backup. Storage guards and readers should
+find each partition by its unique name, then verify the controller,
+logical unit, partition number and size. Never assume a disk letter.
+
 The host recorded these UTC times immediately before issuing each
 Fastboot reboot request for slot B.
 
