@@ -1,0 +1,155 @@
+From 0db6962f1705999b736f56f46a494ad835e01893 Mon Sep 17 00:00:00 2001
+From: H0R1Z0N <5923207+H0R1Z0N@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 20:01:46 -0500
+Subject: [PATCH 60/60] software_isp: debayer_egl: Average the sensor's pixels
+ when scaling down
+
+When the output is much smaller than the sensor's picture, debayering at a
+single position drops most of what the sensor measured, keeps its full noise
+and shows a pattern at some sizes. Average each colour over the 4x4 sensor
+pixels around the output pixel instead, without the lowest and the highest
+sample so that a defective pixel doesn't count.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/libcamera/shaders/bayer_1x_packed.frag | 61 ++++++++++++++++++++++
+ src/libcamera/software_isp/debayer_egl.cpp | 13 ++++-
+ src/libcamera/software_isp/debayer_egl.h   |  1 +
+ 3 files changed, 74 insertions(+), 1 deletion(-)
+
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index 1c2a987..36846e2 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -162,10 +162,70 @@ vec3 apply_tone(vec3 rgb)
+ 	return rgb * (yc * (1.0 + tone_lift) / (yc + tone_lift)) / y;
+ }
+ 
++#ifdef SHRINK
++vec4 fetch_row(vec4 x, float y)
++{
++	return vec4(texture2D(tex_y, vec2(x.x, y)).r,
++		    texture2D(tex_y, vec2(x.y, y)).r,
++		    texture2D(tex_y, vec2(x.z, y)).r,
++		    texture2D(tex_y, vec2(x.w, y)).r);
++}
++
++/*
++ * Scaling down: average each colour over the 4x4 sensor pixels around the
++ * output pixel. Debayering at a single position would drop most of what the
++ * sensor measured and keep its full noise. Wherever the square starts, it
++ * holds four samples at each of the four positions of the Bayer pattern.
++ */
++vec3 debayer_shrink(vec2 position)
++{
++	/*
++	 * The small offset keeps positions which fall right between two
++	 * pixels from rounding differently from one GPU tile to the next.
++	 */
++	vec2 first = clamp(floor(position - 1.5 + 0.02), vec2(0.0), tex_size - 4.0);
++
++	/* The bytes with the MS bits of four pixels in a row, and the rows */
++	vec4 x = floor(BPP * (first.x + vec4(0.0, 1.0, 2.0, 3.0)) + 0.02) * tex_step.x;
++	vec4 y = (first.y + vec4(0.0, 1.0, 2.0, 3.0)) * tex_step.y;
++
++	vec4 row0 = fetch_row(x, y.x);
++	vec4 row1 = fetch_row(x, y.y);
++	vec4 row2 = fetch_row(x, y.z);
++	vec4 row3 = fetch_row(x, y.w);
++
++	/*
++	 * The four samples at each position: (0,0), (1,0), (0,1), (1,1). Leave
++	 * out the lowest and the highest one, so that a defective pixel doesn't
++	 * count. This replaces the separate correction pass.
++	 */
++	vec4 a = vec4(row0.xy, row1.xy);
++	vec4 b = vec4(row0.zw, row1.zw);
++	vec4 c = vec4(row2.xy, row3.xy);
++	vec4 d = vec4(row2.zw, row3.zw);
++	vec4 mean = 0.5 * (a + b + c + d - min(min(a, b), min(c, d)) -
++			   max(max(a, b), max(c, d)));
++
++	/* Put red first */
++	vec2 odd = mod(first + tex_bayer_first_red, 2.0);
++	if (odd.x >= 1.0)
++		mean = mean.yxwz;
++	if (odd.y >= 1.0)
++		mean = mean.zwxy;
++
++	return vec3(mean.x, 0.5 * (mean.y + mean.z), mean.w);
++}
++#endif
++
+ void main(void)
+ {
+ 	vec3 rgb;
+ 
++#ifdef SHRINK
++	vec2 center_pixel = floor(textureOut * tex_size);
++
++	rgb = debayer_shrink(textureOut * tex_size);
++#else
+ 	/*
+ 	 * center_bytes holds the coordinates of the MS byte of the pixel
+ 	 * being sampled on the [0, stride-1/height-1] range.
+@@ -307,6 +367,7 @@ void main(void)
+ 		(even_row ?
+ 			vec3(patterns.y, C, patterns.x) :
+ 			vec3(patterns.wz, C));
++#endif
+ 
+ 	/*
+ 	 * \todo: Black level normalising, AWB and digital gain could be
+diff --git a/src/libcamera/software_isp/debayer_egl.cpp b/src/libcamera/software_isp/debayer_egl.cpp
+index f821d5b..6f55431 100644
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -166,6 +166,13 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
+ 	/* Specify GL_OES_EGL_image_external */
+ 	egl_.pushEnv(shaderEnv, "#extension GL_OES_EGL_image_external: enable");
+ 
++	/*
++	 * Average the sensor pixels when several of them make up one output
++	 * pixel, see bayer_1x_packed.frag.
++	 */
++	if (shrink_)
++		egl_.pushEnv(shaderEnv, "#define SHRINK");
++
+ 	/*
+ 	 * Tell shaders how to re-order output taking account of how the pixels
+ 	 * are actually stored by EGL.
+@@ -369,6 +376,10 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
+ 				    static_cast<unsigned int>(outputCfg.size.height / scale)));
+ 	stats_->setWindow(Rectangle(visible));
+ 
++	/* Only the shader for packed formats averages */
++	shrink_ = scale < 1.0f / 1.5f &&
++		  BayerFormat::fromPixelFormat(inputPixelFormat_).packing == BayerFormat::Packing::CSI2;
++
+ 	inputBufferCount_ = inputCfg.bufferCount;
+ 	outputBufferCount_ = outputCfg.bufferCount;
+ 
+@@ -934,7 +945,7 @@ int DebayerEGL::start()
+ 		postImage_.reset();
+ 	}
+ 
+-	if (dpcFormat_ && initDpcShaders()) {
++	if (dpcFormat_ && !shrink_ && initDpcShaders()) {
+ 		LOG(Debayer, Info) << "No defective pixel correction";
+ 		dpcImage_.reset();
+ 	}
+diff --git a/src/libcamera/software_isp/debayer_egl.h b/src/libcamera/software_isp/debayer_egl.h
+index edd5a94..dc01da0 100644
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -158,6 +158,7 @@ private:
+ 	GLint lscScaleUniformDataIn_;
+ 
+ 	Size nativeOutputSize_;
++	bool shrink_ = false;
+ 	Rectangle window_;
+ 	std::unique_ptr<SwStatsCpu> stats_;
+ 	eGL egl_;
+-- 
+2.98.0
+
