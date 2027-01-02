@@ -3,6 +3,12 @@
 
 Findings from real hardware, newest first. Tracking issue: #36.
 
+## 2026-12-30: the sound card (overlays `audio-amps-test`, `aoc-sound-test`)
+
+- **Minimum kernel:** the two overlays need linux-omamobile#488 (merged 2026-12-27, not yet in a kernel release). On `kernel-2026.11.24` the overlays do not apply and building or writing the images stops there.
+- **On a 7a,** `7.3.0-rc6-omamobile-push1-g569bc188196e` with this package: the card is `google,aoc-snd-card`, both amplifiers probe with subsystem `lynx`, and `omamobile-speaker-protection` runs on both with the factory calibration (stage media). On 2026-12-25 both speakers and microphones 0 and 2 worked with a quiet tone; 1 and 3 stayed silent.
+- Sound does not start by itself on a new install: the owner extracts the firmware and enables `omamobile-speaker-protection`.
+
 ## 2026-12-25: the AoC and its sensors at boot (overlay `aoc-core-test`)
 
 One boot on `7.3.0-rc6-omamobile-push1-g803b30935455`: the `omamobile` branch at

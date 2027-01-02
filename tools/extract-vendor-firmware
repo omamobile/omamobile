@@ -37,8 +37,9 @@
 # (or to linux-firmware's generic cirrus/cs35l41-dsp1-spk-prot.bin).
 #
 # The Pixel 7a (-d lynx; <board> is "google,gs201-lynx") takes the haptics
-# files, the same five as cheetah's, the AoC's firmware (the Wi-Fi chip needs
-# the AoC running) and sensor list, and its Wi-Fi's (ath11k):
+# files and the speaker amplifiers', the same as cheetah's under its own name,
+# the AoC's firmware (the Wi-Fi chip needs the AoC running) and sensor list,
+# and its Wi-Fi's (ath11k):
 #
 #   vendor/firmware/aoc.bin           -> aoc.bin
 #   vendor/etc/sensors/registry/      -> /usr/share/omamobile/sensors/registry/
@@ -400,7 +401,8 @@ case $DEVICE_OPT in
     # panther only so far
     MAP+=("firmware/mfc_fw.bin|s5p-mfc-v15.fw") ;;
   lynx)
-    # Pixel 7a: the CS40L26 haptics files, the AoC's firmware and the WCN6855's
+    # Pixel 7a: the CS40L26 haptics files, the speaker amplifiers' protection
+    # firmware and tunings, the AoC's firmware and the WCN6855's
     # Wi-Fi files (see the header); bdwlan.elf is packed into board-2.bin below
     ATH11K_FW="ath11k/WCN6855/hw2.1"
     BOARD="google,gs201-lynx"
@@ -412,6 +414,11 @@ case $DEVICE_OPT in
       "firmware/cs40l26-svc.bin|cs40l26-svc.bin"
       "firmware/cs40l26-dvl.bin|cs40l26-dvl.bin"
       "firmware/cs40l26-calib.wmfw|cs40l26-calib.wmfw"
+      "firmware/cs35l41-dsp1-spk-prot.wmfw|cirrus/cs35l41-dsp1-spk-prot-$DEVICE.wmfw"
+      "firmware/cs35l41-dsp1-spk-prot.bin|cirrus/cs35l41-dsp1-spk-prot-$DEVICE-top.bin"
+      "firmware/R-cs35l41-dsp1-spk-prot.bin|cirrus/cs35l41-dsp1-spk-prot-$DEVICE-bottom.bin"
+      "firmware/fast_switch3.txt|cirrus/cs35l41-$DEVICE-top-media-delta.txt"
+      "firmware/fast_switch4.txt|cirrus/cs35l41-$DEVICE-bottom-media-delta.txt"
       "firmware/aoc.bin|aoc.bin"
       "firmware/amss20.bin|$ATH11K_FW/amss.bin"
       "firmware/m3.bin|$ATH11K_FW/m3.bin"
@@ -948,7 +955,7 @@ wmfw_halo() { # WMFW, Halo core (4): what cs_dsp accepts for this part
     die "$1 is not a Halo Core WMFW firmware"
 }
 # The speaker amplifiers' protection firmware, on the CS35L41 phones
-if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == raven ]]; then
+if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == raven ]]; then
   wmfw_halo "cirrus/cs35l41-dsp1-spk-prot-$DEVICE.wmfw"
   grep -aq 'FIRMWARE_HALO_CSPL' "$dest/cirrus/cs35l41-dsp1-spk-prot-$DEVICE.wmfw" ||
     die "cs35l41-dsp1-spk-prot.wmfw is not the CS35L41 speaker protection firmware"
@@ -998,7 +1005,7 @@ open(path, "wb").write(packed)
 PY
 fi
 # The gs201 phones' media deltas
-if [[ $DEVICE == cheetah || $DEVICE == panther ]]; then
+if [[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx ]]; then
   # The media deltas: comma-separated integers, the first the word count
   # (vendor mixer_paths.xml "speaker-post"; Google's cs35l41 driver parses them)
   for f in top bottom; do
@@ -1134,7 +1141,7 @@ fi
   say "AoC firmware: aoc-$DEVICE.bin ($(stat -c %s "$dest/aoc-$DEVICE.bin") bytes)"
 [[ $DEVICE == rango ]] &&
   say "AoC firmware: google/aoc-rango.bin ($(stat -c %s "$dest/google/aoc-rango.bin") bytes)"
-[[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == raven ]] &&
+[[ $DEVICE == cheetah || $DEVICE == panther || $DEVICE == lynx || $DEVICE == raven ]] &&
   say "Speaker protection: cs35l41-dsp1-spk-prot-$DEVICE.wmfw and the top and bottom tunings"
 # Publish: move the previous outputs aside, then the new ones into place, all
 # renames within OUTDIR, then the -c file. A failed move puts it all back.

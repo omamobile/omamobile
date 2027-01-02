@@ -325,7 +325,12 @@ done
 [[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-aoc.service") == ../omamobile-aoc.service \
    && -x $tmp/root/usr/bin/omamobile-aoc-start ]] || fail "the AoC starts at boot"
 grep -qE '^DTB_OVERLAYS="([^"]* )?aoc-core-test[ "]' device.conf || fail "the descriptor names the overlay that turns the AoC on"
+for ov in audio-amps-test aoc-sound-test; do
+  grep -qE "^DTB_OVERLAYS=\"([^\"]* )?$ov[ \"]" device.conf || fail "the descriptor names $ov"
+done
+grep -qE '^ROOTFS_PACKAGES="([^"]* )?omamobile-audio[ "]' device.conf || fail "new images include omamobile-audio"
 grep -qE '^depends=.*[( ]omamobile-sensors[ )]' PKGBUILD || fail "a phone that only updates gets the sensors package too"
+grep -qF "'omamobile-audio>=0.5.16'" PKGBUILD || fail "a phone that only updates gets omamobile-audio too: it keeps the amplifier driver from loading without its firmware"
 grep -qx 'blacklist aoc_core' "$mod/omamobile-aoc.conf" || fail "the AoC's modules load only behind the guard"
 for m in trusty_core trusty_log trusty_ipc trusty_virtio; do
   grep -qx "blacklist $m" "$mod/omamobile-fingerprint.conf" || fail "$m is loaded by omamobile-aoc-start only"
