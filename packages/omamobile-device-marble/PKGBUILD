@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: MIT
+# Xiaomi POCO F5 (marble / SM7475) device package for Omamobile.
+# Packaging structure and shared system drop-ins adapted from omamobile-device-r8q
+# (Samsung Galaxy S20 FE); reboot-to.c taken from omamobile-device-dodge; GPU/VM/panel/
+# SLPI-sensor/base-UCM2 configs adapted from iLtanaka/marble-device-support.
+pkgname=omamobile-device-marble
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile support for Xiaomi POCO F5 (marble / SM7475): reboot-to, USB networking, storage guard, display/GPU tuning, UCM2 audio, haptics, torch, SLPI sensors, and camera lenses"
+arch=(aarch64)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+depends=(bash pd-mapper systemd zram-generator)
+optdepends=('hexagonrpc: SLPI FastRPC reverse-tunnel daemon for sensors'
+            'iio-sensor-proxy: D-Bus sensor proxy via libssc'
+            'feedbackd: haptic feedback daemon for qcom-spmi-haptics')
+backup=(etc/pacman.d/omamobile-mirrorlist etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf)
+
+build() {
+  gcc -nostdlib -static -ffreestanding -fno-stack-protector \
+    -fno-asynchronous-unwind-tables -Oz \
+    -o "$srcdir/reboot-to" "$startdir/reboot-to.c"
+}
+
+package() {
+  install -Dm755 "$srcdir/reboot-to" "$pkgdir/usr/bin/reboot-to"
+  install -Dm755 "$startdir/omamobile-setup-system" "$pkgdir/usr/bin/omamobile-setup-system"
+  install -Dm755 "$startdir/marble-panel-on.sh" "$pkgdir/usr/lib/omamobile/marble-panel-on"
+  install -Dm755 "$startdir/marble-usb-replug" "$pkgdir/usr/lib/omamobile/marble-usb-replug"
+  install -Dm755 "$startdir/omamobile-bt-addr" "$pkgdir/usr/lib/omamobile/omamobile-bt-addr"
+  install -Dm755 "$startdir/omamobile-wlan-mac" "$pkgdir/usr/lib/omamobile/omamobile-wlan-mac"
+
+  install -Dm644 "$startdir/20-usb-gadget.network" \
+    "$pkgdir/usr/lib/systemd/network/20-usb-gadget.network"
+  install -Dm644 "$startdir/10-omamobile-usb.conf" \
+    "$pkgdir/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+  install -Dm644 "$startdir/zz-omamobile-wifi-powersave.conf" \
+    "$pkgdir/etc/NetworkManager/conf.d/zz-omamobile-wifi-powersave.conf"
+  install -Dm644 "$startdir/20-marble-wifi-mac.conf" \
+    "$pkgdir/etc/NetworkManager/conf.d/20-marble-wifi-mac.conf"
+  install -Dm644 "$startdir/sshd-omamobile.conf" \
+    "$pkgdir/etc/ssh/sshd_config.d/omamobile.conf"
+  install -Dm644 "$startdir/omamobile-mirrorlist" \
+    "$pkgdir/etc/pacman.d/omamobile-mirrorlist"
+
+  install -Dm644 "$startdir/10-omamobile-storage.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+  install -Dm644 "$startdir/20-marble-torch.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/20-marble-torch.rules"
+  install -Dm644 "$startdir/61-marble-gpu.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/61-marble-gpu.rules"
+  install -Dm644 "$startdir/70-omamobile-dma-heap.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/70-omamobile-dma-heap.rules"
+  install -Dm644 "$startdir/72-omamobile-feedbackd.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/72-omamobile-feedbackd.rules"
+  install -Dm644 "$startdir/79-marble-iio-sensor-proxy.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/79-marble-iio-sensor-proxy.rules"
+  install -Dm644 "$startdir/80-marble-usb-replug.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/80-marble-usb-replug.rules"
+  install -Dm644 "$startdir/80-omamobile-bt-addr.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/80-omamobile-bt-addr.rules"
+  install -Dm644 "$startdir/80-omamobile-wlan-mac.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/80-omamobile-wlan-mac.rules"
+
+  install -Dm644 "$startdir/90-xiaomi-marble.conf" \
+    "$pkgdir/usr/lib/environment.d/90-xiaomi-marble.conf"
+  install -Dm644 "$startdir/99-marble-vm.conf" \
+    "$pkgdir/usr/lib/sysctl.d/99-marble-vm.conf"
+  install -Dm644 "$startdir/91-marble-zram.conf" \
+    "$pkgdir/usr/lib/systemd/zram-generator.conf.d/91-marble-zram.conf"
+
+  install -Dm644 "$startdir/zz-marble-relogin.conf" \
+    "$pkgdir/etc/sddm.conf.d/zz-marble-relogin.conf"
+  install -Dm644 "$startdir/10-marble-no-suspend.conf" \
+    "$pkgdir/usr/lib/systemd/sleep.conf.d/10-marble-no-suspend.conf"
+  install -Dm644 "$startdir/10-marble-no-idle.conf" \
+    "$pkgdir/usr/lib/systemd/logind.conf.d/10-marble-no-idle.conf"
+
+  install -Dm644 "$startdir/10-marble-hexagonrpcd.conf" \
+    "$pkgdir/usr/lib/systemd/system/hexagonrpcd-sdsp.service.d/10-marble.conf"
+  install -Dm644 "$startdir/60-marble-sensors.conf" \
+    "$pkgdir/usr/lib/systemd/system/iio-sensor-proxy.service.d/60-marble-sensors.conf"
+
+  install -Dm644 "$startdir/marble-panel-on.service" \
+    "$pkgdir/usr/lib/systemd/system/marble-panel-on.service"
+  install -Dm644 "$startdir/marble-usb-replug.service" \
+    "$pkgdir/usr/lib/systemd/system/marble-usb-replug.service"
+  install -Dm644 "$startdir/omamobile-bt-addr@.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-bt-addr@.service"
+
+  install -Dm644 "$startdir/hypr/device.lua" \
+    "$pkgdir/usr/share/omamobile/hypr/device.lua"
+
+  install -Dm644 "$startdir/ucm2/conf.d/sm8450/SM8475-Xiaomi-Marble.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/conf.d/sm8450/SM8475-Xiaomi-Marble.conf"
+  install -Dm644 "$startdir/ucm2/Qualcomm/sm8450/xiaomi-marble/HiFi.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/Qualcomm/sm8450/xiaomi-marble/HiFi.conf"
+  install -Dm644 "$startdir/60-marble-speaker-dsp.conf" \
+    "$pkgdir/etc/pipewire/pipewire.conf.d/60-marble-speaker-dsp.conf"
+
+  install -Dm644 "$startdir/xiaomi,marble.json" \
+    "$pkgdir/usr/share/feedbackd/themes/xiaomi,marble.json"
+  install -Dm644 "$startdir/omacam-lenses.toml" \
+    "$pkgdir/usr/share/omamobile/device/marble/omacam-lenses.toml"
+  install -Dm644 "$startdir/omacam-lenses.toml" \
+    "$pkgdir/etc/skel/.config/omacam/lenses.toml"
+
+  install -Dm644 "$startdir/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  local wants="$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  install -d "$wants"
+  ln -sfn ../marble-panel-on.service "$wants/marble-panel-on.service"
+  ln -sfn ../systemd-networkd.service "$wants/systemd-networkd.service"
+  ln -sfn ../sshd.service "$wants/sshd.service"
+  ln -sfn ../pd-mapper.service "$wants/pd-mapper.service"
+  ln -sfn ../hexagonrpcd-sdsp.service "$wants/hexagonrpcd-sdsp.service"
+}

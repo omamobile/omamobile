@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# UFS storage guard for Xiaomi POCO F5 (marble / SM7475):
+# All 6 UFS LUNs (sda-sdf) and all non-userdata partitions stay locked
+# read-only by the initramfs guard; keep whole-disk nodes inaccessible and
+# hide every non-userdata partition from udisks2/desktop tools so Android
+# firmware and Qualcomm calibration partitions remain untouched.
+SUBSYSTEM=="block", KERNEL=="sd[a-f]", MODE="0000", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0"
+SUBSYSTEM=="block", KERNEL=="sd[a-f][0-9]*", ENV{ID_PART_ENTRY_NAME}!="userdata", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0"
+SUBSYSTEM=="block", KERNEL=="zram*|loop*", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0"

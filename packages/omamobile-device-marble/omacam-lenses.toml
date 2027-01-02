@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MIT
+# Lens table for Xiaomi POCO F5 (marble, SM7475) running Omamobile
+# (format adapted from omamobile-device-r8q/omacam-lenses.toml).
+# Provenance:
+# - id paths: live `cam -l` output from sm8475-xiaomi-marble.dts.
+# - f_number, focal_length_35mm, focal_length_mm: published POCO F5 optical
+#   specs (64 MP OV64B40 f/1.79 24mm eq / 4.74 mm; 8 MP IMX355 f/2.2 15mm eq /
+#   1.66 mm).
+# - base_iso = 50: nominal placeholder (not radiometrically calibrated).
+# - preview / still modes: exposed by drivers/media/i2c/{ov64b40,imx355}.c and
+#   verified on-device at 30 fps via qcom-camss + Adreno 725 GPU eGL SoftISP.
+
+device = "marble"
+max_zoom = 10.0
+
+[[lens]]
+role = "main"
+name = "Main"
+id = "/base/soc@0/cci@ac15000/i2c-bus@1/camera@10" # OmniVision OV64B40
+zoom = 1.0
+f_number = 1.79
+focal_length_35mm = 24
+focal_length_mm = 4.74
+base_iso = 50
+preview = [1920, 1440]
+still = [4616, 3472]
+autofocus = false
+
+[[lens]]
+role = "ultrawide"
+name = "Ultrawide"
+id = "/base/soc@0/cci@ac15000/i2c-bus@0/camera@1a" # Sony IMX355
+zoom = 0.6
+f_number = 2.2
+focal_length_35mm = 15
+focal_length_mm = 1.66
+base_iso = 50
+# 1640x1232 runs at 125 fps (8 ms max exposure) with non-64-aligned stride;
+# use the verified 30 fps 3256x2448 full mode for both preview and still.
+preview = [3256, 2448]
+still = [3256, 2448]
+autofocus = false

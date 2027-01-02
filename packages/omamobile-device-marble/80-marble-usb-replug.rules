@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Track USB-C cable disconnect and trigger gadget UDC rebind on replug.
+# usb_1 runs in dr_mode="peripheral" without a Type-C role switch, so dwc3
+# can miss VBUS disconnect/reconnect transitions until g1/UDC is rebound.
+# Using a state stamp avoids spawning a unit on periodic charging updates.
+ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="qcom-battmgr-usb", ENV{POWER_SUPPLY_ONLINE}=="0", TEST!="/run/marble-usb-disconnected", RUN+="/usr/bin/touch /run/marble-usb-disconnected"
+ACTION=="change", SUBSYSTEM=="power_supply", KERNEL=="qcom-battmgr-usb", ENV{POWER_SUPPLY_ONLINE}=="1", TEST=="/run/marble-usb-disconnected", TAG+="systemd", ENV{SYSTEMD_WANTS}+="marble-usb-replug.service"

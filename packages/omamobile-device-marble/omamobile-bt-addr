@@ -1,0 +1,35 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Assign a persistent locally-administered public Bluetooth address to WCN6855 (marble).
+set -euo pipefail
+
+hci=${1:-hci0}
+index=${hci#hci}
+[[ $index =~ ^[0-9]+$ ]] || { echo "not a controller: $hci" >&2; exit 1; }
+
+addr_file=/var/lib/omamobile/bt-public-addr
+mkdir -p /var/lib/omamobile
+if [[ ! -s $addr_file ]]; then
+  # Generate random unicast locally-administered MAC (bit 0 = 0, bit 1 = 1 -> x2/x6/xA/xE)
+  python3 -c 'import os; b=bytearray(os.urandom(6)); b[0]=(b[0]&0xFE)|0x02; print(":".join(f"{x:02X}" for x in b))' > "$addr_file"
+  chmod 644 "$addr_file"
+fi
+addr=$(tr -d '[:space:]' < "$addr_file")
+
+# Wait for controller to register in mgmt (configured or unconfigured)
+for _ in $(seq 1 40); do
+  cfg=$(btmgmt --index none config 2>/dev/null || true)
+  info=$(btmgmt --index "$index" info 2>/dev/null || true)
+  if [[ $cfg == *"hci${index}:"* || $info == *"current settings:"* ]]; then
+    break
+  fi
+  sleep 0.5
+done
+
+cfg=$(btmgmt --index none config 2>/dev/null || true)
+block=$(awk -v h="hci${index}:" '$0 ~ h { n=4 } n > 0 { print; n-- }' <<<"$cfg")
+if [[ $block == *"missing options:"*"public-address"* ]]; then
+  btmgmt --index "$index" public-addr "$addr" >/dev/null
+fi
+btmgmt --index "$index" power on >/dev/null 2>&1 || true
+exit 0

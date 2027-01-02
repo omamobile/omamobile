@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Mainline qcom-spmi-haptics names its input device "qcom-spmi-haptics",
+# while upstream feedbackd 72-feedbackd.rules only matches downstream
+# "spmi_haptics". Tag it so feedbackd and user-session apps can drive LRA haptics.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT}=="1", SUBSYSTEMS=="input", ATTRS{name}=="qcom-spmi-haptics", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"

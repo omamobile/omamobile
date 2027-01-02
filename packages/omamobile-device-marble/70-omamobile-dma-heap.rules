@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# libcamera's software ISP (and PipeWire's libcamera plugin running in the
+# user session) allocates output buffers from DMA-BUF heaps. Expose only the
+# non-contiguous system heap so libcamera skips the small 32 MiB CMA reserved
+# heap and can allocate full-resolution 16 MP / 8 MP camera frames cleanly.
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660", TAG+="uaccess"

@@ -1,0 +1,50 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Recover the USB CDC NCM gadget (a600000.usb) after a USB-C cable replug
+# or when the phone was booted on battery and later plugged into a host.
+set -euo pipefail
+
+STAMP="/run/marble-usb-disconnected"
+LOCK="/run/marble-usb-replug.lock"
+GADGET="/sys/kernel/config/usb_gadget/g1"
+ONLINE_SYSFS="/sys/class/power_supply/qcom-battmgr-usb/online"
+
+exec 9>"$LOCK"
+flock -n 9 || exit 0
+
+[[ -e "$STAMP" ]] || exit 0
+[[ -r "$ONLINE_SYSFS" ]] && [[ "$(cat "$ONLINE_SYSFS" 2>/dev/null)" == "1" ]] || exit 0
+rm -f "$STAMP"
+
+# Allow brief settle time in case the UDC re-enumerates on its own.
+sleep 1.5
+
+udc=""
+for u in /sys/class/udc/*; do
+  if [[ -e $u ]]; then
+    udc=${u##*/}
+    break
+  fi
+done
+[[ -n "$udc" && -w "$GADGET/UDC" ]] || exit 0
+
+state=$(cat "/sys/class/udc/$udc/state" 2>/dev/null || echo "")
+carrier=$(cat /sys/class/net/usb0/carrier 2>/dev/null || echo "0")
+
+# After a true cable disconnect, dwc3 in dr_mode=peripheral can hold a stale
+# "configured" state or remain "not attached"/"suspended". Rebind UDC once to
+# guarantee clean re-enumeration with the host.
+echo "marble-usb-replug: VBUS returned (udc=$udc state=${state:-unknown} carrier=$carrier); rebinding gadget"
+echo "" > "$GADGET/UDC" 2>/dev/null || true
+sleep 0.3
+echo "$udc" > "$GADGET/UDC" 2>/dev/null || true
+
+for _ in 1 2 3 4 5; do
+  [[ -d /sys/class/net/usb0 ]] && break
+  sleep 0.2
+done
+
+if [[ -d /sys/class/net/usb0 ]]; then
+  ip addr replace 172.16.42.1/24 dev usb0 2>/dev/null || true
+  ip link set usb0 up 2>/dev/null || true
+fi

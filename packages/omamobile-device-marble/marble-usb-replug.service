@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Recover USB CDC NCM gadget after USB-C cable replug
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/omamobile/marble-usb-replug

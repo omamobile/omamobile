@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Set a persistent locally-administered MAC before NetworkManager takes wlp1s0
+# (same RUN+=$name pattern as omamobile-device-cheetah: by the time RUN runs,
+# 80-net-setup-link.rules has renamed wlan0 to wlp1s0, avoiding the add->move
+# uevent drop of SYSTEMD_WANTS and any race with wpa_supplicant).
+ACTION=="add", SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", RUN+="/usr/lib/omamobile/omamobile-wlan-mac $name"

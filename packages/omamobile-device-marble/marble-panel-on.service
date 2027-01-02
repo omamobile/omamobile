@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=marble: cycle Visionox 36_0d_0b DSI panel so it lights cleanly
+After=systemd-modules-load.service systemd-udev-trigger.service
+Before=display-manager.service sddm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/omamobile/marble-panel-on
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

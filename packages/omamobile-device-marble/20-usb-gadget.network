@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# Xiaomi POCO F5 (marble): USB CDC NCM gadget networking.
+# KeepConfiguration=yes is critical for USB NFS-root so systemd-networkd
+# never flushes 172.16.42.1/24 configured by the initramfs.
+[Match]
+Name=usb0
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+Address=172.16.42.1/24
+DNS=1.1.1.1
+DNS=9.9.9.9
+ConfigureWithoutCarrier=yes
+KeepConfiguration=yes
+
+[Route]
+Gateway=172.16.42.2
+Metric=2000

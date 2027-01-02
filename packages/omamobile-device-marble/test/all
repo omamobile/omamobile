@@ -1,0 +1,96 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Offline checks for omamobile-device-marble.
+set -eu
+cd "$(dirname "$0")/.."
+
+# Shell scripts parse cleanly
+sh -n marble-panel-on.sh
+bash -n marble-usb-replug
+bash -n omamobile-bt-addr
+bash -n omamobile-wlan-mac
+bash -n omamobile-setup-system
+
+# PKGBUILD hygiene
+grep -Eq '^pkgver=\$\(cat ' PKGBUILD
+grep -Eq '^backup=\(.*etc/pacman\.d/omamobile-mirrorlist' PKGBUILD
+grep -Eq '^backup=\(.*etc/NetworkManager/conf\.d/zz-omamobile-wifi-powersave\.conf' PKGBUILD
+grep -Eq '^depends=.*pd-mapper' PKGBUILD
+grep -Eq '^depends=.*zram-generator' PKGBUILD
+! grep -q '^install=' PKGBUILD || exit 1
+! test -e omamobile-device-marble.install || exit 1
+! grep -q 'usr/local/bin' PKGBUILD || exit 1
+! grep -q 'etc/systemd/system' PKGBUILD || exit 1
+test -f LICENSE
+test -f README.md
+test -f version
+
+# Storage guard
+grep -q 'SUBSYSTEM=="block", KERNEL=="sd\[a-f\]", MODE="0000"' 10-omamobile-storage.rules
+grep -q 'ID_PART_ENTRY_NAME}!="userdata"' 10-omamobile-storage.rules
+grep -q '10-omamobile-storage.rules' PKGBUILD
+
+# Display, GPU, VM, suspend
+grep -q '3d00000.gpu.*min_freq.*324000000' 61-marble-gpu.rules
+grep -q 'GSK_DEBUG=full-redraw' 90-xiaomi-marble.conf
+grep -qx 'AllowSuspend=no' 10-marble-no-suspend.conf
+grep -qx 'AllowHibernation=no' 10-marble-no-suspend.conf
+grep -qx 'IdleAction=ignore' 10-marble-no-idle.conf
+
+# Audio UCM2 + PipeWire excursion protection
+test -f ucm2/conf.d/sm8450/SM8475-Xiaomi-Marble.conf
+test -f ucm2/Qualcomm/sm8450/xiaomi-marble/HiFi.conf
+grep -q 'MultiMedia1 Playback Volu.*3072' ucm2/Qualcomm/sm8450/xiaomi-marble/HiFi.conf
+grep -q 'SectionDevice."Mic"' ucm2/Qualcomm/sm8450/xiaomi-marble/HiFi.conf
+grep -q '60-marble-speaker-dsp.conf' PKGBUILD
+grep -q 'bq_highpass' 60-marble-speaker-dsp.conf
+
+# Torch, haptics, feedbackd theme
+grep -q 'white:torch' 20-marble-torch.rules
+grep -q 'qcom-spmi-haptics' 72-omamobile-feedbackd.rules
+grep -q 'FEEDBACKD_TYPE}="vibra"' 72-omamobile-feedbackd.rules
+python3 -m json.tool xiaomi,marble.json >/dev/null
+grep -q '"xiaomi,marble"' xiaomi,marble.json
+grep -q '72-omamobile-feedbackd.rules' PKGBUILD
+grep -q 'xiaomi,marble.json' PKGBUILD
+
+# SLPI sensors
+grep -q 'hexagonrpcd-sdsp' PKGBUILD
+grep -q 'ssc-accel' 79-marble-iio-sensor-proxy.rules
+grep -q 'Before=iio-sensor-proxy.service' 10-marble-hexagonrpcd.conf
+
+# Cameras: system DMA-BUF heap only (avoid 32 MiB CMA exhaustion) + omacam lenses
+grep -q 'SUBSYSTEM=="dma_heap", KERNEL=="system"' 70-omamobile-dma-heap.rules
+! grep -q 'KERNEL=="reserved"' 70-omamobile-dma-heap.rules || exit 1
+python3 -c 'import tomllib; d=tomllib.load(open("omacam-lenses.toml","rb")); assert d["device"]=="marble" and len(d["lens"])==2'
+grep -q 'camera@10' omacam-lenses.toml
+grep -q 'camera@1a' omacam-lenses.toml
+grep -q 'omacam-lenses.toml' PKGBUILD
+grep -q 'etc/skel/\.config/omacam/lenses\.toml' PKGBUILD
+grep -q 'omacam-lenses\.toml' README.md
+
+# USB replug & persistent Wi-Fi/BT addresses
+grep -q 'qcom-battmgr-usb' 80-marble-usb-replug.rules
+grep -q 'marble-usb-replug.service' 80-marble-usb-replug.rules
+grep -q 'ENV{DEVTYPE}=="host"' 80-omamobile-bt-addr.rules
+grep -q 'omamobile-bt-addr@' 80-omamobile-bt-addr.rules
+grep -q 'ENV{DEVTYPE}=="wlan"' 80-omamobile-wlan-mac.rules
+grep -q 'RUN+="/usr/lib/omamobile/omamobile-wlan-mac \$name"' 80-omamobile-wlan-mac.rules
+
+# Every packaged udev rule must parse cleanly with udevadm verify
+if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
+  udevadm verify --no-style ./*.rules >/dev/null
+fi
+
+# Every ExecStart target in packaged units and every /usr/lib/omamobile RUN+=
+# target in packaged udev rules must match its PKGBUILD install path
+for unit in ./*.service; do
+  exe=$(awk -F= '/^ExecStart=/{sub(/^[[:space:]]*[-+@:!]+/, "", $2); sub(/[[:space:]].*/, "", $2); print $2}' "$unit")
+  test -n "$exe"
+  grep -Fq "\$pkgdir$exe" PKGBUILD
+done
+for helper in $(grep -ohE '/usr/lib/omamobile/[a-zA-Z0-9._-]+' ./*.rules); do
+  grep -Fq "\$pkgdir$helper" PKGBUILD
+done
+
+echo ok omamobile-device-marble

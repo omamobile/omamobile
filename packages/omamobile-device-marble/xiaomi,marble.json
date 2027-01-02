@@ -1,0 +1,53 @@
+{
+  "name" : "xiaomi,marble",
+  "parent-name" : "default",
+  "profiles" : [
+    {
+      "name" : "quiet",
+      "feedbacks" : [
+        {
+          "event-name" : "button-pressed",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 1.0 ],
+          "durations"  : [ 25 ]
+        },
+        {
+          "event-name" : "button-released",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.7 ],
+          "durations"  : [ 18 ]
+        },
+        {
+          "event-name" : "key-pressed",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.85 ],
+          "durations"  : [ 20 ]
+        },
+        {
+          "event-name" : "key-released",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.6 ],
+          "durations"  : [ 15 ]
+        },
+        {
+          "event-name" : "notification-new-generic",
+          "type"       : "VibraPattern",
+          "magnitudes" : [ 0.9, 0.0, 0.9 ],
+          "durations"  : [ 70, 150, 70 ]
+        },
+        {
+          "event-name" : "message-new-instant",
+          "type"       : "VibraRumble",
+          "magnitude"  : 1.0,
+          "duration"   : 180
+        },
+        {
+          "event-name" : "phone-incoming-call",
+          "type"       : "VibraPeriodic",
+          "magnitude"  : 1.0,
+          "duration"   : 1000
+        }
+      ]
+    }
+  ]
+}
