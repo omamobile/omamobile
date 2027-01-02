@@ -15,6 +15,7 @@ reported the screen off, but the CRTC never turned off. See
 | `0001-dpms-keep-retrying-a-refused-dpms-commit.patch` | The Omamobile change to `src/output/Monitor.cpp` |
 | `0002-render-hold-the-last-frame-across-a-rotation.patch` | The Omamobile change to `src/render/Renderer.cpp` and `src/render/OpenGL.cpp` (the rotation hold, below) |
 | `0003-session-lock-configure-the-lock-surface-on-a-turn.patch` | The Omamobile change to `src/protocols/SessionLock.cpp` and `SessionLock.hpp` (a turned monitor configures its lock surface, below) |
+| `0004-suspend-covered-windows.patch` | Sends xdg `suspended` to windows nothing shows: behind a fullscreen or maximized window, or under an opaque fullscreen window on a special workspace, so apps that listen can stop drawing |
 
 ## What differs from Omarchy's `hyprland` 0.57.0-2
 

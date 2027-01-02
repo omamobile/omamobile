@@ -1,0 +1,377 @@
+diff --git a/src/animation/WorkspaceAnimationController.cpp b/src/animation/WorkspaceAnimationController.cpp
+index 1dd3b30..b1b3025 100644
+--- a/src/animation/WorkspaceAnimationController.cpp
++++ b/src/animation/WorkspaceAnimationController.cpp
+@@ -11,6 +11,7 @@
+ #include "../layout/target/Target.hpp"
+ #include "../output/Monitor.hpp"
+ #include "../managers/fullscreen/FullscreenController.hpp"
++#include "../desktop/state/GlobalWindowController.hpp"
+ #include "wlr-layer-shell-unstable-v1.hpp"
+ 
+ #include <hyprutils/string/VarList.hpp>
+@@ -136,6 +137,14 @@ void Animation::Workspace::startAnimation(PHLWORKSPACE ws, eAnimationType type,
+     }
+ 
+     if (ws->type() == ::Workspace::eWorkspaceType::SPECIAL) {
++        ws->m_alpha->setCallbackOnEnd([](auto) {
++            if (Desktop::globalWindowController())
++                Desktop::globalWindowController()->updateSuspendedStates();
++        });
++        ws->m_renderOffset->setCallbackOnEnd([](auto) {
++            if (Desktop::globalWindowController())
++                Desktop::globalWindowController()->updateSuspendedStates();
++        });
+         if (IN) {
+             ws->m_alpha->setValueAndWarp(0.F);
+             *ws->m_alpha = 1.F;
+@@ -193,6 +202,9 @@ void Animation::Workspace::setFullscreenFadeAnimation(PHLWORKSPACE ws, eAnimatio
+                 *ls->alpha()[LS_ALPHA_FADE] = 1.F;
+         }
+     }
++
++    if (Desktop::globalWindowController())
++        Desktop::globalWindowController()->updateSuspendedStates();
+ }
+ 
+ void Animation::Workspace::setFullscreenFloatingFade(PHLWINDOW pWindow, float fade) {
+diff --git a/src/config/shared/actions/ConfigActions.cpp b/src/config/shared/actions/ConfigActions.cpp
+index 3ae9a54..4e2d167 100644
+--- a/src/config/shared/actions/ConfigActions.cpp
++++ b/src/config/shared/actions/ConfigActions.cpp
+@@ -321,6 +321,8 @@ ActionResult Actions::pinWindow(eTogglableAction action, std::optional<PHLWINDOW
+     window->stateTracker().scheduleUpdate();
+     window->updateFullscreenInputState();
+     *window->presentation().alpha(Desktop::View::WINDOW_ALPHA_FULLSCREEN) = window->isBlockedByFullscreen() ? 0.F : 1.F;
++    if (Desktop::globalWindowController())
++        Desktop::globalWindowController()->updateSuspendedStates();
+ 
+     LAYOUTTARGET->assignToSpace(PMONITOR->m_activeWorkspace->space());
+     window->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_PINNED);
+diff --git a/src/desktop/state/FocusState.cpp b/src/desktop/state/FocusState.cpp
+index b3a2070..7ccac1e 100644
+--- a/src/desktop/state/FocusState.cpp
++++ b/src/desktop/state/FocusState.cpp
+@@ -3,6 +3,7 @@
+ #include "../view/window/WindowGroupMembership.hpp"
+ #include "../view/window/Window.hpp"
+ #include "../view/window/WindowPresentation.hpp"
++#include "GlobalWindowController.hpp"
+ #include "../../Compositor.hpp"
+ #include "../../render/Renderer.hpp"
+ #include "../../ipc/s2/S2.hpp"
+@@ -43,6 +44,8 @@ static SFullscreenWorkspaceFocusResult onFullscreenWorkspaceFocusWindow(PHLWINDO
+         pWindow->fullscreenPolicy().setAllowedOverFullscreen(true);
+         pWindow->updateFullscreenInputState();
+         Animation::Workspace::setFullscreenFloatingFade(pWindow, 1.F);
++        if (Desktop::globalWindowController())
++            Desktop::globalWindowController()->updateSuspendedStates();
+         g_pHyprRenderer->damageWindow(pWindow);
+         return {};
+     }
+diff --git a/src/desktop/state/GlobalWindowController.cpp b/src/desktop/state/GlobalWindowController.cpp
+index 27e4d54..197de96 100644
+--- a/src/desktop/state/GlobalWindowController.cpp
++++ b/src/desktop/state/GlobalWindowController.cpp
+@@ -9,6 +9,11 @@
+ #include "../../layout/LayoutManager.hpp"
+ #include "../../layout/target/Target.hpp"
+ #include "../../managers/fullscreen/FullscreenController.hpp"
++#include "../../managers/screenshare/ScreenshareManager.hpp"
++#include "../../protocols/core/Compositor.hpp"
++#include "../../render/Renderer.hpp"
++#include "../../render/Texture.hpp"
++#include "../../state/MonitorState.hpp"
+ 
+ using namespace Desktop;
+ 
+@@ -26,12 +31,75 @@ void CGlobalWindowController::updateAllWindowsDecorations() const {
+     }
+ }
+ 
++static bool isWindowRenderedOnOtherMonitor(PHLWINDOW w) {
++    const auto OWNERMON = w->m_monitor.lock();
++    for (auto const& m : State::monitorState()->monitors()) {
++        if (m && m != OWNERMON && g_pHyprRenderer->shouldRenderWindow(w, m))
++            return true;
++    }
++    return false;
++}
++
++bool Desktop::isWindowCoveredBySpecialFullscreen(PHLWINDOW w) {
++    if (!w || !w->mapped() || (w->m_state & Desktop::View::WINDOW_STATE_PINNED))
++        return false;
++
++    const auto PWORKSPACE = w->m_workspace;
++    if (!PWORKSPACE || !PWORKSPACE->visible() || PWORKSPACE->m_forceRendering)
++        return false;
++
++    if (PWORKSPACE->m_alpha->isBeingAnimated() || PWORKSPACE->m_renderOffset->isBeingAnimated())
++        return false;
++
++    const auto PMONITOR = PWORKSPACE->m_monitor.lock();
++    if (!PMONITOR || PWORKSPACE != PMONITOR->m_activeWorkspace)
++        return false;
++
++    const auto PSPECIAL = PMONITOR->m_activeSpecialWorkspace;
++    if (!PSPECIAL || PSPECIAL == PWORKSPACE || !PSPECIAL->visible())
++        return false;
++
++    if (PSPECIAL->m_alpha->isBeingAnimated() || PSPECIAL->m_alpha->value() != 1.F || PSPECIAL->m_renderOffset->isBeingAnimated() ||
++        PSPECIAL->m_renderOffset->value() != Vector2D{})
++        return false;
++
++    const auto FSWINDOW = Fullscreen::controller()->getFullscreenWindow(PSPECIAL, true);
++    if (!FSWINDOW || !FSWINDOW->mapped() || Fullscreen::controller()->getFullscreenModes(FSWINDOW).internal != Fullscreen::FSMODE_FULLSCREEN)
++        return false;
++
++    if (FSWINDOW->positionAnimation()->isBeingAnimated() || FSWINDOW->sizeAnimation()->isBeingAnimated())
++        return false;
++
++    const CBox MONBOX = PMONITOR->logicalBox();
++    const CBox FSBOX  = {FSWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT), FSWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT)};
++    if (FSBOX.x > MONBOX.x || FSBOX.y > MONBOX.y || FSBOX.x + FSBOX.width < MONBOX.x + MONBOX.width || FSBOX.y + FSBOX.height < MONBOX.y + MONBOX.height)
++        return false;
++
++    if (FSWINDOW->presentation().rounding() != 0)
++        return false;
++
++    if (FSWINDOW->presentation().alpha().isBeingAnimated() || FSWINDOW->presentation().alphaTotal() != 1.F)
++        return false;
++
++    const auto SURF = FSWINDOW->getSolitaryResource();
++    if (!SURF || !SURF->m_current.texture)
++        return false;
++
++    if (SURF->m_current.texture->m_opaque)
++        return true;
++
++    return SURF->m_current.size.x > 0 && SURF->m_current.size.y > 0 && CRegion(CBox{{}, SURF->m_current.size}).subtract(SURF->m_current.opaque).empty();
++}
++
+ void CGlobalWindowController::updateSuspendedStates() const {
+     for (auto const& w : Desktop::windowState()->windows()) {
+         if (!w->mapped())
+             continue;
+ 
+-        w->setSuspended(w->isHidden() || !w->m_workspace || !w->m_workspace->visible());
++        const bool COVERED = (!w->m_workspace || !w->m_workspace->m_forceRendering) && (w->isBlockedByFullscreen() || Desktop::isWindowCoveredBySpecialFullscreen(w));
++        const bool VISIBLE_ELSEWHERE = COVERED && isWindowRenderedOnOtherMonitor(w);
++        const bool CAPTURED          = COVERED && Screenshare::mgr() && Screenshare::mgr()->isWindowBeingCaptured(w);
++        w->setSuspended(w->isHidden() || !w->m_workspace || !w->m_workspace->visible() || (COVERED && !VISIBLE_ELSEWHERE && !CAPTURED));
+     }
+ }
+ 
+diff --git a/src/desktop/state/GlobalWindowController.hpp b/src/desktop/state/GlobalWindowController.hpp
+index a08cd52..fdd4238 100644
+--- a/src/desktop/state/GlobalWindowController.hpp
++++ b/src/desktop/state/GlobalWindowController.hpp
+@@ -10,5 +10,6 @@ namespace Desktop {
+         void moveWindowToWorkspace(PHLWINDOW pWindow, PHLWORKSPACE pWorkspace) const;
+     };
+ 
++    bool                         isWindowCoveredBySpecialFullscreen(PHLWINDOW w);
+     UP<CGlobalWindowController>& globalWindowController();
+ };
+\ No newline at end of file
+diff --git a/src/desktop/state/WindowState.cpp b/src/desktop/state/WindowState.cpp
+index b99c124..f239c5a 100644
+--- a/src/desktop/state/WindowState.cpp
++++ b/src/desktop/state/WindowState.cpp
+@@ -4,6 +4,7 @@
+ #include "../view/window/Window.hpp"
+ #include "../view/window/WindowFullscreenPolicy.hpp"
+ #include "../view/window/WindowPresentation.hpp"
++#include "GlobalWindowController.hpp"
+ 
+ #include <algorithm>
+ #include <ranges>
+@@ -55,6 +56,8 @@ void CWindowState::moveToZ(PHLWINDOW w, bool top) {
+     w->fullscreenPolicy().setAllowedOverFullscreen(top);
+     w->updateFullscreenInputState();
+     *w->presentation().alpha(View::WINDOW_ALPHA_FULLSCREEN) = w->isBlockedByFullscreen() ? 0.F : 1.F;
++    if (Desktop::globalWindowController())
++        Desktop::globalWindowController()->updateSuspendedStates();
+ 
+     if (w == (top ? m_windows.back() : m_windows.front()))
+         return;
+diff --git a/src/desktop/view/GlobalViewMethods.cpp b/src/desktop/view/GlobalViewMethods.cpp
+index b418c17..70b0fbc 100644
+--- a/src/desktop/view/GlobalViewMethods.cpp
++++ b/src/desktop/view/GlobalViewMethods.cpp
+@@ -10,6 +10,8 @@
+ #include "../../protocols/core/Compositor.hpp"
+ #include "../../protocols/core/Subcompositor.hpp"
+ #include "../../protocols/SessionLock.hpp"
++#include "../state/GlobalWindowController.hpp"
++#include "../../managers/screenshare/ScreenshareManager.hpp"
+ 
+ using namespace Desktop;
+ using namespace Desktop::View;
+@@ -24,6 +26,9 @@ std::vector<SP<IView>> View::getViewsForWorkspace(PHLWORKSPACE ws) {
+         if (!w->mapped() || !w->acceptsInput() || !w->alphaNonZero() || !w->resource() || w->m_workspace != ws)
+             continue;
+ 
++        if (Desktop::isWindowCoveredBySpecialFullscreen(w) && !(Screenshare::mgr() && Screenshare::mgr()->isWindowBeingCaptured(w)))
++            continue;
++
+         views.emplace_back(w);
+ 
+         w->wlSurface()->resource()->breadthfirst(
+diff --git a/src/desktop/view/window/Window.cpp b/src/desktop/view/window/Window.cpp
+index 14bf65a..a33d0c9 100644
+--- a/src/desktop/view/window/Window.cpp
++++ b/src/desktop/view/window/Window.cpp
+@@ -61,6 +61,7 @@
+ #include "../../../managers/input/InputManager.hpp"
+ #include "../../../pointer/PointerController.hpp"
+ #include "../../../managers/fullscreen/FullscreenController.hpp"
++#include "../../../managers/screenshare/ScreenshareManager.hpp"
+ #include "../../../layout/algorithm/Algorithm.hpp"
+ #include "../../../layout/space/Space.hpp"
+ #include "../../../layout/LayoutManager.hpp"
+@@ -616,7 +617,10 @@ void CWindow::setHidden(bool hidden) {
+     if (hidden && Desktop::focusState()->window() == m_self)
+         Desktop::focusState()->window().reset();
+ 
+-    setSuspended(hidden);
++    if (Desktop::globalWindowController())
++        Desktop::globalWindowController()->updateSuspendedStates();
++    else
++        setSuspended(hidden);
+ }
+ 
+ bool CWindow::isHidden() const {
+@@ -1590,6 +1594,9 @@ void CWindow::mapWindow() {
+         m_presentation->alpha(WINDOW_ALPHA_FULLSCREEN)->setValueAndWarp(0.f);
+     }
+ 
++    if (Desktop::globalWindowController())
++        Desktop::globalWindowController()->updateSuspendedStates();
++
+     if (g_pSeatManager->m_mouse.expired() || !g_pInputManager->isConstrained())
+         g_pInputManager->sendMotionEventsToFocused();
+ 
+@@ -1785,7 +1792,15 @@ void CWindow::commitWindow(bool initialCommit) {
+             g_pHyprRenderer->damageWindow(m_self.lock());
+     }
+ 
+-    if (!m_workspace->visible())
++    if (m_workspace && m_workspace->type() == Workspace::eWorkspaceType::SPECIAL && m_workspace->visible() &&
++        Fullscreen::controller()->isFullscreen(m_self.lock(), Fullscreen::FSMODE_FULLSCREEN) && Desktop::globalWindowController())
++        Desktop::globalWindowController()->updateSuspendedStates();
++
++    const bool CAPTURED         = Screenshare::mgr() && Screenshare::mgr()->isWindowBeingCaptured(m_self.lock());
++    const bool RENDEREDANYWHERE = std::ranges::any_of(State::monitorState()->monitors(), [this](const auto& m) {
++        return m && m->m_output && g_pHyprRenderer->shouldRenderWindow(m_self.lock(), m);
++    });
++    if (!CAPTURED && !RENDEREDANYWHERE)
+         return;
+ 
+     const auto PMONITOR = m_monitor.lock();
+diff --git a/src/managers/screenshare/ScreenshareFrame.cpp b/src/managers/screenshare/ScreenshareFrame.cpp
+index 67e3381..870cec8 100644
+--- a/src/managers/screenshare/ScreenshareFrame.cpp
++++ b/src/managers/screenshare/ScreenshareFrame.cpp
+@@ -1,4 +1,5 @@
+ #include "ScreenshareManager.hpp"
++#include "../../desktop/state/GlobalWindowController.hpp"
+ #include "WorkspaceCaptureSource.hpp"
+ #include "../../pointer/PointerManager.hpp"
+ #include "../SeatManager.hpp"
+@@ -128,6 +129,9 @@ eScreenshareError CScreenshareFrame::share(SP<IHLBuffer> buffer, const CRegion&
+     m_callback = callback;
+     m_shared   = true;
+ 
++    if ((m_session->m_type == SHARE_WINDOW || m_session->m_type == SHARE_WORKSPACE) && Desktop::globalWindowController())
++        Desktop::globalWindowController()->updateSuspendedStates();
++
+     if (m_session->m_type == SHARE_MONITOR || m_session->m_type == SHARE_REGION) {
+         const auto PMONITOR = m_session->monitor();
+         if (PMONITOR)
+diff --git a/src/managers/screenshare/ScreenshareManager.cpp b/src/managers/screenshare/ScreenshareManager.cpp
+index dc74b89..8452542 100644
+--- a/src/managers/screenshare/ScreenshareManager.cpp
++++ b/src/managers/screenshare/ScreenshareManager.cpp
+@@ -278,6 +278,25 @@ bool CScreenshareManager::needsWorkspaceCaptureSnapshot(PHLWINDOW window) const
+     return std::ranges::any_of(m_pendingFrames, [&](const auto& frame) { return frame && frame->m_shared && !frame->done() && includesWindow(frame->m_session); });
+ }
+ 
++bool CScreenshareManager::isWindowBeingCaptured(PHLWINDOW window) const {
++    if (!window || !window->mapped() || window->isHidden())
++        return false;
++
++    if (needsWorkspaceCaptureSnapshot(window))
++        return true;
++
++    const auto includesWindow = [&](const WP<CScreenshareSession>& session) {
++        return session && session->isActive() && session->m_type == SHARE_WINDOW && session->m_window == window;
++    };
++
++    for (const auto& session : m_sessions) {
++        if (session && !session->isStale() && includesWindow(session))
++            return true;
++    }
++
++    return std::ranges::any_of(m_pendingFrames, [&](const auto& frame) { return frame && frame->m_shared && !frame->done() && includesWindow(frame->m_session); });
++}
++
+ CScreenshareManager::SManagedSession::SManagedSession(UP<CScreenshareSession>&& session) : m_session(std::move(session)) {
+     ;
+ }
+diff --git a/src/managers/screenshare/ScreenshareManager.hpp b/src/managers/screenshare/ScreenshareManager.hpp
+index fa1eabd..a0c0c83 100644
+--- a/src/managers/screenshare/ScreenshareManager.hpp
++++ b/src/managers/screenshare/ScreenshareManager.hpp
+@@ -247,6 +247,7 @@ namespace Screenshare {
+         bool                    outputNeedsCopyFB(PHLMONITOR monitor);
+         SOutputCopyFBState      outputCopyFBState(PHLMONITOR monitor);
+         bool                    needsWorkspaceCaptureSnapshot(PHLWINDOW window) const;
++        bool                    isWindowBeingCaptured(PHLWINDOW window) const;
+ 
+       private:
+         std::vector<WP<CScreenshareSession>> m_sessions;
+diff --git a/src/managers/screenshare/ScreenshareSession.cpp b/src/managers/screenshare/ScreenshareSession.cpp
+index a316081..97e7931 100644
+--- a/src/managers/screenshare/ScreenshareSession.cpp
++++ b/src/managers/screenshare/ScreenshareSession.cpp
+@@ -6,6 +6,7 @@
+ #include "../../ipc/s2/S2.hpp"
+ #include "../eventLoop/EventLoopManager.hpp"
+ #include "../../event/EventBus.hpp"
++#include "../../desktop/state/GlobalWindowController.hpp"
+ 
+ using namespace Screenshare;
+ 
+@@ -205,6 +206,9 @@ void CScreenshareSession::screenshareEvents(bool startSharing) {
+ 
+         Event::bus()->m_events.screenshare.state.emit(false, m_type, m_name);
+     }
++
++    if ((m_type == SHARE_WINDOW || m_type == SHARE_WORKSPACE) && Desktop::globalWindowController())
++        Desktop::globalWindowController()->updateSuspendedStates();
+ }
+ 
+ const std::vector<DRMFormat>& CScreenshareSession::allowedFormats() const {
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+index 027af41..b872a96 100644
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -24,6 +24,7 @@
+ #include "../desktop/view/GlobalViewMethods.hpp"
+ #include "../desktop/state/FocusState.hpp"
+ #include "../desktop/state/FadingOutState.hpp"
++#include "../desktop/state/GlobalWindowController.hpp"
+ #include "../protocols/SessionLock.hpp"
+ #include "../protocols/LayerShell.hpp"
+ #include "../protocols/PresentationTime.hpp"
+@@ -258,6 +259,9 @@ bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow, PHLMONITOR pMonitor) {
+             pWindow->presentation().alphaValue(WINDOW_ALPHA_FADE) * pWindow->presentation().alphaValue(WINDOW_ALPHA_FULLSCREEN) == 0)
+             return false;
+ 
++        if (PWINDOWWORKSPACE == pMonitor->m_activeWorkspace && !(pWindow->m_state & WINDOW_STATE_PINNED) && Desktop::isWindowCoveredBySpecialFullscreen(pWindow))
++            return false;
++
+         if (!PWINDOWWORKSPACE->m_renderOffset->isBeingAnimated() && !PWINDOWWORKSPACE->m_alpha->isBeingAnimated() && !PWINDOWWORKSPACE->visible())
+             return false;
+     }
