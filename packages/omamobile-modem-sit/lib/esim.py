@@ -83,7 +83,12 @@ class EsimError(RuntimeError):
 
 
 class Busy(EsimError):
-    pass
+    """A stack held by its owner: by is 'sitd' for stack 0 (sitd's ipc0.lock),
+    'esim' for the eSIM stack (another omamobile-esim or its helper)."""
+
+    def __init__(self, message, by='esim'):
+        super().__init__(message)
+        self.by = by
 
 
 def euicc_status(payload):
@@ -175,7 +180,7 @@ class Stack:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             os.close(self.lock)
-            raise Busy(self.BUSY[number]) from None
+            raise Busy(self.BUSY[number], 'sitd' if number == 0 else 'esim') from None
         try:
             self.fd = open_channel(device)
         except BaseException:
@@ -185,12 +190,15 @@ class Stack:
         self.buffer = bytearray()
         self.channels = set()
 
-    def close(self):
+    def close_channels(self):
         for channel in sorted(self.channels):
             try:
                 self.close_channel(channel)
             except (EsimError, OSError) as error:
                 self.log(f'eSIM: channel {channel} is still open on the modem: {error}')
+
+    def close(self):
+        self.close_channels()
         os.close(self.fd)
         os.close(self.lock)
 
@@ -333,8 +341,53 @@ def find_euicc(stacks=(1, 0), log=lambda _m: None, factory=Stack):
     if 0 in busy:
         raise Busy('the eUICC is not on the eSIM stack, and SIM stack 0 is in use by omamobile-sitd '
                    '(sim_slot = esim?): stop it first (systemctl stop omamobile-sitd). sitd does '
-                   'not start again on the same modem boot: reboot afterwards to get service back')
+                   'not start again on the same modem boot: reboot afterwards to get service back', 'sitd')
     raise EsimError('no eUICC found on either SIM stack')
+
+
+# How lpac runs, for omamobile-esim and omamobile-esim-helper alike: the
+# installed lpac only, as nobody with no groups and no capabilities in any
+# set, unable to gain any back (no_new_privs), so the parser that reads the
+# SM-DP+'s answers never has root; the bridge above, which holds the modem's
+# channel, is the only root part.
+LPAC = '/usr/bin/lpac'
+DROP = ['/usr/bin/setpriv', '--reuid=nobody', '--regid=nobody', '--clear-groups', '--no-new-privs',
+        '--inh-caps=-all', '--ambient-caps=-all', '--bounding-set=-all', '--']
+
+_HERE = os.path.dirname(os.path.realpath(__file__))
+# the package's copy (/usr/lib/omamobile-sit -> /usr/share/omamobile/modem-sit),
+# or the source tree's when run from a checkout
+TRUST_STORES = (os.path.join(_HERE, '..', '..', 'share', 'omamobile', 'modem-sit', 'gsma-ci.pem'),
+                os.path.join(_HERE, '..', 'share', 'gsma-ci.pem'))
+
+
+def trust_store():
+    """lpac's trust store for the SM-DP+: the GSMA eSIM CI the chip trusts
+    (share/gsma-ci.pem), not the system's store; None when it is missing."""
+    for path in TRUST_STORES:
+        if os.path.isfile(path):
+            return os.path.realpath(path)
+    return None
+
+
+def lpac_env(environ, store):
+    """lpac's environment: the stdio APDU driver (this bridge), the curl HTTP
+    driver, and TLS checks on against the GSMA CI, whatever the caller's
+    environment says."""
+    return dict(environ, LPAC_APDU='stdio', LPAC_HTTP='curl', LPAC_HTTP_SSL_VERIFY='1',
+                LPAC_HTTP_TRUST_STORE=store)
+
+
+def is_preview(message):
+    """lpac's -p question: a progress line "preview", after which lpac reads
+    one character (y or anything else) from the pipe the APDU replies use."""
+    return (isinstance(message, dict) and message.get('type') == 'progress'
+            and isinstance(message.get('payload'), dict) and message['payload'].get('message') == 'preview')
+
+
+def preview_answer(accept):
+    """The answer lpac's getchar() reads: one character, no newline."""
+    return 'y' if accept else 'n'
 
 
 def reply(ecode, data=None):

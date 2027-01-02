@@ -1,0 +1,901 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""omamobile-esim-helper: the shell's eSIM page's root side (lib/esim.py).
+
+Run through pkexec, never by the page itself:
+
+  pkexec /usr/lib/omamobile-sit/omamobile-esim-helper VERB          read
+      probe | info | list
+      polkit action org.omamobile.modem-sit.esim (allow_active yes: no PIN)
+  pkexec /usr/lib/omamobile-sit/omamobile-esim-helper-write VERB [AID]   write
+      download | enable AID | disable AID | nickname AID | delete AID |
+      notifications
+      polkit action org.omamobile.modem-sit.esim-write (auth_self: the
+      owner's PIN for every call, kept for none, so a delete always asks)
+
+notifications is a write: it sends the chip's pending operator notices to
+their SM-DP+ and removes the sent ones from the chip. Every other write runs
+it afterwards anyway.
+
+For the Pixel 7 Pro only (ESIM_BOARDS): another board, or one whose
+omamobile-modem.service is masked or missing (the 9a starts its modem
+another way), is "unsupported", and nothing is sent to its modem.
+
+pkexec picks the action by the program's path, so the two entry points are
+two files; each refuses the other's verbs. The verbs are fixed and this side
+builds every lpac command line itself: no lpac argument comes from the
+caller, there is no "chip purge" and no raw lpac pass-through (that stays in
+the terminal tool, omamobile-esim).
+
+Protocol: JSON lines. Every line on stdout is one object with an "event":
+
+  {"event":"step","n":3,"of":7,"name":"verify_server","cancellable":true}
+      download only; names, in order: chip_challenge, server_hello,
+      verify_server, authenticate_client, prepare, fetch_profile, install.
+      Step 7 (install) is not cancellable.
+  {"event":"preview","provider":..,"name":..,"class":..}
+      download only, between steps 4 and 5; answer on stdin
+  {"event":"warning","code":"notifications"|"lpac","detail":..}
+  {"event":"busy","by":"sitd"|"esim"}       exit 0: nothing was done
+  {"event":"error","stage":..,"code":..,"detail":..}    exit 1 (2: bad call)
+      code: tls, network, smdp, chip, cancelled, invalid, refused, lpac
+  {"event":"result","ok":true,"data":..,"warnings":[..]}    exit 0
+
+The last line is always one result, error or busy event. Data by verb:
+  probe     {"euicc": true|false|null, "stack": 0|1|null,
+             "busy": null|"sitd"|"esim", "sitd_esim_slot": bool,
+             "modem": "on"|"off"|"refused"|"unsupported", "modem_refused":
+             str (only when refused), "restart_needed": bool}; never runs
+             lpac, and with the modem not on it sends the modem nothing.
+             "euicc": false only when both stacks were asked; while sitd runs
+             or may still start, stack 0 is never opened, and a chip not on
+             stack 1 is "busy": "sitd"
+  info      {"free_memory", "sgp22_version", "profile_version", "firmware"}
+  list      [{"aid", "state", "nickname", "provider", "name", "class",
+              "iccid_tail"}, ...]
+  download  {"aid", "provider", "name", "class", "iccid_tail", "enabled": false}
+  enable, disable, nickname, delete, notifications: null
+
+stdin, one JSON object per line:
+  download  first {"code": "LPA:1$host$matching-id[...]", "confirmation": ".."}
+            (confirmation only when the code asks for one); then
+            {"preview": "accept"|"reject"} and {"cancel": true}
+  nickname  first {"nickname": "..."} (at most 64 printable characters and
+            64 bytes; "" clears it)
+  delete    first {"confirm": "delete"}, or nothing is deleted
+EOF on stdin rejects a pending preview and then cancels, so the caller keeps
+stdin open for as long as a download runs. A cancel sends lpac SIGINT, which
+lpac only notes and acts on between steps (it then cancels the session with
+the chip and the server); once step 7 has started a cancel is ignored. The
+helper never sends lpac SIGTERM: SIGINT, SIGTERM and SIGHUP to the helper are
+a cancel.
+
+Rules:
+- an AID is 32 hex digits and must be in a fresh "profile list";
+- enable and disable use lpac's refresh flag, then leave
+  /run/omamobile-sit/esim-restart-needed (probe's restart_needed);
+- delete refuses an enabled profile; a downloaded profile stays off;
+- every write is followed by "notification process -a -r"; a failure there
+  is a warning, not an error;
+- one operation at a time: a non-blocking lock on
+  /run/omamobile-sit/esim-gui.lock, then the stack's own (ipc1.lock, or
+  sitd's ipc0.lock); a held one answers busy, and sitd is never stopped;
+- stack 0 (sitd's) is opened only when sitd can't start any more this boot:
+  omamobile-sitd.service failed, masked or missing, or inactive and not
+  enabled. sitd takes ipc0.lock non-blocking once, at its start, and never
+  restarts (Restart=no), so a probe holding that lock while sitd waits for
+  the CP would leave the phone without service until a reboot. Otherwise a
+  chip not on stack 1 answers busy "sitd".
+
+Nothing identifying leaves this side. Profiles pass an allow-list (above),
+the ICCID only as its last four digits, never the EID; every string out is
+then masked for any run of 19 or more digits (ICCIDs are 19-20, EIDs 32),
+any "iccid" or "eidValue" key is dropped, and the activation code's
+matching ID and the confirmation code are masked wherever they would appear.
+lpac output that isn't JSON becomes an "lpac" error with no echo. stderr
+carries verb, step and stage names only; lpac's own stderr is read for the
+error class and never repeated.
+
+The activation code (and a confirmation code) reaches lpac on its command
+line: lpac 2b8cfbc takes them only as -a and -c, with no environment or
+stdin form. While lpac runs, about a minute, any local process can read them
+in /proc/<lpac pid>/cmdline. The owner accepted that: lpac runs as nobody,
+the matching ID is single-use at the SM-DP+, and the code never appears in
+this helper's own command line, output or log. For a nickname change the
+ICCID and the new name are on lpac's command line in the same way, and the
+AID for enable, disable and delete.
+"""
+import fcntl
+import json
+import os
+import queue
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+here = os.path.dirname(os.path.realpath(__file__))
+for d in (here, os.path.join(here, '..', 'lib'), '/usr/lib/omamobile-sit'):
+    if os.path.exists(os.path.join(d, 'esim.py')):
+        sys.path.insert(0, d)
+        break
+import esim  # noqa: E402
+import paths  # noqa: E402
+
+NAME = 'omamobile-esim-helper'
+READ_VERBS = ('probe', 'info', 'list')
+WRITE_VERBS = ('download', 'enable', 'disable', 'nickname', 'delete', 'notifications')
+NEEDS_AID = ('enable', 'disable', 'nickname', 'delete')
+
+GUI_LOCK = 'esim-gui.lock'
+RESTART_MARKER = 'esim-restart-needed'
+MODEM_REFUSED = '/run/omamobile/modem-refused'
+MODEM_UNIT = 'omamobile-modem.service'
+SITD_UNIT = 'omamobile-sitd.service'
+# The boards whose eSIM path through the modem's second SIT stack has been
+# checked: the Pixel 7 Pro. The first compatible string of the device tree.
+ESIM_BOARDS = ('google,gs201-cheetah',)
+BOARD = '/proc/device-tree/compatible'
+INPUT_TIMEOUT = 30          # seconds for the first stdin line (request, name, confirm)
+PREVIEW_TIMEOUT = 300       # an unanswered preview is a reject
+
+AID = re.compile(r'[0-9A-Fa-f]{32}')
+_LABEL = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+# SGP.22 4.1: 1$SM-DP+ address$AC token$SM-DP+ OID$confirmation code required
+CODE = re.compile(r'(?i:LPA):1\$(' + _LABEL + r'(?:\.' + _LABEL + r')+)\$([A-Za-z0-9-]+)'
+                  r'(?:\$([0-9.]*)(?:\$([01]))?)?')
+CONFIRMATION = re.compile(r'[\x21-\x7e]{1,64}')
+LONG_DIGITS = re.compile(r'[0-9]{19,}')
+HIDDEN = '[hidden]'
+DROPPED_KEYS = frozenset({'iccid', 'eidValue', 'eid', 'EID', 'imei'})
+
+# lpac's download progress names, in order: (n, the page's step name)
+STEPS = {
+    'es10b_get_euicc_challenge_and_info': (1, 'chip_challenge'),
+    'es9p_initiate_authentication': (2, 'server_hello'),
+    'es10b_authenticate_server': (3, 'verify_server'),
+    'es9p_authenticate_client': (4, 'authenticate_client'),
+    'es10b_prepare_download': (5, 'prepare'),
+    'es9p_get_bound_profile_package': (6, 'fetch_profile'),
+    'es10b_load_bound_profile_package': (7, 'install'),
+}
+FINAL_STEP = 7
+INVALID_INPUT = ('activation_code', 'matching_id', 'confirmation_code', 'smdp')
+
+
+def log(message):
+    """stderr: verb, step and stage names only. Written straight to the
+    descriptor: the stdin thread logs too, and a daemon thread holding
+    sys.stderr's buffer lock aborts the interpreter at exit."""
+    try:
+        os.write(2, f'{NAME}: {message}\n'.encode(errors='replace'))
+    except OSError:
+        pass
+
+
+# ------------------------------------------------------------------ scrubbing
+
+def scrub(value, secrets=()):
+    """value with every identifier taken out: the dropped keys at any depth,
+    the secrets (matching ID, confirmation code) and any run of 19 or more
+    digits in every string."""
+    if isinstance(value, dict):
+        return {str(k): scrub(v, secrets) for k, v in value.items() if k not in DROPPED_KEYS}
+    if isinstance(value, (list, tuple)):
+        return [scrub(v, secrets) for v in value]
+    if isinstance(value, str):
+        for secret in secrets:
+            # long ones only: a short confirmation code such as 0000 would
+            # mask parts of AIDs and numbers, and lpac never repeats it
+            if secret and len(secret) >= 8:
+                value = value.replace(secret, HIDDEN)
+        return LONG_DIGITS.sub(HIDDEN, value)
+    if isinstance(value, (bool, int, float)) or value is None:
+        return value
+    return None
+
+
+def text(value, limit=64):
+    return value[:limit] if isinstance(value, str) else None
+
+
+def profile_view(profile):
+    """The allow-list of one lpac profile: no ICCID beyond its last four
+    digits, nothing lpac adds later (the icon, for one)."""
+    digits = re.sub(r'[^0-9]', '', str(profile.get('iccid') or ''))
+    aid = profile.get('isdpAid')
+    return {'aid': aid.upper() if isinstance(aid, str) and AID.fullmatch(aid) else None,
+            'state': text(profile.get('profileState'), 16),
+            'nickname': text(profile.get('profileNickname')),
+            'provider': text(profile.get('serviceProviderName')),
+            'name': text(profile.get('profileName')),
+            'class': text(profile.get('profileClass'), 16),
+            'iccid_tail': digits[-4:] or None}
+
+
+def metadata_view(metadata):
+    metadata = metadata if isinstance(metadata, dict) else {}
+    return {'provider': text(metadata.get('serviceProviderName')),
+            'name': text(metadata.get('profileName')),
+            'class': text(metadata.get('profileClass'), 16)}
+
+
+def info_view(data):
+    data = data if isinstance(data, dict) else {}
+    info = data.get('EUICCInfo2') if isinstance(data.get('EUICCInfo2'), dict) else {}
+    ext = info.get('extCardResource') if isinstance(info.get('extCardResource'), dict) else {}
+    free = ext.get('freeNonVolatileMemory')
+    return {'free_memory': free if isinstance(free, (int, float)) and not isinstance(free, bool) else None,
+            'sgp22_version': text(info.get('svn'), 16),
+            'profile_version': text(info.get('profileVersion'), 16),
+            'firmware': text(info.get('euiccFirmwareVer'), 16)}
+
+
+# ------------------------------------------------------------------ input checks
+
+def parse_code(code):
+    """{'host', 'confirmation_required'} of an SGP.22 activation code, or
+    ValueError. At most 255 characters."""
+    if not isinstance(code, str) or len(code) > 255:
+        raise ValueError('not an activation code')
+    match = CODE.fullmatch(code.strip())
+    if not match:
+        raise ValueError('not an activation code')
+    return {'host': match.group(1), 'matching_id': match.group(2),
+            'confirmation_required': match.group(4) == '1'}
+
+
+def valid_nickname(name):
+    return (isinstance(name, str) and len(name) <= 64 and len(name.encode()) <= 64
+            and name.isprintable())
+
+
+class Failure(Exception):
+    """An error event: stage, code, detail; exit status."""
+
+    def __init__(self, stage, code, detail, status=1):
+        super().__init__(detail)
+        self.stage, self.code, self.detail, self.status = stage, code, detail, status
+
+
+class Busy(Exception):
+    def __init__(self, by):
+        super().__init__(by)
+        self.by = by
+
+
+# ------------------------------------------------------------------ stdout and stdin
+
+class Output:
+    def __init__(self, stream):
+        self.stream = stream
+        self.secrets = []
+        self.lock = threading.Lock()
+        self.gone = False
+        self.on_gone = None
+
+    def emit(self, event, **fields):
+        line = json.dumps(scrub(dict(event=event, **fields), self.secrets)) + '\n'
+        with self.lock:
+            if self.gone:
+                return
+            try:
+                self.stream.write(line)
+                self.stream.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                self.gone = True
+        if self.gone and self.on_gone:
+            self.on_gone('the caller went away')
+
+
+EOF = object()
+
+
+class Control:
+    """The caller's stdin, read on a thread. A cancel (or EOF, or a signal)
+    reaches lpac as SIGINT only while one is allowed: after step 1 (lpac's
+    own handler is in place from there; before it, SIGINT would end lpac in
+    the middle of an exchange) and before step 7."""
+
+    def __init__(self, fd):
+        self.messages = queue.Queue()
+        self.lock = threading.RLock()     # a signal handler may cancel inside arm()
+        self.closed = False
+        self.proc = None
+        self.armed = False
+        self.final = False
+        self.wanted = False
+        self.sent = False
+        self.paused = False     # a preview waits: its answer goes first
+        if fd is not None:
+            threading.Thread(target=self._read, args=(fd,), daemon=True).start()
+        else:
+            self.closed = True
+
+    def _lines(self, fd):
+        """stdin's lines, read from the descriptor itself: a daemon thread
+        blocked in sys.stdin's buffered reader can abort the interpreter at
+        exit."""
+        pending = b''
+        while True:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            pending += chunk
+            while b'\n' in pending:
+                line, pending = pending.split(b'\n', 1)
+                yield line
+            if len(pending) > 65536:
+                pending = b''       # no line is that long
+        if pending:
+            yield pending
+
+    def _read(self, fd):
+        try:
+            for line in self._lines(fd):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    message = None
+                if not isinstance(message, dict):
+                    message = {'invalid': True}
+                self.messages.put(message)
+                if message.get('cancel') is True:
+                    self.cancel('cancel')
+        except (OSError, ValueError):
+            pass
+        self.closed = True
+        self.messages.put(EOF)
+        self.cancel('end of input')
+
+    def get(self, timeout):
+        """The next message, EOF, or None after timeout seconds."""
+        if self.closed and self.messages.empty():
+            return EOF
+        try:
+            return self.messages.get(timeout=max(0, timeout))
+        except queue.Empty:
+            return EOF if self.closed else None
+
+    def cancel(self, why):
+        with self.lock:
+            if self.final:
+                if self.proc is not None:
+                    log(f'{why}: ignored, installing on the chip')
+                return
+            if not self.wanted:
+                log(f'{why}: cancelling')
+            self.wanted = True
+            self._signal()
+
+    def _signal(self):
+        if (self.wanted and not self.sent and self.armed and not self.paused and self.proc is not None
+                and self.proc.poll() is None):
+            try:
+                self.proc.send_signal(signal.SIGINT)
+                self.sent = True
+            except ProcessLookupError:
+                pass
+
+    def arm(self, proc):
+        with self.lock:
+            self.proc = proc
+            self.armed = True
+            self._signal()
+
+    def pause(self, paused, rejected=False):
+        with self.lock:
+            self.paused = paused
+            if rejected:
+                # lpac cancels on the "n" itself: a SIGINT after it adds nothing
+                self.wanted = self.sent = True
+            self._signal()
+
+    def reach(self, n):
+        with self.lock:
+            if n >= FINAL_STEP:
+                self.final = True
+
+
+class HeldBridge(esim.Bridge):
+    """The bridge for lpac runs that share one stack: lpac's disconnect
+    closes its channel, and the stack (with its lock) stays open until the
+    helper ends, so nothing else takes the chip between two lpac runs."""
+
+    def close(self):
+        if self.stack is not None:
+            stack, self.stack = self.stack, None
+            stack.close_channels()
+
+
+# ------------------------------------------------------------------ the helper
+
+class Helper:
+    def __init__(self, out, control, root):
+        self.out = out
+        self.control = control
+        self.root = root
+        self.stack = None
+        self.gui_lock = None
+        self.warnings = []
+        # OMAMOBILE_LPAC and OMAMOBILE_ESIM_STATE are for the tests, which run
+        # unprivileged against a fake modem; root runs only the installed lpac
+        # and asks systemd and the device tree
+        self.lpac_path = esim.LPAC if root else os.environ.get('OMAMOBILE_LPAC', esim.LPAC)
+        self.stage = 'start'
+
+    # -- state the page reads
+
+    def tested(self, name):
+        """A test's stand-in for what root reads from the system (the units'
+        states, the board), from OMAMOBILE_ESIM_STATE; None for root."""
+        if self.root:
+            return None
+        try:
+            return json.loads(os.environ.get('OMAMOBILE_ESIM_STATE') or '{}').get(name)
+        except ValueError:
+            return None
+
+    def unit(self, name):
+        """{'LoadState', 'ActiveState', 'UnitFileState'} of a systemd unit;
+        {} when systemctl can't say."""
+        fake = self.tested(name)
+        if fake is not None:
+            return fake
+        if not self.root:
+            return {}
+        try:
+            r = subprocess.run(['systemctl', 'show', '-p', 'LoadState', '-p', 'ActiveState',
+                                '-p', 'UnitFileState', name],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        if r.returncode != 0:
+            return {}
+        return dict(line.split('=', 1) for line in r.stdout.splitlines() if '=' in line)
+
+    def board(self):
+        fake = self.tested('board')
+        if fake is not None:
+            return fake
+        try:
+            with open(BOARD, 'rb') as f:
+                return f.read().split(b'\0', 1)[0].decode(errors='replace')
+        except OSError:
+            return ''
+
+    def modem(self):
+        """'on', 'off', 'refused' (with its line) or 'unsupported', from the
+        board, the modem unit and omamobile-modem-start's refusal marker."""
+        refused_path = MODEM_REFUSED if self.root else os.environ.get('OMAMOBILE_MODEM_REFUSED', MODEM_REFUSED)
+        if self.board() not in ESIM_BOARDS:
+            return 'unsupported', None
+        unit = self.unit(MODEM_UNIT)
+        if unit.get('LoadState') in ('masked', 'not-found'):
+            return 'unsupported', None
+        if unit.get('ActiveState') == 'active':
+            return 'on', None
+        try:
+            with open(refused_path) as f:
+                line = f.readline().strip()[:120]
+            return 'refused', line or 'The modem refused to start'
+        except OSError:
+            return 'off', None
+
+    def sitd_done(self):
+        """Whether sitd can no longer start this boot, so that stack 0 may be
+        opened without taking ipc0.lock from under its start: failed (it has
+        Restart=no), masked or missing, or inactive and not enabled. Unknown,
+        activating (waiting for the CP), active, or stopped but enabled are
+        all "may still start"."""
+        unit = self.unit(SITD_UNIT)
+        load, active, enabled = (unit.get(k, '') for k in ('LoadState', 'ActiveState', 'UnitFileState'))
+        if active == 'failed' or load in ('masked', 'not-found'):
+            return True
+        return load == 'loaded' and active == 'inactive' and enabled in ('disabled', 'masked')
+
+    @staticmethod
+    def sitd_esim_slot():
+        """Whether sitd can put the eUICC on its own stack ([network] sim_slot
+        auto or esim, #1207); False on a sitd without slot mapping."""
+        try:
+            value = paths.config().get('network', 'sim_slot', fallback='')
+        except Exception:   # an unreadable config is "no"
+            return False
+        return value.strip().lower() in ('auto', 'esim')
+
+    @staticmethod
+    def restart_needed():
+        return (paths.RUN / RESTART_MARKER).exists()
+
+    def mark_restart(self):
+        try:
+            paths.run_dir()
+            (paths.RUN / RESTART_MARKER).write_text('1\n')
+            (paths.RUN / RESTART_MARKER).chmod(0o644)
+        except OSError:
+            self.warn('restart', 'the restart reminder could not be written')
+
+    # -- locks and the chip
+
+    def take_gui_lock(self):
+        os.makedirs(paths.RUN, mode=0o700, exist_ok=True)
+        fd = os.open(paths.RUN / GUI_LOCK, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise Busy('esim') from None
+        self.gui_lock = fd
+
+    def find_chip(self):
+        both = self.sitd_done()
+        try:
+            self.stack = esim.find_euicc(stacks=(1, 0) if both else (1,), log=log)
+        except esim.Busy as error:
+            raise Busy(error.by) from None
+        except (esim.EsimError, OSError) as error:
+            log(f'connect: {type(error).__name__}')
+            if not both:
+                # the chip may be on stack 0, which sitd holds or may still
+                # take: never opened from here
+                log('connect: not on stack 1, and sitd may hold stack 0')
+                raise Busy('sitd') from None
+            raise Failure('connect', 'chip', 'no eSIM chip found') from None
+
+    def close(self):
+        if self.stack is not None:
+            stack, self.stack = self.stack, None
+            stack.close()
+        if self.gui_lock is not None:
+            os.close(self.gui_lock)
+            self.gui_lock = None
+
+    def warn(self, code, detail):
+        warning = {'code': code, 'detail': detail}
+        self.warnings.append(warning)
+        self.out.emit('warning', **warning)
+
+    # -- lpac
+
+    def run_lpac(self, stage, args, download=False):
+        """One lpac run through the held stack: (final lpa payload or None,
+        unexpected output seen, lpac's stderr tail)."""
+        store = esim.trust_store()
+        command = (esim.DROP if self.root else []) + [self.lpac_path, *args]
+        bridge = HeldBridge(lambda: self.stack, log)
+        log(f'{stage}: lpac starts')
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=esim.lpac_env(os.environ, store), text=True, errors='replace', bufsize=1,
+                                process_group=0)
+        errors = []
+
+        def drain():
+            for line in proc.stderr:
+                errors.append(line)
+                del errors[:-40]
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        final, unexpected, metadata = None, False, None
+        if download:
+            self.control.proc = proc
+        try:
+            for line in proc.stdout:
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    message = None
+                if not isinstance(message, dict) or not isinstance(message.get('payload'), dict):
+                    unexpected = True
+                    continue
+                kind, payload = message.get('type'), message['payload']
+                if kind == 'apdu':
+                    proc.stdin.write(bridge.handle(payload))
+                    proc.stdin.flush()
+                elif kind == 'lpa':
+                    final = payload
+                elif kind == 'progress':
+                    if download:
+                        metadata = self.progress(proc, payload, metadata)
+                else:
+                    unexpected = True
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            bridge.close()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        status = proc.wait()
+        reader.join(timeout=5)
+        if download:
+            self.control.proc = None
+        log(f'{stage}: lpac ended ({status})')
+        return final, unexpected, ''.join(errors), metadata
+
+    def progress(self, proc, payload, metadata):
+        name = payload.get('message')
+        if name in STEPS:
+            n, step = STEPS[name]
+            self.stage = step
+            self.control.reach(n)
+            self.out.emit('step', n=n, of=FINAL_STEP, name=step, cancellable=n < FINAL_STEP)
+            log(f'download: step {n} of {FINAL_STEP} {step}')
+            if n == 1:
+                self.control.arm(proc)
+        elif name == 'es8p_metadata_parse':
+            return payload.get('data')
+        elif esim.is_preview({'type': 'progress', 'payload': payload}):
+            self.control.pause(True)
+            self.out.emit('preview', **metadata_view(metadata))
+            accept = self.wait_preview()
+            log('download: preview ' + ('accepted' if accept else 'rejected'))
+            try:
+                proc.stdin.write(esim.preview_answer(accept))   # one character: lpac's getchar()
+                proc.stdin.flush()
+            finally:
+                self.control.pause(False, rejected=not accept)
+        elif name in ('es10b_cancel_session', 'es9p_cancel_session'):
+            log(f'download: {name}')
+        return metadata
+
+    def wait_preview(self):
+        deadline = time.monotonic() + PREVIEW_TIMEOUT
+        while True:
+            message = self.control.get(deadline - time.monotonic())
+            if message is None or message is EOF:
+                return False
+            if message.get('cancel') is True:
+                return False
+            if 'preview' in message:
+                return message['preview'] == 'accept'
+
+    def failure(self, stage, final, unexpected, errors):
+        """The error event for a failed lpac run."""
+        if not isinstance(final, dict):
+            return Failure(stage, 'lpac', 'unexpected output' if unexpected else 'lpac ended without a result')
+        message = str(final.get('message') or '')
+        detail = final.get('data')
+        detail = detail if isinstance(detail, str) else ''
+        curl = [line.lower() for line in errors.splitlines()
+                if line.startswith(('libcurl: ', 'curl_easy_perform() failed: '))]
+        if message == 'cancelled':
+            return Failure(stage, 'cancelled', 'not installed')
+        if message in INVALID_INPUT:
+            return Failure(stage, 'invalid', f'{message}: {detail}'[:200])
+        if any('tls' in line or 'ssl' in line or 'certificate' in line for line in curl):
+            return Failure(stage, 'tls', curl_message(errors) or 'the server\'s certificate was not accepted')
+        if message.startswith('es9p_') or curl:
+            if detail == 'HTTP transport failed' or curl:
+                return Failure(stage, 'network', curl_message(errors) or 'the server could not be reached')
+            return Failure(stage, 'smdp', (detail or message)[:200])
+        if message.startswith(('es10', 'es8p')):
+            return Failure(stage, 'chip', (detail or message)[:200])
+        return Failure(stage, 'lpac', (message or 'failed')[:200])
+
+    def lpac(self, stage, args):
+        final, unexpected, errors, _ = self.run_lpac(stage, args)
+        if isinstance(final, dict) and final.get('code') == 0:
+            if unexpected:
+                self.warn('lpac', 'unexpected output')
+            return final.get('data')
+        raise self.failure(stage, final, unexpected, errors)
+
+    def profiles(self):
+        data = self.lpac('list', ['profile', 'list'])
+        if not isinstance(data, list):
+            raise Failure('list', 'lpac', 'unexpected output')
+        return [p for p in data if isinstance(p, dict)]
+
+    def profile(self, aid):
+        """The fresh list's profile with this AID (lpac's own record), or a
+        refusal."""
+        for p in self.profiles():
+            if isinstance(p.get('isdpAid'), str) and p['isdpAid'].upper() == aid.upper():
+                return p
+        raise Failure('list', 'refused', 'no such profile on the chip')
+
+    def notifications(self, after_write):
+        try:
+            self.lpac('notifications', ['notification', 'process', '-a', '-r'])
+        except Failure as failure:
+            if not after_write:
+                raise
+            self.warn('notifications', f'{failure.code}: {failure.detail}'[:200])
+
+    # -- verbs
+
+    def probe(self):
+        modem, refused = self.modem()
+        data = {'euicc': None, 'stack': None, 'busy': None, 'sitd_esim_slot': self.sitd_esim_slot(),
+                'modem': modem, 'restart_needed': self.restart_needed()}
+        if refused:
+            data['modem_refused'] = refused
+        if modem == 'on':
+            try:
+                self.take_gui_lock()
+                self.find_chip()
+                data['euicc'], data['stack'] = True, self.stack.number
+            except Busy as busy:
+                data['busy'] = busy.by
+            except Failure:
+                data['euicc'] = False
+        return data
+
+    def run(self, verb, args):
+        if verb == 'probe':
+            return self.probe()
+        request = self.read_input(verb)
+        modem, _ = self.modem()
+        if modem != 'on':
+            raise Failure('modem', 'refused', 'the modem is not on')
+        if not os.path.exists(self.lpac_path):
+            raise Failure('start', 'refused', 'lpac is not installed')
+        if not esim.trust_store():
+            raise Failure('start', 'refused', 'the GSMA CI trust store is missing; reinstall omamobile-modem-sit')
+        self.take_gui_lock()
+        self.find_chip()
+        if verb == 'info':
+            return info_view(self.lpac('info', ['chip', 'info']))
+        if verb == 'list':
+            return [profile_view(p) for p in self.profiles()]
+        if verb == 'notifications':
+            self.notifications(after_write=False)
+            return None
+        if verb == 'download':
+            return self.download(request)
+        aid = args[0].upper()
+        profile = self.profile(aid)
+        aid = profile['isdpAid']
+        state = profile.get('profileState')
+        if verb == 'enable':
+            if state == 'enabled':
+                raise Failure('enable', 'refused', 'the profile is already on')
+            self.lpac('enable', ['profile', 'enable', aid, '1'])
+            self.mark_restart()
+        elif verb == 'disable':
+            if state != 'enabled':
+                raise Failure('disable', 'refused', 'the profile is already off')
+            self.lpac('disable', ['profile', 'disable', aid, '1'])
+            self.mark_restart()
+        elif verb == 'nickname':
+            iccid = profile.get('iccid')
+            if not isinstance(iccid, str) or not re.fullmatch(r'[0-9A-Fa-f]{18,20}', iccid):
+                raise Failure('nickname', 'chip', 'the profile has no ICCID')
+            self.lpac('nickname', ['profile', 'nickname', iccid, request])
+        elif verb == 'delete':
+            if state == 'enabled':
+                raise Failure('delete', 'refused', 'turn the profile off first')
+            self.lpac('delete', ['profile', 'delete', aid])
+        self.notifications(after_write=True)
+        return None
+
+    def read_input(self, verb):
+        """The first stdin line a verb needs, checked before anything else
+        runs: the download request, the nickname, the delete confirmation."""
+        if verb not in ('download', 'nickname', 'delete'):
+            return None
+        message = self.control.get(INPUT_TIMEOUT)
+        if verb == 'delete':
+            if message is None or message is EOF or message != {'confirm': 'delete'}:
+                raise Failure('confirm', 'refused', 'not confirmed: nothing deleted')
+            return None
+        if message is None or message is EOF:
+            raise Failure('input', 'invalid', 'no input', 2)
+        if verb == 'nickname':
+            name = message.get('nickname')
+            if not valid_nickname(name):
+                raise Failure('input', 'invalid', 'a nickname is at most 64 printable characters', 2)
+            return name
+        if message.get('cancel') is True:
+            raise Failure('input', 'cancelled', 'not installed')
+        code, confirmation = message.get('code'), message.get('confirmation')
+        self.out.secrets.extend(s for s in (code, confirmation) if isinstance(s, str))
+        try:
+            parsed = parse_code(code)
+        except ValueError:
+            raise Failure('input', 'invalid', 'not an activation code', 2) from None
+        self.out.secrets.append(parsed['matching_id'])
+        if confirmation is not None and (not isinstance(confirmation, str)
+                                         or not CONFIRMATION.fullmatch(confirmation)):
+            raise Failure('input', 'invalid', 'not a confirmation code', 2)
+        if parsed['confirmation_required'] and not confirmation:
+            raise Failure('input', 'invalid', 'this code needs a confirmation code', 2)
+        return {'code': code.strip(), 'confirmation': confirmation}
+
+    def download(self, request):
+        if self.control.wanted:
+            raise Failure('input', 'cancelled', 'not installed')
+        args = ['profile', 'download', '-p', '-a', request['code']]
+        if request['confirmation']:
+            args += ['-c', request['confirmation']]
+        self.stage = 'start'
+        final, unexpected, errors, metadata = self.run_lpac('download', args, download=True)
+        if not (isinstance(final, dict) and final.get('code') == 0):
+            raise self.failure(self.stage, final, unexpected, errors)
+        if unexpected:
+            self.warn('lpac', 'unexpected output')
+        result = dict(metadata_view(metadata), aid=None, iccid_tail=None, enabled=False)
+        data = final.get('data') if isinstance(final.get('data'), dict) else {}
+        iccid = str(data.get('iccid') or '')
+        try:
+            for p in self.profiles():
+                if iccid and p.get('iccid') == iccid:
+                    view = profile_view(p)
+                    result.update(aid=view['aid'], iccid_tail=view['iccid_tail'],
+                                  enabled=view['state'] == 'enabled')
+                    for key in ('provider', 'name', 'class'):
+                        result[key] = result[key] or view[key]
+        except Failure as failure:
+            self.warn('list', f'{failure.code}: {failure.detail}'[:200])
+        self.notifications(after_write=True)
+        return result
+
+
+def curl_message(errors):
+    """The last curl error line of lpac's stderr, without lpac's prefix or its
+    known-issues link (scrubbed again on the way out)."""
+    for line in reversed(errors.splitlines()):
+        for prefix in ('libcurl: ', 'curl_easy_perform() failed: '):
+            if line.startswith(prefix):
+                line = line[len(prefix):].split(', see known issues', 1)[0]
+                return line.strip()[:160]
+    return ''
+
+
+def main(argv, write=False, stdin=0, stdout=None):
+    """stdin: a file descriptor."""
+    out = Output(sys.stdout if stdout is None else stdout)
+    verb = argv[0] if argv else ''
+    allowed = WRITE_VERBS if write else READ_VERBS
+    other = READ_VERBS if write else WRITE_VERBS
+    if verb not in allowed:
+        if verb in other:
+            out.emit('error', stage='start', code='refused',
+                     detail=f'{verb} is not available through this entry point')
+            log(f'{verb or "-"}: refused through the {"write" if write else "read"} entry point')
+            return 2
+        out.emit('error', stage='start', code='invalid', detail='unknown verb')
+        return 2
+    want = 1 if verb in NEEDS_AID else 0
+    if len(argv) - 1 != want or (want and not AID.fullmatch(argv[1])):
+        out.emit('error', stage='start', code='invalid',
+                 detail='an AID of 32 hex digits' if want else f'{verb} takes no arguments')
+        return 2
+    root = os.geteuid() == 0
+    if not root and not os.environ.get('OMAMOBILE_SIT_DEVICE_ESIM', '').startswith('unix:'):
+        out.emit('error', stage='start', code='refused', detail='run it through pkexec (root only)')
+        return 1
+    control = Control(stdin if verb in ('download', 'nickname', 'delete') else None)
+    out.on_gone = control.cancel
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, lambda s, _f: control.cancel(signal.Signals(s).name))
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    helper = Helper(out, control, root)
+    log(f'{verb}: start')
+    try:
+        data = helper.run(verb, argv[1:])
+    except Busy as busy:
+        log(f'{verb}: busy ({busy.by})')
+        out.emit('busy', by=busy.by)
+        return 0
+    except Failure as failure:
+        log(f'{verb}: {failure.stage}: {failure.code}')
+        out.emit('error', stage=failure.stage, code=failure.code, detail=failure.detail)
+        return failure.status
+    finally:
+        helper.close()
+    log(f'{verb}: done')
+    out.emit('result', ok=True, data=data, warnings=helper.warnings)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:], write=False))

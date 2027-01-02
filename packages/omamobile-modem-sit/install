@@ -15,6 +15,11 @@ install -Dm644 polkit/org.omamobile.modem-sit.policy "$d/usr/share/polkit-1/acti
 # Mobile data on and off with no password (omamobile-sit data, the quick-settings tile)
 install -Dm644 polkit/50-omamobile-sit-data.rules "$d/usr/share/polkit-1/rules.d/50-omamobile-sit-data.rules"
 install -Dm644 share/apn-overrides.conf "$d/usr/share/omamobile/modem-sit/apn-overrides.conf"
+# The eSIM page's helper: one program, two paths, so pkexec picks the read
+# action (no PIN) or the write action (the owner's PIN) by path
+install -Dm755 lib/omamobile-esim-helper "$d/usr/lib/omamobile-sit/omamobile-esim-helper"
+install -Dm755 lib/omamobile-esim-helper-write "$d/usr/lib/omamobile-sit/omamobile-esim-helper-write"
+install -Dm644 polkit/org.omamobile.modem-sit.esim.policy "$d/usr/share/polkit-1/actions/org.omamobile.modem-sit.esim.policy"
 # omamobile-esim: lpac's trust store for the SM-DP+ (the GSMA eSIM CI)
 install -Dm644 share/gsma-ci.pem "$d/usr/share/omamobile/modem-sit/gsma-ci.pem"
 for f in systemd/*.service; do install -Dm644 "$f" "$d/usr/lib/systemd/system/${f#systemd/}"; done

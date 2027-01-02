@@ -72,34 +72,14 @@ def ask_preview():
     """lpac's -p: it has printed the profile's metadata and now reads one
     character, y or anything else, from the pipe the APDU replies use. Ask on
     the terminal; with none, the answer is no."""
-    return 'y' if ask('Load this profile onto the eSIM? [y/N] ') in ('y', 'yes') else 'n'
+    return esim.preview_answer(ask('Load this profile onto the eSIM? [y/N] ') in ('y', 'yes'))
 
 
-LPAC = '/usr/bin/lpac'
-# setpriv's own options: lpac runs as nobody, no groups, no capabilities in
-# any set, and can't gain any back (no_new_privs)
-DROP = ['/usr/bin/setpriv', '--reuid=nobody', '--regid=nobody', '--clear-groups', '--no-new-privs',
-        '--inh-caps=-all', '--ambient-caps=-all', '--bounding-set=-all', '--']
-
-
-# the package's copy, or the source tree's when run from a checkout
-TRUST_STORES = (os.path.join(here, '..', 'share', 'omamobile', 'modem-sit', 'gsma-ci.pem'),
-                os.path.join(here, '..', 'share', 'gsma-ci.pem'))
-
-
-def trust_store():
-    for path in TRUST_STORES:
-        if os.path.isfile(path):
-            return os.path.realpath(path)
-    return None
-
-
-def lpac_env(environ, store):
-    """lpac's environment: the stdio APDU driver (this bridge), the curl HTTP
-    driver, and TLS checks on against the GSMA CI, whatever the caller's
-    environment says."""
-    return dict(environ, LPAC_APDU='stdio', LPAC_HTTP='curl', LPAC_HTTP_SSL_VERIFY='1',
-                LPAC_HTTP_TRUST_STORE=store)
+# shared with the eSIM page's helper (lib/omamobile-esim-helper)
+LPAC = esim.LPAC
+DROP = esim.DROP
+trust_store = esim.trust_store
+lpac_env = esim.lpac_env
 
 
 def destructive(args):
@@ -169,9 +149,7 @@ def main(argv):
                 continue
             sys.stdout.write(line)
             sys.stdout.flush()
-            if (isinstance(message, dict) and message.get('type') == 'progress'
-                    and isinstance(message.get('payload'), dict)
-                    and message['payload'].get('message') == 'preview'):
+            if esim.is_preview(message):
                 proc.stdin.write(ask_preview())     # one character, no newline: lpac's getchar()
                 proc.stdin.flush()
     except BrokenPipeError:

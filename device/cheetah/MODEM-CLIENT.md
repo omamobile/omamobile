@@ -27,7 +27,7 @@ Two packages:
 | Package | What |
 |---|---|
 | `packages/omamobile-modem` 0.1.0 (new) | The runtime: `omamobile-modem.service` loads CPIF and runs the `modem` vendor-chroot profile (rfsd, then a one-shot cbd, on RAM copies of NV); `omamobile-modem-cp` (CP state, crash record, power-off for the unit's stop, the baseband version, the stock NV checksum); the M0.5 read-only udev rule |
-| `packages/omamobile-modem-sit` 0.3.3 | The RIL: `omamobile-sitd` (registration, calls, SMS), `omamobile-sit-data` (the cellular route), `omamobile-sit` (CLI); from 0.3.55 `omamobile-esim` (lpac on the eUICC, with sitd off its stack) |
+| `packages/omamobile-modem-sit` 0.3.3 | The RIL: `omamobile-sitd` (registration, calls, SMS), `omamobile-sit-data` (the cellular route), `omamobile-sit` (CLI); from 0.3.55 `omamobile-esim` (lpac on the eUICC, with sitd off its stack), from 0.3.70 `omamobile-esim-helper` (the eSIM page's root side, through pkexec) |
 
 `omamobile-modem-sit/lib/` (installed to `/usr/lib/omamobile-sit/`):
 

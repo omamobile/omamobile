@@ -13,7 +13,8 @@ pass() { printf 'ok - %s\n' "$1"; }
 export PYTHONDONTWRITEBYTECODE=1
 
 bash -n install || fail "install parses"
-for f in bin/* lib/*.py lib/omamobile-sit-config systemd/system-sleep/* test/*.py; do
+for f in bin/* lib/*.py lib/omamobile-sit-config lib/omamobile-esim-helper lib/omamobile-esim-helper-write \
+         systemd/system-sleep/* test/*.py; do
   python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f" || fail "$f parses"
 done
 pass "scripts parse"
@@ -33,6 +34,8 @@ for f in usr/bin/omamobile-sitd usr/bin/omamobile-sit usr/bin/omamobile-sit-data
          usr/lib/NetworkManager/conf.d/90-omamobile-rmnet.conf etc/omamobile/modem-sit.conf \
          usr/lib/omamobile-sit/omamobile-sit-config usr/lib/omamobile-sit/carrier_apn.py \
          usr/share/polkit-1/actions/org.omamobile.modem-sit.policy \
+         usr/lib/omamobile-sit/omamobile-esim-helper usr/lib/omamobile-sit/omamobile-esim-helper-write \
+         usr/share/polkit-1/actions/org.omamobile.modem-sit.esim.policy \
          usr/share/polkit-1/rules.d/50-omamobile-sit-data.rules \
          usr/share/omamobile/modem-sit/apn-overrides.conf \
          usr/share/omamobile/modem-sit/gsma-ci.pem \
@@ -88,6 +91,29 @@ pass "sleep hook: screen off before a sleep (follow_screen only), never blocking
 python3 "$stage/usr/bin/omamobile-sitd" --help >/dev/null || fail "the staged daemon imports its library"
 python3 "$stage/usr/bin/omamobile-sit" --help >/dev/null || fail "the staged CLI runs"
 python3 "$stage/usr/bin/omamobile-esim" --help >/dev/null || fail "the staged eSIM command imports its library"
+for f in omamobile-esim-helper omamobile-esim-helper-write; do
+  [[ -x $stage/usr/lib/omamobile-sit/$f ]] || fail "$f is executable"
+done
+# the staged helper finds its library and the staged trust store
+PYTHONPATH=$stage/usr/lib/omamobile-sit python3 -c 'import esim, sys; s = esim.trust_store(); sys.exit(0 if s and s.startswith(sys.argv[1]) else 1)' \
+  "$stage/usr/share/omamobile/modem-sit/" || fail "the staged library finds the staged trust store"
+out=$(python3 "$stage/usr/lib/omamobile-sit/omamobile-esim-helper-write" list 2>/dev/null) || true
+[[ $out == *'"code": "refused"'* ]] || fail "the staged write entry point refuses a read verb"
+# polkit: reading needs no PIN, writing the owner's own; nobody else, no other path
+p=$stage/usr/share/polkit-1/actions/org.omamobile.modem-sit.esim.policy
+python3 - "$p" <<'PY' || fail "eSIM polkit actions"
+import sys, xml.etree.ElementTree as ET
+actions = {a.get('id'): a for a in ET.parse(sys.argv[1]).getroot().iter('action')}
+want = {'org.omamobile.modem-sit.esim': ('yes', '/usr/lib/omamobile-sit/omamobile-esim-helper'),
+        'org.omamobile.modem-sit.esim-write': ('auth_self', '/usr/lib/omamobile-sit/omamobile-esim-helper-write')}
+assert set(actions) == set(want), actions
+for name, (active, path) in want.items():
+    a = actions[name]
+    d = a.find('defaults')
+    assert (d.findtext('allow_any'), d.findtext('allow_inactive'), d.findtext('allow_active')) == ('no', 'no', active), name
+    paths = [x.text for x in a.iter('annotate') if x.get('key') == 'org.freedesktop.policykit.exec.path']
+    assert paths == [path], (name, paths)
+PY
 python3 -c 'import configparser,sys; configparser.ConfigParser(interpolation=None).read(sys.argv[1])' \
   etc/omamobile/modem-sit.conf || fail "the config parses"
 # Only what systemd-analyze says about the staged unit counts: it also loads the

@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""omamobile-esim-helper-write: the eSIM page's write verbs (download,
+enable, disable, nickname, delete, notifications), the same helper as
+omamobile-esim-helper (read its docstring for the protocol) reached through a
+path of its own, so that pkexec picks polkit's
+org.omamobile.modem-sit.esim-write action for it: auth_self, the owner's PIN
+on every call, never kept, so a delete always asks. It refuses the read
+verbs, as the read entry point refuses these."""
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+path = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'omamobile-esim-helper')
+loader = importlib.machinery.SourceFileLoader('omamobile_esim_helper', path)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+helper = importlib.util.module_from_spec(spec)
+loader.exec_module(helper)
+
+if __name__ == '__main__':
+    sys.exit(helper.main(sys.argv[1:], write=True))

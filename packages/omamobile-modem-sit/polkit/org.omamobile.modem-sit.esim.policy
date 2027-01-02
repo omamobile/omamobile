@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- The shell's eSIM page: the eSIM chip's profiles through
+     omamobile-esim-helper, for the user at the phone (the active local
+     session) only. pkexec picks the action by the program's path, so reading
+     and writing are two entry points of the same helper, each refusing the
+     other's verbs. Reading (probe, info, list) needs no PIN; every change
+     (download, enable, disable, nickname, delete, and sending the operator
+     notices) asks for the owner's own PIN each time: auth_self, not
+     auth_self_keep, so that a delete never runs on a PIN kept from an
+     earlier change. The helper has no purge and takes no lpac arguments from
+     its caller. -->
+<policyconfig>
+  <vendor>Omamobile</vendor>
+  <vendor_url>https://github.com/derekross/omamobile</vendor_url>
+  <action id="org.omamobile.modem-sit.esim">
+    <description>Read the eSIM's profiles</description>
+    <message>Authentication is required to read the eSIM's profiles</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/omamobile-sit/omamobile-esim-helper</annotate>
+  </action>
+  <action id="org.omamobile.modem-sit.esim-write">
+    <description>Change the eSIM's profiles</description>
+    <message>Authentication is required to change the eSIM's profiles</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/omamobile-sit/omamobile-esim-helper-write</annotate>
+  </action>
+</policyconfig>

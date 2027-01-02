@@ -3875,3 +3875,82 @@ panel goes dark; then M6.4 (20 sleeps through the shell's auto-sleep, the
 modem registered and a ping over `rmnet` after each, no UFS line) and M6.5
 (a day of use with the modem up). Then DEVICES' Suspend cell moves to
 "works".
+
+## 8. E1: the eSIM page's helper, read-only on the phone (`omamobile-modem-sit` 0.3.70)
+
+`omamobile-esim-helper` is the root side of the shell's coming eSIM page
+(the package README has the protocol). Before the page exists, its read
+verbs are checked from a terminal. Everything here is read-only: no lpac
+write, no `download`, `enable`, `disable`, `nickname` or `delete`, nothing
+started or stopped. Who runs it: the owner, attended. Installing the package
+is the owner's call (with `lpac` from `packages/lpac`).
+
+Before E1.1, the phone's state, recorded in this section with the date and
+`uname -r`: `pacman -Q omamobile-modem-sit lpac`;
+`systemctl is-active omamobile-modem omamobile-sitd`;
+`cat /run/omamobile/modem-refused` if it exists. Then the checksum check of
+section 1 (AGENTS.md: backups before radio work), from the laptop:
+`tools/nv-backup --check <backup dir>`. Stop if it fails or there is no
+backup. No step below sends an NV, SIM_IO, PIN or subscription request (the
+helper reaches only the ISD-R's allow-list in `lib/esim.py`), so the check is
+a baseline, not a waiver; whether it may be skipped for this section is the
+maintainer's call, not this plan's.
+
+Record counts, states and exit codes only, never the output of
+`omamobile-esim` (the terminal tool prints full ICCIDs and the EID): this
+plan is public.
+
+**E1.1, the policy is in place (risk: none).**
+`pkaction --action-id org.omamobile.modem-sit.esim --verbose` and the same
+for `org.omamobile.modem-sit.esim-write`. Expect: implicit active `yes` for
+the first, `auth_self` (not `auth_self_keep`: every write, a delete
+included, asks for the PIN) for the second, `no` for any and inactive, and
+the exec paths `/usr/lib/omamobile-sit/omamobile-esim-helper` and
+`…-helper-write`. Stop: anything else (the policy file isn't the package's).
+
+**E1.2, probe (risk: low; at most one GET_SIM_STATUS per stack, as `omamobile-esim`
+sends).** As the owner, in the session:
+`pkexec /usr/lib/omamobile-sit/omamobile-esim-helper probe </dev/null`.
+Expect: no PIN prompt; one `result` line with `"modem": "on"`,
+`"euicc": true`, `"stack": 1` and `"busy": null` while sitd runs on the tray
+(or sitd is failed), `"restart_needed": false`, and
+`"sitd_esim_slot": false` on a sitd without #1207. With the chip not on
+stack 1 while sitd runs, waits for the CP or is enabled, `"busy": "sitd"`
+and stack 0 is never opened (`systemctl is-active omamobile-sitd` reads the
+same after the step as before). Pass: one line, exit 0, no number of 19 or more digits in
+it. Stop: a PIN prompt, a traceback, or any identifier on stdout or stderr.
+
+**E1.3, the write path refuses read verbs (risk: none).**
+`pkexec /usr/lib/omamobile-sit/omamobile-esim-helper-write list </dev/null`,
+twice in a row. Expect: the PIN prompt both times (`auth_self` keeps
+nothing; cancel it: then `pkexec` exits 126 and nothing ran), or, with the
+PIN given, `{"event": "error", ..., "code": "refused"}` and exit
+2 with no lpac run (`pgrep -x lpac` stays empty). Stop: a profile list.
+
+**E1.4, info and list (risk: low; lpac reads the chip through the ISD-R, as
+`omamobile-esim chip info` and `profile list`).**
+`pkexec /usr/lib/omamobile-sit/omamobile-esim-helper info </dev/null`, then
+`… list </dev/null`. Expect: no PIN prompt; `info` gives the free memory and
+the SGP.22 version with no EID; `list` gives each profile's AID, state,
+names, class and `iccid_tail` (four digits); the number of profiles and
+their states match `sudo omamobile-esim profile list` read on the phone's own
+screen (record only the count and the states, never that output). Pass:
+both exit 0, and
+`… list </dev/null | grep -cE '[0-9]{19,}|"iccid"|eidValue'` prints 0.
+Stop: any identifier, an `error` other than `busy`, a modem crash
+(`journalctl -b -u omamobile-modem` after the step), or a change in
+`omamobile-sit status` if sitd runs.
+
+**E1.5, a second run is busy (risk: low).** In one terminal
+`pkexec /usr/lib/omamobile-sit/omamobile-esim-helper list </dev/null` in a
+loop for 10 s; in a second, `sudo omamobile-esim chip info >/dev/null;
+echo $?` once (its output holds the EID: never record it). Expect: each side
+either completes or answers busy (`{"event": "busy", "by": "esim"}` with exit
+0, or the terminal tool's "in use" line on stderr and a non-zero exit);
+never two lpac sessions on the chip at once, and no `error`. Record the
+helper's event kinds and the terminal tool's exit status only.
+
+Rollback: nothing to undo; `pacman -U` the previous `omamobile-modem-sit`
+takes the helper and its policy away. The writes (a download with the
+owner's own code, then enable and delete) come with the page (PR B), each on
+the owner's yes.
