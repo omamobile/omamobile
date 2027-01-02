@@ -92,6 +92,32 @@ for line in "powerprofiles autodetect power-saver" "idle allow-idle" "sit data o
 done
 pass "tile-action.sh drives battery saver, stay awake, mobile data and hotspot"
 
+# Hotspot on brcmfmac Wi-Fi with hostapd installed: omamobile-hotspot.service
+# through systemctl, never NetworkManager's AP mode.
+hs=$tmp/hs; mkdir -p "$hs/sys/class/net/wlan0/wireless" "$hs/sys/bus/drivers/brcmfmac" "$hs/sys/devices/wifi" "$hs/units" "$hs/bin"
+ln -s ../../bus/drivers/brcmfmac "$hs/sys/devices/wifi/driver"
+ln -s ../../../devices/wifi "$hs/sys/class/net/wlan0/device"
+: >"$hs/units/omamobile-hotspot.service"
+printf '#!/bin/sh\nexit 0\n' >"$hs/bin/hostapd"; chmod +x "$hs/bin/hostapd"
+stub systemctl 'echo "systemctl $*" >>'"$log"'; [ "$1" != is-active ] || [ -e '"$tmp"'/state/hs-on ]'
+ln -sf "$(command -v readlink)" "$basic/readlink"
+hsrun() { env -i HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" PATH="$fake:$basic:$hs/bin" \
+  OMAMOBILE_SYS="$hs/sys" OMAMOBILE_UNIT_DIR="$hs/units" sh "$@"; }
+: >"$log"
+hsrun "$dir/tile-action.sh" hotspot on
+hsrun "$dir/tile-action.sh" hotspot off
+grep -cxF "systemctl start omamobile-hotspot.service" "$log" >/dev/null || fail "brcmfmac: the tile starts omamobile-hotspot.service"
+grep -cxF "systemctl stop omamobile-hotspot.service" "$log" >/dev/null || fail "brcmfmac: the tile stops omamobile-hotspot.service"
+! grep -c "nmcli device wifi hotspot" "$log" >/dev/null || fail "brcmfmac: NetworkManager's AP mode is never used"
+rm "$hs/sys/class/net/wlan0/device"; ln -s ../../../devices/other "$hs/sys/class/net/wlan0/device"
+mkdir -p "$hs/sys/devices/other"; ln -s ../../bus/drivers/iwlwifi "$hs/sys/devices/other/driver"
+: >"$log"; hsrun "$dir/tile-action.sh" hotspot on
+grep -cxF "nmcli device wifi hotspot con-name Hotspot" "$log" >/dev/null || fail "other Wi-Fi keeps NetworkManager's hotspot"
+touch "$tmp/state/hs-on"
+hsrun "$dir/tile-state.sh" | grep -cx "hotspot=on" >/dev/null || fail "tile-state.sh reads omamobile-hotspot.service"
+rm -f "$tmp/state/hs-on" "$fake/systemctl"
+pass "the hotspot tile uses hostapd on brcmfmac Wi-Fi, NetworkManager elsewhere"
+
 if run "$dir/tile-action.sh" wifi on 2>/dev/null; then fail "unknown tiles are refused"; fi
 if run "$dir/tile-action.sh" airplane maybe 2>/dev/null; then fail "only on and off are accepted"; fi
 pass "tile-action.sh refuses unknown tiles and states"

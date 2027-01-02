@@ -1,0 +1,169 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-hotspot start|stop|status|password: the Wi-Fi hotspot through
+# hostapd, for phones whose Wi-Fi firmware NetworkManager's AP mode can't
+# drive (brcmfmac: Pixel 7 Pro). Run by omamobile-hotspot.service (root);
+# "status" and "password" also work for the wheel user.
+#
+# Why not NetworkManager: its AP mode always hands wpa_supplicant
+# key_mgmt "WPA-PSK WPA-PSK-SHA256" (NM 1.58, also with pmf disable).
+# brcmfmac's firmware then advertises only PSK-SHA256 in the beacon while
+# wpa_supplicant's message 3 lists both, and clients leave the handshake
+# ("IE in 3/4 msg does not match", reason 17). A mixed WPA/WPA2 profile
+# becomes WPA1 only; PMF required or disabled gives a beacon without RSN;
+# SAE needs SAE offload, which this firmware lacks. hostapd with one AKM
+# (WPA-PSK, CCMP) is what Android runs, and it works.
+#
+# Settings in /etc/omamobile/hotspot.conf (KEY=VALUE, all optional):
+#   SSID=<name>            default: Hotspot-<hostname>
+#   SECURITY=wpa2|wpa1|open  default wpa2; wpa1 (WPA, TKIP+CCMP, no 802.11n)
+#                          is for old devices such as a Nintendo DSi
+#   CHANNEL=<1-13>         2.4 GHz channel, default 6
+#   COUNTRY=<CC>           regulatory country, default the kernel's
+# The password is made on first start (16 characters) and kept in
+# /var/lib/omamobile/hotspot/password, readable by root and wheel.
+# Clients get 10.42.43.10-50 from dnsmasq and reach the internet through the
+# phone's default route (mobile data, as on Android), masqueraded.
+set -euo pipefail
+
+CONF=${OMAMOBILE_HOTSPOT_CONF:-/etc/omamobile/hotspot.conf}
+STATE=${OMAMOBILE_HOTSPOT_STATE:-/var/lib/omamobile/hotspot}
+RUN=${OMAMOBILE_HOTSPOT_RUN:-/run/omamobile-hotspot}
+NET=10.42.43
+say() { printf 'omamobile-hotspot: %s\n' "$*" >&2; }
+
+setting() { # KEY DEFAULT
+  local value
+  value=$(sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -n1)
+  printf '%s\n' "${value:-$2}"
+}
+
+wifi_iface() {
+  local dev
+  for dev in /sys/class/net/*; do
+    [[ -d $dev/wireless || -d $dev/phy80211 ]] && { basename "$dev"; return 0; }
+  done
+  return 1
+}
+
+password() {
+  local file=$STATE/password
+  if [[ ! -s $file ]]; then
+    install -d -m 0750 -g wheel "$STATE"
+    (umask 027; tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16 > "$file")
+    chgrp wheel "$file"
+  fi
+  cat "$file"
+}
+
+hostapd_conf() { # IFACE
+  local ssid security channel country
+  ssid=$(setting SSID "Hotspot-$(cat /etc/hostname 2>/dev/null || echo omamobile)")
+  security=$(setting SECURITY wpa2)
+  channel=$(setting CHANNEL 6)
+  country=$(setting COUNTRY '')
+  [[ $channel =~ ^([1-9]|1[0-3])$ ]] || { say "CHANNEL must be 1-13"; return 1; }
+  [[ -z $country || $country =~ ^[A-Z]{2}$ ]] || { say "COUNTRY must be two capital letters"; return 1; }
+  [[ ${#ssid} -ge 1 && ${#ssid} -le 32 && $ssid != *$'\n'* ]] || { say "SSID must be 1-32 characters"; return 1; }
+  printf 'interface=%s\ndriver=nl80211\nssid=%s\nhw_mode=g\nchannel=%s\nwmm_enabled=1\nauth_algs=1\nctrl_interface=%s/ctrl\n' \
+    "$1" "$ssid" "$channel" "$RUN"
+  [[ -n $country ]] && printf 'country_code=%s\n' "$country"
+  case $security in
+    wpa2) printf 'ieee80211n=1\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=%s\n' "$(password)" ;;
+    # 802.11n doesn't allow TKIP
+    wpa1) printf 'ieee80211n=0\nwpa=1\nwpa_key_mgmt=WPA-PSK\nwpa_pairwise=TKIP CCMP\nwpa_passphrase=%s\n' "$(password)" ;;
+    open) printf 'ieee80211n=1\n' ;;
+    *) say "SECURITY must be wpa2, wpa1 or open"; return 1 ;;
+  esac
+}
+
+uplink() { # IFACE: the default route's device that isn't the hotspot
+  ip -4 route show default | awk -v ap="$1" '{ for (i = 1; i < NF; i++) if ($i == "dev" && $(i + 1) != ap) { print $(i + 1); exit } }'
+}
+
+ufw_active() { command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; }
+
+start() {
+  local iface up
+  iface=$(wifi_iface) || { say "no Wi-Fi interface"; exit 1; }
+  install -d -m 0700 "$RUN"
+  printf '%s\n' "$iface" > "$RUN/iface"
+  hostapd_conf "$iface" > "$RUN/hostapd.conf"
+  chmod 600 "$RUN/hostapd.conf"
+  # NetworkManager lets go of the interface while the hotspot runs. Its
+  # wpa_supplicant leaves the interface a moment after the state reads
+  # unmanaged; hostapd started before that "could not connect to kernel
+  # driver".
+  if nmcli device set "$iface" managed no 2>/dev/null; then
+    local i
+    for ((i = 0; i < 50; i++)); do
+      [[ $(nmcli -g GENERAL.STATE device show "$iface" 2>/dev/null) == *unmanaged* ]] && break
+      sleep 0.1
+    done
+    sleep 1
+  fi
+  rfkill unblock wlan 2>/dev/null || true
+  ip addr flush dev "$iface"
+  ip addr add "$NET.1/24" dev "$iface"
+  ip link set "$iface" up
+  hostapd -B -P "$RUN/hostapd.pid" -f "$RUN/hostapd.log" "$RUN/hostapd.conf" ||
+    { say "hostapd failed: $(tail -n3 "$RUN/hostapd.log" 2>/dev/null | tr '\n' ' ')"; stop; exit 1; }
+  dnsmasq --conf-file=/dev/null --interface="$iface" --bind-interfaces --listen-address="$NET.1" \
+    --except-interface=lo --dhcp-range="$NET.10,$NET.50,1h" --dhcp-option=3,"$NET.1" \
+    --dhcp-option=6,"$NET.1" --pid-file="$RUN/dnsmasq.pid" --dhcp-leasefile="$RUN/leases" ||
+    { say "dnsmasq failed"; stop; exit 1; }
+  sysctl -qw net.ipv4.ip_forward=1
+  nft -f - <<NFT
+table ip omamobile_hotspot {
+  chain post { type nat hook postrouting priority srcnat; iifname "$iface" oifname != "$iface" masquerade; }
+  chain mss { type filter hook forward priority mangle; iifname "$iface" tcp flags syn / syn,rst tcp option maxseg size set rt mtu; }
+}
+NFT
+  if ufw_active; then
+    ufw allow in on "$iface" to any port 67 proto udp comment omamobile-hotspot >/dev/null
+    ufw allow in on "$iface" to any port 53 comment omamobile-hotspot >/dev/null
+    ufw route allow in on "$iface" comment omamobile-hotspot >/dev/null
+  fi
+  up=$(uplink "$iface")
+  say "up on $iface ($(setting SECURITY wpa2)), internet through ${up:-nothing yet}"
+}
+
+stop() {
+  local iface
+  iface=$(cat "$RUN/iface" 2>/dev/null) || iface=$(wifi_iface || true)
+  local pid
+  for pid in "$RUN/dnsmasq.pid" "$RUN/hostapd.pid"; do
+    [[ -s $pid ]] && kill "$(cat "$pid")" 2>/dev/null || true
+  done
+  nft delete table ip omamobile_hotspot 2>/dev/null || true
+  if [[ -n $iface ]]; then
+    if ufw_active; then
+      ufw delete allow in on "$iface" to any port 67 proto udp >/dev/null 2>&1 || true
+      ufw delete allow in on "$iface" to any port 53 >/dev/null 2>&1 || true
+      ufw route delete allow in on "$iface" >/dev/null 2>&1 || true
+    fi
+    ip addr flush dev "$iface" 2>/dev/null || true
+    nmcli device set "$iface" managed yes 2>/dev/null || true
+  fi
+  # A phone routes nothing else: forwarding goes back off.
+  sysctl -qw net.ipv4.ip_forward=0
+  rm -rf "$RUN"
+}
+
+case ${1:-} in
+  start) start ;;
+  stop) stop ;;
+  status)
+    if [[ -s $RUN/hostapd.pid ]] && kill -0 "$(cat "$RUN/hostapd.pid")" 2>/dev/null; then
+      clients=$(grep -c . "$RUN/leases" 2>/dev/null) || clients=0
+      echo "on ($(setting SECURITY wpa2)), $clients client(s)"
+    else
+      echo off
+    fi ;;
+  password)
+    [[ $(setting SECURITY wpa2) == open ]] && { echo "(open: no password)"; exit 0; }
+    if [[ -r $STATE/password ]]; then cat "$STATE/password"; echo
+    elif [[ $EUID == 0 ]]; then password; echo
+    else say "no password yet (start the hotspot once)"; exit 1; fi ;;
+  *) sed -n 3,6p "$0" >&2; exit 2 ;;
+esac

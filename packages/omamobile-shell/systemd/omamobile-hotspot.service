@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# The quick-settings Hotspot tile on phones whose Wi-Fi NetworkManager's AP
+# mode can't drive (bin/omamobile-hotspot says why). Started and stopped by
+# the tile; polkit lets the active wheel user do that without a password.
+[Unit]
+Description=Omamobile Wi-Fi hotspot (hostapd)
+After=NetworkManager.service
+ConditionPathExists=/usr/bin/hostapd
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-hotspot start
+ExecStop=/usr/bin/omamobile-hotspot stop

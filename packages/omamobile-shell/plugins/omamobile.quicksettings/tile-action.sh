@@ -6,6 +6,18 @@
 set -u
 
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omamobile"
+
+# The hotspot runs through hostapd (omamobile-hotspot.service) when it is
+# installed and a Wi-Fi interface uses brcmfmac; tile-state.sh asks the same.
+hotspot_hostapd() {
+  [ -e "${OMAMOBILE_UNIT_DIR:-/usr/lib/systemd/system}/omamobile-hotspot.service" ] || return 1
+  command -v hostapd >/dev/null 2>&1 || return 1
+  for dev in "${OMAMOBILE_SYS:-/sys}"/class/net/*; do
+    [ -d "$dev/wireless" ] || [ -d "$dev/phy80211" ] || continue
+    case $(readlink "$dev/device/driver" 2>/dev/null) in */brcmfmac) return 0 ;; esac
+  done
+  return 1
+}
 tile=${1:-}
 want=${2:-}
 case $want in on | off) ;; *) echo "usage: tile-action.sh TILE on|off" >&2; exit 2 ;; esac
@@ -30,8 +42,16 @@ case $tile in
     exit 0
     ;;
   hotspot)
-    # NetworkManager makes (or reuses) a connection named "Hotspot" with a
-    # generated password; the Wi-Fi client link drops while it is up.
+    # On brcmfmac Wi-Fi with hostapd installed: omamobile-hotspot.service
+    # (NetworkManager's AP mode offers PSK and PSK-SHA256, and this firmware
+    # can't advertise both: clients leave the handshake; omamobile-hotspot
+    # says more). Elsewhere NetworkManager makes (or reuses) a connection
+    # named "Hotspot" with a generated password. Either way the Wi-Fi client
+    # link drops while it is up.
+    if hotspot_hostapd; then
+      if [ "$want" = on ]; then exec systemctl start omamobile-hotspot.service; fi
+      exec systemctl stop omamobile-hotspot.service
+    fi
     if [ "$want" = on ]; then
       nmcli radio wifi on
       exec nmcli device wifi hotspot con-name Hotspot
