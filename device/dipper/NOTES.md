@@ -71,8 +71,8 @@ So the drop-in is correct, but main's `rmtfs` 1.3 needs more than `-r -P -s` to
 serve the MPSS modem on this phone. This blocks the "one boot on 1.3" the review
 asked for until the right 1.3 flags are known; the package keeps `rmtfs` 1.2's
 behaviour for now via the drop-in. **Update 2026-12-27: resolved — see below.
-The same `rmtfs` 1.3 now boots clean; the 12-12 hang was the kernel's modem
-bring-up, not the 1.3 flags.**
+The same `rmtfs` 1.3 now boots clean; the 1.3 flags alone
+don't explain the 12-12 hang, whose cause isn't known.**
 
 Follow-up evidence captured 2026-12-23 for the review's `boot -2` and package
 questions:
@@ -113,9 +113,9 @@ at ~1000 s uptime:
 
 What changed since 12-12 is the kernel, not `rmtfs`: this boot runs the freshly
 built `7.3.0-rc6-omamobile-push1-g2a318a96ae9d-dirty` (the combined battery-FG +
-panel + Wi-Fi-enable build), flashed to `boot`. So the 12-12 "stuck at 2 of 2
-jobs" was the modem/remoteproc bring-up on the old kernel, not `rmtfs` 1.3's
-`-r -P -s` flags; the drop-in is right as it stands.
+panel + Wi-Fi-enable build), flashed to `boot`. So `rmtfs` 1.3's `-r -P -s` flags
+alone don't explain the 12-12 "stuck at 2 of 2 jobs"; its cause isn't proven, and
+the kernel is the known difference. The drop-in is right as it stands.
 
 Two honest limits on this as the review's "boot on the shared 1.3":
 

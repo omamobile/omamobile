@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Supported devices
 
-The status of each device, as verified on real hardware. Rows in the matrix have notes behind them; ports still in review are listed under [Wanted](#wanted) with their issue or pull request. What's still missing and the order we plan to tackle it: [ROADMAP.md](ROADMAP.md). To add a device or update a cell, follow [CONTRIBUTING.md](../CONTRIBUTING.md) §6.4: only claim what you've run on your own phone, and link the notes entry that shows it. Base status as of 2026-11-24; the Mi 8 row includes development evidence through 2026-12-09.
+The status of each device, as verified on real hardware. Rows in the matrix have merged notes behind them; ports still in review are listed under [Wanted](#wanted) with their issue or pull request. What's still missing and the order we plan to tackle it: [ROADMAP.md](ROADMAP.md). To add a device or update a cell, follow [CONTRIBUTING.md](../CONTRIBUTING.md) §6.4: only claim what you've run on your own phone, and link the notes entry that shows it. Base status as of 2026-11-24; the Mi 8 row includes development evidence through 2026-12-09.
 
 **Legend:**
 
