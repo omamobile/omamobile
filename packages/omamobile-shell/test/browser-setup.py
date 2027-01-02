@@ -45,7 +45,7 @@ class BrowserSetupTest(unittest.TestCase):
         M.configure(self.path, factor, self.done, program)
 
     def test_geometry_shared_fit_and_landscape(self):
-        for width, scale, expected in [(1080, 3, '0.62'), (1440, 3, '0.83'), (1080, 8 / 3, '0.70'), (1080, 2, '0.83')]:
+        for width, scale, expected in [(1080, 3, '0.62'), (1440, 3, '0.83'), (1080, 8 / 3, '0.70'), (1080, 2.4, '0.77'), (1080, 2, '0.83')]:
             for name in ('DSI-1', 'eDP-1', 'Unknown-1'):
                 monitors = [{'name': name, 'width': width, 'height': 2400, 'scale': scale}, {'name': 'DP-1', 'width': 3840, 'height': 2160, 'scale': 1}]
                 self.assertEqual(M.factor_for(M.logical_width(monitors)), expected)
@@ -55,6 +55,7 @@ class BrowserSetupTest(unittest.TestCase):
 
     def test_numeric_scale_only(self):
         self.assertEqual(M.monitor_scale('local omarchy_monitor_scale = 8 / 3\n'), 8 / 3)
+        self.assertIsNone(M.monitor_scale('local omarchy_monitor_scale = omamobile_display.monitor_scale(3)\n'))
         for text in ['"auto"', 'os.execute("touch bad")', '1 / 0', '-1', '0', 'math.huge']:
             self.assertIsNone(M.monitor_scale('local omarchy_monitor_scale = ' + text))
 
@@ -120,6 +121,26 @@ class BrowserSetupTest(unittest.TestCase):
             self.assertIn('--force-device-scale-factor=0.62', self.path.read_text())
             self.assertEqual((self.config / 'grok-bot-flags.conf').read_text(), '--force-device-scale-factor=0.62\n')
             version.assert_called_once_with('chromium')
+
+    def test_function_call_scale_waits_for_live_9a_width(self):
+        (self.config / 'hypr').mkdir()
+        (self.config / 'hypr/monitors.lua').write_text(
+            'local omarchy_monitor_scale = omamobile_display.monitor_scale(3)\n')
+        modes = self.root / 'drm/card0-DSI-1/modes'
+        modes.parent.mkdir(parents=True)
+        modes.write_text('1080x2424\n')
+        with patch.dict(os.environ, {'HOME': str(self.root), 'OMAMOBILE_DRM': str(self.root / 'drm')}), patch.object(M, 'browser_major', return_value='157'):
+            with patch.object(M.subprocess, 'run', side_effect=OSError):
+                self.assertIsNone(M.geometry(self.config))
+                M.main()
+            self.assertNotIn('--force-device-scale-factor', self.path.read_text())
+            self.assertFalse((self.config / 'grok-bot-flags.conf').exists())
+            monitors = [{'name': 'DSI-1', 'width': 1080, 'height': 2424, 'scale': 2.4}]
+            with patch.object(M.subprocess, 'run', return_value=SimpleNamespace(stdout=json.dumps(monitors))):
+                self.assertEqual(M.geometry(self.config), 450)
+                M.main()
+            self.assertIn('--force-device-scale-factor=0.77', self.path.read_text())
+            self.assertEqual((self.config / 'grok-bot-flags.conf').read_text(), '--force-device-scale-factor=0.77\n')
 
     def test_defaults_once_and_ua_one_argument(self):
         with patch.object(M, 'browser_major', return_value='157') as version:

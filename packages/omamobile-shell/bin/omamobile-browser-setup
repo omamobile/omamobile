@@ -11,6 +11,11 @@ import subprocess
 
 
 def monitor_scale(text):
+    # A numeric (or "8 / 3") line is the scale firstboot can use. A call
+    # such as omamobile_display.monitor_scale(3) is computed: the fallback
+    # is not the live width (a 9a is 450 px at 2.4, not 360 px at 3).
+    if re.search(r"^local omarchy_monitor_scale = omamobile_display\.monitor_scale\(", text, re.M):
+        return None
     match = re.search(r"^local omarchy_monitor_scale = ([0-9.]+)(?:\s*/\s*([0-9.]+))?\s*(?:--[^\n]*)?$", text, re.M)
     if not match:
         return None
@@ -66,7 +71,7 @@ def geometry(config):
 def factor_for(width):
     # Use Grok Bot's established 578 px layout for both Chromium and Electron,
     # above their minimum widths. Keep the reference phone's 0.83 cap:
-    # 480 px -> 0.83, 405 px -> 0.70, 360 px -> 0.62. Site zoom is separate.
+    # 480 px -> 0.83, 450 px -> 0.77, 405 px -> 0.70, 360 px -> 0.62. Site zoom is separate.
     return f"{math.floor(min(0.83, width / 578) * 100) / 100:.2f}"
 
 
