@@ -16,6 +16,14 @@
 # slot B stays read-only; with no readable suffix (none, two that disagree,
 # another value) only userdata is writable. bin/omamobile packs the marker
 # /etc/omamobile-ufs-rw-slot ("running"); any other content closes the guard.
+# The guard goes by each disk's SCSI address on the UFS host (H:0:0:<LUN>),
+# not the name the kernel gave it: with the disks out of LUN order (LUN 0
+# as sdb) LUN 0 is still the main disk, a listed LUN is a LUN number, and a
+# disk with no such address stays read-only, even named sda. H is the one
+# SCSI host whose proc_name is ufshcd, whatever its number (a UFS host probed
+# again comes back as host 2); with none, or two, every disk is read-only.
+# The guard decides each name once; a disk that comes back under the same
+# name as a new disk (a new diskseq) is decided again.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
@@ -98,10 +106,15 @@ grep -q '^ufs_rw_load() {$' "$t/guard.sh" || fail "ufs_rw_load found in initramf
 grep -q '^ufs_rw_load$' "$t/guard.sh" || fail "the init loads the allowlist before its first pass"
 grep -q '^ufs_ro_pass() {$' "$t/guard.sh" || fail "ufs_ro_pass found in initramfs/init"
 B=$t/b
-sed -e "s|> /dev/kmsg|>> /dev/kmsg|" -e "s|/sys/block/|$B/sys/block/|g" -e "s|/dev/|$B/dev/|g" -e "s|/run/|$B/run/|g" \
+sed -e "s|> /dev/kmsg|>> /dev/kmsg|" -e "s|/sys/block/|$B/sys/block/|g" -e "s|/sys/class/|$B/sys/class/|g" \
+    -e "s|/dev/|$B/dev/|g" -e "s|/run/|$B/run/|g" \
     -e "s|/etc/omamobile-|$B/etc/omamobile-|g" -e "s|/proc/|$B/proc/|g" -e 's/\[ -b /[ -e /' "$t/guard.sh" > "$t/guard-test.sh"
 grep -c "$B/proc/bootconfig" "$t/guard-test.sh" >/dev/null && grep -c "$B/proc/cmdline" "$t/guard-test.sh" >/dev/null \
   || fail "the guard reads the slot from /proc/bootconfig and /proc/cmdline"
+# Every sysfs path the guard reads points into the fake one: none of the
+# host's own disks or SCSI hosts
+grep -c "$B/sys/class/scsi_host/" "$t/guard-test.sh" >/dev/null || fail "the guard finds the UFS host in /sys/class/scsi_host"
+if grep -nE '(^|[^/[:alnum:]_.-])/sys/' "$t/guard-test.sh"; then fail "the guard reads no sysfs path outside the fake one"; fi
 mkdir -p "$t/bin"
 cat > "$t/bin/blockdev" <<EOF
 #!/bin/sh
@@ -113,27 +126,48 @@ EOF
 chmod +x "$t/bin/blockdev"
 parts="boot_a boot_b init_boot_b vendor_boot_b vendor_kernel_boot_b dtbo_b userdata persist efs modem_b vbmeta_b devinfo"
 parts+=" init_boot_a vendor_boot_a vendor_kernel_boot_a dtbo_a modem_a vbmeta_a"
+scsi_host() { # number, proc_name: a SCSI host in the fake sysfs
+  mkdir -p "$B/sys/class/scsi_host/host$1"
+  printf '%s\n' "$2" > "$B/sys/class/scsi_host/host$1/proc_name"
+}
 # fake_disks [SLOT]: the boot runs from slot B unless SLOT says otherwise
-# (bootconfig as the Pixels pass it; "none" for no suffix at all)
+# (bootconfig as the Pixels pass it; "none" for no suffix at all). Each disk
+# links to its SCSI address as the kernel's do (/sys/block/sdX/device ->
+# ../../../H:0:0:<LUN>): LUN 0 is named MAIN_DISK (sda), LUN 1 BOOT_DISK
+# (sdb), and sde is LUN SDE_LUN (4), so a test can put the disks out of
+# LUN order, as their parallel probes once did on enchilada. H is UFS_HOST
+# (0), a SCSI host whose proc_name is ufshcd, as the UFS core names its hosts.
 fake_disks() {
-  rm -rf "$B" && mkdir -p "$B/dev" "$B/etc" "$B/proc" "$B/sys/block/sda" "$B/sys/block/sdb/sdb1"
+  local m=${MAIN_DISK:-sda} b=${BOOT_DISK:-sdb} h=${UFS_HOST:-0}
+  rm -rf "$B" && mkdir -p "$B/dev" "$B/etc" "$B/proc" "$B/sys/block/$m" "$B/sys/block/$b/${b}1"
+  scsi_host "$h" ufshcd
   printf 'androidboot.hardware = "test"\n' > "$B/proc/bootconfig"
   [[ ${1:-_b} == none ]] || printf 'androidboot.slot_suffix = "%s"\n' "${1:-_b}" >> "$B/proc/bootconfig"
   printf 'console=ttynull panic=10\n' > "$B/proc/cmdline"
-  echo 0 > "$B/sys/block/sda/ro"; : > "$B/dev/sda"
+  echo 0 > "$B/sys/block/$m/ro"; : > "$B/dev/$m"
+  ln -s "../../../$h:0:0:0" "$B/sys/block/$m/device"
+  # diskseq: the kernel's number for each disk it creates, never reused in
+  # a boot; DISKSEQ (10) for LUN 0, then 11 and 12, so a test can bring the
+  # same names back as new disks
+  local q=${DISKSEQ:-10}
+  echo "$q" > "$B/sys/block/$m/diskseq"
+  echo "$((q + 1))" > "$B/sys/block/$b/diskseq"
   local i=0 p
   for p in $parts; do
     i=$((i + 1))
-    mkdir -p "$B/sys/block/sda/sda$i"
-    printf 'MAJOR=8\nPARTN=%s\nPARTNAME=%s\n' "$i" "$p" > "$B/sys/block/sda/sda$i/uevent"
-    echo 0 > "$B/sys/block/sda/sda$i/ro"; : > "$B/dev/sda$i"
+    mkdir -p "$B/sys/block/$m/$m$i"
+    printf 'MAJOR=8\nPARTN=%s\nPARTNAME=%s\n' "$i" "$p" > "$B/sys/block/$m/$m$i/uevent"
+    echo 0 > "$B/sys/block/$m/$m$i/ro"; : > "$B/dev/$m$i"
   done
   # A boot LUN, read-only at the disk level
-  echo 0 > "$B/sys/block/sdb/ro"; : > "$B/dev/sdb"
-  printf 'PARTNAME=bl1_a\n' > "$B/sys/block/sdb/sdb1/uevent"
-  echo 0 > "$B/sys/block/sdb/sdb1/ro"; : > "$B/dev/sdb1"
+  echo 0 > "$B/sys/block/$b/ro"; : > "$B/dev/$b"
+  ln -s "../../../$h:0:0:1" "$B/sys/block/$b/device"
+  printf 'PARTNAME=bl1_a\n' > "$B/sys/block/$b/${b}1/uevent"
+  echo 0 > "$B/sys/block/$b/${b}1/ro"; : > "$B/dev/${b}1"
   # A LUN that holds slot B's boot image beside slot A's and vbmeta (enchilada)
   mkdir -p "$B/sys/block/sde"; echo 0 > "$B/sys/block/sde/ro"
+  echo "$((q + 2))" > "$B/sys/block/sde/diskseq"
+  ln -s "../../../$h:0:0:${SDE_LUN:-4}" "$B/sys/block/sde/device"
   : > "$B/dev/sde"; i=0
   for p in boot_a boot_b dtbo_b vbmeta_b; do
     i=$((i + 1))
@@ -145,8 +179,12 @@ fake_disks() {
 # GUARD_SH: the shell the guard runs under (default sh; the phone's is
 # busybox ash, e.g. GUARD_SH="busybox sh")
 GSH=${GUARD_SH:-sh}
+# The fake blockdev as a shell function too: a BusyBox built to prefer its
+# applets (Arch's) runs its own blockdev before anything on PATH, and a
+# function comes before an applet.
+fake_blockdev="blockdev() { '$t/bin/blockdev' \"\$@\"; };"
 guard() { # run the guard's load and one pass
-  PATH="$t/bin:$PATH" $GSH -c ". '$t/guard-test.sh'; ufs_ro_pass"
+  PATH="$t/bin:$PATH" $GSH -c "$fake_blockdev . '$t/guard-test.sh'; ufs_ro_pass"
 }
 writable() { # names of the partitions left writable on a disk (sda), in GPT order
   local s out=""
@@ -191,7 +229,7 @@ slot_case() { # what, expected writable set (sorted), expected kmsg text; disks 
 fake_disks _a; cp "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
 slot_case "slot A (bootconfig): its five boot images and userdata, slot B read-only" "$cheetah_a" "allowlist: $cheetah_a"
 grep -q "running from slot a" "$B/dev/kmsg" || fail "slot A is logged"
-unguarded() { PATH="$t/bin:$PATH" $GSH -c ". '$t/guard-test.sh'; ufs_unguarded"; }
+unguarded() { PATH="$t/bin:$PATH" $GSH -c "$fake_blockdev . '$t/guard-test.sh'; ufs_unguarded"; }
 [[ -z $(unguarded) ]] || fail "slot A: nothing outside its allowlist is writable (got: $(unguarded))"
 echo 0 > "$B/sys/block/sda/sda2/ro"
 [[ $(unguarded) == "sda2 (boot_b)" ]] || fail "slot A: a reopened boot_b is reported at the hand-over (got: $(unguarded))"
@@ -234,7 +272,7 @@ done
 pass "a slot marker other than 'running' leaves every partition read-only"
 
 # The check boot_arch makes before handing over: nothing outside the list.
-unguarded() { PATH="$t/bin:$PATH" $GSH -c ". '$t/guard-test.sh'; ufs_unguarded"; }
+unguarded() { PATH="$t/bin:$PATH" $GSH -c "$fake_blockdev . '$t/guard-test.sh'; ufs_unguarded"; }
 [[ -z $(unguarded) ]] || fail "after a pass nothing outside the allowlist is writable (got: $(unguarded))"
 mkdir -p "$B/sys/block/sda/sda99"
 printf 'PARTNAME=late\n' > "$B/sys/block/sda/sda99/uevent"; echo 0 > "$B/sys/block/sda/sda99/ro"
@@ -301,7 +339,7 @@ fake_disks; printf 'boot_a userdata\n' > "$B/etc/omamobile-ufs-rw"
 closed "a slot A name in the allowlist" "allowlist names boot_a"
 
 # --- A second LUN: boot_b on sde (enchilada's layout) ---
-unguarded() { PATH="$t/bin:$PATH" $GSH -c ". '$t/guard-test.sh'; ufs_unguarded"; }
+unguarded() { PATH="$t/bin:$PATH" $GSH -c "$fake_blockdev . '$t/guard-test.sh'; ufs_unguarded"; }
 fake_disks
 cp "$t/etc-lun/omamobile-ufs-rw" "$t/etc-lun/omamobile-ufs-rw-luns" "$B/etc/"
 guard
@@ -341,3 +379,144 @@ pass "a malformed LUN list leaves every LUN but sda read-only"
 fake_disks
 printf 'boot_b userdata persist\n' > "$B/etc/omamobile-ufs-rw"; printf 'sde\n' > "$B/etc/omamobile-ufs-rw-luns"
 closed "a closed allowlist with a LUN list" "allowlist names persist"
+
+# --- Disks out of LUN order (enchilada, 2026-12-12: LUN 0 came up as sdb and
+# LUN 1 as sda). The guard goes by each disk's SCSI address, not its name ---
+MAIN_DISK=sdb BOOT_DISK=sda fake_disks
+cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+guard
+[[ $(writable sdb) == "$cheetah_rw" ]] \
+  || { cat "$B/dev/kmsg"; fail "out of LUN order: LUN 0, named sdb, keeps the six partitions writable (got: $(writable sdb))"; }
+[[ ! -e $B/dev/sdb && $(cat "$B/sys/block/sdb/ro") == 0 ]] \
+  || fail "out of LUN order: LUN 0's whole-disk node is removed and the disk stays writable"
+[[ -e $B/dev/sda && $(cat "$B/sys/block/sda/ro") == 1 && $(cat "$B/sys/block/sda/sda1/ro") == 1 ]] \
+  || fail "out of LUN order: LUN 1, named sda, is read-only at the disk level"
+grep -q '/dev/sdb is the LUN named sda (disks came up out of LUN order)' "$B/dev/kmsg" \
+  && grep -q '/dev/sda is the LUN named sdb' "$B/dev/kmsg" || { cat "$B/dev/kmsg"; fail "out of LUN order: says so on kmsg"; }
+[[ -z $(unguarded) ]] || fail "out of LUN order: nothing outside the allowlist is writable (got: $(unguarded))"
+pass "disks out of LUN order: LUN 0 is the main disk under the name sdb, LUN 1 a read-only boot LUN under sda"
+
+MAIN_DISK=sdb BOOT_DISK=sda fake_disks
+cp "$t/etc-lun/omamobile-ufs-rw" "$t/etc-lun/omamobile-ufs-rw-luns" "$B/etc/"
+guard
+[[ $(writable sde) == boot_b && $(writable sdb) == "boot_b userdata" ]] \
+  || fail "lun out of LUN order: boot_b on sde (LUN 4), boot_b and userdata on LUN 0 (got: sde $(writable sde), sdb $(writable sdb))"
+[[ $(cat "$B/sys/block/sda/ro") == 1 ]] || fail "lun out of LUN order: LUN 1 is read-only"
+[[ -z $(unguarded) ]] || fail "lun out of LUN order: nothing outside the allowlist is writable (got: $(unguarded))"
+pass "the lun lists with LUN 0 and 1 swapped: sde guarded as listed, sda (LUN 1) read-only"
+
+SDE_LUN=3 fake_disks
+cp "$t/etc-lun/omamobile-ufs-rw" "$t/etc-lun/omamobile-ufs-rw-luns" "$B/etc/"
+guard
+[[ -e $B/dev/sde && $(cat "$B/sys/block/sde/ro") == 1 && -z $(writable sde) ]] \
+  || fail "a disk named sde that is LUN 3 is not the listed LUN sde (writable: $(writable sde))"
+grep -q '/dev/sde is the LUN named sdd' "$B/dev/kmsg" || { cat "$B/dev/kmsg"; fail "LUN 3 named sde: says so on kmsg"; }
+pass "UFS_RW_LUNS names a LUN, not a disk name: LUN 3 under the name sde stays read-only"
+
+# No address, another SCSI host (a USB stick's), another target, a
+# well-known LUN (RPMB): never the main disk, even under the name sda, and
+# with no LUN list (an empty LUN name must not match the list's spaces)
+for addr in none 1:0:0:0 0:0:1:0 0:0:0:49476; do
+  fake_disks
+  rm "$B/sys/block/sda/device"
+  [[ $addr == none ]] || ln -s "../../../$addr" "$B/sys/block/sda/device"
+  [[ $addr != 1:0:0:0 ]] || scsi_host 1 usb-storage
+  cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+  guard
+  [[ -z $(writable) ]] || fail "sda at address $addr: every partition read-only (writable: $(writable))"
+  [[ -e $B/dev/sda && $(cat "$B/sys/block/sda/ro") == 1 ]] || fail "sda at address $addr: read-only at the disk level, its node kept"
+  grep -q '/dev/sda: no UFS LUN address, guarded as an unlisted LUN' "$B/dev/kmsg" \
+    || { cat "$B/dev/kmsg"; fail "sda at address $addr: says so on kmsg"; }
+done
+pass "a disk with no address, one off the UFS host or a well-known LUN is never the main disk, even named sda"
+
+# --- The UFS host by its driver, not by its number (kodiak, 2026-12: a local
+# UFS driver probed the host again during boot, and the disks came back on
+# SCSI host 2) ---
+UFS_HOST=2 fake_disks
+cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+guard
+[[ $(writable) == "$cheetah_rw" ]] || { cat "$B/dev/kmsg"; fail "UFS on host 2: cheetah's six partitions writable (got: $(writable))"; }
+disk_checks "UFS on host 2"
+! grep -q 'no UFS LUN address\|no single UFS host\|out of LUN order' "$B/dev/kmsg" \
+  || { cat "$B/dev/kmsg"; fail "UFS on host 2: no disk is reported as off the UFS host or out of order"; }
+[[ -z $(unguarded) ]] || fail "UFS on host 2: nothing outside the allowlist is writable (got: $(unguarded))"
+UFS_HOST=2 fake_disks
+cp "$t/etc-lun/omamobile-ufs-rw" "$t/etc-lun/omamobile-ufs-rw-luns" "$B/etc/"
+guard
+[[ $(writable sde) == boot_b && $(writable) == "boot_b userdata" ]] \
+  || fail "lun on host 2: boot_b on sde, boot_b and userdata on LUN 0 (got: sde $(writable sde), sda $(writable))"
+disk_checks "lun on host 2" sde
+pass "UFS on SCSI host 2 (a host probed again): the same partitions writable as on host 0, with and without the LUN list"
+
+# No SCSI host named ufshcd, or two of them: no disk has a LUN name, so every
+# disk is read-only at the disk level, sda's node kept
+for hosts in none two; do
+  fake_disks
+  if [[ $hosts == none ]]; then rm -r "$B/sys/class/scsi_host/host0"; else scsi_host 1 ufshcd; fi
+  cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+  guard
+  [[ -z $(writable) ]] || fail "$hosts UFS hosts: every partition read-only (writable: $(writable))"
+  for d in sda sdb sde; do
+    [[ -e $B/dev/$d && $(cat "$B/sys/block/$d/ro") == 1 ]] || fail "$hosts UFS hosts: $d read-only at the disk level, its node kept"
+  done
+  grep -q '/dev/sda: no single UFS host (proc_name ufshcd), guarded as an unlisted LUN' "$B/dev/kmsg" \
+    || { cat "$B/dev/kmsg"; fail "$hosts UFS hosts: says so on kmsg"; }
+  [[ -z $(unguarded) ]] || fail "$hosts UFS hosts: nothing outside the allowlist is writable (got: $(unguarded))"
+done
+pass "with no SCSI host named ufshcd, or two, every disk is read-only at the disk level"
+
+# --- A UFS host probed again after the guard has passed over its disks
+# (kodiak's local driver, 2026-12): the disks go away and come back as new
+# disks on host 2, with new diskseq numbers, under the same names or with
+# LUN 0 and 1 swapped. The guard decides each name once, so it must notice
+# the new disks by their diskseq and guard them again: otherwise they stay
+# writable in the initramfs, and only the hand-over check would refuse ---
+reprobe() { # [MAIN BOOT]: names of LUN 0 and 1 after the host comes back
+  fake_disks
+  cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+  guard
+  disk_checks "before the host comes back"
+  rm -rf "$t/kept" && mkdir "$t/kept" && mv "$B/run" "$B/etc" "$t/kept/"
+  MAIN_DISK=${1:-sda} BOOT_DISK=${2:-sdb} UFS_HOST=2 DISKSEQ=20 fake_disks
+  rm -rf "$B/etc" && mv "$t/kept/run" "$t/kept/etc" "$B/"
+  guard
+}
+reprobe
+[[ $(writable) == "$cheetah_rw" ]] \
+  || { cat "$B/dev/kmsg"; fail "host probed again, same names: LUN 0's six partitions writable again (got: $(writable))"; }
+disk_checks "host probed again, same names"
+grep -q '/dev/sda is a new disk (diskseq 10, now 20): guarding it again' "$B/dev/kmsg" \
+  || { cat "$B/dev/kmsg"; fail "host probed again: the new sda is reported on kmsg"; }
+[[ -z $(unguarded) ]] || fail "host probed again, same names: nothing outside the allowlist is writable (got: $(unguarded))"
+pass "a UFS host probed again after the guard's pass (host 2, same names, new diskseq): the new disks are guarded again"
+
+reprobe sdb sda
+[[ $(writable sdb) == "$cheetah_rw" ]] \
+  || { cat "$B/dev/kmsg"; fail "host probed again, LUN 0 now sdb: its six partitions writable (got: $(writable sdb))"; }
+[[ ! -e $B/dev/sdb && $(cat "$B/sys/block/sdb/ro") == 0 ]] \
+  || fail "host probed again, LUN 0 now sdb: its whole-disk node removed, the disk writable"
+[[ -e $B/dev/sda && $(cat "$B/sys/block/sda/ro") == 1 && $(cat "$B/sys/block/sda/sda1/ro") == 1 ]] \
+  || fail "host probed again, LUN 1 now sda: read-only at the disk level, its node kept"
+[[ -z $(unguarded) ]] || fail "host probed again, LUN 0 now sdb: nothing outside the allowlist is writable (got: $(unguarded))"
+pass "a UFS host probed again with LUN 0 and 1 swapped: LUN 0 is the main disk under sdb, LUN 1 read-only under sda"
+
+# The same disks (same diskseq) are decided once: a second pass logs nothing
+decided() { grep -cE 'set read-only|whole-disk node removed|left writable|is a new disk' "$B/dev/kmsg" || true; }
+fake_disks
+cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+guard
+n=$(decided)
+guard
+[[ $(decided) == "$n" ]] || { cat "$B/dev/kmsg"; fail "a second pass over the same disks decides nothing again"; }
+pass "the same disks, same diskseq: a second pass decides nothing again"
+
+# A kernel without diskseq (before 5.15): each name is decided once, as before
+fake_disks
+rm "$B"/sys/block/sd?/diskseq
+cp "$t/etc-cheetah/omamobile-ufs-rw" "$t/etc-cheetah/omamobile-ufs-rw-slot" "$B/etc/"
+guard
+[[ $(writable) == "$cheetah_rw" ]] || fail "no diskseq: cheetah's six partitions writable (got: $(writable))"
+disk_checks "no diskseq"
+[[ -z $(find "$B/run/ufs-ro" -name '*.seq') ]] || fail "no diskseq: no diskseq recorded"
+pass "a kernel without diskseq: the disks are guarded as before"
