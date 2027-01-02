@@ -1,0 +1,388 @@
+Subject: [PATCH] delivery: drop stale touch and pointer press events
+
+Against Qt Declarative 6.12.1 (src/quick/util/qquickdeliveryagent.cpp).
+
+When a Qt Quick application stalls on the main thread (for example during
+shader compilation, page creation, or heavy model updates), the compositor
+buffers touch and pointer events until the event loop resumes. Replaying a
+burst of stale taps against a newly settled UI triggers unintended actions.
+
+Track the minimum observed unsigned 32-bit modular clock skew
+(QElapsedTimer::msecsSinceReference() - event->timestamp()) mod 2^32 per
+input device, storing state in a file-static mutex-guarded QHash cleaned up
+deterministically in QQuickDeliveryAgentPrivate::~QQuickDeliveryAgentPrivate()
+and via QObject::destroyed per QInputDevice so hotplugged devices never leak
+or suffer pointer-reuse ABA (zero private header or ABI layout changes):
+- Drop stale (> 500 ms) TouchBegin events and track only the point IDs of
+  actually dropped sequences so their follow-up updates and releases are
+  dropped cleanly; never mark mid-sequence TouchUpdate points dropped while
+  other points are delivered, guaranteeing every delivered Pressed point
+  receives its TouchEnd without stuck grabs.
+- Drop stale (> 500 ms) MouseButtonPress events along with follow-up moves,
+  double-clicks, and releases for the dropped button; drop MouseButtonDblClick
+  only when its paired MouseButtonPress was already dropped so boundary-split
+  double clicks never strand a delivered press without MouseButtonRelease.
+- Guard against clock-domain jumps (> 15 s) by rebasing the baseline so
+  suspend/resume never stalls future input.
+- Never drop synthetic/test events carrying timestamp() == 0, non-stale
+  input, or keyboard events.
+
+--- a/src/quick/util/qquickdeliveryagent.cpp
++++ b/src/quick/util/qquickdeliveryagent.cpp
+@@ -19,10 +19,14 @@
+ #include <QtQuick/private/qquickrendercontrol_p.h>
+ #include <QtQuick/private/qquickwindow_p.h>
+ 
++#include <QtCore/qhash.h>
++#include <QtCore/qmutex.h>
+ #include <QtCore/qpointer.h>
++#include <QtCore/qset.h>
+ #include <QtCore/qvarlengtharray.h>
+ 
+ #include <algorithm>
++#include <cstdint>
+ #include <memory>
+ 
+ QT_BEGIN_NAMESPACE
+@@ -40,6 +44,287 @@
+ Q_LOGGING_CATEGORY(lcHoverCursor, "qt.quick.hover.cursor")
+ Q_LOGGING_CATEGORY(lcFocus, "qt.quick.focus")
+ Q_STATIC_LOGGING_CATEGORY(lcContextMenu, "qt.quick.contextmenu")
++Q_STATIC_LOGGING_CATEGORY(lcStaleInput, "qt.quick.input.stale")
++
++namespace StaleInputGuard {
++
++static constexpr int32_t kStaleThresholdMs = 500;
++static constexpr int32_t kClockJumpGuardMs = 15000;
++
++struct ClockBaseline {
++    bool initialized = false;
++    uint32_t minDelta = 0;
++};
++
++struct DeviceBaselineEntry {
++    ClockBaseline baseline;
++    QMetaObject::Connection destroyConn;
++};
++
++struct AgentStaleState {
++    QHash<const QInputDevice *, DeviceBaselineEntry> baselines;
++    QSet<int> droppedTouchIds;
++    Qt::MouseButtons droppedMouseButtons = Qt::NoButton;
++};
++
++struct StateRegistry {
++    QMutex mutex;
++    QHash<const void *, AgentStaleState> states;
++};
++
++Q_GLOBAL_STATIC(StateRegistry, g_staleStates)
++
++static qint64 monotonicNowMs()
++{
++    QElapsedTimer now;
++    now.start();
++    return now.msecsSinceReference();
++}
++
++static bool evaluateStaleness(ClockBaseline &baseline, ulong eventTimestamp, qint64 nowMs, int32_t *ageOut = nullptr)
++{
++    // Synthetic and test events commonly use timestamp == 0; never drop them or skew baseline.
++    if (eventTimestamp == 0) {
++        if (ageOut)
++            *ageOut = 0;
++        return false;
++    }
++
++    const uint32_t now32 = static_cast<uint32_t>(nowMs);
++    const uint32_t ev32 = static_cast<uint32_t>(eventTimestamp);
++    const uint32_t rawDelta = static_cast<uint32_t>(now32 - ev32);
++
++    if (!baseline.initialized) {
++        baseline.initialized = true;
++        baseline.minDelta = rawDelta;
++        if (ageOut)
++            *ageOut = 0;
++        return false;
++    }
++
++    // Unsigned 32-bit wrap-safe difference against the minimum observed clock skew.
++    const int32_t signedDiff = static_cast<int32_t>(rawDelta - baseline.minDelta);
++    if (signedDiff < 0) {
++        baseline.minDelta = rawDelta;
++        if (ageOut)
++            *ageOut = 0;
++        return false;
++    }
++
++    if (signedDiff > kClockJumpGuardMs) {
++        // Guard against clock-domain jumps or suspend/resume skew: rebase baseline and allow delivery.
++        baseline.minDelta = rawDelta;
++        if (ageOut)
++            *ageOut = 0;
++        return false;
++    }
++
++    if (ageOut)
++        *ageOut = signedDiff;
++    return signedDiff > kStaleThresholdMs;
++}
++
++static void removeDeviceBaseline(const void *key, const QInputDevice *dev)
++{
++    if (!key || !dev || g_staleStates.isDestroyed())
++        return;
++    QMutexLocker locker(&g_staleStates->mutex);
++    auto it = g_staleStates->states.find(key);
++    if (it != g_staleStates->states.end())
++        it->baselines.remove(dev);
++}
++
++static void attachDeviceDestroyCleanup(const void *key, const QInputDevice *dev)
++{
++    if (!key || !dev || g_staleStates.isDestroyed())
++        return;
++    QMetaObject::Connection conn = QObject::connect(
++            dev, &QObject::destroyed, dev,
++            [key, dev]() { removeDeviceBaseline(key, dev); },
++            Qt::DirectConnection);
++    bool keep = false;
++    {
++        QMutexLocker locker(&g_staleStates->mutex);
++        auto it = g_staleStates->states.find(key);
++        if (it != g_staleStates->states.end()) {
++            auto devIt = it->baselines.find(dev);
++            if (devIt != it->baselines.end() && !devIt->destroyConn) {
++                devIt->destroyConn = conn;
++                keep = true;
++            }
++        }
++    }
++    if (!keep)
++        QObject::disconnect(conn);
++}
++
++static void removeAgent(const void *key)
++{
++    if (!key || g_staleStates.isDestroyed())
++        return;
++    QVarLengthArray<QMetaObject::Connection, 8> conns;
++    {
++        QMutexLocker locker(&g_staleStates->mutex);
++        auto it = g_staleStates->states.find(key);
++        if (it != g_staleStates->states.end()) {
++            for (const auto &entry : it->baselines) {
++                if (entry.destroyConn)
++                    conns.append(entry.destroyConn);
++            }
++            g_staleStates->states.erase(it);
++        }
++    }
++    for (const auto &conn : conns)
++        QObject::disconnect(conn);
++}
++
++static void clearDroppedTouchIds(const void *key)
++{
++    if (!key || g_staleStates.isDestroyed())
++        return;
++    QMutexLocker locker(&g_staleStates->mutex);
++    auto it = g_staleStates->states.find(key);
++    if (it != g_staleStates->states.end())
++        it->droppedTouchIds.clear();
++}
++
++static void clearDroppedSequences(const void *key)
++{
++    if (!key || g_staleStates.isDestroyed())
++        return;
++    QMutexLocker locker(&g_staleStates->mutex);
++    auto it = g_staleStates->states.find(key);
++    if (it != g_staleStates->states.end()) {
++        it->droppedTouchIds.clear();
++        it->droppedMouseButtons = Qt::NoButton;
++    }
++}
++
++static bool shouldDropTouchEvent(const void *key, const QTouchEvent *event)
++{
++    if (!key || !event || g_staleStates.isDestroyed())
++        return false;
++
++    const qint64 nowMs = monotonicNowMs();
++    const QInputDevice *dev = event->device();
++    bool needConnect = false;
++    bool drop = false;
++    {
++        QMutexLocker locker(&g_staleStates->mutex);
++        auto &state = g_staleStates->states[key];
++        auto devIt = state.baselines.find(dev);
++        if (devIt == state.baselines.end()) {
++            devIt = state.baselines.insert(dev, DeviceBaselineEntry{});
++            needConnect = (dev != nullptr);
++        }
++
++        int32_t ageMs = 0;
++        const bool stale = evaluateStaleness(devIt->baseline, event->timestamp(), nowMs, &ageMs);
++
++        if (event->type() == QEvent::TouchBegin) {
++            if (stale) {
++                for (const auto &pt : event->points())
++                    state.droppedTouchIds.insert(pt.id());
++                qCDebug(lcStaleInput) << "dropping stale TouchBegin, ageMs:" << ageMs;
++                drop = true;
++            } else {
++                for (const auto &pt : event->points())
++                    state.droppedTouchIds.remove(pt.id());
++            }
++        } else if (!state.droppedTouchIds.isEmpty()) {
++            // Never insert new mid-sequence touch points into droppedTouchIds while existing
++            // points are delivered, so every delivered Pressed point always receives its release.
++            bool allDropped = !event->points().isEmpty();
++            for (const auto &pt : event->points()) {
++                if (!state.droppedTouchIds.contains(pt.id())) {
++                    allDropped = false;
++                    break;
++                }
++            }
++            if (allDropped) {
++                for (const auto &pt : event->points()) {
++                    if (pt.state() == QEventPoint::State::Released)
++                        state.droppedTouchIds.remove(pt.id());
++                }
++                qCDebug(lcStaleInput) << "dropping follow-up" << event->type() << "for stale touch sequence";
++                drop = true;
++            } else {
++                for (const auto &pt : event->points())
++                    state.droppedTouchIds.remove(pt.id());
++            }
++        }
++    }
++    if (needConnect)
++        attachDeviceDestroyCleanup(key, dev);
++    return drop;
++}
++
++static bool shouldDropMouseEvent(const void *key, const QMouseEvent *event)
++{
++    if (!key || !event || g_staleStates.isDestroyed())
++        return false;
++
++    const qint64 nowMs = monotonicNowMs();
++    const QInputDevice *dev = event->device();
++    bool needConnect = false;
++    bool drop = false;
++    {
++        QMutexLocker locker(&g_staleStates->mutex);
++        auto &state = g_staleStates->states[key];
++        auto devIt = state.baselines.find(dev);
++        if (devIt == state.baselines.end()) {
++            devIt = state.baselines.insert(dev, DeviceBaselineEntry{});
++            needConnect = (dev != nullptr);
++        }
++
++        int32_t ageMs = 0;
++        const bool stale = evaluateStaleness(devIt->baseline, event->timestamp(), nowMs, &ageMs);
++
++        switch (event->type()) {
++        case QEvent::MouseButtonPress:
++            if (stale) {
++                state.droppedMouseButtons |= event->button();
++                qCDebug(lcStaleInput) << "dropping stale MouseButtonPress, ageMs:" << ageMs;
++                drop = true;
++            } else {
++                state.droppedMouseButtons &= ~event->button();
++            }
++            break;
++        case QEvent::MouseButtonDblClick:
++            // Only drop MouseButtonDblClick if its paired MouseButtonPress was already dropped;
++            // never mark a new button dropped here because its press was delivered and needs release.
++            if ((state.droppedMouseButtons & event->button()) != Qt::NoButton) {
++                qCDebug(lcStaleInput) << "dropping follow-up MouseButtonDblClick for stale button sequence";
++                drop = true;
++            }
++            break;
++        case QEvent::MouseMove:
++            if (state.droppedMouseButtons != Qt::NoButton) {
++                if (event->buttons() == Qt::NoButton) {
++                    state.droppedMouseButtons = Qt::NoButton;
++                } else if ((event->buttons() & ~state.droppedMouseButtons) == Qt::NoButton) {
++                    qCDebug(lcStaleInput) << "dropping follow-up MouseMove for stale button sequence";
++                    drop = true;
++                }
++            }
++            break;
++        case QEvent::MouseButtonRelease:
++            if ((state.droppedMouseButtons & event->button()) != Qt::NoButton) {
++                state.droppedMouseButtons &= ~event->button();
++                qCDebug(lcStaleInput) << "dropping follow-up MouseButtonRelease for stale button sequence";
++                drop = true;
++            }
++            break;
++        default:
++            break;
++        }
++    }
++    if (needConnect)
++        attachDeviceDestroyCleanup(key, dev);
++    return drop;
++}
++
++} // namespace StaleInputGuard
+ 
+ extern Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(QObject *o, ulong timestamp, int k, Qt::KeyboardModifiers mods, const QString &text = QString(), bool autorep = false, ushort count = 1);
+ 
+@@ -1114,6 +1399,7 @@
+ 
+ QQuickDeliveryAgentPrivate::~QQuickDeliveryAgentPrivate()
+ {
++    StaleInputGuard::removeAgent(this);
+ #if QT_CONFIG(quick_draganddrop)
+     delete dragGrabber;
+     dragGrabber = nullptr;
+@@ -1509,6 +1795,7 @@
+ bool QQuickDeliveryAgentPrivate::deliverTouchCancelEvent(QTouchEvent *event)
+ {
+     qCDebug(lcTouch) << event;
++    StaleInputGuard::clearDroppedTouchIds(this);
+ 
+     // An incoming TouchCancel event will typically not contain any points,
+     // but sendTouchCancelEvent() adds the points that have grabbers to the event.
+@@ -1555,6 +1842,7 @@
+ {
+     Q_Q(QQuickDeliveryAgent);
+     qCDebug(lcFocus) << "deactivated" << win->title();
++    StaleInputGuard::clearDroppedSequences(this);
+     const auto inputDevices = QInputDevice::devices();
+     for (auto device : inputDevices) {
+         if (auto pointingDevice = qobject_cast<const QPointingDevice *>(device)) {
+@@ -1585,6 +1873,7 @@
+ void QQuickDeliveryAgentPrivate::handleWindowHidden(QQuickWindow *win)
+ {
+     qCDebug(lcFocus)  << "hidden" << win->title();
++    StaleInputGuard::clearDroppedSequences(this);
+     clearHover();
+     lastMousePosition = QPointF();
+     lastMousePositionFromTouch = false;
+@@ -1902,6 +2191,10 @@
+ void QQuickDeliveryAgentPrivate::handleTouchEvent(QTouchEvent *event)
+ {
+     Q_Q(QQuickDeliveryAgent);
++    if (StaleInputGuard::shouldDropTouchEvent(this, event)) {
++        event->accept();
++        return;
++    }
+     translateTouchEvent(event);
+     // TODO remove: touch and mouse should be independent until we come to touch->mouse synth
+     if (event->pointCount() && !isTouchPadWithMouseEmulation(event->device())) {
+@@ -1958,6 +2251,10 @@
+         event->accept();
+         return;
+     }
++    if (StaleInputGuard::shouldDropMouseEvent(this, event)) {
++        event->accept();
++        return;
++    }
+     qCDebug(lcMouse) << q << event;
+ 
+     switch (event->type()) {
