@@ -30,6 +30,8 @@ TestCase {
     property var lastResult: null
     property string stepText: ""
     property string progressText: ""
+    property string liveLine: ""
+    property bool detailsOpen: false
     property var detailLines: []
     property string eventsPath: ""
     property bool updateAvailable: false
@@ -47,6 +49,7 @@ TestCase {
         statusProc.running = false;
         opened = true;
         lastResult = null;
+        page = "overview";
         followEvents("/run/events");
         tryCompare(tailProc, "running", true);
         handleEvent("line\\tdownloading");
@@ -59,10 +62,15 @@ TestCase {
         verify(tailProc.running);
     }
     function test_runDied() {
+        handleEvent("progress\\t50%");
+        compare(liveLine, "50%");
+        verify(detailsOpen);
         tryCompare(statusProc, "running", true, 1000);
         answer({ running: false, unseen: true, last: { result: "interrupted", finished: new Date().toISOString() } });
         compare(page, "result");
         compare(lastResult.result, "interrupted");
+        compare(liveLine, "");
+        verify(!detailsOpen);
         verify(!tailProc.running);
     }
     function test_nothingToShow() {
