@@ -2,7 +2,7 @@
 # hyprland (Omamobile build)
 
 This is Omarchy's Hyprland 0.57.0-2 recipe (`hyprland` and `hyprpm`), built
-for aarch64 with three changes. Hyprland gave up on a refused DPMS commit after
+for aarch64 with four changes. Hyprland gave up on a refused DPMS commit after
 a single retry, and aquamarine refuses commits while a page flip is in
 flight. So when a client kept rendering, DPMS off was lost: Hyprland
 reported the screen off, but the CRTC never turned off. See
@@ -15,6 +15,8 @@ reported the screen off, but the CRTC never turned off. See
 | `0001-dpms-keep-retrying-a-refused-dpms-commit.patch` | The Omamobile change to `src/output/Monitor.cpp` |
 | `0002-render-hold-the-last-frame-across-a-rotation.patch` | The Omamobile change to `src/render/Renderer.cpp` and `src/render/OpenGL.cpp` (the rotation hold, below) |
 | `0003-session-lock-configure-the-lock-surface-on-a-turn.patch` | The Omamobile change to `src/protocols/SessionLock.cpp` and `SessionLock.hpp` (a turned monitor configures its lock surface, below) |
+| `0004-idle-disarm-cursor-ticker-and-anr-when-unused.patch` | The Omamobile change to `src/render/Renderer.{cpp,hpp}` and `src/managers/ANRManager.{cpp,hpp}` (disarm idle `m_cursorTicker` and ANR timers when unused, below) |
+| `test/all` | Offline `PKGBUILD`, checksum, `--fuzz=0` prepare line, and patch structure checks |
 
 ## What differs from Omarchy's `hyprland` 0.57.0-2
 
@@ -48,7 +50,22 @@ reported the screen off, but the CRTC never turned off. See
   no longer the one it was last told. A turn made while the display is off
   is applied by Hyprland at the next wake, and the lock surface is
   configured then. Hyprland's main branch had the same gap on 2026-11-13.
-- `pkgrel=3.4`: the higher of Omarchy's (0.57.0-2) and Arch Linux ARM's
+- Disarm idle cursor-ticker and ANR timers when unused (0004). Hyprland kept
+  two periodic timers running forever even on an idle phone or desktop:
+  `IHyprRenderer::m_cursorTicker` re-armed unconditionally every 500 ms (2 Hz)
+  even when `cursor:inactive_timeout <= 0`, `cursor:invisible = 1`, or the
+  cursor was already hidden; and `CANRManager::m_timer` ticked every 1500 ms
+  even with no toplevel windows tracked (`m_data.empty()`) and every 15 000 ms
+  even with `misc:enable_anr_dialog = false`. `m_cursorTicker` is now armed
+  from `ensureCursorRenderingMode()` only when `cursor:inactive_timeout > 0`
+  and the cursor is visible (initialized on `Event::bus()->m_events.ready`,
+  refreshed on `config.reloaded` / `config.props_refreshed`, and woken from
+  `hiddenOnTimeout` on pointer move/button/axis events). `CANRManager::m_timer`
+  starts disarmed (`std::nullopt`) and is managed via `updateTimer()` across
+  `window.open`, `window.close`, window destroy (`data.window.expired()`),
+  `config.reloaded`, `config.props_refreshed`, and `onTick()`, staying
+  completely disarmed whenever `!misc:enable_anr_dialog || m_data.empty()`.
+- `pkgrel=3.8`: the higher of Omarchy's (0.57.0-2) and Arch Linux ARM's
   (`extra/hyprland` 0.57.0-3, a rebuild for aquamarine 0.16.0 and
   hyprgraphics 0.6.0) release, plus `.1`, so it sorts above both; `.2` for
   the rotation hold, since 3.1 is published; `.3` for the half turn's
@@ -61,7 +78,8 @@ reported the screen off, but the CRTC never turned off. See
   (Pinning, below), not because of the version; `.5` for the lock surface
   (0003), since 3.4 is published; `.7` a rebuild, with no source change,
   against hyprgraphics 0.8.0 (`libhyprgraphics.so=7`, built 2026-12-06),
-  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302).
+  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302); `.8` for
+  idle cursor-ticker and ANR timer disarming (0004), since 3.7 is published.
 - `arch=(aarch64)` only.
 - `build()` runs the two cmake steps of `make release` itself:
   - with Arch's `-DCMAKE_SKIP_RPATH=ON` (Arch's PKGBUILD seds it into the
@@ -79,6 +97,16 @@ of hyprwm/Hyprland#16343. 0.57.0 includes that change
 Omarchy dropped the patch, so it is gone here too.
 
 ## Status
+
+**0.57.0-3.8: 3.7 with 0004 (disarm idle cursor-ticker and ANR timers when
+unused).** All seven patches apply cleanly with `--fuzz=0` to Hyprland 0.57.0,
+the `Hyprland` binary compiles and links natively on aarch64 against aquamarine
+0.16.0 and hyprgraphics 0.8.0, and the patched binary was verified live on a
+Nothing Phone (2) (`pong`, SM8475, Arch Linux ARM + `omamobile-shell` on an
+Android 16 host container, `5.10.252-android12-9-00029-g6315c5776365-ab15925896`):
+all Hyprland `timerfd` entries show `it_interval: (0, 0)` with `m_cursorTicker`
+and `ANRManager` disarmed `(0, 0)`, Screen-ON idle 0.08% CPU, Screen-OFF idle
+0.00% CPU / 0.00 csw/s, 120 Hz frame p50 = 8.36 ms (0 frames > 17.5 ms).
 
 **0.57.0-3.7: 3.5 rebuilt against hyprgraphics 0.8.0 (2026-12-07), no
 source change.** Built in an Arch Linux ARM container (qemu aarch64) on a
