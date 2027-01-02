@@ -209,7 +209,7 @@ class Registered(BridgeTests):
         sim = self.client.props(modem['Sim'], mm.SIM)
         self.assertEqual((sim['Active'], sim['Imsi'], sim['SimIdentifier'], sim['EmergencyNumbers'],
                           sim['OperatorIdentifier'], sim['SimType']),
-                         (True, '', '', ['112', '911'], '00101', mm.SIM_TYPE_PHYSICAL))
+                         (True, '001010000000000', '', ['112', '911'], '00101', mm.SIM_TYPE_PHYSICAL))
         self.assertEqual(objects[MODEM0][mm.MESSAGING],
                          dict(Messages=[], SupportedStorages=[mm.STORAGE_ME], DefaultStorage=mm.STORAGE_ME))
         status = self.client.call(MODEM0, mm.SIMPLE, 'GetStatus')[0]

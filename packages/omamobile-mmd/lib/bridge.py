@@ -281,9 +281,18 @@ class Bridge:
 
     def sim_dynamic(self, d):
         # The SIM's own operator is only known from the network while at home.
+        plmn = d['plmn'] if d['home'] else ''
+        # A PLMN-derived PLACEHOLDER IMSI: the home MCC+MNC padded with zeros
+        # to 15 digits. mmsd-tng and Chatty derive the dialling country from
+        # the IMSI's MCC (its first three digits); with none, MMS SendMessage
+        # rejects every recipient ('IMSI is NULL'). It carries the same
+        # MCC+MNC the OperatorIdentifier already exports, never the real
+        # subscriber IMSI.
+        imsi = (plmn + '0' * 15)[:15] if plmn else ''
         return dict(EmergencyNumbers=d['emergency_numbers'],
-                    OperatorIdentifier=d['plmn'] if d['home'] else '',
-                    OperatorName=d['operator_name'] if d['home'] else '')
+                    OperatorIdentifier=plmn,
+                    OperatorName=d['operator_name'] if d['home'] else '',
+                    Imsi=imsi)
 
     def create_bearer(self, d):
         self.bearer = self.path('Bearer')
