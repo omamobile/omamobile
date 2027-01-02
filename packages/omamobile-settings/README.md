@@ -64,6 +64,12 @@ that is down (after `reset-failed`, so one that crashed too often isn't refused)
 polkit rule `50-omamobile-settings-services.rules` lets the active local user in `wheel` start and reset-failed four
 system units and nothing else: no stop, no restart. Sound is the user's own systemd and needs no rule.
 
+A Storage page shows how full the phone is and what takes up the room: the home folder's eight biggest folders, its
+hidden app data, other files, the package cache, the system logs and Flatpak. It only shows; nothing can be deleted there.
+`backends/storage.sh` runs `df`, `du` and `journalctl --disk-usage` side by side when the page opens (`du` at nice 10). What
+isn't measured after 15 seconds is left out and the page says so, as it does when a folder in the home folder can't be
+read. A home folder on a filesystem of its own gets its own bar.
+
 Omarchy's existing tools continue to provide the other settings changes. Network, wallpaper, app management (beyond the Apps list) and
 recording controls are separate future contributions with their own runtime
 contracts and tests; this catalog does not offer those routes.

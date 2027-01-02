@@ -18,6 +18,13 @@
         "requires": "charge"
       },
       {
+        "id": "storage",
+        "title": "Storage",
+        "detail": "Used and free space, biggest folders",
+        "icon": "storage",
+        "page": "storage"
+      },
+      {
         "id": "accessibility",
         "title": "Accessibility",
         "detail": "Text size and animations",
@@ -92,6 +99,10 @@
   },
   "services": {
     "title": "Services",
+    "rows": []
+  },
+  "storage": {
+    "title": "Storage",
     "rows": []
   }
 }

@@ -59,6 +59,14 @@ private slots:
             v.write("case $1 in start) printf '%s\\n' '{\"services\":[" + (dir == QByteArray("on") ? up + "]}" : down + "],\"error\":\"it did not start\"}")
                     + "' ;; *) printf '%s\\n' '{\"services\":[" + down + "]}' ;; esac\n");
         }
+        // "on": a home filesystem of its own, no Flatpak, one folder; "off": the script's own error
+        for (const char *dir : {"on", "off"}) {
+            QFile s(stubs(dir) + "/storage.sh");
+            QVERIFY(s.open(QIODevice::WriteOnly));
+            s.write("printf '%s\\n' '" + QByteArray(dir == QByteArray("on")
+                ? R"({"volumes":[{"home":false,"total":128000000000,"used":32000000000,"free":95000000000},{"home":true,"total":1000,"used":2000,"free":0}],"folders":[{"name":"<b>Videos</b>","bytes":1500000000}],"hidden":999600,"other":0,"packages":null,"logs":null,"flatpak":null,"partial":false})"
+                : R"({"error":"cannot read the free space"})") + "'\n");
+        }
         // "rec": a charger that starts with no limit, takes every set, and logs each call's arguments
         QVERIFY(QDir(m_stubs.path()).mkpath("rec"));
         QFile rec(stubs("rec") + "/charge.sh");
@@ -70,22 +78,22 @@ private slots:
     void probeShowsTheBatteryRowOnlyWhenTheBackendSaysAvailable() {
         Backend on;
         on.setBackendDir(stubs("on"));
-        QCOMPARE(on.rows().size(), 5);
-        QTRY_COMPARE(on.rows().size(), 6);
+        QCOMPARE(on.rows().size(), 6);
+        QTRY_COMPARE(on.rows().size(), 7);
         Backend off;
         off.setBackendDir(stubs("off"));
         off.setToolAvailable("charge", true);
-        QTRY_COMPARE(off.rows().size(), 5); // the probe's answer clears it
+        QTRY_COMPARE(off.rows().size(), 6); // the probe's answer clears it
     }
     void navigationRejectsUnknownAndHiddenActions() {
         Backend backend;
         backend.setBackendDir(stubs("off"));
         QVERIFY(backend.catalogProblems().isEmpty());
-        QCOMPARE(backend.rows().size(), 5); // the Battery row waits for the charge backend, absent here
+        QCOMPARE(backend.rows().size(), 6); // the Battery row waits for the charge backend, absent here
         backend.setToolAvailable("charge", true);
-        QCOMPARE(backend.rows().size(), 6);
+        QCOMPARE(backend.rows().size(), 7);
         backend.setToolAvailable("charge", false);
-        QCOMPARE(backend.rows().size(), 5);
+        QCOMPARE(backend.rows().size(), 6);
         QVERIFY(!backend.navigate("recording"));
         backend.activate("arbitrary-command");
         QCOMPARE(backend.page(), QString("root"));
@@ -95,6 +103,69 @@ private slots:
         QCOMPARE(backend.page(), QString("about"));
         backend.back();
         QCOMPARE(backend.page(), QString("root"));
+    }
+    void storagePageShowsWhatWasMeasured() {
+        Backend backend;
+        backend.setBackendDir(stubs("on"));
+        backend.search("free space");
+        QCOMPARE(backend.rows().size(), 1);
+        backend.activate("storage");
+        QCOMPARE(backend.page(), QString("storage"));
+        ActionRunner runner;
+        runner.setBackendDir(stubs("on"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("actions", &runner);
+        QQmlComponent component(&engine, QUrl("qrc:/StoragePage.qml"));
+        std::unique_ptr<QObject> page(component.create());
+        QVERIFY2(page, qPrintable(component.errorString()));
+        auto *item = qobject_cast<QQuickItem *>(page.get());
+        QVERIFY(item);
+        QQuickWindow window;
+        window.resize(320, 200);
+        window.show();
+        item->setParentItem(window.contentItem());
+        item->setSize(window.size());
+        QTRY_COMPARE(page->property("status").toString(), QString());
+        // every text and every bar on the page, in the order they are shown
+        QStringList shown;
+        QList<QQuickItem *> bars;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *i) {
+            if (!i->isVisible()) return;
+            if (i->property("textFormat").isValid()) shown << i->property("text").toString();
+            if (i->objectName() == "usedBar") bars << i;
+            for (auto *child : i->childItems()) walk(child);
+        };
+        walk(item);
+        QCOMPARE(shown, QStringList({"This phone", "32.0 GB used of 128 GB, 95.0 GB free", "Home folder", "2.0 kB used of 1.0 kB, 0 B free",
+            "Your files", "<b>Videos</b>", "1.5 GB", "Hidden app data", "1.0 MB", "Other files", "0 B"}));
+        QCOMPARE(bars.size(), 2);
+        QTRY_COMPARE(bars[0]->width(), 80.0);
+        QCOMPARE(bars[1]->width(), 320.0);   // never past the end
+        // higher than the page: it scrolls
+        QTRY_VERIFY(page->property("interactive").toBool());
+        auto *bar = page->findChild<QObject *>("pageBar");
+        QVERIFY(bar);
+        QTRY_COMPARE(bar->property("opacity").toReal(), 0.0);   // not over the sizes at the right edge
+        // cut off: what there is stays, with a word about it
+        QVariantMap cut = page->property("info").toMap();
+        cut["partial"] = true;
+        cut.remove("hidden");
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(cut));
+        QVERIFY(page->property("status").toString().startsWith("Measuring took too long"));
+        QVERIFY(!page->property("status").toString().contains("can't be read"));
+        cut["partial"] = false;
+        cut["unread"] = true;
+        QMetaObject::invokeMethod(page.get(), "apply", QVariant(cut));
+        QVERIFY(page->property("status").toString().startsWith("Some folders in the home folder can't be read"));
+        shown.clear();
+        walk(item);
+        QVERIFY(!shown.contains("Hidden app data") && shown.contains("Other files"));
+        ActionRunner broken;
+        broken.setBackendDir(stubs("off"));
+        engine.rootContext()->setContextProperty("actions", &broken);
+        std::unique_ptr<QObject> failed(component.create());
+        QTRY_COMPARE(failed->property("status").toString(), QString("cannot read the free space"));
     }
     void displayPageGoesBackToRoot() {
         Backend backend;
@@ -454,7 +525,8 @@ private slots:
         Backend backend;
         backend.setBackendDir(stubs("off"));
         backend.search("STORAGE");
-        QCOMPARE(backend.rows().size(), 1);
+        QCOMPARE(backend.rows().size(), 2);   // its own page and About this device
+        QCOMPARE(backend.rows().first().toMap()["id"].toString(), QString("storage"));
         backend.search("brightness");
         QCOMPARE(backend.rows().size(), 1);
         QCOMPARE(backend.rows().first().toMap()["id"].toString(), QString("display"));
