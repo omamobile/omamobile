@@ -101,6 +101,10 @@ u=$tmp/root/etc/UPower/UPower.conf.d/50-omamobile-critical.conf
 [[ -f $u ]] && [[ $(grep -vE '^[[:space:]]*(#|$)' "$u") == $'[UPower]\nPercentageAction=3\nCriticalPowerAction=PowerOff' ]] \
   || fail "the upower drop-in powers off at 3 %"
 pass "at a critical battery the phone powers off cleanly (upower drop-in)"
+# Suspend is suspend-to-idle, tried once (#619), and nothing hibernates
+[[ $(grep -vE '^[[:space:]]*(#|$)' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf") == $'[Sleep]\nSuspendState=freeze\nMemorySleepMode=s2idle\nAllowHibernation=no\nAllowHybridSleep=no\nAllowSuspendThenHibernate=no' ]] \
+  || fail "the sleep drop-in asks for one suspend-to-idle and no hibernation"
+pass "suspend is suspend-to-idle, tried once (sleep drop-in)"
 for f in usr/bin/omamobile-bootctl usr/bin/reboot-to usr/bin/omamobile-boot-success usr/bin/omamobile-setup-system \
          usr/lib/systemd/system/omamobile-boot-success.service usr/lib/systemd/network/20-usb-gadget.network \
          usr/lib/udev/rules.d/10-omamobile-storage.rules usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf usr/lib/udev/rules.d/20-omamobile-gpu-always-on.rules usr/lib/udev/rules.d/70-omamobile-touch-wake.rules usr/share/omamobile/auto-sleep-default \
