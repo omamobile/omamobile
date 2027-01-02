@@ -1,0 +1,42 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omanfc's own checks. No phone and no NFC chip: neard is a stand-in on a
+# private bus. What this machine lacks (GTK, Broadway) is skipped and said.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { echo "not ok - $1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export PYTHONDONTWRITEBYTECODE=1
+
+python3 - <<'PY' || fail "the app parses"
+import ast
+for name in ("app/omanfc.py", "app/tags.py"): ast.parse(open(name).read())
+PY
+
+./install "$tmp/root"
+for f in usr/bin/omanfc usr/lib/omanfc/tags.py \
+  usr/share/applications/org.omamobile.NfcTags.desktop usr/share/icons/hicolor/scalable/apps/org.omamobile.NfcTags.svg; do
+  [[ -e $tmp/root/$f ]] || fail "install puts $f in place"
+done
+[[ -x $tmp/root/usr/bin/omanfc ]] || fail "omanfc can be run"
+if ./install / 2>/dev/null; then fail "install refuses the running system"; fi
+
+if ! python3 -c 'import gi' 2>/dev/null || ! command -v dbus-run-session >/dev/null; then
+  echo "skip - no python-gobject or dbus-run-session: the app wasn't run"; exit 0
+fi
+bus() { timeout 120 env -u DISPLAY -u WAYLAND_DISPLAY dbus-run-session -- "$@"; }
+bus python3 test/neard.py > "$tmp/out" 2>&1 || { grep -v '^ok' "$tmp/out" >&2; fail "reading and writing through neard"; }
+
+if ! command -v gtk4-broadwayd >/dev/null ||
+  ! python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Adw; assert Adw.MINOR_VERSION >= 6' 2>/dev/null; then
+  echo "skip - no GTK 4, libadwaita 1.6 or Broadway: the window wasn't opened"; exit 0
+fi
+mkdir -m 700 "$tmp/run" "$tmp/home"
+export XDG_RUNTIME_DIR=$tmp/run HOME=$tmp/home GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 GTK_A11Y=none ADW_DISABLE_PORTAL=1
+n=$((20 + RANDOM % 400))
+gtk4-broadwayd --address 127.0.0.1 --port $((9000 + n)) ":$n" > "$tmp/broadway" 2>&1 & server=$!
+trap 'kill $server 2>/dev/null || :; rm -rf "$tmp"' EXIT
+for _ in $(seq 50); do [[ -S $tmp/run/broadway$((n + 1)).socket ]] && break; sleep 0.1; done
+BROADWAY_DISPLAY=:$n GDK_BACKEND=broadway bus python3 test/window.py > "$tmp/out" 2>&1 ||
+  { grep -v '^ok' "$tmp/out" >&2; fail "the window"; }
+echo "ok - omanfc: neard and the window, against a stand-in"
