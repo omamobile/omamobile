@@ -134,6 +134,9 @@ provision_tools="phone-provision nv-backup phone-ssh phone-ssh-proxy extract-ven
 for f in $provision_tools; do [[ -f tools/$f ]] || die "no tools/$f"; done
 [[ -f docs/INSTALL.md ]] || die "no docs/INSTALL.md"
 [[ -f tools/lib/bundle-tar.sh ]] || die "no tools/lib/bundle-tar.sh"
+boot_method=$(sed -n 's/^BOOT_METHOD=\(.*\)$/\1/p' "$conf" | tr -d '"')
+boot_method=${boot_method:-android-v4}
+[[ $boot_method != ram-only ]] || die "$conf: ram-only/single-slot descriptor has no release bundle until a CONTRIBUTING.md §3.1 install path exists"
 boot_images=$(sed -n 's/^BOOT_IMAGES="\(.*\)"$/\1/p' "$conf")
 [[ -n $boot_images ]] || die "$conf has no BOOT_IMAGES"
 # Where the release installs (tools/bundle-manifest checks the value): slot

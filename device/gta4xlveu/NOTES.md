@@ -15,6 +15,17 @@ been tested.
 Android calls the device `gta4xlveu`; the board device tree's compatible is
 `samsung,gta4xlve`.
 
+## 2026-12-28: tablet found on stock Android with the bootloader locked
+
+Read-only adb check on `giant:45789`: the tablet answered as Android 14
+(SDK 34, `user` build), kernel `4.14.190-perf-28683246-abP613XXS8CYE1`,
+bootloader `P613XXS8CYE1`, `ro.boot.flash.locked=1`, verified boot `green`,
+root `/dev/block/dm-4` read-only, adbd `uid=2000(shell)`. No
+`/usr/lib/omamobile/` package or Arch root was visible. This is stock Samsung
+Android, not the unlocked/Omamobile state recorded below: the earlier state is
+history. Hardware testing needs an unlocked test device (unlocking wipes data
+and trips Knox); do not unlock the daily-driver tablet.
+
 ## What works, 2026-12-24
 
 "Owner" means the owner saw, heard or did it on the tablet.

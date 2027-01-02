@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Set the tablet's own Bluetooth address
+After=local-fs.target omamobile-gta4xlveu-storage-guard.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/omamobile/gta4xlveu-bt-address
+TimeoutStartSec=150

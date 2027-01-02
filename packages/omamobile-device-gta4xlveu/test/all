@@ -1,0 +1,115 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline checks: package layout, safety settings and the radio preflight.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+die() { echo "not ok - $*" >&2; exit 1; }
+r=$tmp/root
+./install "$r"
+for s in install bin/* test/all PKGBUILD; do bash -n "$s"; done
+
+unit=$r/usr/lib/systemd/system/rmtfs.service.d/10-gta4xlveu.conf
+[[ $(grep '^ExecStart=.' "$unit") == "ExecStart=/usr/bin/rmtfs -r -P -s" ]] || die "rmtfs must run read-only"
+grep -qx 'ExecStart=' "$unit" || die "packaged ExecStart not reset"
+for w in sysinit.target.wants/omamobile-gta4xlveu-storage-guard.service \
+         multi-user.target.wants/omamobile-gta4xlveu-usb.service \
+         multi-user.target.wants/omamobile-gta4xlveu-usb-keepalive.service \
+         graphical.target.wants/omamobile-gta4xlveu-boot-ok.service \
+         multi-user.target.wants/rmtfs.service \
+         multi-user.target.wants/tqftpserv.service; do
+  [[ -L $r/usr/lib/systemd/system/$w ]] || die "service link missing: $w"
+done
+grep -qx 'AllowSuspend=no' "$r/usr/lib/systemd/sleep.conf.d/10-gta4xlveu-no-suspend.conf" || die "suspend allowed"
+grep -qx 'BOOT_METHOD=ram-only' "$r/usr/share/omamobile/device.conf" || die "boot method"
+grep -qx 'UFS_RW=""' "$r/usr/share/omamobile/device.conf" || die "writes disabled until the install path is agreed"
+if grep -q 'cset.*Amp Gain' "$r/usr/share/alsa/ucm2/Samsung/gta4xlve/HiFi.conf"; then die "amp gain changed"; fi
+grep -q 'audio.format = "S16LE"' "$r/usr/share/wireplumber/wireplumber.conf.d/50-gta4xlveu-speaker.conf" || die "speakers must use 16-bit samples"
+if grep -E "a2dp_sink|_hf|_hs" "$r/usr/share/wireplumber/wireplumber.conf.d/51-gta4xlveu-bluetooth.conf"; then die "tablet offers itself as a Bluetooth speaker"; fi
+
+grep -q 'ENV{PARTNAME}=="?\*", SYMLINK+="disk/by-partlabel/' "$r/usr/lib/udev/rules.d/10-omamobile-storage.rules" || die "partition links need the whole-disk node"
+
+# Radio preflight against a fake root
+check=$r/usr/lib/omamobile/gta4xlveu-radio-check
+f=$tmp/fake
+wcn=$f/usr/lib/firmware/ath10k/WCN3990/hw1.0
+own=$f/usr/lib/firmware/qcom/sm7125/gta4xlve
+mkdir -p "$wcn" "$own" "$f/dev/disk/by-partlabel"
+i=0
+for n in modemst1 modemst2 fsg fsc; do
+  i=$((i + 1))
+  mkdir -p "$f/sys/class/block/sdx$i"
+  echo 1 >"$f/sys/class/block/sdx$i/ro"
+  : >"$f/dev/sdx$i"
+  ln -s "../../sdx$i" "$f/dev/disk/by-partlabel/$n"
+done
+for x in "$wcn/firmware-5.bin" "$own/modem.mbn" "$own/wlanmdsp.mbn" "$wcn/board.bin"; do echo x >"$x"; done
+reject() { # MESSAGE: the preflight must fail and say this
+  if out=$("$check" "$f" 2>&1); then die "preflight accepted: $1"; fi
+  [[ $out == *"$1"* ]] || die "expected '$1', got: $out"
+}
+reject "not this model's Samsung board file"
+# Same checks with the pinned digest swapped for the fixture's
+fixture=$(sha256sum <"$wcn/board.bin" | cut -d' ' -f1)
+sed "s/^want=.*/want=$fixture/" "$check" >"$tmp/check"
+chmod +x "$tmp/check"
+check=$tmp/check
+"$check" "$f" || die "preflight rejected a good tree"
+echo x >"$wcn/board-2.bin.zst"
+reject "would override board.bin"
+rm "$wcn/board-2.bin.zst"
+echo 0 >"$f/sys/class/block/sdx3/ro"
+reject "partition fsg is not read-only"
+echo 1 >"$f/sys/class/block/sdx3/ro"
+mv "$own/wlanmdsp.mbn" "$wcn/"
+reject "wlanmdsp.mbn (WLAN firmware read by the modem)"
+mv "$wcn/wlanmdsp.mbn" "$own/"
+rm "$wcn/firmware-5.bin"
+reject "ath10k feature list"
+# Storage guard against a fake sysfs (blockdev replaced by one that works)
+guard=$r/usr/lib/omamobile/gta4xlveu-storage-guard
+b=$tmp/g; mkdir -p "$b/dev" "$tmp/bin"
+part() { mkdir -p "$b/sys/class/block/$1"; echo "$3" >"$b/sys/class/block/$1/ro"; : >"$b/dev/$1"; echo "PARTNAME=$2" >"$b/sys/class/block/$1/uevent"; }
+part sda "" 0; : >"$b/sys/class/block/sda/uevent"; part sda1 efs 1; part sda31 userdata 0; part sdb "" 1
+printf '#!/bin/sh\n[ -n "$NOFIX" ] || echo 1 >"%s/sys/class/block/${2##*/}/ro"\n' "$b" >"$tmp/bin/blockdev"; chmod +x "$tmp/bin/blockdev"
+g() { NOFIX=${1:-} PATH="$tmp/bin:$PATH" "$guard" check "$b" 2>&1; }
+g >/dev/null || die "guard rejected a good layout"
+[[ ! -e $b/dev/sda ]] || die "whole-disk node kept"
+[[ -e $b/dev/sda31 && $(cat "$b/sys/class/block/sda31/ro") == 0 ]] || die "userdata closed"
+echo 0 >"$b/sys/class/block/sda1/ro"
+if out=$(g 1); then die "guard accepted a writable efs"; fi
+[[ $out == *"sda1 (efs) is writable"* ]] || die "guard message: $out"
+g >/dev/null && [[ $(cat "$b/sys/class/block/sda1/ro") == 1 ]] || die "guard did not close efs"
+: >"$b/sys/class/block/sda31/uevent"
+if g >/dev/null; then die "guard accepted a layout without userdata"; fi
+# Bluetooth address from a fake EFS (mount and btmgmt replaced)
+bt=$r/usr/lib/omamobile/gta4xlveu-bt-address
+t=$tmp/bt; mkdir -p "$t/dev/disk/by-partlabel" "$t/sys/class/block/sdx9" "$tmp/bb"
+: >"$t/dev/sdx9"; ln -s ../../sdx9 "$t/dev/disk/by-partlabel/efs"; echo 1 >"$t/sys/class/block/sdx9/ro"
+printf '#!/bin/sh\nfor d; do :; done; mkdir -p "$d/bluetooth"; printf "%%s" "$FAKE" >"$d/bluetooth/bt_addr"\n' >"$tmp/bb/mount"
+printf '#!/bin/sh\nrm -rf "$1/bluetooth"\n' >"$tmp/bb/umount"
+printf '#!/bin/sh\ncase "$*" in info) echo "addr $(cat %s/set 2>/dev/null) version";; *public-addr*) shift 3; echo "$1" >%s/set;; esac\n' "$tmp" "$tmp" >"$tmp/bb/btmgmt"
+# macOS has no timeout; the fakes above never hang, so a pass-through is enough
+printf '#!/bin/sh\nshift; exec "$@"\n' >"$tmp/bb/timeout"
+printf '#!/bin/sh\n' >"$tmp/bb/sleep"; chmod +x "$tmp"/bb/*
+b() { FAKE=$1 PATH="$tmp/bb:$PATH" "$bt" "$t" 2>&1; }
+if out=$(b 00:00:00:00:00:00); then die "zero Bluetooth address accepted"; fi
+[[ ! -e $t/etc/omamobile/bt-address ]] || die "bad address kept"
+echo 0 >"$t/sys/class/block/sdx9/ro"
+if out=$(b 02:00:00:aa:bb:cc); then die "writable efs mounted"; fi
+echo 1 >"$t/sys/class/block/sdx9/ro"
+out=$(b 02:00:00:aa:bb:cc) || die "Bluetooth address: $out"
+[[ $out != *AA:BB* && $(cat "$tmp/set") == 02:00:00:AA:BB:CC ]] || die "address wrong or printed"
+[[ $(ls -l "$t/etc/omamobile/bt-address") == -rw-------* ]] || die "address file is readable by others"
+rm "$t/dev/disk/by-partlabel/efs" "$tmp/set"
+b "" >/dev/null || die "kept address not used"
+# USB keepalive: sends only while a computer is connected
+ka=$r/usr/lib/omamobile/gta4xlveu-usb-keepalive
+printf '#!/bin/sh\necho x >>%s/pings\n' "$tmp" >"$tmp/bb/ping"; chmod +x "$tmp/bb/ping"
+mkdir -p "$tmp/ka/sys/class/net/usb0"; : >"$tmp/pings"
+PATH="$tmp/bb:$PATH" "$ka" "$tmp/ka" 2; echo 0 >"$tmp/ka/sys/class/net/usb0/carrier"
+PATH="$tmp/bb:$PATH" "$ka" "$tmp/ka" 2; [[ ! -s $tmp/pings ]] || die "keepalive without a computer"
+echo 1 >"$tmp/ka/sys/class/net/usb0/carrier"
+PATH="$tmp/bb:$PATH" "$ka" "$tmp/ka" 3; (($(wc -l <"$tmp/pings") == 3)) || die "keepalive count"
+echo "ok - omamobile-device-gta4xlveu"

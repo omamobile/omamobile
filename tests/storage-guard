@@ -25,7 +25,7 @@ cheetah_rw="boot_b init_boot_b vendor_boot_b vendor_kernel_boot_b dtbo_b userdat
 gs101_rw="boot_b vendor_boot_b dtbo_b userdata"
 
 # --- Pack time: the real descriptors ---
-for d in cheetah:"$cheetah_rw" felix:"$cheetah_rw" lynx:"$cheetah_rw" akita:"$cheetah_rw" oriole:"$gs101_rw" bluejay:"$gs101_rw"; do
+for d in cheetah:"$cheetah_rw" felix:"$cheetah_rw" lynx:"$cheetah_rw" akita:"$cheetah_rw" oriole:"$gs101_rw" bluejay:"$gs101_rw" gta4xlveu:"userdata"; do
   dev=${d%%:*} want=${d#*:}
   DEVICE=$dev bin/omamobile initramfs-config "$t/etc-$dev" > "$t/log" 2>&1 || { cat "$t/log"; fail "$dev: initramfs-config"; }
   [[ $(cat "$t/etc-$dev/omamobile-ufs-rw") == "$want" ]] || fail "$dev packs its UFS_RW (got $(cat "$t/etc-$dev/omamobile-ufs-rw"))"
@@ -42,7 +42,7 @@ fi
 grep -q '^  initramfs_config "\$stage/etc"$' bin/omamobile || fail "initramfs packs the files into the image's /etc"
 [[ ! -e $t/etc-cheetah/omamobile-ufs-rw-luns && ! -e $t/etc-oriole/omamobile-ufs-rw-luns ]] || fail "the Pixels pack no LUN list"
 pass "the Pixels pack no LUN list"
-pass "cheetah, felix and akita pack the six-name list, oriole and bluejay their three boot images and userdata"
+pass "cheetah, felix and akita pack the six-name list, oriole and bluejay their three boot images and userdata, gta4xlveu userdata only (ram-only)"
 pass "every image packs the running-slot marker /etc/omamobile-ufs-rw-slot"
 
 # --- Pack time: refused descriptors, in a repository-shaped tree ---
@@ -275,6 +275,17 @@ guard
 [[ $(writable) == "boot_b vendor_boot_b dtbo_b userdata" ]] || fail "oriole's list leaves its four partitions writable (got: $(writable))"
 disk_checks oriole
 pass "oriole's packed list: boot_b, vendor_boot_b, dtbo_b and userdata writable"
+
+# --- Single-slot device: UFS_RW=userdata only, no slot suffix (gta4xlveu) ---
+fake_disks none
+printf 'userdata\n' > "$B/etc/omamobile-ufs-rw"
+guard
+[[ $(writable) == userdata ]] || fail "single-slot userdata-only: only userdata writable (got: $(writable))"
+grep -q 'no slot suffix' "$B/dev/kmsg" || { cat "$B/dev/kmsg"; fail "single-slot userdata-only: no-slot suffix is logged"; }
+grep -q 'allowlist: userdata' "$B/dev/kmsg" || fail "single-slot userdata-only: the allowlist is logged"
+disk_checks "single-slot userdata-only"
+[[ -z $(unguarded) ]] || fail "single-slot userdata-only: nothing outside userdata is writable (got: $(unguarded))"
+pass "single-slot userdata-only: userdata writable, every boot partition read-only"
 
 closed() { # what, expected kmsg text; the file is set up by the caller
   guard

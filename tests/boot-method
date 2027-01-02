@@ -36,6 +36,9 @@ for method in ram-only uboot-ext4 unknown ''; do
     for dry in '' --dry-run; do
       if "$installer" --device probe $dry --work "$t/work" > "$t/log" 2>&1; then fail "installer accepts $method"; fi
       grep -q "unsupported BOOT_METHOD=$method;" "$t/log" || fail "installer fails for the wrong reason"
+      if [[ $method == ram-only ]]; then
+        grep -q 'CONTRIBUTING.md §3.1' "$t/log" || fail "ram-only installer should point at the §3.1 entry"
+      fi
     done
   done
   [[ ! -e $t/calls && ! -e $t/work ]] || fail "unsupported method accessed phone or prepared image"
@@ -48,12 +51,30 @@ for cmd in initramfs initramfs-config; do
   args=()
   [[ $cmd != initramfs-config ]] || args+=("$t/config")
   if DEVICE=probe "$t/repo/bin/omamobile" "$cmd" "${args[@]}" > "$t/log" 2>&1; then
-    fail "$cmd accepts ram-only"
+    fail "$cmd accepts ram-only with empty UFS_RW"
   fi
-  grep -q "$cmd refuses BOOT_METHOD=ram-only" "$t/log" || fail "$cmd fails for the wrong reason"
+  if [[ $cmd == initramfs-config ]]; then
+    grep -q "$cmd refuses BOOT_METHOD=ram-only without UFS_RW" "$t/log" || fail "$cmd fails for the wrong reason"
+  else
+    grep -q "$cmd refuses BOOT_METHOD=ram-only" "$t/log" || fail "$cmd fails for the wrong reason"
+  fi
 done
+# A ram-only descriptor may declare userdata alone in UFS_RW so the initramfs
+# guard can be packed for an attended test boot (single-slot, no boot writes).
+printf 'CODENAME=probe\nNAME="Probe"\nSOC=sm7125\nCOMPATIBLE="samsung,gta4xlve"\nPACKAGE=omamobile-device-probe\nBOOT_METHOD=ram-only\nBOOT_IMAGES=""\nUFS_RW="userdata"\nINITRAMFS_USB_RECOVERY=no\nPANEL_SIZE=1200x2000\n' > "$t/repo/device/probe/device.conf"
+if DEVICE=probe "$t/repo/bin/omamobile" initramfs > "$t/log" 2>&1; then
+  fail "initramfs accepts ram-only even with userdata UFS_RW"
+fi
+grep -q "initramfs refuses BOOT_METHOD=ram-only" "$t/log" || fail "initramfs userdata-only ram-only fails for the wrong reason"
+if ! DEVICE=probe "$t/repo/bin/omamobile" initramfs-config "$t/config" > "$t/log" 2>&1; then
+  cat "$t/log"
+  fail "initramfs-config refuses ram-only userdata-only"
+fi
+[[ $(cat "$t/config/omamobile-ufs-rw") == userdata ]] || fail "ram-only userdata-only packs userdata allowlist"
+[[ $(cat "$t/config/omamobile-ufs-rw-slot") == running ]] || fail "ram-only userdata-only packs slot marker"
+[[ ! -e $t/config/omamobile-ufs-rw-luns ]] || fail "ram-only userdata-only packs no LUN list"
 [[ ! -e $t/calls ]] || fail "ram-only initramfs command accessed a phone"
-echo 'ok - ram-only initramfs builds and config are refused'
+echo 'ok - ram-only initramfs build is refused; config is allowed only for userdata-only UFS_RW'
 
 # A ram-only phone may return to fastboot through reboot-to, but never the
 # generic sysrq fallback used by devices with a characterized slot-A recovery.

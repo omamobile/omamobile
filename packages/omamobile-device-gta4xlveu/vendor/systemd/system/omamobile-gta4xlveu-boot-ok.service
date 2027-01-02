@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Record a finished start
+Requires=omamobile-gta4xlveu-storage-guard.service
+Requisite=sshd.service display-manager.service omamobile-gta4xlveu-usb.service
+After=omamobile-gta4xlveu-storage-guard.service sshd.service display-manager.service omamobile-gta4xlveu-usb.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 15
+ExecStartPre=/usr/bin/systemctl is-active --quiet display-manager.service
+ExecStart=/usr/lib/omamobile/gta4xlveu-boot-ok
+
+[Install]
+WantedBy=graphical.target

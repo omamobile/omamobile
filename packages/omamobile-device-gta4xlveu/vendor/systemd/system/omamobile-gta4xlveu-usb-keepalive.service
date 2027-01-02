@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Keep the USB network link awake
+Requires=omamobile-gta4xlveu-usb.service
+After=omamobile-gta4xlveu-usb.service
+
+[Service]
+ExecStart=/usr/lib/omamobile/gta4xlveu-usb-keepalive
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Tells the boot loader stage that this start finished. Without it, the third
+# unfinished start in a row leads to the RAM rescue once.
+set -euo pipefail
+rm -f /var/lib/omamobile/root-boot-pending
+sync -f /var/lib/omamobile

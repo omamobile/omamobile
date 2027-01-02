@@ -138,22 +138,31 @@ load_device() {
     *) die "$file: unsupported BOOT_METHOD=$DEV_BOOT_METHOD; this command supports android-v4, android-v0, qcom-abl and ram-only" ;;
   esac
   [[ $DEV_CODENAME == "$DEVICE" ]] || die "$file: CODENAME=$DEV_CODENAME, expected $DEVICE"
-  if [[ $DEV_BOOT_METHOD == ram-only ]]; then
-    [[ ${DEV_BOOT_IMAGES+x} && -z $DEV_BOOT_IMAGES && ${DEV_UFS_RW+x} && -z $DEV_UFS_RW ]] \
-      || die "$file: ram-only requires empty BOOT_IMAGES and UFS_RW"
-    return 0
-  fi
   # Safety: the guard's allowlist may name slot B's boot images and userdata
   # only, must hold userdata, and every boot image we write must be on it.
   # initramfs packs this list into the image, and the init checks it again.
   # Shared across boot methods: never *_a, never persist/efs/modem/vbmeta.
   local rw_chars='^[a-z0-9_ ]+$' seen_rw=" "
-  [[ -n ${DEV_UFS_RW:-} ]] || die "$file: UFS_RW is missing"
+  if [[ $DEV_BOOT_METHOD == ram-only ]]; then
+    [[ ${DEV_BOOT_IMAGES+x} && -z $DEV_BOOT_IMAGES ]] \
+      || die "$file: ram-only requires empty BOOT_IMAGES"
+    [[ ${DEV_UFS_RW+x} ]] || die "$file: ram-only requires UFS_RW (empty, or userdata alone)"
+    if [[ -z $DEV_UFS_RW ]]; then
+      return 0
+    fi
+    [[ $DEV_UFS_RW == userdata ]]       || die "$file: ram-only allows only an empty UFS_RW or userdata alone (no boot images)"
+  else
+    [[ -n ${DEV_UFS_RW:-} ]] || die "$file: UFS_RW is missing"
+  fi
   [[ $DEV_UFS_RW =~ $rw_chars ]] || die "$file: UFS_RW may hold only partition names ([a-z0-9_]) separated by spaces"
   for p in $DEV_UFS_RW; do
-    [[ $p == *_b || $p == userdata ]] || die "$file: UFS_RW may hold only *_b partitions and userdata, not $p"
-    [[ " $UFS_RW_ALLOWED " == *" $p "* ]] \
-      || die "$file: UFS_RW may hold only slot B boot images ($UFS_RW_ALLOWED), not $p"
+    if [[ $DEV_BOOT_METHOD == ram-only ]]; then
+      [[ $p == userdata ]] || die "$file: ram-only allows only userdata in UFS_RW, not $p"
+    else
+      [[ $p == *_b || $p == userdata ]] || die "$file: UFS_RW may hold only *_b partitions and userdata, not $p"
+      [[ " $UFS_RW_ALLOWED " == *" $p "* ]] \
+        || die "$file: UFS_RW may hold only slot B boot images ($UFS_RW_ALLOWED), not $p"
+    fi
     [[ $seen_rw != *" $p "* ]] || die "$file: UFS_RW names $p twice"
     seen_rw+="$p "
   done
@@ -162,6 +171,9 @@ load_device() {
   # each as it guards sda (whole-disk node removed, partitions one by one)
   if [[ -n ${DEV_UFS_RW_LUNS:-} && ! $DEV_UFS_RW_LUNS =~ ^sd[b-z]( sd[b-z])*$ ]]; then
     die "$file: UFS_RW_LUNS may hold only disk names sdb to sdz separated by spaces"
+  fi
+  if [[ $DEV_BOOT_METHOD == ram-only ]]; then
+    return 0
   fi
 
   if [[ $DEV_BOOT_METHOD == android-v0 ]]; then
@@ -680,7 +692,9 @@ initramfs_config() {
 cmd_initramfs_config() {
   [[ -n ${1:-} ]] || die "usage: omamobile initramfs-config <dir>"
   load_device
-  [[ $DEV_BOOT_METHOD != ram-only ]] || die "initramfs-config refuses BOOT_METHOD=ram-only"
+  if [[ $DEV_BOOT_METHOD == ram-only && -z ${DEV_UFS_RW:-} ]]; then
+    die "initramfs-config refuses BOOT_METHOD=ram-only without UFS_RW"
+  fi
   initramfs_config "$1"
   ls -l "$1"
 }

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Keep internal partitions other than userdata read-only
+DefaultDependencies=no
+After=systemd-remount-fs.service systemd-udev-trigger.service
+Before=sysinit.target rmtfs.service
+FailureAction=reboot-force
+RebootArgument=recovery
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/lib/omamobile/gta4xlveu-storage-guard watch
+
+[Install]
+WantedBy=sysinit.target

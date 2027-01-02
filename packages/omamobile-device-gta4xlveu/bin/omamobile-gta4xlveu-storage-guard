@@ -1,0 +1,32 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Keeps every internal partition except userdata read-only. The kernel needs
+# the disk holding userdata writable, so that disk's own node must not exist.
+#   storage-guard check|watch [ROOT]   (ROOT is a prefix for tests)
+set -uo pipefail
+mode=${1:?check or watch} root=${2:-}
+scan() {
+  local s n part bad=0 seen=0 disk=
+  for s in "$root"/sys/class/block/sd*; do
+    grep -qsx PARTNAME=userdata "$s/uevent" && disk=${s##*/} && disk=${disk%%[0-9]*}
+  done
+  [[ -n $disk ]] || { echo "no userdata partition" >&2; return 1; }
+  for s in "$root"/sys/class/block/sd*; do
+    n=${s##*/} seen=1
+    part=$(sed -n 's/^PARTNAME=//p' "$s/uevent" 2>/dev/null)
+    [[ $part != userdata ]] || continue
+    if [[ $n == "$disk" ]]; then
+      [[ ! -e $root/dev/$n ]] || rm -f "$root/dev/$n"
+      [[ ! -e $root/dev/$n ]] || { echo "$n still has a node" >&2; bad=1; }
+      continue
+    fi
+    [[ $(cat "$s/ro") == 1 ]] || blockdev --setro "$root/dev/$n" 2>/dev/null
+    [[ $(cat "$s/ro") == 1 ]] || { echo "$n ($part) is writable" >&2; bad=1; }
+  done
+  ((seen && !bad))
+}
+case $mode in
+  check) scan ;;
+  watch) scan || exit 1; systemd-notify --ready; while sleep 5; do scan || exit 1; done ;;
+  *) exit 2 ;;
+esac

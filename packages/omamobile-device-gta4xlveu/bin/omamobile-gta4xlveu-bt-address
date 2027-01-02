@@ -1,0 +1,32 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Gives the Bluetooth controller this tablet's own address. The driver leaves
+# hci0 unconfigured without one. The address is read once from EFS (read-only)
+# and kept in a root-only file; it is never printed. An argument is a root
+# prefix for tests.
+set -euo pipefail
+r=${1:-}
+keep=$r/etc/omamobile/bt-address
+valid() { [[ $1 =~ ^([0-9A-F]{2}:){5}[0-9A-F]{2}$ && $1 != 00:00:00:00:00:00 && $1 != FF:FF:FF:FF:FF:FF ]]; }
+
+a=$(cat "$keep" 2>/dev/null || true)
+if ! valid "$a"; then
+  efs=$(readlink -f "$r/dev/disk/by-partlabel/efs")
+  [[ $(cat "$r/sys/class/block/${efs##*/}/ro") == 1 ]] || { echo "efs is not read-only" >&2; exit 1; }
+  m=$(mktemp -d)
+  trap 'umount "$m" 2>/dev/null || true; rmdir "$m"' EXIT
+  mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$efs" "$m"
+  a=$(tr -d ' \r\n' <"$m/bluetooth/bt_addr" | tr a-f A-F)
+  valid "$a" || { echo "no usable address in efs" >&2; exit 1; }
+  mkdir -p "${keep%/*}"
+  (umask 077; echo "$a" >"$keep.new"; mv "$keep.new" "$keep")
+fi
+
+# Firmware loading takes about a second after hci0 appears.
+for _ in $(seq 1 20); do
+  if timeout 5 btmgmt info </dev/null 2>/dev/null | grep -qi "addr $a"; then echo "own address in use"; exit 0; fi
+  timeout 5 btmgmt --index 0 public-addr "$a" </dev/null >/dev/null 2>&1 || true
+  sleep 1
+done
+echo "controller did not accept the address" >&2
+exit 1

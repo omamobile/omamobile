@@ -1,0 +1,39 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Preflight for the modem/Wi-Fi stack; rmtfs.service runs it before starting
+# MPSS. It only reads. An argument is a root prefix for tests.
+set -uo pipefail
+root=${1:-}
+fw=$root/usr/lib/firmware
+wcn=$fw/ath10k/WCN3990/hw1.0
+own=$fw/qcom/sm7125/gta4xlve
+fail=0
+bad() { echo "radio-check: $*" >&2; fail=1; }
+
+have() { [[ -s $1 || -s $1.zst || -s $1.xz ]]; }
+have "$wcn/firmware-5.bin" || bad "missing $wcn/firmware-5.bin (ath10k feature list)"
+have "$own/modem.mbn" || bad "missing $own/modem.mbn"
+# tqftpserv serves the modem from the remoteproc firmware directory only.
+have "$own/wlanmdsp.mbn" || bad "missing $own/wlanmdsp.mbn (WLAN firmware read by the modem)"
+
+# board.bin is this model's calibration. ath10k tries board-2.bin first, and
+# linux-firmware's copy has generic entries that would silently replace it.
+want=a3b0033ac112be147d9d61fdfcf7401a45ba4120bdb770dd9fb97c45bd72516d
+if [[ ! -f $wcn/board.bin ]]; then
+  bad "missing $wcn/board.bin"
+elif [[ $(sha256sum <"$wcn/board.bin" | cut -d' ' -f1) != "$want" ]]; then
+  bad "$wcn/board.bin is not this model's Samsung board file"
+fi
+for f in "$wcn"/board-2.bin* "$fw"/updates/ath10k/WCN3990/hw1.0/board-2.bin*; do
+  [[ ! -e $f ]] || bad "$f would override board.bin"
+done
+
+# rmtfs -r only reads these, but refuse unless the kernel also blocks writes.
+for name in modemst1 modemst2 fsg fsc; do
+  link=$root/dev/disk/by-partlabel/$name
+  if [[ ! -e $link ]]; then bad "no partition $name"; continue; fi
+  block=$(basename -- "$(readlink -f -- "$link")")
+  [[ $(cat "$root/sys/class/block/$block/ro" 2>/dev/null) == 1 ]] ||
+    bad "partition $name is not read-only"
+done
+exit $fail

@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# USB network link (NCM) for SSH from a computer. An argument is a root prefix
+# for tests.
+set -euo pipefail
+r=${1:-}
+g=$r/sys/kernel/config/usb_gadget/omamobile
+[[ ! -e $g/UDC || -z $(cat "$g/UDC") ]] || exit 0
+udc=
+for _ in $(seq 1 30); do
+  for u in "$r"/sys/class/udc/*; do [[ -e $u ]] && udc=${u##*/} && break; done
+  [[ -z $udc ]] || break
+  sleep 1
+done
+[[ -n $udc ]] || { echo "no USB device controller" >&2; exit 1; }
+mkdir -p "$g/strings/0x409" "$g/configs/c.1/strings/0x409" "$g/functions/ncm.usb0"
+echo 0x1d6b >"$g/idVendor"
+echo 0x0104 >"$g/idProduct"
+echo omamobile-p613 >"$g/strings/0x409/serialnumber"
+echo Omamobile >"$g/strings/0x409/manufacturer"
+echo "Galaxy Tab S6 Lite" >"$g/strings/0x409/product"
+echo NCM >"$g/configs/c.1/strings/0x409/configuration"
+echo 100 >"$g/configs/c.1/MaxPower"
+echo 02:61:30:00:00:01 >"$g/functions/ncm.usb0/dev_addr"
+echo 02:61:30:00:00:02 >"$g/functions/ncm.usb0/host_addr"
+ln -sfn "$g/functions/ncm.usb0" "$g/configs/c.1/ncm.usb0"
+echo "$udc" >"$g/UDC"

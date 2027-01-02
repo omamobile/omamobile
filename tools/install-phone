@@ -233,7 +233,12 @@ BOOT_UPDATE_AUTO_WRITE=${D[BOOT_UPDATE_AUTO_WRITE]-yes}
 # Legacy descriptors omit BOOT_METHOD; only their Android v4 path is installable.
 # Refuse before image preparation or any fastboot query/write.
 BOOT_METHOD=${D[BOOT_METHOD]-android-v4}
-[[ $BOOT_METHOD == android-v4 ]] || die "$conf: unsupported BOOT_METHOD=$BOOT_METHOD; install-phone supports only android-v4"
+if [[ $BOOT_METHOD != android-v4 ]]; then
+  if [[ $BOOT_METHOD == ram-only ]]; then
+    die "$conf: unsupported BOOT_METHOD=$BOOT_METHOD; single-slot/ram-only descriptor has no installer path until a CONTRIBUTING.md §3.1 entry exists"
+  fi
+  die "$conf: unsupported BOOT_METHOD=$BOOT_METHOD; install-phone supports only android-v4"
+fi
 # The descriptor names how ABL picks the base DTB: SOC_IDS (/soc_id, gs101
 # and gs201) or SOC_COMPATIBLE (/soc_compatible, zuma), exactly one, as
 # bin/omamobile checks. A staged descriptor names neither and is refused.

@@ -1,0 +1,41 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+dest=${1:?Usage: ./install DESTDIR}
+[[ $dest == /* && $dest != / ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+
+put() { # MODE SOURCE TARGET
+  mkdir -p "$dest/$(dirname -- "$3")"
+  install -m "$1" "$2" "$dest/$3"
+}
+
+put 755 bin/omamobile-gta4xlveu-radio-check usr/lib/omamobile/gta4xlveu-radio-check
+for t in usb usb-keepalive storage-guard boot-ok bt-address; do
+  put 755 bin/omamobile-gta4xlveu-$t usr/lib/omamobile/gta4xlveu-$t
+  put 644 vendor/systemd/system/omamobile-gta4xlveu-$t.service usr/lib/systemd/system/omamobile-gta4xlveu-$t.service
+done
+put 644 vendor/systemd/network/10-gta4xlveu-usb.network usr/lib/systemd/network/10-gta4xlveu-usb.network
+put 644 device.conf usr/share/omamobile/device.conf
+put 644 hypr/device.lua usr/share/omamobile/hypr/device.lua
+put 644 vendor/udev/rules.d/10-omamobile-storage.rules usr/lib/udev/rules.d/10-omamobile-storage.rules
+put 644 vendor/udev/rules.d/60-gta4xlveu-bluetooth.rules usr/lib/udev/rules.d/60-gta4xlveu-bluetooth.rules
+put 644 vendor/NetworkManager/conf.d/10-omamobile-usb.conf usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf
+put 644 vendor/systemd/logind.conf.d/10-gta4xlveu-power.conf usr/lib/systemd/logind.conf.d/10-gta4xlveu-power.conf
+put 644 vendor/systemd/sleep.conf.d/10-gta4xlveu-no-suspend.conf usr/lib/systemd/sleep.conf.d/10-gta4xlveu-no-suspend.conf
+put 644 vendor/systemd/system/rmtfs.service.d/10-gta4xlveu.conf usr/lib/systemd/system/rmtfs.service.d/10-gta4xlveu.conf
+put 644 "ucm2/conf.d/sm8250/Galaxy Tab S6 Lite.conf" "usr/share/alsa/ucm2/conf.d/sm8250/Galaxy Tab S6 Lite.conf"
+put 644 ucm2/Samsung/gta4xlve/HiFi.conf usr/share/alsa/ucm2/Samsung/gta4xlve/HiFi.conf
+put 644 vendor/wireplumber/50-gta4xlveu-speaker.conf usr/share/wireplumber/wireplumber.conf.d/50-gta4xlveu-speaker.conf
+put 644 vendor/wireplumber/51-gta4xlveu-bluetooth.conf usr/share/wireplumber/wireplumber.conf.d/51-gta4xlveu-bluetooth.conf
+put 644 LICENSE usr/share/licenses/omamobile-device-gta4xlveu/LICENSE
+link() { # TARGET UNITFILE
+  mkdir -p "$dest/usr/lib/systemd/system/$1.wants"
+  ln -sfn "../$2" "$dest/usr/lib/systemd/system/$1.wants/$2"
+}
+link sysinit.target omamobile-gta4xlveu-storage-guard.service
+link multi-user.target omamobile-gta4xlveu-usb.service
+link multi-user.target omamobile-gta4xlveu-usb-keepalive.service
+link graphical.target omamobile-gta4xlveu-boot-ok.service
+link multi-user.target rmtfs.service
+link multi-user.target tqftpserv.service

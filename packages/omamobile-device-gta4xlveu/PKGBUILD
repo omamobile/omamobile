@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-device-gta4xlveu
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Omamobile support for the Samsung Galaxy Tab S6 Lite 2022 Wi-Fi (SM-P613 / gta4xlveu): storage guard, USB networking, radio preflight, audio and Bluetooth"
+arch=(aarch64)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+depends=(bash systemd networkmanager wireless-regdb alsa-ucm-conf rmtfs tqftpserv bluez-utils iputils iproute2 gawk omamobile-keyring)
+provides=(omamobile-device)
+conflicts=(omamobile-device)
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  "$startdir/install" "$pkgdir"
+}
