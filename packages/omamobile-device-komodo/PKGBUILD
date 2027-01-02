@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: MIT
+pkgname=omamobile-device-komodo
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="Experimental Pixel 9 Pro XL first-light support"
+arch=(aarch64)
+url="https://github.com/omamobile/omamobile"
+license=(MIT)
+depends=(bash iproute2 kmod pciutils systemd alsa-utils f2fs-tools)
+provides=(omamobile-device)
+conflicts=(omamobile-device)
+backup=(etc/pacman.d/omamobile-mirrorlist)
+
+check() {
+  "$startdir/test/all"
+}
+
+package() {
+  install -Dm644 "$startdir/device.conf" \
+    "$pkgdir/usr/share/omamobile/device.conf"
+  install -Dm644 "$startdir/etc/omamobile-mirrorlist" \
+    "$pkgdir/etc/pacman.d/omamobile-mirrorlist"
+  install -Dm755 "$startdir/bin/omamobile-komodo-root-ready" \
+    "$pkgdir/usr/bin/omamobile-komodo-root-ready"
+  install -Dm644 "$startdir/systemd/omamobile-komodo-root-ready.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-komodo-root-ready.service"
+  install -Dm755 "$startdir/bin/omamobile-komodo-gpu-start" \
+    "$pkgdir/usr/bin/omamobile-komodo-gpu-start"
+  install -Dm644 "$startdir/systemd/omamobile-komodo-gpu.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-komodo-gpu.service"
+  install -Dm755 "$startdir/bin/omamobile-komodo-haptics-start" \
+    "$pkgdir/usr/bin/omamobile-komodo-haptics-start"
+  install -Dm644 "$startdir/systemd/omamobile-komodo-haptics.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-komodo-haptics.service"
+  install -Dm755 "$startdir/bin/omamobile-komodo-idle-power" \
+    "$pkgdir/usr/bin/omamobile-komodo-idle-power"
+  install -Dm644 "$startdir/systemd/omamobile-komodo-idle-power.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-komodo-idle-power.service"
+  install -Dm644 "$startdir/uwsm/env.d/omamobile-komodo-gpu" \
+    "$pkgdir/usr/share/uwsm/env.d/omamobile-komodo-gpu"
+  install -Dm644 "$startdir/vendor/modprobe.d/omamobile-komodo-gpu.conf" \
+    "$pkgdir/usr/lib/modprobe.d/omamobile-komodo-gpu.conf"
+  install -Dm644 "$startdir/vendor/modprobe.d/omamobile-komodo-clk-acpm.conf" \
+    "$pkgdir/usr/lib/modprobe.d/omamobile-komodo-clk-acpm.conf"
+  install -Dm644 "$startdir/vendor/modprobe.d/omamobile-komodo-haptics.conf" \
+    "$pkgdir/usr/lib/modprobe.d/omamobile-komodo-haptics.conf"
+  install -Dm644 "$startdir/vendor/systemd/network/20-usb-gadget.network" \
+    "$pkgdir/usr/lib/systemd/network/20-usb-gadget.network"
+  install -Dm644 "$startdir/vendor/NetworkManager/conf.d/10-omamobile-usb.conf" \
+    "$pkgdir/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+  install -Dm644 "$startdir/vendor/udev/rules.d/10-omamobile-storage.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+  install -Dm644 "$startdir/vendor/udev/rules.d/20-omamobile-torch.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/20-omamobile-torch.rules"
+  install -Dm644 "$startdir/vendor/udev/rules.d/72-omamobile-feedbackd.rules" \
+    "$pkgdir/usr/lib/udev/rules.d/72-omamobile-feedbackd.rules"
+  install -Dm644 "$startdir/vendor/systemd/system.conf.d/10-komodo-watchdog.conf" \
+    "$pkgdir/usr/lib/systemd/system.conf.d/10-komodo-watchdog.conf"
+  install -Dm644 "$startdir/vendor/systemd/sleep.conf.d/10-omamobile.conf" \
+    "$pkgdir/usr/lib/systemd/sleep.conf.d/10-omamobile-komodo.conf"
+  install -Dm644 "$startdir/README.md" \
+    "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm755 "$startdir/vendor/systemd/system-sleep/omamobile-komodo-nfc" \
+    "$pkgdir/usr/lib/systemd/system-sleep/omamobile-komodo-nfc"
+  # The modem, the AoC sound card and the GPU clock: bring-up files that
+  # were hand-copied to /etc and /usr/local until 0.0.6 (delete those copies
+  # when this version is installed: a file in /etc/modprobe.d or
+  # /etc/systemd/system hides the package's).
+  install -Dm755 "$startdir/bin/omamobile-komodo-modem-up" \
+    "$pkgdir/usr/bin/omamobile-komodo-modem-up"
+  install -Dm755 "$startdir/bin/komodo-aoc-start" \
+    "$pkgdir/usr/bin/komodo-aoc-start"
+  local f
+  for f in komodo-audio.conf komodo-modem.conf; do
+    install -Dm644 "$startdir/vendor/modprobe.d/$f" "$pkgdir/usr/lib/modprobe.d/$f"
+  done
+  for f in omamobile-aoc.service omamobile-komodo-modem-boot.service \
+           omamobile-komodo-modem-svc.service \
+           omamobile-modem.service.d/10-komodo-no-start.conf \
+           omamobile-sitd.service.d/10-device-modem.conf \
+           omamobile-sitd.service.d/20-komodo-restart.conf; do
+    install -Dm644 "$startdir/vendor/systemd/system/$f" "$pkgdir/usr/lib/systemd/system/$f"
+  done
+  install -Dm644 "$startdir/vendor/omamobile/modem-sit.conf.d/50-komodo.conf" \
+    "$pkgdir/usr/lib/omamobile/modem-sit.conf.d/50-komodo.conf"
+  install -Dm644 "$startdir/vendor/omamobile-vendor/profiles/modem-svc.conf" \
+    "$pkgdir/usr/lib/omamobile-vendor/profiles/modem-svc.conf"
+  install -Dm644 "$startdir/vendor/alsa-ucm2/Google/komodo/HiFi.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/Google/komodo/HiFi.conf"
+  install -Dm644 "$startdir/vendor/alsa-ucm2/conf.d/aoc-snd-card/google,komodo-aoc-snd-card.conf" \
+    "$pkgdir/usr/share/alsa/ucm2/conf.d/aoc-snd-card/google,komodo-aoc-snd-card.conf"
+  install -Dm644 "$startdir/vendor/wireplumber/wireplumber.conf.d/55-komodo-aoc.conf" \
+    "$pkgdir/usr/share/wireplumber/wireplumber.conf.d/55-komodo-aoc.conf"
+  # The speakers' factory calibration (installed, not enabled: enable it
+  # after an attended run has passed "omamobile-komodo-speaker-cal check").
+  install -Dm755 "$startdir/bin/omamobile-komodo-speaker-cal" \
+    "$pkgdir/usr/bin/omamobile-komodo-speaker-cal"
+  install -Dm755 "$startdir/bin/omamobile-komodo-speaker-cal-wait" \
+    "$pkgdir/usr/bin/omamobile-komodo-speaker-cal-wait"
+  install -Dm644 "$startdir/vendor/systemd/system/omamobile-komodo-speaker-cal.service" \
+    "$pkgdir/usr/lib/systemd/system/omamobile-komodo-speaker-cal.service"
+  install -Dm644 "$startdir/vendor/systemd/user/wireplumber.service.d/50-omamobile-komodo-speaker-cal.conf" \
+    "$pkgdir/usr/lib/systemd/user/wireplumber.service.d/50-omamobile-komodo-speaker-cal.conf"
+  install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  ln -s ../omamobile-komodo-root-ready.service \
+    "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/omamobile-komodo-root-ready.service"
+  ln -s ../omamobile-komodo-gpu.service \
+    "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/omamobile-komodo-gpu.service"
+  ln -s ../omamobile-komodo-haptics.service \
+    "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/omamobile-komodo-haptics.service"
+  ln -s ../omamobile-komodo-idle-power.service \
+    "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/omamobile-komodo-idle-power.service"
+  ln -s ../omamobile-aoc.service \
+    "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/omamobile-aoc.service"
+  install -Dm644 "$startdir/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

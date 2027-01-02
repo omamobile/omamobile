@@ -1,0 +1,51 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-komodo-modem-up refuses, before its latch, on a kernel not known
+# to carry linux-omamobile#425. Scratch root and stubbed tools; no phone.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+fail() { echo "not ok - $*"; exit 1; }
+mkdir -p "$tmp/bin" "$tmp/dt/cpif" "$tmp/etc" "$tmp/lib"
+echo 1 > "$tmp/lib/stop-witness-version"
+cat > "$tmp/bin/modinfo" <<'STUB'
+#!/bin/bash
+[[ $1 == -F && $2 == parm ]] && { cat "$MODINFO_PARM" 2>/dev/null; exit 0; }
+exit 0
+STUB
+printf '#!/bin/bash\nexit 1\n' > "$tmp/bin/systemctl"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/systemd-run"
+printf '#!/bin/bash\nexit 1\n' > "$tmp/bin/modprobe"
+chmod +x "$tmp/bin/"*
+run() {
+  rm -f "$tmp/latch"
+  env PATH="$tmp/bin:$PATH" OMAMOBILE_MODEM_TEST=1 \
+    OMAMOBILE_MODEM_LATCH="$tmp/latch" OMAMOBILE_DELIBERATE_RESTART="$tmp/note" \
+    OMAMOBILE_MODEM_RUN="$tmp/run" OMAMOBILE_MODEM_STOP_WITNESS_VERSION="$tmp/lib/stop-witness-version" \
+    OMAMOBILE_DT="$tmp/dt" OMAMOBILE_SYS="$tmp/sys" OMAMOBILE_MODEM_LOG="$tmp/log" \
+    OMAMOBILE_KOMODO_KERNEL_425="$tmp/etc/has-425" MODINFO_PARM="$tmp/parm" \
+    OMAMOBILE_BOOT_ID="$tmp/boot_id" OMAMOBILE_UNAME_R=7.3.0-omamobile-gabc \
+    "$here/bin/omamobile-komodo-modem-up" 2>&1 || true
+}
+echo 0123 > "$tmp/boot_id"
+
+out=$(run)
+[[ $out == *"isn't known to carry linux-omamobile#425"* ]] || fail "an unknown kernel is refused: $out"
+[[ ! -e $tmp/latch ]] || fail "the refusal comes before the latch"
+echo "ok - a kernel not known to carry #425 is refused before the latch"
+
+echo 'allow_hw:Allow the hardware (bool)' > "$tmp/parm"
+out=$(run)
+[[ $out == *"isn't known to carry"* && ! -e $tmp/latch ]] || fail "other module parameters don't count: $out"
+rm -f "$tmp/parm"
+echo 'elbi_order:zumapro ELBI writes (int)' > "$tmp/parm"
+out=$(run)
+[[ $out != *"isn't known to carry"* && -e $tmp/latch ]] || fail "a development kernel with elbi_order goes on: $out"
+rm -f "$tmp/parm"
+printf '7.3.0-omamobile-gother\n' > "$tmp/etc/has-425"
+out=$(run)
+[[ $out == *"isn't known to carry"* && ! -e $tmp/latch ]] || fail "another release in the list doesn't count: $out"
+printf '7.3.0-omamobile-gother\n7.3.0-omamobile-gabc\n' > "$tmp/etc/has-425"
+out=$(run)
+[[ $out != *"isn't known to carry"* && -e $tmp/latch ]] || fail "the owner's statement lets it go on: $out"
+echo "ok - only the running release listed by the owner, or a development kernel's elbi_order lets the start go on"

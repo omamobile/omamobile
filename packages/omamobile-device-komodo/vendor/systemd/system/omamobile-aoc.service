@@ -1,0 +1,17 @@
+# komodo: start the AoC (audio and sensor DSP), its amplifiers and the sound card,
+# once per boot (komodo-aoc-start, hang marker in /var/lib/komodo-audio).
+# The amplifiers come up at Digital 657 / Analog 0 with the route off; the
+# speaker ceiling is set by komodo-audio-ceiling.
+[Unit]
+Description=Pixel 9 Pro XL AoC (audio and sensors)
+After=local-fs.target systemd-udevd.service
+ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/komodo-aoc-start card
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

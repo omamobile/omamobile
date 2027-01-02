@@ -1,0 +1,52 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Load the CS40L26 haptics driver behind a hang marker, as the other Pixels
+# do: the marker is written and synced first and removed once modprobe
+# returns, so a boot that hangs in the probe leaves it and the next boot
+# keeps haptics off until `omamobile-komodo-haptics-start --retry`.
+set -uo pipefail
+
+state=${OMAMOBILE_KOMODO_STATE:-/var/lib/omamobile}
+marker=$state/komodo-haptics-started
+dt=${OMAMOBILE_DT:-/proc/device-tree}
+
+log() {
+  printf 'komodo-haptics: %s\n' "$*" | systemd-cat -t omamobile-komodo-haptics 2>/dev/null \
+    || printf 'komodo-haptics: %s\n' "$*" >&2
+}
+
+case ${1:-} in
+  '') ;;
+  --retry) rm -f "$marker" ;;
+  *) log 'usage: omamobile-komodo-haptics-start [--retry]'; exit 2 ;;
+esac
+
+# The node, wherever the board file puts its bus. /proc/device-tree is a
+# symlink: the trailing slash makes find follow it.
+node=
+while IFS= read -r -d '' c; do
+  compat=$(tr '\0' '\n' < "$c")
+  if grep -qx 'cirrus,cs40l26a' <<< "$compat"; then node=${c%/compatible}; break; fi
+done < <(find "$dt/" -name compatible -path '*haptic*' -print0 2>/dev/null)
+[[ -n $node ]] || { log 'no CS40L26 in this device tree; skipped'; exit 0; }
+status=okay
+[[ -e $node/status ]] && status=$(tr -d '\0' < "$node/status")
+if [[ $status != okay && $status != ok ]]; then
+  log "CS40L26 node disabled ($node); skipped"; exit 0
+fi
+if [[ -e $marker ]]; then
+  log "the last load ($(cat "$marker" 2>/dev/null)) never returned; haptics stay off. Review that boot's kernel log, then run omamobile-komodo-haptics-start --retry."
+  exit 0
+fi
+
+mkdir -p "$state"
+printf '%s haptics\n' "$(date -Is)" > "$marker"
+sync -f "$marker" 2>/dev/null || sync
+if modprobe cs40l26_vibra; then
+  rm -f "$marker"; sync -f "$state" 2>/dev/null || sync
+  log 'cs40l26_vibra loaded'
+  exit 0
+fi
+rm -f "$marker"; sync -f "$state" 2>/dev/null || sync
+log 'modprobe cs40l26_vibra failed; see the kernel log'
+exit 1

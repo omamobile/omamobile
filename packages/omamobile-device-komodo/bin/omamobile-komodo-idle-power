@@ -1,0 +1,106 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Pixel 9 Pro XL idle power. With the panel off, the first two changes
+# together reduced the one-minute mean from 495 mA to about 410 mA
+# on battery on 2026-12-14.
+#
+# - The memory interface (MIF) stays at the bootloader's 2028 MHz: stock's
+#   devfreq lowers it between requests and nothing here asks. While every
+#   panel is off it goes to 421 MHz, stock's floor (55 mA less, three times
+#   each way), and back before anything is drawn. Needs clk_acpm's mif_khz.
+# - Wi-Fi's PCIe link never leaves L0: the root port says its L1 exit latency
+#   is unlimited, so the kernel's ASPM leaves the link alone. L1 on both ends
+#   of that link (about 25 mA less, twice each way; SSH over it kept working).
+#   Opt-in while that is all the evidence: OMAMOBILE_KOMODO_WIFI_L1=1 in
+#   /etc/omamobile/komodo-idle-power.conf turns it on.
+# - The built-in gs_decon can stop sending black frames on DPMS off.
+#   Mode 1 masks the frame trigger. The panel stays initialized.
+set -u
+acpm=${OMAMOBILE_KOMODO_ACPM:-/sys/module/clk_acpm/parameters}
+screen_off=${OMAMOBILE_KOMODO_SCREEN_OFF_PATH:-/sys/module/gs_decon/parameters/screen_off}
+drm=${OMAMOBILE_KOMODO_DRM:-/sys/class/drm}
+net=${OMAMOBILE_KOMODO_NET:-/sys/class/net}
+conf=${OMAMOBILE_KOMODO_IDLE_CONF:-/etc/omamobile/komodo-idle-power.conf}
+setpci=${OMAMOBILE_KOMODO_SETPCI:-setpci}
+low=421000
+say() { echo "omamobile-komodo-idle-power: $*"; }
+
+OMAMOBILE_KOMODO_WIFI_L1=0
+OMAMOBILE_KOMODO_STOP_FRAMES=1
+# shellcheck disable=SC1090
+[[ -r $conf ]] && . "$conf"
+
+# Off only when there is a panel and none is on: with no connector to read,
+# the memory stays fast.
+panels_off() {
+  local f state seen=0
+  for f in "$drm"/card*-*/dpms; do
+    [[ -r $f ]] || continue
+    read -r state < "$f" || continue
+    seen=1
+    [[ $state == Off ]] || return 1
+  done
+  (( seen ))
+}
+
+# ASPM control is bits 1:0 of Link Control; L1 is bit 1. The upstream end
+# first, as the PCIe specification asks when enabling.
+wifi_l1() {
+  local dev ep root v
+  [[ $OMAMOBILE_KOMODO_WIFI_L1 == 1 ]] || return 0
+  for dev in "$net"/wl*/device; do
+    [[ -e $dev ]] || continue
+    ep=$(readlink -f "$dev") root=${ep%/*}
+    ep=${ep##*/} root=${root##*/}
+    [[ $ep =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ && $root =~ ^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ ]] || continue
+    v=$("$setpci" -s "$ep" CAP_EXP+10.w 2>/dev/null) || continue
+    (( 0x$v & 2 )) && continue
+    "$setpci" -s "$root" CAP_EXP+10.w=0002:0003 && "$setpci" -s "$ep" CAP_EXP+10.w=0002:0003 \
+      && say "ASPM L1 on for $ep and its root port $root"
+  done
+}
+
+[[ -w $acpm/mif_khz ]] || { say "no $acpm/mif_khz (clk_acpm without it): nothing to do for the memory"; acpm=''; }
+high=''
+if [[ -n $acpm ]]; then
+  read -r high < "$acpm/mif_khz"
+  # Started with the panel already off and the rate already low: the bootloader's.
+  [[ $high =~ ^[0-9]+$ ]] && (( high > low )) || high=2028000
+  say "memory interface: $low kHz while every panel is off, $high kHz otherwise"
+fi
+
+# A wait that forks nothing: a read with a timeout on a FIFO nobody writes.
+fifo=$(mktemp -u "${XDG_RUNTIME_DIR:-/run}/komodo-idle.XXXXXX") && mkfifo -m 600 "$fifo" && exec 3<> "$fifo" && rm -f "$fifo" \
+  || { say "cannot make the wait FIFO"; exit 1; }
+changed_frames=0
+restore() {
+  [[ -n $acpm ]] && echo "$high" > "$acpm/mif_khz"
+  if (( changed_frames )) && [[ -w $screen_off && $(<"$screen_off") == 1 ]]; then
+    echo 0 > "$screen_off"
+  fi
+  exit 0
+}
+trap restore TERM INT
+
+# The parameter takes effect at the next DPMS off. Leave an explicit
+# panel-sleep policy (mode 2) and kernels without this knob alone.
+if [[ $OMAMOBILE_KOMODO_STOP_FRAMES == 1 && -w $screen_off && $(<"$screen_off") == 0 ]]; then
+  if echo 1 > "$screen_off"; then
+    changed_frames=1
+    say "stop black frames on DPMS off"
+  fi
+fi
+
+now='' tick=0
+while :; do
+  if [[ -n $acpm ]]; then
+    if panels_off; then want=$low; else want=$high; fi
+    if [[ $want != "$now" ]]; then
+      echo "$want" > "$acpm/mif_khz" 2>/dev/null && now=$want
+    fi
+  fi
+  (( tick % 30 == 0 )) && wifi_l1
+  tick=$(( tick + 1 ))
+  [[ ${OMAMOBILE_KOMODO_IDLE_ONCE:-0} == 1 ]] && break
+  read -r -t 1 -u 3 _ || true
+done

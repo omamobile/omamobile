@@ -1,0 +1,57 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run by the user's wireplumber.service (ExecStartPre=-, the package's
+# drop-in): wait until omamobile-komodo-speaker-cal has finished, so no stream
+# opens the speaker PCM while the calibration writes. Finished means the
+# stamp the script writes when a run ends (calibrated, skipped, failed, or
+# --stop-post after a kill). It waits only while the run can still come:
+# the unit or the AoC start is activating, the unit has a queued job, or the
+# boot is still starting and the unit was never tried. It returns at once
+# when the unit is not enabled, the AoC node is missing, the AoC start
+# failed, or the unit is done without a stamp (active, failed, or inactive
+# after its condition was checked). At most 260 s, then WirePlumber starts
+# anyway. When systemctl times out or prints nothing it logs that and lets
+# WirePlumber start. It always exits 0.
+set -uo pipefail
+unit=omamobile-komodo-speaker-cal.service
+aocunit=omamobile-aoc.service
+stamp=${OMAMOBILE_SPK_DONE:-/run/omamobile/speaker-cal.done}
+aoc=${OMAMOBILE_AOC_NODE:-/sys/bus/platform/devices/154b0000.aoc}
+# above omamobile-aoc.service TimeoutStartSec=90 plus this unit's
+# TimeoutStartSec=90, TimeoutStopSec=15 and ExecStopPost's own 15 s (240 s),
+# with a margin
+cap=${OMAMOBILE_SPK_WAIT_CAP:-260}
+step=${OMAMOBILE_SPK_WAIT_STEP:-0.2}
+# every systemctl call is bounded, so a stuck manager cannot hold the wait
+sc() { timeout 5 systemctl --system "$@"; }
+log() { echo "omamobile-komodo-speaker-cal-wait: $*" >&2; }
+
+en=$(sc is-enabled "$unit" 2>/dev/null); rc=$?
+if (( rc != 0 )); then
+  [[ $rc == 124 || -z $en ]] && log "is-enabled timed out or printed nothing (rc $rc); starting without waiting"
+  exit 0
+fi
+[[ -e $aoc ]] || exit 0
+end=$((SECONDS + cap))
+while [[ ! -e $stamp ]]; do
+  (( SECONDS < end )) || { log "no stamp after ${cap} s; starting anyway"; exit 0; }
+  state=$(sc show -P ActiveState "$unit" 2>/dev/null)
+  aocstate=$(sc show -P ActiveState "$aocunit" 2>/dev/null)
+  job=$(sc list-jobs --no-legend "$unit" 2>/dev/null)
+  if [[ -z $state || -z $aocstate ]]; then
+    log "show timed out or printed nothing (unit '$state', AoC '$aocstate'); starting without the stamp"
+    exit 0
+  fi
+  [[ $aocstate == failed && -z $job ]] && exit 0
+  wait=
+  case $state in activating|reloading) wait=1 ;; esac
+  case $aocstate in activating|reloading) wait=1 ;; esac
+  [[ -n $job ]] && wait=1
+  if [[ -z $wait && $state == inactive && $(sc show -P ConditionTimestampMonotonic "$unit" 2>/dev/null) == 0 \
+        && $(sc is-system-running 2>/dev/null) == starting ]]; then
+    wait=1
+  fi
+  [[ -n $wait ]] || exit 0
+  sleep "$step"
+done
+exit 0
