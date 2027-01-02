@@ -4,6 +4,8 @@
 # Not enabled by the package: MODEM-PLAN.md M4 enables it after the gated
 # first runs. It needs the modem unit's CP ONLINE and never restarts on its
 # own: a second start-up on the same CP is not supported (reboot instead).
+# Without a SIM it is ready all the same ("waiting for a SIM") and registers
+# once one is ready, without a restart.
 [Unit]
 Description=Omamobile SIT RIL (S5300 calls, SMS, registration)
 # The device modem-policy package supplies its modem dependency as a drop-in.

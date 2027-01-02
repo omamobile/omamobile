@@ -100,10 +100,18 @@ class Sit:
         self.token = int.from_bytes(os.urandom(4), 'little') & 0x7fffffff
         self.buffer = bytearray()
         self.indications = deque()
+        # Request idents whose successful replies are not logged for now
+        # (bringup.quiet_replies: start-up's once-a-second SIM poll).
+        self.quiet = set()
 
     def close(self):
         os.close(self.fd)
         os.close(self.lock)
+
+    def has_packet(self):
+        """A whole packet is already in the buffer (read_packet returns it
+        without reading the fd)."""
+        return len(self.buffer) >= 6 and len(self.buffer) >= struct.unpack_from('<H', self.buffer, 4)[0]
 
     def read_packet(self, timeout):
         deadline = time.monotonic() + timeout
@@ -132,7 +140,9 @@ class Sit:
             if len(self.buffer) > 65536:
                 raise RuntimeError('SIT receive limit exceeded')
 
-    def request(self, ident, payload=b'', timeout=8, *, manifest_reply=False):
+    def request(self, ident, payload=b'', timeout=8, *, manifest_reply=False, quiet=False):
+        """quiet: no log line for a successful reply (a poll repeated for
+        hours, such as the wait for a SIM); an error is still raised."""
         check(ident, sms=getattr(self, 'allow_sms', False),
               calls=getattr(self, 'allow_calls', False),
               manifest=manifest_reply and getattr(self, 'allow_manifest', False),
@@ -161,7 +171,8 @@ class Sit:
                     raise RuntimeError('unprocessed indication limit exceeded')
                 self.indications.append(packet)
             elif message == ident and struct.unpack_from('<I', packet, 6)[0] == self.token:
-                print(f'SIT {name(ident)}: error={packet[10]} length={length}', flush=True)
+                if not (quiet or ident in getattr(self, 'quiet', ())) or packet[10]:
+                    print(f'SIT {name(ident)}: error={packet[10]} length={length}', flush=True)
                 if packet[10]:
                     raise ModemError(packet[10], packet[12:])
                 return packet[12:]

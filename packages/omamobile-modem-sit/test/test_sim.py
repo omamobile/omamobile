@@ -306,6 +306,48 @@ class SimulatorTests(unittest.TestCase):
         self.assertFalse([e for e in entries if 'violation' in e or e.get('type') == 'at'])
         self.assertLessEqual({e['id'] for e in entries if e.get('type') == 'req'}, {0x0200, 0x0701, 0x0801})
 
+    def test_no_sim_with_bringup_waits_then_registers_when_a_sim_comes(self):
+        # The phone with an empty tray and no eSIM profile: start-up finds
+        # no card by sim_timeout and sitd stays up (no exit, no traceback),
+        # refusing calls; a SIM that comes later is registered as at boot.
+        (self.dir / 'modem-sit.conf').write_text(
+            '[network]\napn = internet.example\nsim_timeout = 2\nregister_timeout = 30\n'
+            '[audio]\ncard = none\n')
+        self.start('--no-sim')
+        self.wait_ready()
+        time.sleep(3)
+        self.assertIsNone(self.daemon.poll(), (self.dir / 'daemon.log').read_text())
+        modem = json.loads(self.cli('status', '--json'))['modem']
+        self.assertEqual((modem['sim'], modem['waiting_for_sim'], modem['voice'], modem['stage']),
+                         (dict(state='absent'), True, False, 'running'))
+        result = subprocess.run([sys.executable, str(BIN / 'omamobile-sit'), 'dial', '+12025550199'],
+                                cwd=self.dir, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('No SIM', result.stdout + result.stderr)
+        log = (self.dir / 'daemon.log').read_text()
+        self.assertEqual(log.count('waiting for a SIM'), 1, log)
+        # The boot wait and the loop's polls log no reply line each.
+        self.assertNotIn('SIT GET_SIM_STATUS', log)
+        self.assertNotIn('Traceback', log)
+        self.assertNotIn('Calls and SMS service ready', log)
+        entries = self.transcript_entries()
+        # Nothing but read-only requests (SIM, radio and slot status), no AT
+        # command, no dial.
+        self.assertFalse([e for e in entries if e.get('type') == 'at' or 'violation' in e])
+        self.assertLessEqual({e['id'] for e in entries if e.get('type') == 'req'}, {0x0200, 0x024d, 0x0801})
+        self.control('insert-sim')
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            modem = json.loads(self.cli('status', '--json'))['modem']
+            if modem['voice'] and modem['data']:
+                break
+            time.sleep(.2)
+        self.assertEqual((modem['sim']['state'], modem['waiting_for_sim'], modem['voice'], modem['data']),
+                         ('ready', False, True, True), (self.dir / 'daemon.log').read_text())
+        self.assertIsNone(self.daemon.poll())
+        self.assertIn('Calls and SMS service ready', (self.dir / 'daemon.log').read_text())
+        self.assertFalse([e for e in self.transcript_entries() if 'violation' in e])
+
     def test_subscription_follows_calls_and_messages(self):
         self.start()
         self.wait_ready()

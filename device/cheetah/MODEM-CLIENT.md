@@ -101,6 +101,24 @@ do (0.3.1). From 0.3.2 a failed IMS step leaves the service running with
 data only (status `ims: failed`; calls and SMS refused until a later
 registration indication), unless `ims_required = yes`.
 
+No SIM by `sim_timeout` (an empty tray, or an eUICC on sitd's stack with
+no profile enabled) is no failure (0.3.71): `sim_timeout` then only ends
+step 1's wait, and sitd logs one line, tells systemd it is ready
+("waiting for a SIM"), serves status (`sim: absent`, `waiting_for_sim:
+true`) and refuses dial, SMS and radio requests. It reads GET_SIM_STATUS
+every 30 s, and at once on IND_SIM_STATUS_CHANGED, without logging the
+replies, and sleeps up to 2 s at a time between; once the USIM is READY it
+runs the start-up above, as at boot, without a restart (and then starts
+the data fallback, which exits while sitd waits, if it is enabled). A
+PIN-, PUK- or network-locked card found while waiting is logged once with
+its advice, which the refused requests then give; sitd keeps waiting. Only
+sitd's own stack (`umts_ipc0`, logical slot 0) is watched: an eSIM profile
+enabled while the eUICC sits on the second stack (`umts_ipc1`, its place
+without a slot mapping) is not seen, and gives service only once sitd's
+stack carries the eUICC. During that late start-up (up to the SIM,
+registration and IMS timeouts) the loop is busy, as in a reconnect:
+clients wait, and the CLI and mmd give up after 25 s.
+
 ### 1.2 Safety
 
 - **No NV writes from Linux, by construction.** The RIL speaks only SIT on

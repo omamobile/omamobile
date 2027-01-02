@@ -38,7 +38,9 @@ requests but leaves the call active and never sends a release indication.
 --refuse-sms-ack answers the acknowledgement of an incoming SMS with ERROR.
 --control PATH is a datagram socket for tests: "ring" (an incoming IMS call),
 "remote-hangup" (the far end ends the current call), "sms" (one text
-message), "wap-push" (one MMS notification: an 8-bit SMS to port 2948).
+message), "wap-push" (one MMS notification: an 8-bit SMS to port 2948),
+"insert-sim" (after --no-sim: the USIM ready from then on, with
+IND_SIM_STATUS_CHANGED).
 
 The transcript is JSON lines: every message in and out, and a "violation"
 line for a request outside the RIL's allow-list, on the do-not-send list,
@@ -336,6 +338,11 @@ class Sim:
             self.incoming_sms()
         elif command == 'wap-push':
             self.wap_push()
+        elif command == 'insert-sim':
+            # A SIM after a --no-sim start (inserted, or an eSIM profile
+            # enabled): ready from now on, announced as the modem does.
+            self.a.no_sim = False
+            self.indicate(0x0210)
         else:
             self.log(violation='unknown control command', command=command)
 
