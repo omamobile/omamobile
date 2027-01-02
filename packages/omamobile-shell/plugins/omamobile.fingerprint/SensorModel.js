@@ -156,9 +156,20 @@ function fingerLabel(name) {
   return text.length > 0 ? text : "finger"
 }
 
+// The enrollment screen is capturing and squeekboard is up: fold it. The
+// keyboard covers the sensor and the bridge ignores every touch while it is
+// up, so an enrollment started over an app with a focused text field (focus
+// goes back to it when the polkit prompt closes, and squeekboard shows
+// again) never advanced. Only while enrolling: on the lock and in the
+// polkit prompt the keyboard is how the password is typed.
+function foldKeyboard(screenOpen, page, oskOpen) {
+  return screenOpen === true && page === "enrolling" && oskOpen === true
+}
+
 if (typeof module !== "undefined") {
   module.exports = { parse: parse, active: active, place: place,
                      enrollProgress: enrollProgress, enrollStage: enrollStage,
                      acquiredHint: acquiredHint, retryHint: retryHint, enrollText: enrollText,
-                     errorText: errorText, failureText: failureText, fingerLabel: fingerLabel }
+                     errorText: errorText, failureText: failureText, fingerLabel: fingerLabel,
+                     foldKeyboard: foldKeyboard }
 }

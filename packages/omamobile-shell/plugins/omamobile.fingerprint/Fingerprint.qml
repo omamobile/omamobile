@@ -190,6 +190,19 @@ Item {
   onOskOpenChanged: {
     if (oskOpen) Quickshell.execDetached(["touch", inhibitPath])
     else Quickshell.execDetached(["rm", "-f", inhibitPath])
+    foldKeyboardForSensor()
+  }
+
+  // While an enrollment captures, the keyboard has no business on screen:
+  // when the polkit prompt closes, keyboard focus goes back to the app under
+  // the screen, and a focused text field there brings squeekboard back over
+  // the sensor, where every touch is ignored (SensorModel.foldKeyboard).
+  // Fold it (SetVisible false, as the keyboard plugin does), and again if it
+  // comes back; the screen itself never takes the keyboard.
+  function foldKeyboardForSensor() {
+    if (SensorModel.foldKeyboard(screenOpen, page, oskOpen))
+      Quickshell.execDetached(["busctl", "--user", "call", "sm.puri.OSK0", "/sm/puri/OSK0",
+                               "sm.puri.OSK0", "SetVisible", "b", "false"])
   }
   Timer {
     interval: 5000
@@ -378,6 +391,8 @@ Item {
   property bool screenOpen: false
   // intro, waiting (polkit, claim), enrolling, done, error
   property string page: "intro"
+  onPageChanged: foldKeyboardForSensor()
+  onScreenOpenChanged: foldKeyboardForSensor()
   property var enrolledFingers: []
   property bool fingersKnown: false
   property bool sensorAvailable: true

@@ -481,6 +481,11 @@ if command -v node >/dev/null; then
   fi
   node test/bluetooth-model.js || fail "Bluetooth model"
   node test/sensor-model.js || fail "fingerprint sensor model"
+  # an enrollment folds the keyboard off the sensor, and only through the model's rule
+  grep -c 'SensorModel.foldKeyboard(screenOpen, page, oskOpen)' plugins/omamobile.fingerprint/Fingerprint.qml >/dev/null \
+    || fail "the enrollment screen folds the keyboard through SensorModel.foldKeyboard"
+  grep -c '"sm.puri.OSK0", "SetVisible", "b", "false"' plugins/omamobile.fingerprint/Fingerprint.qml >/dev/null \
+    || fail "the enrollment screen folds the keyboard with squeekboard's SetVisible false"
   node test/tiles-model.js || fail "quick-settings tile layout"
   node test/notifications-model.js >/dev/null || { node test/notifications-model.js; fail "notification shade model"; }
   node test/media-model.js >/dev/null || { node test/media-model.js; fail "the shade's media card model"; }

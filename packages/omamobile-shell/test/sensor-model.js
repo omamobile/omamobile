@@ -105,6 +105,16 @@ test("failures prefer the HAL's reason from this enrollment", () => {
   assert.strictEqual(M.fingerLabel("left-thumb"), "left thumb")
 })
 
+test("folds the keyboard only while an enrollment captures", () => {
+  assert.strictEqual(M.foldKeyboard(true, "enrolling", true), true)
+  assert.strictEqual(M.foldKeyboard(true, "enrolling", false), false)
+  // polkit's prompt (waiting) and the lock take the password on the keyboard
+  for (const page of ["intro", "waiting", "done", "error"])
+    assert.strictEqual(M.foldKeyboard(true, page, true), false, page)
+  assert.strictEqual(M.foldKeyboard(false, "enrolling", true), false)
+  assert.strictEqual(M.foldKeyboard(undefined, undefined, undefined), false)
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   try {
