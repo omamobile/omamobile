@@ -3,6 +3,196 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-1253. A `manifest.json` field a PR reinterprets is checked in every
+  reader of the manifest, the external installer first, because RELEASES §6
+  makes one manifest serve the shell installer, the desktop app and the web
+  page.** #1139 changed `install.product` to the bootloader's product name and
+  `tools/install-phone` followed, while omamobile-installer's `manifest.rs`
+  still requires `product == codename`. *Check:* `git diff <base> <head> --
+  tools/bundle-manifest | grep '^[-+].*"'` for changed keys or values, then
+  `gh api repos/omamobile/omamobile-installer/contents/core/src/manifest.rs
+  --jq .content | base64 -d | grep -n '<key>'`, and put "a new key, or a
+  change on both sides" to the maintainer. Extends L-791 and L-424. *From:*
+  #1139, round 71, 2026-11-28.
+- **L-1252. A package taken over from an upstream repository is checked for
+  that repository's rebuild triggers, not only its sources.** #1113 copied
+  Omarchy's quickshell PKGBUILD faithfully, but Omarchy's
+  `.omarchy/package.json` rebuilds it on every Qt change (`rebuild_on`, 14
+  rebuilds in five weeks) because it uses Qt's private API, while
+  `tools/build-packages` rebuilds only on a version change; with `[omamobile]`
+  first, the first Qt update would leave every phone on a stale build.
+  *Check:* for a PR that adds `packages/<p>/` "derived from" another
+  repository, read the upstream package's metadata (`gh api
+  repos/<r>/contents/<dir>/.omarchy`, an Arch `.SRCINFO` or `.nvchecker`, a
+  `rebuild_on`) and its recent `git log` for rebuild commits, and name what in
+  our build replaces each trigger; `vercmp` our version against upstream's
+  current one too. Extends L-1220 and L-959. *From:* #1113, round 71,
+  2026-11-28.
+- **L-1251. A comment or README line in a shared package that names a person's
+  rule as the authority for a default is a finding, whoever the person is.**
+  #1149's `StatusModel.js` called the cellular symbols one owner's rule, for
+  which "any new one needs his explicit say-so", in a file every phone ships.
+  *Check:* `git diff <base> <head> | grep -n -i "^+.*\(owner's
+  rule\|say-so\|his \(choice\|rule\)\|her \(choice\|rule\)\|my rule\)"` over
+  packages and docs; ask for the design and its reason instead, and put the
+  decision to the maintainer. Extends L-224 and L-31. *From:* #1149, round 71,
+  2026-11-28.
+- **L-1250. A patch that starts setting a standard desktop signal (logind's
+  `LockedHint` or `IdleHint`, the ScreenSaver interface) is grepped for its
+  readers in the app repositories, not only this one.** #1145's patch 0038
+  said nothing reads the hint without the new package; `omatel-agent` in the
+  omatel repository already reads it and hides SMS text while locked by
+  default, so the patch changes every phone with the phone apps. *Check:* `gh
+  repo list derekross` for the app repositories, a shallow clone of each into
+  the review folder and `grep -rn '<signal or property>'` (GitHub's code
+  search found nothing); name each reader's default in the review. Extends
+  L-1088 and L-1128. *From:* #1145, round 71, 2026-11-28.
+- **L-1249. A Mesa build that adds a driver can change the other drivers'
+  Vulkan binaries through the shared runtime, and the review names what
+  changes.** #1140's Turnip sets `with_bvh`, which links the
+  acceleration-structure and BVH code into the Vulkan runtime that every Mesa
+  Vulkan driver uses, so `vulkan-panfrost` on the Pixels changes although no
+  Mali source or option did; the GL side stays neutral because kmsro picks its
+  driver by the render node's name. *Check:* for each driver a Mesa PR adds,
+  `grep -n 'with_<driver>\|_drivers.contains' meson.build` in the pinned
+  tarball for switches it sets that other drivers' code reads (`with_bvh`,
+  `with_any_vk`, tool and layer switches), and read
+  `src/gallium/winsys/kmsro/drm/kmsro_drm_winsys.c` for how the render driver
+  is chosen. Extends L-60 and L-512. *From:* #1140, round 71, 2026-11-28.
+- **L-1205. An empty flag file a device package ships for another open PR's
+  unit is reviewed with that PR's `Condition*=` line, and the merge order is
+  written both ways.** #946's `power-profile-off` is read only by #1045's
+  `ConditionPathExists=!`; merged first it waits, merged second it leaves
+  husky one boot window with two writers of the same CPU limits. *Check:* `git
+  grep -n '<flag path>' origin/main <each open head>` for every reader, name
+  the default each reader takes without the file, and say in both reviews what
+  each order leaves on the device in between. Extends L-911 and L-639. *From:*
+  #946 with #1045, round 69, 2026-11-26.
+- **L-1204. When a device PR turns a guarded part on in its descriptor, the
+  guard's package is checked in the device package's `depends`, not only in
+  `ROOTFS_PACKAGES`, and the first owners are asked what their image had.**
+  #1005 enabled panther's speaker amplifiers by `DTB_OVERLAYS` and added
+  `omamobile-audio` (whose blacklist keeps the amplifier driver behind speaker
+  protection) only to `ROOTFS_PACKAGES` and `optdepends`, while main's
+  descriptor had no `ROOTFS_PACKAGES`, so no installed Pixel 7 had the guard.
+  *Check:* for each overlay a device PR adds to `DTB_OVERLAYS`, name the
+  module it lets autoload and `git grep -n 'blacklist <module>' origin/main --
+  packages`; the package that ships that line must be in the device package's
+  `depends=`. Extends L-442 and L-1125. *From:* #1005, round 69.
+- **L-1203. A shared default that a module parameter overrides at use time is
+  tested on the reference phone by writing the parameter, not by a kernel
+  push.** #120's whole change is the default of a 0644 `int0_mask` read at
+  every stream start; the 7 Pro kernel already had the code under it, so the
+  PR's behaviour on that phone was one `echo` away, while the review had
+  carried "needs a 7 Pro kernel with this commit" for 28 days. *Check:* when a
+  shared-driver commit changes only a `module_param` default, find where the
+  value is read (`grep -n '<param>'`), confirm the running kernel has the rest
+  of the code (`git merge-base --is-ancestor`), and write the phone test as
+  the parameter write, with the restore value. Extends L-858 and L-840.
+  *From:* kernel #120, round 69.
+- **L-1202. A brcmfmac condition widened from "the 4389 family" is checked
+  against every board's endpoint id, not only the reference phone's.** Kernel
+  #309's "chips on MSI are unchanged" missed the 9a's BCM4383
+  (`pci14e4,4449`), which the family helper doesn't include. *Check:* `git
+  grep -n 'pci14e4' github/omamobile -- arch/arm64/boot/dts/exynos/google/`
+  and map each id through `brcm_hw_ids.h` to the helper the new condition
+  uses. Extends L-464 and L-206. *From:* kernel #309, round 69, 2026-11-26.
+- **L-1201. A charger-driver PR written for one phone is grepped for its board
+  gate before its evidence is read, because the MAX77759 cell binds on four
+  boards, the reference phone first.** Kernel #298's CHGIN debounce and wakeup
+  source are in `max77759_init_irqhandler()` with no table lookup. *Check:*
+  `git grep -n '"maxim,max77759"' github/omamobile -- arch/` for the boards,
+  then for each new handler or PM call, the line that tests the board's data
+  (`chg->info`, the per-board table) above it; none means a reference-phone
+  change under §6.2. Extends L-997 and L-206. *From:* kernel #298, round 69,
+  2026-11-26.
+- **L-1163. An opt-in overlay that adds a node instead of only switching one
+  on is read against CONTRIBUTING §6.1, and a reserved-memory node is checked
+  for what it moves on every phone that boots the board without the overlay.**
+  #1028's overlay carries a 256 MiB pool that panther keeps in its board DTS;
+  added to the board always-on, it would have moved the 8 Pro's display pool
+  to the edge of its window on every phone, while `fdt_scan_reserved_mem()`
+  skips a child whose `status` is `disabled`, which gives the kernel-side node
+  at no cost. *Check:* `grep -n '{$' <overlay>` for node bodies that aren't
+  `&label` or `&{/path}` status flips; for a reserved-memory node, the boot
+  log's `Reserved memory:` lines with and without it, and `git grep -n
+  'device_is_available' drivers/of/of_reserved_mem.c`. Extends L-71, L-1060
+  and L-777. *From:* #1028, round 67, 2026-11-24.
+- **L-1129. A package file that is safe only on a fixed kernel is reviewed for
+  the phones whose kernel doesn't come with the package.** On the 7 Pro the
+  upower power-off drop-in and its kernel ship together; 8 Pro owners flash
+  their own kernels, so #997's "ready once a tag exists" leaves every owner on
+  an older kernel with a restart loop at 3 % that spends slot B's tries.
+  *Check:* for a device package change whose README says "needs kernel X",
+  `grep -n 'linux-omamobile\|KERNEL' device/<x>/device.conf
+  packages/omamobile-device-<x>/PKGBUILD` for whether the kernel reaches the
+  phone through a package; if not, ask what the package can read from the
+  running kernel, or put the gate to the maintainer. Extends L-1006 and L-868.
+  *From:* #997, round 66, 2026-11-23.
+- **L-1128. "Where daemon X runs" in a shared package is a list of phones, and
+  the reference phone is usually on it.** #996 described its new path as the
+  9a's, with "phones without sitd unchanged"; the 7 Pro starts sitd at every
+  boot, so it was the first phone reached, against its own plan's radio off/on
+  limit. *Check:* for a condition on a daemon, a file in `/run` or an
+  installed package, `git grep -n '<unit or file>' origin/main --
+  'packages/omamobile-device-*'` for the device packages that start or ship
+  it, and name the phones in the review. Extends L-989 and L-608. *From:*
+  #996, round 66, 2026-11-23.
+- **L-1127. Before calling a package "unprotected" by a removal guard, its
+  `Required By` is read through the image's meta-packages.** In #1015's review
+  the Phone, Messages and Camera apps matched neither the protected globs nor
+  Omarchy's defaults and read as removable; `omamobile-apps` depends on all
+  three, so the guard's "required by" refusal keeps them, and the finding
+  shrank to a hardening note. *Check:* for each package a guard's lists miss,
+  `git grep -n '<name>' origin/main -- 'packages/*/PKGBUILD'` for a `depends=`
+  that names it, and say which rule refuses it. Extends L-639 and L-442.
+  *From:* #1015 (a near miss in drafting), round 66, 2026-11-23.
+- **L-1094. A draft that adds a module for a device node is grepped on main
+  for another module of the same name or node.** #374's `aoc_tuning.py` in
+  `omamobile-modem-sit` and main's `aoc_tuning.py` in
+  `omamobile-speaker-tuning` both open the AoC's audio tuning node and its
+  bulk nodes, each with its own in-process lock or none; four rounds of
+  reviews never set the two side by side. *Check:* `git ls-tree -r --name-only
+  origin/main | grep '<basename>'` and `git grep -n '<device node>'
+  origin/main -- packages` for every new file that opens a `/dev` node; list
+  which packages a phone can have installed together, and ask for a shared
+  port or a sentence saying why they can't meet. Extends L-709, L-987 and
+  L-720. *From:* #374, round 64, 2026-11-21.
+- **L-1070. A unit ordered after a service that only one device package ships
+  is unordered everywhere else.** `omamobile-fp.service` relied on
+  `After=omamobile-aoc.service` to have Trusty's device; panther has no such
+  unit, so the ordering was empty there and a path condition raced udev.
+  *Check:* for each `After=` in a shared package's unit, `git ls-tree -r
+  origin/main packages | grep <unit>` and list the device packages without it.
+  Extends L-607. *From:* #903, round 63, 2026-11-20.
+- **L-1039. "It changes no driver" is not true of a hardening option: a config
+  line that adds run-time checks is a change to every driver the check covers,
+  and gets a boot on the reference phone with those drivers exercised.**
+  #939's four lines turn silent overruns in the AoC, CPIF and Trusty user-copy
+  paths into a `BUG()` at boot. *Check:* diff the built `.config` at base and
+  head; for each new `=y`, name what it does at run time and the failure it
+  produces (BUG, WARN, cost only), list our drivers on that path from the
+  base's own additions grepped for `copy_to_user` and the like, compare with
+  Google's `gki_defconfig`, and write the dmesg grep into the runbook. Extends
+  L-369, L-393 and L-51. *From:* #939, round 63, 2026-11-20.
+- **L-1038. A config line for an unmerged kernel PR is inert only until that
+  PR merges, so it is reviewed as "what does the first release kernel after
+  the merge do on each phone", and it merges after the kernel PR.** #938's two
+  symbols change nothing on the published kernel (identical `.config`), yet on
+  main they would have turned kernel #279's devfreq on for the Pixel 7 at the
+  next release without a decision here. *Check:* build `defconfig` plus the
+  fragment at base and head on `github/omamobile` and diff the `.config`; if
+  it is empty, read the kernel PR for how the driver binds on each board (an
+  MFD cell with a platform alias loads the module on the reference phone even
+  with no DT node; an OF-only alias behind a disabled node doesn't) and name
+  the phone that changes. Extends L-394, L-149 and L-50. *From:* #938 with
+  kernel #278 and #279, round 63, 2026-11-20.
+- **L-1019. A new tuning file or sensor helper is checked against every phone
+  that lists the same sensor model, not only the reference phone.** #934's
+  `imx481.yaml` serves one phone's ultrawide and another's telephoto. *Check:*
+  `git grep -n -i '<model>' origin/main -- device docs/DEVICES.md` for each
+  model a libcamera patch names. Extends L-534. *From:* #934, round 63,
+  2026-11-20.
 - **L-1014. A drop-in for a daemon every image has, shipped in a package only
   some images install, is named as a coverage question.** #942 fixes GeoClue's
   start in `omamobile-gnss`, which two device lists install, while GeoClue
@@ -224,172 +414,3 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
   'NetworkManager/conf.d' origin/main -- 'packages/*/install'` for siblings
   shipping the same key. Extends L-32, L-63 and L-492. *From:* #836, round 60,
   2026-11-17.
-- **L-808. A test that makes the prebuilt know a new option turns the merge
-  into a rebuild and a reference-phone change.** #874's `opts="$opts
-  --sensor"` fails `check()` on the build machine until the maintainer
-  rebuilds the fingerprint bridge, and the rebuilt bridge ships to every
-  phone. *Check:* when a PR touches `fingerprint/bridge` or a bionic source,
-  grep its `test/all` for the prebuilt assertions, and put "rebuild the
-  prebuilt, boot it on the 7 Pro" in the merge plan before the merge. Extends
-  L-268, L-310 and L-590. *From:* #874, round 60, 2026-11-17.
-- **L-803. A fix to a file that names a process or a path is reviewed through
-  every reader of that file, in every package, because each of them has been
-  failing closed.** #864 corrected the vendor runner's `ns.pid`;
-  omamobile-modem's stop-time NV capture, its `nv-overlay diff|capture` and
-  the overlay timer read the same file and returned quietly on a dead PID, so
-  the fix turns a never-run, safety-gated feature on with a GNSS package
-  update. *Check:* `git grep -n '<file name>\|<its variable>' origin/main --
-  packages tools`; for each reader write down what it did with the broken
-  value and what it will do with the right one; anything a plan gates behind
-  an attended runbook goes to the maintainer before merge. Extends L-623 and
-  L-413. *From:* #864 with issue #862, round 60, 2026-11-17.
-- **L-795. A configuration key that a second package starts reading is checked
-  against how its owner documents the default.** `omamobile-boot-update` says
-  of `SLOT=` "Absent means b"; #850 made the modem read a present `SLOT=b` as
-  "a format-2 install on B". *Check:* `git grep -n '<KEY>=' --
-  'packages/*/etc' 'packages/*/README.md' tools docs` for the owner's wording
-  and for every writer, then walk the new reader with the default written out
-  explicitly, on a phone installed the old way. Extends L-450 and L-608.
-  *From:* #850, round 60, 2026-11-17.
-- **L-791. A check added for a new format is looked for in the old format's
-  path too.** #848 put the image and allowlist checks inside the manifest's
-  format 2 branch while every shipped bundle is format 1. *Check:* for each
-  `if <new mode>:` block a PR adds to a manifest or plan writer, list the
-  checks inside it and ask which also hold for the mode every device uses
-  today. Extends L-608. *From:* #848, found by #841, round 60, 2026-11-17.
-- **L-760. A new `syscon`-only node in a shared SoC dtsi is neutral on sibling
-  boards, because a syscon regmap is made on first lookup, not at boot; say
-  that rather than asking for `disabled`.** L-465's request is for nodes that
-  bind a driver and touch registers at probe; kernel #243's
-  `google,zuma-vgpio2ap-sysreg` binds none. *Check:* the compatible list ends
-  in `syscon` and `git grep '"<compatible>"' drivers/` is empty, nothing on
-  the sibling references the label, and `clk-<soc>.c` has no gate for the
-  block. Narrows L-465. *From:* kernel #243, round 52, 2026-11-11.
-- **L-759. When the image's package list follows upstream's, every package a
-  new upstream version adds is read for its licence and against our held
-  migrations.** Omarchy 4.5's composed list adds `superwhisper-bin`
-  (`LicenseRef-proprietary`), and `owe` and Fcitx add-ons whose migrations we
-  hold on updated phones, so a fresh image would differ from an updated phone.
-  *Check:* compose both versions' lists with `omarchy_packages`, `comm` them,
-  `pacman -Si` each addition for `Licenses`, and grep `omarchy-migrate`'s hold
-  list; additions go to `rootfs/packages.omarchy-skip` or get a line saying
-  why not. Extends L-233 and L-584. *From:* #665 with #670 (commit review),
-  round 52, 2026-11-11.
-- **L-758. A fix for a base-system requirement that a new upstream version
-  enforces is checked for what delivers it to each phone before the pin
-  moves.** #437 fixed `/run`'s mode in the initramfs, which reaches a phone
-  only with new boot images and a reboot, and only the 7 Pro's device package
-  carries boot files; #670 then moved every phone to Omarchy 4.5, whose sudo
-  migration exits 1 on `/run` 1777 (issue #447). *Check:* for each such
-  requirement, name what delivers the fix to a release-installed phone and to
-  each device without packaged boot files; prefer a fix inside the transaction
-  (tmpfiles.d, the update's preflight). Extends L-500, L-442 and L-415.
-  *From:* #670 with #437 and #673 (commit review), round 52, 2026-11-11.
-- **L-732. A table keyed on the bootloader's scanout size is checked for a second board of that size on the same SoC, open PRs included.** Kernel #181 picks gs201's modes by 1080x2400, which is also the Pixel 7a's size (kernel #202). *Check:* list the panel sizes of every board on the SoC, merged and open, before accepting size as a key. Extends L-464 and L-104. *From:* kernel #181 with kernel #202, round 51, 2026-11-11.
-- **L-731. An opt-in shell feature is checked for the surfaces it maps with the option off.** #612's setting gates the dock tap, but its two full-screen Top-layer windows are `visible: true` on every phone. *Check:* grep the diff for `PanelWindow` and read each `visible:`; with the option off, `hyprctl layers` matches main's. Extends L-608 and L-491. *From:* #612, round 51, 2026-11-11.
-- **L-730. An unchanged open PR is re-read each round against what the base gained under it: new compatibles in its driver's match table, and merged code that touches its open points.** Kernel #232's sleep callbacks bound one SoC until the base gave `pcie-gs201-cp` the Pixel 9a's compatible; #556's "screen state runs on every phone" was a caution until main got the 9a's own start-up "screen on" and a modem unit that can start at boot. Neither diff had changed. *Check:* `git log <old base>..<base> -- <each touched file>`, `git grep -n compatible <base>:<file>`, and grep main for what each open point names. Extends L-423, L-206 and L-608. *From:* kernel #232, #556, round 51, 2026-11-11.
-- **L-705. A switch named after one feature that flips a shared daemon's
-  profile is read for what else the profile governs.** #629's "keyboard
-  haptics: off" set feedbackd's `silent` profile, which drops sound and
-  vibration for every event, and omatel rings calls through feedbackd.
-  *Check:* `git grep -n feedbackd origin/main -- 'packages/*/PKGBUILD'
-  packages/omamobile-shell`, and the app repositories, for the other consumers
-  before accepting a profile change. Extends L-462. *From:* #629, round 50.
-- **L-704. A new file directly under `device/<codename>/` is checked against
-  the names the build tools read by convention.** #565 added
-  `device/bluejay/kernel.config` as the record of one build; `bin/omamobile
-  kernel` merges that file into every non-release build, so its fixed
-  `CONFIG_LOCALVERSION` would have named every Bluejay kernel after the tested
-  one, defeating the helpers' `uname -r` pin. *Check:* `git grep -n
-  'device/\$DEVICE/' bin tools` for the file's name, and grep any fragment for
-  `LOCALVERSION`. Extends L-149 and L-337. *From:* #565, round 50.
-- **L-703. A once-only step keyed on a default value reaches every device that
-  still has the default, and "unchanged on the 7 Pro" covers the result, not
-  the mechanism.** #635's step matches scale `= 3` or `"auto"`, so the 8 Pro
-  would rescale at its next login; on the 7 Pro the scale stays 3 (71x155 mm,
-  also at ±2 mm) but the session gains a rewritten user file and a module run
-  at every reload. *Check:* a table of DEVICES.md's devices with each one's
-  input and result, and a list of the side effects that don't depend on the
-  result. Extends L-608 and L-299. *From:* #635, round 50.
-- **L-702. A status key rewritten for one phone's new capability is evaluated
-  with the other phones' object.** #626 changed `speaker` from "is the tegu
-  route" to `output == 'speaker'`, and `output` defaults to `speaker`
-  everywhere, so a 7 Pro earpiece call would report the loudspeaker; the test
-  used `MagicMock(tegu=True, …)` throughout. *Check:* build the reference
-  phone's object (`VoiceAudio.__new__` with `tegu = False`), diff `status()`
-  at base and head, and `git grep` the key's readers. Extends L-206 and L-608.
-  *From:* #626, round 50.
-- **L-701. Two starters that read one signal are compared for what each
-  clears.** #403's 7 Pro branch removes the counted `.refused-*` copies when
-  it finds the reboot note; the 9a's `omamobile-tegu-modem-up` (#372) removes
-  only the latch and the note, so a hang, a push and a second hang starts the
-  modem on one phone and holds it on the other. *Check:* `git grep` the
-  signal's path (`/var/lib/omamobile/deliberate-restart`) across `packages/`
-  and lay each reader's `rm` line side by side. Extends L-492 and L-444.
-  *From:* #403 with #372, round 50.
-- **L-669. A build-time switch that changes what an initramfs boots is checked
-  at the next consumer of the cached file.** #503's `OMAMOBILE_NFSROOT` is
-  validated in `cmd_initramfs`, but `images`, `flash` and `push` read
-  `initramfs.cpio.lz4` from `KERNEL_OUT` without knowing how it was built.
-  *Check:* for each new build input, name the cached artifact it lands in and
-  every command that reads it later, and ask for a visible line or a refusal
-  there. Extends L-282. *From:* #503, round 49, 2026-11-10.
-- **L-668. A fix that lets a new kind of input through the installer is
-  followed to the first boot.** #609 lets a lived-in root pass
-  `tools/install-phone`'s image check; the installer still writes
-  `firstboot.conf` into it, and firstboot's answer to an existing user is to
-  refuse and keep the file. *Check:* for each input an installer newly
-  accepts, name what each first-boot unit does with it
-  (`omamobile-firstboot`'s `validate`, the fingerprint runner's TD) and ask
-  for that boot's log. Extends L-451. *From:* #609, round 49, 2026-11-10.
-- **L-667. A new app is checked against the plan row for the app it
-  duplicates.** #611 added a Files app without mentioning that
-  `docs/TELEPHONY-APPS-PLAN.md` records "Files: reuse Nautilus", which sits in
-  Home's dock and serves the portal chooser. *Check:* `git grep -n -i "<the
-  app's role>" docs/*PLAN.md
-  packages/omamobile-shell/plugins/omamobile.home/HomeModel.js`, and the
-  `.desktop` `Name=` of what's installed; a duplicate name or a contradicted
-  plan row is the maintainer's decision before any code review. *From:* #611,
-  round 49, 2026-11-10.
-- **L-666. `~/.local/share/omarchy` is Omarchy's legacy root, not a free data
-  directory.** #610 put a browser profile (a login) under it;
-  `omarchy-upgrade-to-quattro` moves that directory to a `.bak` and replaces
-  it with a link to `/usr/share/omarchy`, and `omarchy-nvim-setup` reads it as
-  `OMARCHY_PATH`. *Check:* grep a PR's added lines for `share/omarchy`,
-  `config/omarchy` and `state/omarchy` paths it creates, then the signed
-  Omarchy package's `usr/bin` for the same path (`mv`, `rm`, `ln -sfn`, `-d`
-  tests); our own data goes under `omamobile/`. Extends L-32, L-227 and L-498.
-  *From:* #610, round 49, 2026-11-10.
-- **L-665. A shared-driver change accepted "by reading" in an early round is
-  re-checked against CONTRIBUTING §6.2 at the merge round, and "rare" is
-  traced to every caller.** Kernel #116's MIF restore passed round 29 as "one
-  ACPM read" when leaving 120 Hz; `gs_decon_crtc_atomic_disable` drops to 60
-  Hz first, so on the 7 Pro it runs at every screen-off, and it has never run
-  there. *Check:* list each ungated hunk on a reference-phone path, the
-  callers of its function and the user events that reach them, `git grep` the
-  clone's branches for its symbol, then run it or record the waiver. Extends
-  L-229, L-326 and L-342. *From:* kernel #116, round 49, 2026-11-10.
-- **L-328. Moving a CPIF watcher from open-per-poll to a held fd changes the
-  node's open count for the CP's lifetime; read open and release before
-  calling it neutral.** On our CPIF, `bootdump_open` runs `init_comm` (which
-  returns at once for SIT), `terminate_comm` is NULL, release purges the rx
-  queue on cbd's close, and a holder that never reads takes none of cbd's
-  frames, so #148 is neutral there by source. It still changes every phone's
-  modem profile, so cheetah gets a maintainer run first. *Check:* the iod's
-  open, release, poll and rx paths, and every reader of `iod->opened`. Extends
-  L-206. *From:* #148, round 29.
-- **L-327. A new `VENDOR_LIBS` entry in `extract-vendor-chroot` is unverified
-  until the extractor has run on a real image.** Every entry's NEEDED closure
-  is walked and any unresolved soname aborts the whole profile, so a GNSS-only
-  addition could take a phone's modem chroot down with it; #141's libraries
-  were copied by hand. *Check:* ask for one extractor run (its `==>` lines and
-  the new MANIFEST paths), or run it on a factory image we have; binder
-  clients often need `STUB_LIBS`. Extends L-29. *From:* #141, round 29.
-- **L-326. A "read-only, no-op on cheetah" `clk_get_rate()` on an ACPM clock
-  is a firmware call.** clk-acpm registers the gs201 and zumapro clocks with
-  `CLK_GET_RATE_NOCACHE` (gs101's aren't: corrected 2026-11-03, C-27), so
-  kernel #116's MIF restore adds one ACPM DVFS GET on cheetah at every drop
-  from 120 Hz, though it never writes there (MIF is already at its top
-  rate). *Check:* before calling a new `clk_get_rate()` on a shared path
-  free, read the provider's `flags` and `recalc_rate`, and put the call
-  count in the cheetah table. Extends L-111. *From:* kernel #116, round 29.

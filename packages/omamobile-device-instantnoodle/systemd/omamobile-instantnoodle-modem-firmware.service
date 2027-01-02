@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+# sdx55-sahara sends the modem its firmware, which has no flash of its own, over
+# /dev/wwan0sahara0. Stays, for a modem that restarts.
+# Started by omamobile-instantnoodle-modem.service's script only.
+[Unit]
+Description=Omamobile: firmware for the modem
+
+[Service]
+Type=exec
+Environment=R8Q_MEMDUMP_MODULE=/usr/lib/omamobile/instantnoodle/sdx55-memdump.py
+ExecStart=/usr/bin/python3 -B /usr/lib/omamobile/instantnoodle/sdx55-sahara -d /dev/wwan0sahara0 --probe 3 --wait 90 --idle 0 --dump-dir /run/omamobile-modem-crash/files
+RuntimeDirectory=omamobile-modem-crash
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+Restart=on-failure
+RestartSec=2
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

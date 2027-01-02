@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Bring-up only (DISPLAY-PLAN.md): hand the inner panel to gs-decon.
+ * The board file describes DSIM0, the ANA6707 and DECON0's buffers and
+ * leaves them, and the DPU and DISP clock controllers, disabled. Nothing
+ * here resets the panel or switches a rail; gs_dsim_cmd sends nothing
+ * until allow_tx is set, and gs_decon stage= in /etc/modprobe.d decides
+ * how much it takes over. The cover stays on simpledrm. Applied with
+ * fdtoverlay; the felix DTB is built with -@.
+ */
+/dts-v1/;
+/plugin/;
+
+&cmu_dpu {
+	status = "okay";
+};
+
+&cmu_disp {
+	status = "okay";
+};
+
+&dsi0 {
+	status = "okay";
+};
+
+&decon0 {
+	status = "okay";
+};

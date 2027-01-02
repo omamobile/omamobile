@@ -873,6 +873,7 @@ printf '[preferred]\ndefault=hyprland;gtk\norg.freedesktop.impl.portal.Secret=gn
 RUN_HOME=$hp run; RUN_HOME=$hp run
 grep -qx 'org.freedesktop.impl.portal.FileChooser=gnome;gtk' "$up" || fail "the user's portals file gets the phone's file chooser"
 grep -qx 'org.freedesktop.impl.portal.Access=omamobile;gtk' "$up" || fail "the user's portals file gets the phone's permission sheet"
+grep -qx 'org.freedesktop.impl.portal.AppChooser=gnome;gtk' "$up" || fail "the user's portals file gets the phone's Open With"
 grep -qx 'org.freedesktop.impl.portal.Secret=gnome-keyring' "$up" || fail "Omarchy's Secret line stays"
 [[ $(grep -c '^org.freedesktop.impl.portal.FileChooser=' "$up") == 1 ]] || fail "two logins add the file chooser once"
 [[ $(grep -c 'try-restart xdg-desktop-portal' "$hp/calls") == 1 ]] || fail "the portal restarts once, when lines were added"

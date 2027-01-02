@@ -63,13 +63,23 @@ for f in usr/bin/reboot-to \
          usr/lib/systemd/logind.conf.d/10-omamobile-lid.conf \
          usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf \
          usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf \
-         usr/lib/modprobe.d/omamobile-cover-touch.conf \
+         usr/lib/systemd/sleep.conf.d/10-omamobile.conf \
+         usr/lib/systemd/system-sleep/omamobile-felix-nfc \
+         usr/lib/modprobe.d/omamobile-max77759.conf \
+         usr/lib/modprobe.d/omamobile-charger.conf \
+         usr/lib/modprobe.d/omamobile-display.conf \
          usr/share/omamobile/device.conf \
          usr/share/omamobile/device-felix/version \
          usr/share/licenses/omamobile-device-felix/LICENSE \
          etc/pacman.d/omamobile-mirrorlist; do
   [[ -f $tmp/root/$f ]] || fail "install stages $f"
 done
+grep -qx 'MemorySleepMode=s2idle' "$tmp/root/usr/lib/systemd/sleep.conf.d/10-omamobile.conf" \
+  || fail "suspend must use s2idle: the kernel's default is deep, which gs201 can't wake from"
+[[ -x $tmp/root/usr/lib/systemd/system-sleep/omamobile-felix-nfc ]] || fail "the NFC sleep hook is not executable"
+bash -n vendor/systemd/system-sleep/omamobile-felix-nfc || fail "the NFC sleep hook parses"
+test/nfc-sleep || fail "test/nfc-sleep"
+pass "suspend is s2idle, and NFC's poll loop stops across it"
 grep -q 'KERNEL=="sda", MODE="0000"' "$tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules" \
   || fail "the whole-disk node is made inaccessible"
 grep -q 'ID_PART_ENTRY_NAME}!="userdata"' "$tmp/root/usr/lib/udev/rules.d/10-omamobile-storage.rules" \
@@ -92,9 +102,25 @@ grep -q '^HandlePowerKey=ignore$' "$power" \
   || fail "a short press must not power the phone off"
 grep -q '^HandlePowerKeyLongPress=ignore$' "$power" \
   || fail "the long press stays the PMIC reset"
-grep -q '^blacklist salixp$' \
-  "$tmp/root/usr/lib/modprobe.d/omamobile-cover-touch.conf" \
-  || fail "the cover touch reader must stay blacklisted from autoload"
+grep -rq 'salixp\|st_fst2\|st-fst2' "$tmp/root/usr/lib/modprobe.d" \
+  && fail "both touch drivers must load at boot"
+max="$tmp/root/usr/lib/modprobe.d/omamobile-max77759.conf"
+grep -q '^blacklist tcpci_maxim$' "$max" \
+  || fail "the Type-C port controller must not take over the USB link"
+grep -q '^blacklist gpio_max77759$' "$max" \
+  || fail "the MAX77759 GPIO cell stays out"
+grep -q 'blacklist max77759_charger' "$max" \
+  && fail "the charger loads at boot with its policy"
+chg="$tmp/root/usr/lib/modprobe.d/omamobile-charger.conf"
+grep -q '^options max77759_charger default_ilim_ua=500000 temp_guard=1 guard_psy2=max1720x$' "$chg" \
+  || fail "the charger keeps charging at 500 mA with the temperature guard on both cells"
+grep -q '^softdep max77759_charger pre: max17042_battery max1720x_battery$' "$chg" \
+  || fail "both gauges load before the charger"
+disp="$tmp/root/usr/lib/modprobe.d/omamobile-display.conf"
+grep -q '^options gs_dsim_cmd allow_tx=1$' "$disp" \
+  || fail "the inner panel takes brightness over DSI"
+grep -q '^options gs_decon screen_off=2$' "$disp" \
+  || fail "screen off masks DECON0's trigger and puts the panel to sleep"
 grep -q '^PACKAGE=omamobile-device-felix$' "$tmp/root/usr/share/omamobile/device.conf" \
   || fail "the installed descriptor is felix"
 for absent in usr/bin/omamobile-boot-success usr/bin/omamobile-bootctl \

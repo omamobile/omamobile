@@ -310,7 +310,7 @@ The fresh backup is taken after that, from Linux on slot B, read-only, of `efs`,
 
 ### 9. Request the attention line
 
-Not run. Held. Not before stock is back on slot A and a fresh backup is taken after that boot. Written 2026-10-25, before any boot, for agreement first. Do not run until that agreement is in the review. The cover refresh oneshot is still installed. This step either disables it for that boot or lists it as the second change. The code that requests `gpa6-7` is not in #48. This step does not name a head. The boot, when agreed, is a `bin/omamobile push` of the head that contains that request, plus `tools/phone-smoke`. It is not a module built beside another release. The same slot rule as step 8 applies: read `androidboot.slot_suffix` from `/proc/bootconfig` before the reboot, and do not reboot unless it is B. If the phone comes back on A, do not load drivers. Enter fastboot with the buttons and run `fastboot -s <serial> --set-active=b`. That restores the retry count and does not mark the slot successful.
+Passed, 2027-01-01, agreed by the owner (see Results). Written 2026-10-25, before any boot, for agreement first. The cover refresh oneshot is still installed. This step either disables it for that boot or lists it as the second change. The code that requests `gpa6-7` is not in #48. This step does not name a head. The boot, when agreed, is a `bin/omamobile push` of the head that contains that request, plus `tools/phone-smoke`. It is not a module built beside another release. The same slot rule as step 8 applies: read `androidboot.slot_suffix` from `/proc/bootconfig` before the reboot, and do not reboot unless it is B. If the phone comes back on A, do not load drivers. Enter fastboot with the buttons and run `fastboot -s <serial> --set-active=b`. That restores the retry count and does not mark the slot successful.
 
 Start a kmsg stream to the laptop first, the same way as step 8, and confirm both cluster watchdogs are inactive before any load. That check is not a reset. Load the mailbox, the ACPM protocol, and `sec-acpm` before any timer, if they are not already loaded from step 8. Save `regulator_summary` after `sec-acpm` and before the attention module. Arm the same feeder as step 8. If it does not arm, stop. Then arm a dead-man: `systemd-run --unit=salixp-deadman --on-active=90` that unbinds `salixp` and does not leave the IRQ requested. Load the module that requests attention. Confirm with `tools/phone-ssh --fresh true`, and only then stop the dead-man and magic-close the feeder. If the confirmation does not arrive, leave both armed. An unbind cannot undo a hang. The feeder is the reset if the phone stops answering. The step is attended. The log stream is the record of that.
 
@@ -325,6 +325,39 @@ The driver may request `gpa6-7` only after controller-ready, and only level-low,
 **Risk:** a level-low line that sits low storms the interrupt. The dead-man is the bound on that.
 
 ## Results
+
+2027-01-01. Step 9 on the second Fold, agreed by its owner. Release `7.3.0-rc6-omamobile-push1-g54722bfdf05f` (kernel branch `omamobile-felix-display`, "Input: salixp: report through the attention line", signed off as `1709bcd70`; the enable is `567a0dbb7`), with `cover-touch` in both DTB copies and `salixp` blacklisted. The NV partitions matched the 2027-01-01 backup before the boot.
+
+- **The change:** SALIXP requests `gpa6-7` level-low after the scan echo (`IRQF_NO_AUTOEN`, enabled once requested), and its thread drains the FIFO as the poll did. Stock's ftm5 (`touch/ftm5/`, tag `android-14.0.0_r0.102`) enables the line only on the host side after sense on; `ADDR_IER` is defined in `ftsHardware.h` and never written, so nothing new is sent to the controller. 100 empty interrupts in a row mask the line and fall back to the poll. ALIX keeps the poll.
+- **The load:** both cluster watchdogs inactive, the kmsg stream, the feeder and the 90 s dead-man armed, then `modprobe salixp`. A fresh SSH login answered, and both were stopped. The probe lines were step 8's, with `sense echo yes events 3`.
+- **The line:** 1 interrupt at the load, then 0 in 10 s untouched. 166 interrupts for 9 s of sliding, with touch events from the thread, then 0 in 5 s after the lift. The fallback never fired. Only `vdd-outer-ts` and `avdd-outer-ts` gained a user. No UFS error-handler line.
+- **Default on:** "gs201-felix: enable the cover touch" (`geb4944049e05`) and `omamobile-device-felix` 0.1.16 (no `salixp` blacklist), no overlay: both touchscreens registered at boot, and each took 0 interrupts in 10 s untouched.
+- **Hyprland aborted once** in `CInputManager::onTouchMove`, about 4 s after the first cover touches, just after modesetting both outputs. Not reproduced in four tries: touching in DPMS off, folding and unfolding while touching, and quick power presses. Its restarts then failed ([NOTES](NOTES.md)).
+
+2026-12-31. Step 8 on a second Fold, the one installed by `tools/install-phone` that day ([NOTES](NOTES.md)). Stock CP4A.261205.008.B2 on slot A, a backup taken before this boot. Release `7.3.0-rc6-omamobile-push1-g3f8b3272b8b2`, `salixp.c` blob `1e081065`. Since `c1752a85`, the echo window is stock's 2.5 s and there is a separately matched ALIX variant; the SALIXP path sends the same four things and still requests no interrupt. Only `vendor_kernel_boot` differed from the installed set: both DTB copies carry `cover-touch`. Three things differ from the 2026-10-26 run:
+
+- **The write.** `bin/omamobile flash` from the bootloader, not `push`, because its `--set-active=b` restores slot B's three tries. `reboot-to bootloader` was ignored and spent a try (`slot-retry-count:b` 1). Power + Volume Down held 20 s did nothing. Power + Volume Up, then Volume Down, reached fastboot.
+- **The PMIC binds at boot.** `sec_acpm` and the ACPM protocol are built in now, so S2MPG12 bound at boot, with no hand-load. Both cover rails registered with 0 users and stayed at 0 past the unused-rail cleanup. The before snapshot was taken at 44 s.
+- **The PMIC interrupt stormed.** GIC SPI 72 (`s2mpg12-pmic`, hwirq 104) went unhandled by `regmap_irq_thread`, and the kernel disabled it at 13.7 s after 100001 interrupts. Its RTC registered and set the clock. No UFS error-handler line, and nothing else changed. A felix boot without the overlay does not bind this PMIC. Cheetah's node stays disabled for the same reason.
+
+Both cluster watchdogs were inactive. The kmsg stream ran first. Then the feeder, then the 90 s dead-man, then `modprobe salixp`. A fresh SSH login answered, and the dead-man and the feeder (magic close) were stopped.
+
+```
+salixp spi0.0: chip id 36 40
+salixp spi0.0: crc status 00 raw c0
+salixp spi0.0: sysinfo header a5 id 01
+salixp spi0.0: sysinfo fw 0003 cxver ffff
+salixp spi0.0: sysinfo afe cfg 02 cx 02 panel 02
+salixp spi0.0: sysinfo mp flag a5
+salixp spi0.0: cx poll ready yes config-crc no cx-crc no panel-crc no events 1
+salixp spi0.0: status 43 05 01 00 00 00 00 01
+salixp spi0.0: sense echo yes events 2
+salixp spi0.0: touch event 13 slot 0
+```
+
+The same values as the first Fold. udev tagged `SALIXP Touchscreen` as a touchscreen, and Hyprland listed it as a touch device. On the cover, the owner's taps, a slide and typing on the on-screen keyboard all worked, with no change to the shell. No `salixp` interrupt. No flash write. In the rail diff, only `vdd-outer-ts` and `avdd-outer-ts` gained a user (`spi0.0-vdd`, `spi0.0-avdd`). The driver was left bound. Slot B was not marked successful.
+
+The PMIC interrupt storm is fixed in a later boot the same day: the sub-PMIC (S2MPG13) shared the line with a pending source, and the fix masks it when the S2MPG13 binds ([NOTES](NOTES.md)). On that boot the touch gates gave the same lines, the rail diff was the same two rails, and the lock's password field took the on-screen keyboard after `omamobile-omarchy` 0.1.78.
 
 2026-10-26. Step 8. Slot B boot of published head `aa42f8a8c`, `salixp.c` blob `c1752a85`, release `7.3.0-rc6-omamobile-push1-gaa42f8a8c1bf`. Not marked successful. The first reboot stayed on slot A because `reboot-to` boots the current slot and does not switch slots. Slot A is another Omarchy install, not GrapheneOS. SSH came back. Nothing was loaded. There was no lock screen and no offer to reset `userdata`. The buttons entered fastboot. `fastboot --set-active=b` restored the retries from 1 to 3. No second image write. `salixp` stayed blacklisted and was loaded from that release after the mailbox, the ACPM protocol, and `sec-acpm`. Both cluster watchdogs were already inactive. The feeder and the 90 s dead-man were armed before the load, a new SSH login answered, and both were then stopped. The dead-man did not fire.
 

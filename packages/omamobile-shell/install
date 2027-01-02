@@ -75,6 +75,8 @@ ln -sfn ../omamobile-weather.timer "$destination/usr/lib/systemd/user/graphical-
 # The file chooser: xdg-desktop-portal-gnome on plain Wayland (its drop-in).
 install -Dm644 systemd/user/xdg-desktop-portal-gnome-omamobile.conf \
   "$destination/usr/lib/systemd/user/xdg-desktop-portal-gnome.service.d/omamobile.conf"
+# And its "Open With" at phone width (the drop-in names these files).
+install -Dm644 -t "$destination/usr/share/omamobile/portal/gnome" portal/gnome/*.ui
 install -Dm644 polkit/49-omamobile-admin-self.rules "$destination/usr/share/polkit-1/rules.d/49-omamobile-admin-self.rules"
 install -Dm644 applications/omamobile-agent.desktop "$destination/usr/share/applications/omamobile-agent.desktop"
 install -Dm644 applications/omamobile-open-intent.desktop "$destination/usr/share/applications/omamobile-open-intent.desktop"

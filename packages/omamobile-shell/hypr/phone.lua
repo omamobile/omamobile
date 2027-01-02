@@ -43,6 +43,9 @@ hl.window_rule({
 -- bar and the on-screen keyboard, like a phone sheet. After the modal rule,
 -- so a modal chooser is a sheet too. Nautilus's own windows tile anyway.
 hl.window_rule({ match = { class = "^org.gnome.Nautilus$" }, float = false, maximize = true })
+-- "Open With" from the same portal: floating it is 406 px wide, cut off at both
+-- edges of a 360 px screen.
+hl.window_rule({ match = { class = "^xdg-desktop-portal-gnome$" }, float = false, maximize = true })
 -- Omarchy's own terminals: the install and setup screens (Install > AI >
 -- Dictation and the rest open omarchy-launch-floating-terminal-with-
 -- presentation, app-id org.omarchy.terminal, title Omarchy), btop, its bash

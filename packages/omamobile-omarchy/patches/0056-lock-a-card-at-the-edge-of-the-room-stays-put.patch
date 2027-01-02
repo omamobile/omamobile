@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT
+# Lock: a card that just doesn't fit no longer flickers.
+#
+# The glance shows as many notification cards as fit above its hint and
+# measures each card to decide (refit). A card's icon slot is 40 px high
+# while it is visible and 0 otherwise, and in a hidden card it is not
+# visible: where the icon is taller than the text, a hidden card measures
+# shorter than the same card on screen. When it fitted by the one height but
+# not by the other, it was shown, measured, hidden, measured and shown again
+# without end: it flickered and the shell used 68 % of a core on an idle
+# lock (Pixel 6a, two texts, the hint above the fingerprint sensor).
+# A hidden card now counts with its height from when it was last on screen.
+# Closing an opened card forgets that height: it was the open card's.
+#
+# Against Omarchy 4.5.0-3, after 0023, 0027, 0029, 0038 and 0039.
+
+diff --git i/shell/plugins/lock/LockGlance.qml w/shell/plugins/lock/LockGlance.qml
+--- i/shell/plugins/lock/LockGlance.qml
++++ w/shell/plugins/lock/LockGlance.qml
+@@ -153,7 +153,9 @@
+     for (var i = 0; i < cardsRepeater.count; i++) {
+       var item = cardsRepeater.itemAt(i)
+       if (!item) break
+-      var h = item.implicitHeight + (n > 0 ? gap : 0)
++      // A hidden card's own rows are hidden too, so it measures shorter than
++      // it will be: judged by that, one at the edge came and went forever.
++      var h = Math.max(item.implicitHeight, item.visible ? 0 : item.shownHeight) + (n > 0 ? gap : 0)
+       var needMore = i + 1 < cards.length
+       if (used + h + (needMore ? moreHeight : 0) > avail) break
+       used += h
+@@ -537,7 +539,13 @@
+               // finishSwipe from patch 0017 decides) is forgotten.
+               onCardClicked: glance.toggleCard(modelData.file)
+               onCloseRequested: glance.dismiss(modelData.file)
+-              onImplicitHeightChanged: Qt.callLater(glance.refit)
++              // Its height when last on screen (refit)
++              property real shownHeight: 0
++              onImplicitHeightChanged: {
++                if (visible) shownHeight = implicitHeight
++                Qt.callLater(glance.refit)
++              }
++              onOpenChanged: if (!open) shownHeight = 0
+             }
+           }
+ 

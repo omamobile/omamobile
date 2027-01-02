@@ -25,6 +25,8 @@ cp -r "$shell/plugins/lock" "$shell/plugins/notifications" "$work/plugins/"
 mkdir -p "$work/plugins/services"
 cp -r "$shell/plugins/services/media" "$work/plugins/services/"
 cp "$here/lock-glance.qml" "$work/tst_lock_glance.qml"
+# An app icon that loads (1x1), for the card heights (patch 0056)
+base64 -d > "$work/home/icon.png" <<<'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 if ! grep -q "notifications/quiet.json" "$shell/plugins/lock/LockGlance.qml"; then
   sed -i "s|notifications/quiet.json|notifications.json|g" "$work/tst_lock_glance.qml"
 fi

@@ -65,6 +65,32 @@ test("finger speed counts the last 100 ms only", () => {
   assert.deepStrictEqual(H.addSample([], 5, 7), L.addSample([], 5, 7))
 })
 
+test("a drag reuses only expired points and keeps the 200 ms boundary", () => {
+  const samples = []
+  H.addSampleInPlace(samples, 0, 10)
+  const first = samples[0]
+  H.addSampleInPlace(samples, 200, 20)
+  assert.deepStrictEqual(samples, [{ t: 0, pos: 10 }, { t: 200, pos: 20 }])
+  const second = samples[1]
+  H.addSampleInPlace(samples, 201, 30)
+  assert.strictEqual(samples[0], second)
+  assert.strictEqual(samples[1], first)
+  assert.deepStrictEqual(samples, [{ t: 200, pos: 20 }, { t: 201, pos: 30 }])
+  H.addSampleInPlace(samples, 402, 40)
+  assert.deepStrictEqual(samples, [{ t: 402, pos: 40 }])
+})
+
+test("in-place samples match addSample through a pause and a clock reversal", () => {
+  const samples = []
+  let reference = []
+  for (const [pos, t] of [0, 80, 60, 60, 270, 280, 300, 600].entries()) {
+    H.addSampleInPlace(samples, t, pos)
+    reference = H.addSample(reference, t, pos)
+    assert.deepStrictEqual(samples, reference)
+    assert.strictEqual(H.speedOf(samples, t), H.speedOf(reference, t))
+  }
+})
+
 test("the drawer opens on a flick up or a quarter of the way", () => {
   assert.ok(L.drawerEndsOpen(0.05, -L.DRAWER_FLING, false), "a short flick up")
   assert.ok(!L.drawerEndsOpen(0.9, L.DRAWER_FLING, false), "a flick down wins")

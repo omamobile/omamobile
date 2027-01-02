@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Build muyu's RAM-only first-light image. It never touches a tablet.
+#   KDIR=<linux tree with sm8635-xiaomi-muyu.dts> OUT=<work dir> device/muyu/chainload/build
+# Needs the kernel's build tools (set CROSS_COMPILE unless the host is aarch64),
+# bc, python3 and mkbootimg. For tests: STAGE1_ARGS, STAGE2_ARGS, STAGE2_DTB,
+# STAGE2_INITRD, and STAGE1_CONFIG and STAGE2_CONFIG, files with more options.
+set -euo pipefail
+S=$(cd "$(dirname "$0")" && pwd); TOP=$(cd "$S/../../.." && pwd)
+K=$(cd "${KDIR:?set KDIR to the kernel tree}" && pwd)
+mkdir -p "${OUT:?set OUT to a work directory}"; W=$(cd "$OUT" && pwd)
+O=$W/stage2; O1=$W/stage1; X=$W/alpine; D=$W/image; J=${JOBS:-$(nproc)}
+STAGE2_ARGS=${STAGE2_ARGS:-"rdinit=/init panic=60 ignore_loglevel logo.nologo fbcon=font:TER16x32 console=tty0"}
+V=3.24.2; SUM=9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773
+export ARCH=arm64
+mkdir -p "$O" "$O1" "$X" "$D" "$W/dl"; cd "$K"
+
+# Neither kernel may have a driver for the storage
+no_storage() {
+  local c
+  for c in SCSI MMC SCSI_UFSHCD BLK_DEV_NVME ATA MTD; do
+    if grep -q "^CONFIG_$c=" "$2"; then echo "$1: storage option $c is on" >&2; exit 1; fi
+  done
+}
+
+# Stage 2's kernel: defconfig without other vendors, modules or any storage driver.
+# Made again when this script or STAGE2_CONFIG has changed.
+C=$(cat "$S/build" ${STAGE2_CONFIG:+"$STAGE2_CONFIG"} | sha256sum)
+if [ "$(cat "$O/.configured" 2>/dev/null)" != "$C" ]; then
+  make -s O="$O" defconfig
+  for a in $(grep -oE '^CONFIG_ARCH_[A-Z0-9_]+=y' "$O/.config" | sed 's/CONFIG_//;s/=y//'); do
+    if [ "$a" != ARCH_QCOM ] && grep -qE "^(menu)?config $a\$" arch/arm64/Kconfig.platforms; then
+      scripts/config --file "$O/.config" -d "$a"
+    fi
+  done
+  make -s O="$O" olddefconfig; make -s O="$O" mod2noconfig
+  scripts/config --file "$O/.config" -k -d SCSI -d ATA -d MMC -d BLK_DEV_NVME -d MTD -d USB_STORAGE \
+    -d DEBUG_INFO_BTF -e DEBUG_INFO_NONE -e PINCTRL_SM8635 -e SM_GCC_8635 -e SM_TCSRCC_8650 \
+    -e INTERCONNECT_QCOM_SM8635 -e QCOM_LLCC -e PHY_SNPS_EUSB2 -e PHY_QCOM_EUSB2_REPEATER \
+    -e DRM -d DRM_SIMPLEDRM -e FB -e FB_SIMPLE -e FRAMEBUFFER_CONSOLE -e FONTS -e FONT_8x16 -e FONT_TER16x32 \
+    -e LOGO -e PSTORE -e PSTORE_RAM -e PSTORE_CONSOLE -e BLK_DEV_INITRD -e RD_GZIP -e DEVTMPFS -e TMPFS \
+    -e MAGIC_SYSRQ --set-str LOCALVERSION -muyu-m1 -d LOCALVERSION_AUTO
+  [ -z "${STAGE2_CONFIG:-}" ] || cat "$STAGE2_CONFIG" >> "$O/.config"
+  make -s O="$O" olddefconfig; echo "$C" > "$O/.configured"
+fi
+no_storage "stage 2" "$O/.config"
+for c in PINCTRL_SM8635 SM_GCC_8635 SM_TCSRCC_8650 INTERCONNECT_QCOM_SM8635 QCOM_LLCC PHY_SNPS_EUSB2 \
+  FB_SIMPLE FRAMEBUFFER_CONSOLE FONT_TER16x32 PSTORE_RAM BLK_DEV_INITRD RD_GZIP; do
+  grep -q "^CONFIG_$c=y" "$O/.config" || { echo "missing $c" >&2; exit 1; }
+done
+make -s O="$O" -j"$J" Image qcom/sm8635-xiaomi-muyu.dtb
+
+# Alpine's static busybox, kexec, and fdtget and fdtput
+T=$W/dl/root.tar.gz
+[ -f "$T" ] || curl -fsSL -o "$T" "https://dl-cdn.alpinelinux.org/alpine/v${V%.*}/releases/aarch64/alpine-minirootfs-$V-aarch64.tar.gz"
+echo "$SUM  $T" | sha256sum -c --quiet
+if [ ! -f "$X/.unpacked" ]; then
+  tar -xzf "$T" -C "$X"
+  A=$(python3 -I "$TOP/tools/alpine-fetch.py" "$V" "$W/dl/apks" busybox-static kexec-tools dtc)
+  for a in $A; do tar -xzf "$a" -C "$X" --warning=no-unknown-keyword --exclude=.PKGINFO --exclude='.SIGN.*'; done
+  touch "$X/.unpacked"
+fi
+lib() { readlink -f "$(find "$X/usr/lib" "$X/lib" -name "$1" | sed -n 1p)"; }
+
+cat > "$D/list2" <<L
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/tty0 0620 0 0 c 4 0
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /bin 0755 0 0
+file /bin/busybox $X/bin/busybox.static 0755 0 0
+file /init $S/stage2-init 0755 0 0
+L
+"$O/usr/gen_init_cpio" "$D/list2" > "$D/initrd"; gzip -9nf "$D/initrd"
+echo "$STAGE2_ARGS" > "$D/cmdline"
+cat > "$D/list1" <<L
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+nod /dev/kmsg 0600 0 0 c 1 11
+nod /dev/null 0666 0 0 c 1 3
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /t 0755 0 0
+dir /c 0755 0 0
+dir /c/lib 0755 0 0
+file /c/busybox $X/bin/busybox.static 0755 0 0
+file /c/init $S/stage1-init 0755 0 0
+file /c/kexec $X/usr/sbin/kexec 0755 0 0
+file /c/fdtget $X/usr/bin/fdtget 0755 0 0
+file /c/fdtput $X/usr/bin/fdtput 0755 0 0
+file /c/lib/ld-musl-aarch64.so.1 $X/lib/ld-musl-aarch64.so.1 0755 0 0
+file /c/lib/libz.so.1 $(lib 'libz.so.1*') 0644 0 0
+file /c/lib/liblzma.so.5 $(lib 'liblzma.so.5*') 0644 0 0
+file /c/lib/libzstd.so.1 $(lib 'libzstd.so.1*') 0644 0 0
+file /c/lib/libfdt.so.1 $(lib 'libfdt.so.1*') 0644 0 0
+slink /c/lib/libc.musl-aarch64.so.1 ld-musl-aarch64.so.1 0777 0 0
+file /c/Image $O/arch/arm64/boot/Image 0644 0 0
+file /c/stage2.dtb ${STAGE2_DTB:-$O/arch/arm64/boot/dts/qcom/sm8635-xiaomi-muyu.dtb} 0644 0 0
+file /c/initrd ${STAGE2_INITRD:-$D/initrd.gz} 0644 0 0
+file /c/cmdline $D/cmdline 0644 0 0
+L
+# Stage 1: a kernel with nothing in it but the files above. One CPU is enough,
+# and stage 2 finds the others as the firmware left them. No LPIs: a GIC that
+# has turned them on gives stage 2 no clean ITS.
+cat "$S/stage1.config" ${STAGE1_CONFIG:+"$STAGE1_CONFIG"} - > "$D/stage1.config" <<L
+CONFIG_INITRAMFS_SOURCE="$D/list1"
+CONFIG_CMDLINE="rdinit=/c/init nr_cpus=1 panic=10 irqchip.gicv3_nolpi=1 ${STAGE1_ARGS:-}"
+L
+make -s O="$O1" KCONFIG_ALLCONFIG="$D/stage1.config" allnoconfig
+while IFS= read -r l; do
+  case $l in CONFIG_*) grep -qxF -- "$l" "$O1/.config" || { echo "stage 1: not set as asked: $l" >&2; exit 1; } ;; esac
+done < "$D/stage1.config"
+no_storage "stage 1" "$O1/.config"
+make -s O="$O1" -j"$J" Image
+# OS version and patch level as in stock's boot image
+mkbootimg --header_version 4 --kernel "$O1/arch/arm64/boot/Image" --os_version 14.0.0 --os_patch_level 2025-08 -o "$D/boot.img"
+echo "RAM only, never flash it: $D/boot.img"; sha256sum "$D/boot.img"

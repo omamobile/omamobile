@@ -1,0 +1,51 @@
+diff --git a/interfaces/Imsd-Messages.cppm b/interfaces/Imsd-Messages.cppm
+index 5500ed1..9e7141f 100644
+--- a/interfaces/Imsd-Messages.cppm
++++ b/interfaces/Imsd-Messages.cppm
+@@ -189,25 +189,24 @@ export namespace imsd::msg {
+         return false;
+     }
+ 
+-    // Map a dialled string to a Request-URI (imscall.ruri_for): E.164/national
+-    // numbers become user=phone SIP URIs at the home domain; a bare short code
+-    // gets phone-context.
++    // Map a dialled string to a Request-URI (imscall.ruri_for): international
++    // numbers (+ or 00) become user=phone SIP URIs at the home domain; any
++    // other string (national numbers without a country code, short codes) gets
++    // phone-context without guessing a country code.
+     inline std::string RuriFor(std::string_view target, std::string_view domain) {
+         std::string t;
+         for (char ch : target)
+             if (ch != ' ') t.push_back(ch);
+         if (t.starts_with("+")) return std::format("sip:{}@{};user=phone", t, domain);
+         if (t.starts_with("00")) return std::format("sip:+{}@{};user=phone", t.substr(2), domain);
+-        if (t.starts_with("0") && t.size() >= 9) return std::format("sip:+31{}@{};user=phone", t.substr(1), domain);
+         return std::format("sip:{};phone-context={}@{};user=phone", t, domain, domain);
+     }
+ 
+     // The service centre's PSI a submission is addressed to (TS 24.341
+     // 5.3.1.2 NOTE 1: the SC's E.164 number as a SIP URI with user=phone,
+     // or a tel URI; the home domain as its host is imsd's choice). Only an
+-    // international number makes one — RuriFor's
+-    // dialled-number guess (a trunk 0 is Dutch) has no place here; a
+-    // service centre in another form is nullopt, and the caller says so.
++    // international number makes one; a service centre in another form is
++    // nullopt, and the caller says so.
+     inline std::optional<std::string> ScPsi(std::string_view e164, std::string_view domain) {
+         if (e164.size() < 2 || e164[0] != '+') return std::nullopt;
+         for (char ch : e164.substr(1))
+diff --git a/tests/Messages/main.cpp b/tests/Messages/main.cpp
+index 36103f4..60a56fe 100644
+--- a/tests/Messages/main.cpp
++++ b/tests/Messages/main.cpp
+@@ -292,7 +292,9 @@ int main() {
+     // ---- RuriFor variants
+     Eq(RuriFor("1233", c.id.domain), "sip:1233;phone-context=ims.mnc001.mcc001.3gppnetwork.org@ims.mnc001.mcc001.3gppnetwork.org;user=phone", "ruri short code");
+     Eq(RuriFor("+31612345678", c.id.domain), "sip:+31612345678@ims.mnc001.mcc001.3gppnetwork.org;user=phone", "ruri E.164");
+-    Eq(RuriFor("0612345678", c.id.domain), "sip:+31612345678@ims.mnc001.mcc001.3gppnetwork.org;user=phone", "ruri Dutch national");
++    Eq(RuriFor("07700 900123", c.id.domain), "sip:07700900123;phone-context=ims.mnc001.mcc001.3gppnetwork.org@ims.mnc001.mcc001.3gppnetwork.org;user=phone", "ruri UK national is not rewritten to +31");
++    Eq(RuriFor("+447700900123", c.id.domain), "sip:+447700900123@ims.mnc001.mcc001.3gppnetwork.org;user=phone", "ruri UK E.164");
++    Eq(RuriFor("0612345678", c.id.domain), "sip:0612345678;phone-context=ims.mnc001.mcc001.3gppnetwork.org@ims.mnc001.mcc001.3gppnetwork.org;user=phone", "ruri 0-prefixed national keeps phone-context");
+     Eq(RuriFor("0031612345678", c.id.domain), "sip:+31612345678@ims.mnc001.mcc001.3gppnetwork.org;user=phone", "ruri 00 intl");
+     // ---- ScPsi: the service centre's PSI is its international number, never a dialled-number guess
+     Eq(ScPsi("+31653131313", c.id.domain).value_or(""), "sip:+31653131313@ims.mnc001.mcc001.3gppnetwork.org;user=phone", "the service centre's PSI");

@@ -1,0 +1,59 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Pack the OnePlus 8's boot image: an Android boot image header v2 with a
+# gzip kernel and the DTB in its own section at 0x01f00000, the layout this
+# phone's ABL starts (NOTES.md, "The boot image"). `bin/omamobile images`
+# packs android-v0's header v0, hence this script, as the OnePlus 8T's port
+# does it (#1138). Touches no phone.
+#
+#   (build the kernel: NOTES.md)                                -> KERNEL_OUT
+#   DEVICE=instantnoodle KERNEL_OUT=... bin/omamobile initramfs
+#   KERNEL_OUT=... device/instantnoodle/build-images -> KERNEL_OUT/images/boot.img
+#
+# The offsets, page size and command line are device.conf's. mkbootimg.py is
+# the one tools/toolchain.lock pins, fetched on its own (a few kB) when
+# tools/fetch-toolchain hasn't, and checked against the lock either way.
+set -euo pipefail
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+KERNEL_OUT=${KERNEL_OUT:?KERNEL_OUT: the kernel build directory}
+mkb=${OMAMOBILE_TOOLCHAIN:-${XDG_CACHE_HOME:-$HOME/.cache}/omamobile/toolchain}
+conf=$ROOT/device/instantnoodle/device.conf
+# boot_a and boot_b are 96 MiB each on this phone
+max=$((96 * 1024 * 1024))
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+val() {
+  local v
+  v=$(sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p" "$conf" | tail -1)
+  [[ -n $v ]] || die "$conf has no $1"
+  printf '%s' "$v"
+}
+
+rel=$(cat "$KERNEL_OUT/include/config/kernel.release" 2>/dev/null) || die "no kernel build in $KERNEL_OUT"
+kernel=$KERNEL_OUT/arch/arm64/boot/Image.gz
+dtb=$KERNEL_OUT/arch/arm64/boot/dts/$(val DTB)
+ramdisk=$KERNEL_OUT/initramfs.cpio.lz4
+for f in "$kernel" "$dtb" "$ramdisk"; do [[ -s $f ]] || die "missing $f"; done
+
+while read -r kind path want url _; do
+  [[ $kind == b64 && $path == mkbootimg/* ]] || continue
+  f=$mkb/$path
+  [[ -f $f && $(sha256sum < "$f") == "$want  -" ]] && continue
+  mkdir -p "$(dirname -- "$f")"
+  curl -fsSL "$url" | base64 -d > "$f.part" || die "could not fetch $path"
+  [[ $(sha256sum < "$f.part") == "$want  -" ]] || { rm -f "$f.part"; die "$path doesn't match tools/toolchain.lock"; }
+  mv "$f.part" "$f"
+done < "$ROOT/tools/toolchain.lock"
+[[ -f $mkb/mkbootimg/mkbootimg.py ]] || die "tools/toolchain.lock names no mkbootimg.py"
+
+args=(--header_version 2 --kernel "$kernel" --ramdisk "$ramdisk" --dtb "$dtb" --dtb_offset 0x01f00000)
+args+=(--cmdline "$(val CMDLINE)" --pagesize "$(val PAGESIZE)" --base "$(val BASE)")
+args+=(--kernel_offset "$(val KERNEL_OFFSET)" --ramdisk_offset "$(val RAMDISK_OFFSET)")
+args+=(--second_offset "$(val SECOND_OFFSET)" --tags_offset "$(val TAGS_OFFSET)")
+out=$KERNEL_OUT/images
+mkdir -p "$out"
+PYTHONPATH=$mkb/mkbootimg python3 "$mkb/mkbootimg/mkbootimg.py" "${args[@]}" -o "$out/boot.img.part"
+size=$(stat -c %s "$out/boot.img.part")
+((size <= max)) || { rm -f "$out/boot.img.part"; die "boot.img is $size bytes, the partition holds $max"; }
+mv "$out/boot.img.part" "$out/boot.img"
+echo "$rel" > "$out/boot.img.release"
+echo "$out/boot.img: $rel, $size bytes, sha256 $(sha256sum < "$out/boot.img" | cut -d' ' -f1)"

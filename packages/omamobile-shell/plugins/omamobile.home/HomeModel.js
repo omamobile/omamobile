@@ -1043,13 +1043,39 @@ function settleMs(distance, span, speed) {
 // are { t (ms), pos (px) }, newest last; only the last 100 ms count, so a
 // finger that stopped before letting go has no speed.
 var SAMPLE_WINDOW_MS = 100
+var SAMPLE_HISTORY_MS = SAMPLE_WINDOW_MS * 2
+
 function addSample(samples, t, pos) {
   var out = []
   for (var i = 0; i < (samples || []).length; i++)
-    if (t - samples[i].t <= SAMPLE_WINDOW_MS * 2) out.push(samples[i])
+    if (t - samples[i].t <= SAMPLE_HISTORY_MS) out.push(samples[i])
   out.push({ t: t, pos: pos })
   return out
 }
+
+// Only for a drag that owns both the array and its points. Compact the
+// history in place and reuse an expired point when one is available.
+function addSampleInPlace(samples, t, pos) {
+  var kept = 0, point = null
+  for (let i = 0; i < samples.length; ++i) {
+    const sample = samples[i]
+    if (t - sample.t <= SAMPLE_HISTORY_MS) {
+      if (kept !== i) samples[kept] = sample
+      ++kept
+    } else {
+      point = sample
+    }
+  }
+  if (point) {
+    point.t = t
+    point.pos = pos
+  } else {
+    point = { t: t, pos: pos }
+  }
+  samples[kept] = point
+  if (samples.length > kept + 1) samples.length = kept + 1
+}
+
 function speedOf(samples, now) {
   var recent = []
   for (var i = 0; i < (samples || []).length; i++)
@@ -1147,7 +1173,8 @@ if (typeof module !== "undefined") {
     backLevel: backLevel, sheetBack: sheetBack, settingsChanged: settingsChanged,
     BACK_FURNITURE: BACK_FURNITURE, overAfter: overAfter, homeTakesBack: homeTakesBack,
     PAGE_FLING: PAGE_FLING, PAGE_FLING_MIN: PAGE_FLING_MIN, pageAfterSwipe: pageAfterSwipe, settleMs: settleMs,
-    addSample: addSample, speedOf: speedOf, drawerSwipeAllowed: drawerSwipeAllowed, drawerFallbackOpens: drawerFallbackOpens,
+    addSample: addSample, addSampleInPlace: addSampleInPlace, speedOf: speedOf,
+    drawerSwipeAllowed: drawerSwipeAllowed, drawerFallbackOpens: drawerFallbackOpens,
     LAUNCH: LAUNCH, appLaunchArgv: appLaunchArgv, commandLaunchArgv: commandLaunchArgv, urlLaunchArgv: urlLaunchArgv,
     VERSION: VERSION, GRID: GRID, LIMITS: LIMITS, REGISTRY: REGISTRY, DEFAULT_APPS: DEFAULT_APPS,
     WIDGET_ORDER: WIDGET_ORDER, PORTED: PORTED, PORTED_ORDER: PORTED_ORDER,

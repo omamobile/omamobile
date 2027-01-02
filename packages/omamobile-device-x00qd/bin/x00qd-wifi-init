@@ -1,0 +1,93 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Volatile RAM-only Wi-Fi (WCN3990 / ath10k_snoc) bring-up for ASUS Zenfone 5 (X00QD).
+# Runs ONLY when approved MSS/WCN3990 firmware and read-only RAM EFS shadows are
+# staged under /lib/firmware and /var/lib/rmtfs. Never touches internal eMMC.
+set -euo pipefail
+
+have_fw() {
+  local f=$1
+  [[ -r /lib/firmware/$f || -r /usr/lib/firmware/$f ]]
+}
+
+if ! have_fw mba.mbn || ! have_fw modem.mdt; then
+  echo "x00qd-wifi-init: MSS firmware not staged in RAM; skipping Wi-Fi init"
+  exit 0
+fi
+
+if [[ ! -r /var/lib/rmtfs/modemst1 || ! -r /var/lib/rmtfs/modemst2 ]]; then
+  echo "x00qd-wifi-init: read-only RAM EFS shadows (/var/lib/rmtfs/modemst1..2) not staged; skipping Wi-Fi init"
+  exit 0
+fi
+
+# Start Qualcomm QRTR helper daemons before booting MPSS:
+# - diag-router (QRTR 4097, optional until packaged separately): prevents the
+#   120s MPSS dog_hb "Task starvation: diag" crash
+# - tqftpserv (QRTR 4096, from shared tqftpserv package): serves wlanmdsp.mbn
+# - rmtfs (QRTR 14, from shared rmtfs package + x00qd drop-in): serves
+#   read-only RAM shadows of modemst1/2/fsg/fsc
+# - pd-mapper (QRTR 64, from shared pd-mapper package): fallback when
+#   in-kernel qcom_pd_mapper did not publish Service 64
+if command -v diag-router >/dev/null 2>&1 && systemctl list-unit-files diag-router.service >/dev/null 2>&1; then
+  systemctl start diag-router.service || echo "x00qd-wifi-init: warning: diag-router failed to start" >&2
+else
+  echo "x00qd-wifi-init: notice: diag-router not installed; MPSS may hit 120s dog_hb 'Task starvation: diag' watchdog" >&2
+fi
+if command -v tqftpserv >/dev/null 2>&1; then
+  systemctl start tqftpserv.service || echo "x00qd-wifi-init: warning: tqftpserv failed to start" >&2
+fi
+systemctl start rmtfs.service || echo "x00qd-wifi-init: warning: rmtfs failed to start" >&2
+
+if ! (command -v qrtr-lookup >/dev/null 2>&1 && qrtr-lookup 2>/dev/null | awk '$1 == 64 { found=1 } END { exit !found }'); then
+  if have_fw modemuw.jsn && systemctl list-unit-files pd-mapper.service >/dev/null 2>&1; then
+    systemctl start pd-mapper.service || echo "x00qd-wifi-init: warning: pd-mapper failed to start" >&2
+  fi
+fi
+
+sleep 1
+
+# Load ath10k_snoc BEFORE booting MPSS so SSR notifier and QMI WLFW listener are ready
+modprobe -q ath10k_snoc || true
+
+rproc=""
+for d in /sys/class/remoteproc/remoteproc*; do
+  [[ -r $d/name ]] || continue
+  if grep -q '4080000\.remoteproc' "$d/name" 2>/dev/null; then
+    rproc=$d
+    break
+  fi
+done
+
+if [[ -z $rproc ]]; then
+  echo "x00qd-wifi-init: 4080000.remoteproc not found" >&2
+  exit 0
+fi
+
+state=$(cat "$rproc/state" 2>/dev/null || true)
+if [[ $state != running ]]; then
+  echo start > "$rproc/state" || echo "x00qd-wifi-init: warning: remoteproc start failed" >&2
+fi
+
+for _ in $(seq 1 50); do
+  [[ $(cat "$rproc/state" 2>/dev/null || true) == running ]] && break
+  sleep 0.2
+done
+echo "x00qd-wifi-init: remoteproc state=$(cat "$rproc/state" 2>/dev/null || echo unknown)"
+
+for _ in $(seq 1 60); do
+  if [[ -d /sys/class/net/wlan0 ]]; then
+    break
+  fi
+  sleep 0.2
+done
+
+if command -v rfkill >/dev/null 2>&1; then
+  rfkill unblock wifi 2>/dev/null || true
+fi
+
+if [[ -d /sys/class/net/wlan0 ]]; then
+  iw dev wlan0 set power_save off 2>/dev/null || true
+  echo "x00qd-wifi-init: wlan0 is ready (power_save off)"
+else
+  echo "x00qd-wifi-init: warning: wlan0 did not appear within 12s" >&2
+fi

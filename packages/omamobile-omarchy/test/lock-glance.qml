@@ -288,6 +288,54 @@ Item {
       compare(harness.password, "57", "the next digit goes to the pad")
     }
 
+    // Rapid digits (or Backspace/Return/Escape) arriving right
+    // after the first digit while shown === false && pendingFocus === true
+    // (before the 220 ms animation advances progress < 1) must not drop.
+    function test_rapid_digits_during_reveal_transition_are_kept() {
+      harness.view.forcePasswordFocus()
+      verify(glance().activeFocus, "the glance holds the keys while it is up")
+      keyClick(Qt.Key_1)
+      compare(glance().showing, false, "first digit starts revealing the PIN view")
+      // No settle(): progress may still be 1 with pendingFocus === true.
+      keyClick(Qt.Key_2)
+      keyClick(Qt.Key_3)
+      keyClick(Qt.Key_4)
+      settle()
+      compare(harness.password, "1234", "rapid digits during reveal are not dropped")
+      compare(glance().showing, false)
+    }
+
+    function test_rapid_digit_and_return_during_reveal_submits() {
+      harness.view.forcePasswordFocus()
+      verify(glance().activeFocus, "the glance holds the keys while it is up")
+      keyClick(Qt.Key_0)
+      keyClick(Qt.Key_0)
+      keyClick(Qt.Key_0)
+      keyClick(Qt.Key_0)
+      keyClick(Qt.Key_Return)
+      settle()
+      compare(harness.submitted, ["0000"], "rapid PIN burst + Return submits without dropping")
+      compare(harness.password, "", "submit clears the PIN field")
+    }
+
+    function test_rapid_backspace_and_escape_during_reveal() {
+      harness.view.forcePasswordFocus()
+      verify(glance().activeFocus, "the glance holds the keys while it is up")
+      keyClick(Qt.Key_1)
+      keyClick(Qt.Key_2)
+      keyClick(Qt.Key_Backspace)
+      settle()
+      compare(harness.password, "1", "backspace during reveal trims the last digit")
+      harness.view.wakeSerial += 1
+      settle()
+      compare(glance().showing, true)
+      harness.view.forcePasswordFocus()
+      keyClick(Qt.Key_9)
+      keyClick(Qt.Key_Escape)
+      settle()
+      compare(harness.password, "", "escape during reveal clears the typed digit")
+    }
+
     function test_idle_returns_to_glance() {
       var idle = findChild(glance(), "lockGlanceIdle")
       verify(idle)
@@ -644,6 +692,65 @@ Item {
       settle()
       compare(byName("lockGlanceCard").filter(function(c) { return c.visible }).length, 3)
       compare(glance().cards[2].app, "Notifications", "a bare notify-send goes by Notifications")
+    }
+
+    // Patch 0056: a hidden card's icon is hidden with it, and a card whose
+    // icon is taller than its text then measures shorter than on screen.
+    // With room for the one height but not the other it came and went
+    // without end. No body here: one line of text is shorter than the icon
+    // whatever the font.
+    function test_a_card_at_the_edge_of_the_room_stays_put() {
+      harness.notificationsRaw = [1, 2, 3].map(function(i) {
+        var e = JSON.parse(entry("Messages", i * minute, i, "Sam " + i, ""))
+        e.image = harness.home + "/icon.png"
+        return JSON.stringify(e)
+      }).join("\n") + "\n"
+      show()
+      // Opened and closed once, a card still counts with its height on screen.
+      var files = glance().cards.map(function(c) { return c.file })
+      files.forEach(function(f) { glance().toggleCard(f) })
+      settle()
+      files.forEach(function(f) { glance().toggleCard(f) })
+      settle()
+      var seen = {}
+      for (var h = 1040; h >= 520; h -= 4) {
+        harness.height = h
+        wait(40)
+        var before = visibleCards().length
+        for (var i = 0; i < 5; i++) {
+          wait(4)
+          compare(visibleCards().length, before, "the cards stay as they are at height " + h)
+        }
+        seen[before] = true
+      }
+      verify(seen[3] && seen[2] && seen[1], "the sweep went from three cards to one")
+      harness.height = 1040
+      settle()
+      compare(visibleCards().length, 3, "all three are back with the room")
+    }
+
+    // An opened card that no longer fits is hidden. Closed again it is as
+    // short as before, and back wherever there is room for it.
+    function test_a_card_that_opened_too_tall_is_back_once_closed() {
+      var text = "A longer message that goes on for several lines once its card is open. ".repeat(4)
+      harness.notificationsRaw = [1, 2].map(function(i) {
+        return entry("Messages", i * minute, i, "Sam " + i, text)
+      }).join("\n") + "\n"
+      show()
+      var hidden = 0
+      for (var h = 1040; h >= 520; h -= 20) {
+        harness.height = h
+        settle()
+        if (visibleCards().length < 2) break
+        var file = visibleCards()[1].modelData.file
+        glance().toggleCard(file)
+        settle()
+        if (visibleCards().length < 2) hidden++
+        glance().toggleCard(file)
+        settle()
+        compare(visibleCards().length, 2, "both cards are back at height " + h)
+      }
+      verify(hidden > 0, "at some height the opened card didn't fit")
     }
 
     // The shade's ten: the newest ten notifications, whatever their age.

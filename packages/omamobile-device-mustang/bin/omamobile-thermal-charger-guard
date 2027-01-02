@@ -28,6 +28,9 @@ STATE_FILE="${STATE_FILE:-/run/omamobile-thermal-charger-guard.state}"
 PERSIST_FILE="${PERSIST_FILE:-/run/omamobile-thermal-charger-guard.persist}"
 LOG_FILE="${LOG_FILE:-/run/omamobile-thermal-charger-guard.log}"
 SHUTDOWN_RECORD_FILE="${SHUTDOWN_RECORD_FILE:-/var/lib/omamobile/last-thermal-shutdown.json}"
+# The user's level while the display cap holds it down. systemd-backlight saves
+# the capped level at shutdown and knows no other, so this one outlives a boot.
+DISPLAY_LEVEL_FILE="${DISPLAY_LEVEL_FILE:-/var/lib/omamobile/display-level-before-cap}"
 
 POLL_INTERVAL_ACTIVE="${POLL_INTERVAL_ACTIVE:-5}"
 POLL_INTERVAL_IDLE="${POLL_INTERVAL_IDLE:-15}"
@@ -68,6 +71,18 @@ SKIN_CRIT_MC=52000
 BAT_CRIT_MC=52000
 DIE_CRIT_MC=102000
 
+# A display cap is eased only once it would still not be needed this much
+# warmer, so that a temperature at a threshold does not pulse the screen.
+DISPLAY_RELEASE_MARGIN_MC=2000
+# Levels closer than this (parts per million) are the same: a fold carries the
+# level to the other panel, whose steps differ.
+DISPLAY_LEVEL_TOLERANCE=1000
+# How often a level the panel did not take is written again.
+DISPLAY_WRITE_RETRIES=5
+# Until this uptime systemd-backlight may still bring back the level it saved,
+# before or after the first cycle here; its own limit is 90 s.
+DISPLAY_BOOT_S=120
+
 # Independent USB-C connector overheat thresholds (millidegrees Celsius)
 USBC_ABS_MC=57000
 USBC_DIFF_MC=52000
@@ -107,6 +122,23 @@ EMA_SKIN_VALID=0
 EMA_SKIN_MC=0
 CRITICAL_STREAK=0
 BOOT_GRACE_ACTIVE=0
+# Display cap in force (percent) and the one before it. Levels are parts per
+# million of the panel's range. USER: the level the cap holds down, empty when
+# it holds nothing down. TOP: the level when the cap began, which no level
+# returned later exceeds. SET: the level last written here. LIT: the panel last
+# seen lit. FAILED: writes a panel did not take, as
+# "name/wanted level/level left behind/count ".
+DISPLAY_CAP_PCT=100
+DISPLAY_LAST_CAP_PCT=100
+DISPLAY_USER_PPM=""
+DISPLAY_TOP_PPM=""
+DISPLAY_SET_PPM=0
+DISPLAY_LIT=""
+DISPLAY_FAILED=""
+DISPLAY_BOOTING=""
+DISPLAY_RESTORE_PPM=0
+DISPLAY_RESTORED=0
+_display_save_failed=""
 
 GUARD_STOP=0
 PREV_TIER=""
@@ -186,7 +218,10 @@ read_line_trimmed() {
 }
 
 load_persist() {
-  [ -r "$PERSIST_FILE" ] || return 0
+  if [ ! -r "$PERSIST_FILE" ]; then
+    load_display_level
+    return 0
+  fi
   while IFS='=' read -r _lp_k _lp_v; do
     case "$_lp_k" in
       soc_bypass_latched) is_uint "$_lp_v" && SOC_BYPASS_LATCHED="$_lp_v" ;;
@@ -198,8 +233,58 @@ load_persist() {
       ema_skin_valid) is_uint "$_lp_v" && EMA_SKIN_VALID="$_lp_v" ;;
       ema_skin_mc) is_signed_int "$_lp_v" && EMA_SKIN_MC="$_lp_v" ;;
       critical_streak) is_uint "$_lp_v" && CRITICAL_STREAK="$_lp_v" ;;
+      display_cap_pct) is_uint "$_lp_v" && DISPLAY_CAP_PCT="$_lp_v" ;;
+      display_user_ppm) is_uint "$_lp_v" && DISPLAY_USER_PPM="$_lp_v" ;;
+      display_top_ppm) is_uint "$_lp_v" && DISPLAY_TOP_PPM="$_lp_v" ;;
+      display_set_ppm) is_uint "$_lp_v" && DISPLAY_SET_PPM="$_lp_v" ;;
+      display_failed) DISPLAY_FAILED="$_lp_v" ;;
+      display_booting) DISPLAY_BOOTING="$_lp_v" ;;
+      display_restored) is_uint "$_lp_v" && DISPLAY_RESTORED="$_lp_v" ;;
+      display_restore_ppm) is_uint "$_lp_v" && DISPLAY_RESTORE_PPM="$_lp_v" ;;
+      display_lit) DISPLAY_LIT="$_lp_v" ;;
     esac
   done < "$PERSIST_FILE"
+}
+
+# The first cycle of a boot: the cap of the last one may have held a level down.
+load_display_level() {
+  [ -r "$DISPLAY_LEVEL_FILE" ] || return 0
+  read -r _ldl_user _ldl_set _ldl_lit < "$DISPLAY_LEVEL_FILE" || return 0
+  is_uint "$_ldl_user" && is_uint "$_ldl_set" || return 0
+  DISPLAY_USER_PPM="$_ldl_user"
+  DISPLAY_TOP_PPM="$_ldl_user"
+  DISPLAY_SET_PPM="$_ldl_set"
+  DISPLAY_LIT="$_ldl_lit"
+  DISPLAY_BOOTING=1
+  # What systemd-backlight brings back: the saved level, but at least 5 %.
+  DISPLAY_RESTORE_PPM="$_ldl_set"
+  [ "$DISPLAY_RESTORE_PPM" -ge 50000 ] || DISPLAY_RESTORE_PPM=50000
+}
+
+# The level held down is from the last boot, and this one has just begun.
+display_booting() {
+  [ -n "$DISPLAY_BOOTING" ] || return 1
+  _db_up="$(read_line_trimmed "$PROC_DIR/uptime")"
+  _db_up="${_db_up%%.*}"
+  if is_uint "$_db_up" && [ "$_db_up" -lt "$DISPLAY_BOOT_S" ]; then return 0; fi
+  DISPLAY_BOOTING=""
+  return 1
+}
+
+# Written only when it changes, to spare the flash.
+save_display_level() {
+  if [ -z "$DISPLAY_USER_PPM" ]; then
+    [ ! -e "$DISPLAY_LEVEL_FILE" ] || rm -f "$DISPLAY_LEVEL_FILE" 2>/dev/null || true
+    return 0
+  fi
+  _sdl_new="$DISPLAY_USER_PPM $DISPLAY_SET_PPM $DISPLAY_LIT"
+  [ "$(read_line_trimmed "$DISPLAY_LEVEL_FILE")" != "$_sdl_new" ] || return 0
+  mkdir -p "$(dirname "$DISPLAY_LEVEL_FILE")" 2>/dev/null || true
+  if ! { printf '%s\n' "$_sdl_new" > "$DISPLAY_LEVEL_FILE.tmp" && \
+         mv -f "$DISPLAY_LEVEL_FILE.tmp" "$DISPLAY_LEVEL_FILE"; } 2>/dev/null; then
+    [ -n "$_display_save_failed" ] || log_msg "BACKLIGHT cannot save the level from before the cap"
+    _display_save_failed=1
+  fi
 }
 
 save_persist() {
@@ -216,6 +301,15 @@ save_persist() {
     printf 'ema_skin_valid=%s\n' "$EMA_SKIN_VALID"
     printf 'ema_skin_mc=%s\n' "$EMA_SKIN_MC"
     printf 'critical_streak=%s\n' "$CRITICAL_STREAK"
+    printf 'display_cap_pct=%s\n' "$DISPLAY_CAP_PCT"
+    printf 'display_user_ppm=%s\n' "$DISPLAY_USER_PPM"
+    printf 'display_top_ppm=%s\n' "$DISPLAY_TOP_PPM"
+    printf 'display_set_ppm=%s\n' "$DISPLAY_SET_PPM"
+    printf 'display_failed=%s\n' "$DISPLAY_FAILED"
+    printf 'display_booting=%s\n' "$DISPLAY_BOOTING"
+    printf 'display_restored=%s\n' "$DISPLAY_RESTORED"
+    printf 'display_restore_ppm=%s\n' "$DISPLAY_RESTORE_PPM"
+    printf 'display_lit=%s\n' "$DISPLAY_LIT"
   } > "$_sp_tmp"
   mv -f "$_sp_tmp" "$PERSIST_FILE"
 }
@@ -448,58 +542,71 @@ evaluate_defender_and_bypass() {
   fi
 }
 
+# The thermal tier for temperatures $1 millidegrees above the measured ones.
+classify_tier() {
+  _ct_skin=$(( SKIN_MC + $1 ))
+  _ct_bat=$(( BAT_MC + $1 ))
+  _ct_die=$(( MAX_DIE_MC + $1 ))
+  if { [ "$SKIN_VALID" -eq 1 ] && [ "$_ct_skin" -ge "$SKIN_CRIT_MC" ]; } || \
+     { [ "$BAT_VALID" -eq 1 ] && [ "$_ct_bat" -ge "$BAT_CRIT_MC" ]; } || \
+     { [ "$MAX_DIE_VALID" -eq 1 ] && [ "$_ct_die" -ge "$DIE_CRIT_MC" ]; }; then
+    TIER_CLASS="CRITICAL"
+  elif { [ "$SKIN_VALID" -eq 1 ] && [ "$_ct_skin" -ge "$SKIN_EMERG_MC" ]; } || \
+       { [ "$BAT_VALID" -eq 1 ] && [ "$_ct_bat" -ge "$BAT_EMERG_MC" ]; } || \
+       { [ "$MAX_DIE_VALID" -eq 1 ] && [ "$_ct_die" -ge "$DIE_EMERG_MC" ]; }; then
+    TIER_CLASS="EMERGENCY"
+  elif { [ "$SKIN_VALID" -eq 1 ] && [ "$_ct_skin" -ge "$SKIN_HOT_MC" ]; } || \
+       { [ "$BAT_VALID" -eq 1 ] && [ "$_ct_bat" -ge "$BAT_HOT_MC" ]; } || \
+       { [ "$MAX_DIE_VALID" -eq 1 ] && [ "$_ct_die" -ge "$DIE_HOT_MC" ]; } || \
+       { [ "$BAT_VALID" -eq 0 ] && [ "$MAX_DIE_VALID" -eq 0 ]; }; then
+    TIER_CLASS="HOT"
+  elif { [ "$SKIN_VALID" -eq 1 ] && [ "$_ct_skin" -ge "$SKIN_WARM_MC" ]; } || \
+       { [ "$BAT_VALID" -eq 1 ] && [ "$_ct_bat" -ge "$BAT_WARM_MC" ]; } || \
+       { [ "$MAX_DIE_VALID" -eq 1 ] && [ "$_ct_die" -ge "$DIE_WARM_MC" ]; } || \
+       [ "$DEFENDER_ACTIVE" -eq 1 ] || [ "$BAT_VALID" -eq 0 ]; then
+    TIER_CLASS="WARM"
+  else
+    TIER_CLASS="STEADY"
+  fi
+}
+
+display_cap_for_tier() {
+  case "$1" in
+    CRITICAL|EMERGENCY) DISPLAY_CAP_FOR_TIER=0 ;;
+    HOT) DISPLAY_CAP_FOR_TIER=40 ;;
+    WARM) DISPLAY_CAP_FOR_TIER=60 ;;
+    *) DISPLAY_CAP_FOR_TIER=100 ;;
+  esac
+}
+
 evaluate_policy() {
   SENSOR_FAILSAFE=0
   if [ "$BAT_VALID" -eq 0 ] || [ "$MAX_DIE_VALID" -eq 0 ]; then
     SENSOR_FAILSAFE=1
   fi
 
-  # Determine thermal tier
-  if { [ "$SKIN_VALID" -eq 1 ] && [ "$SKIN_MC" -ge "$SKIN_CRIT_MC" ]; } || \
-     { [ "$BAT_VALID" -eq 1 ] && [ "$BAT_MC" -ge "$BAT_CRIT_MC" ]; } || \
-     { [ "$MAX_DIE_VALID" -eq 1 ] && [ "$MAX_DIE_MC" -ge "$DIE_CRIT_MC" ]; }; then
-    TIER="CRITICAL"
-  elif { [ "$SKIN_VALID" -eq 1 ] && [ "$SKIN_MC" -ge "$SKIN_EMERG_MC" ]; } || \
-       { [ "$BAT_VALID" -eq 1 ] && [ "$BAT_MC" -ge "$BAT_EMERG_MC" ]; } || \
-       { [ "$MAX_DIE_VALID" -eq 1 ] && [ "$MAX_DIE_MC" -ge "$DIE_EMERG_MC" ]; }; then
-    TIER="EMERGENCY"
-  elif { [ "$SKIN_VALID" -eq 1 ] && [ "$SKIN_MC" -ge "$SKIN_HOT_MC" ]; } || \
-       { [ "$BAT_VALID" -eq 1 ] && [ "$BAT_MC" -ge "$BAT_HOT_MC" ]; } || \
-       { [ "$MAX_DIE_VALID" -eq 1 ] && [ "$MAX_DIE_MC" -ge "$DIE_HOT_MC" ]; } || \
-       { [ "$BAT_VALID" -eq 0 ] && [ "$MAX_DIE_VALID" -eq 0 ]; }; then
-    TIER="HOT"
-  elif { [ "$SKIN_VALID" -eq 1 ] && [ "$SKIN_MC" -ge "$SKIN_WARM_MC" ]; } || \
-       { [ "$BAT_VALID" -eq 1 ] && [ "$BAT_MC" -ge "$BAT_WARM_MC" ]; } || \
-       { [ "$MAX_DIE_VALID" -eq 1 ] && [ "$MAX_DIE_MC" -ge "$DIE_WARM_MC" ]; } || \
-       [ "$DEFENDER_ACTIVE" -eq 1 ] || [ "$BAT_VALID" -eq 0 ]; then
-    TIER="WARM"
-  else
-    TIER="STEADY"
-  fi
+  classify_tier 0
+  TIER="$TIER_CLASS"
 
   # Compute CPU/GPU/display targets
   GPU_TARGET_HZ=0
-  BACKLIGHT_CAP_PCT=100
   case "$TIER" in
     CRITICAL|EMERGENCY)
       TARGET_LIT="$EMERG_ALL_KHZ"
       TARGET_MID="$EMERG_ALL_KHZ"
       TARGET_BIG="$EMERG_ALL_KHZ"
       GPU_TARGET_HZ="$GPU_EMERG_HZ"
-      BACKLIGHT_CAP_PCT=0
       ;;
     HOT)
       TARGET_LIT="$HOT_ALL_KHZ"
       TARGET_MID="$HOT_ALL_KHZ"
       TARGET_BIG="$HOT_ALL_KHZ"
       GPU_TARGET_HZ="$GPU_HOT_HZ"
-      BACKLIGHT_CAP_PCT=40
       ;;
     WARM)
       TARGET_LIT="$WARM_LIT_KHZ"
       TARGET_MID="$WARM_MID_KHZ"
       TARGET_BIG="$WARM_BIG_KHZ"
-      BACKLIGHT_CAP_PCT=60
       ;;
     *)
       TARGET_LIT="$STEADY_LIT_KHZ"
@@ -507,6 +614,21 @@ evaluate_policy() {
       TARGET_BIG="$STEADY_BIG_KHZ"
       ;;
   esac
+
+  DISPLAY_LAST_CAP_PCT="$DISPLAY_CAP_PCT"
+  # Tighten the display cap at once; ease it no further than the tier a
+  # little warmer would.
+  display_cap_for_tier "$TIER"
+  BACKLIGHT_CAP_PCT="$DISPLAY_CAP_FOR_TIER"
+  if [ "$BACKLIGHT_CAP_PCT" -gt "$DISPLAY_CAP_PCT" ]; then
+    classify_tier "$DISPLAY_RELEASE_MARGIN_MC"
+    display_cap_for_tier "$TIER_CLASS"
+    BACKLIGHT_CAP_PCT="$DISPLAY_CAP_FOR_TIER"
+    if [ "$BACKLIGHT_CAP_PCT" -lt "$DISPLAY_CAP_PCT" ]; then
+      BACKLIGHT_CAP_PCT="$DISPLAY_CAP_PCT"
+    fi
+  fi
+  DISPLAY_CAP_PCT="$BACKLIGHT_CAP_PCT"
 
   # Compute power_supply charger request (strictest-wins; never touches cdev)
   WANT_BEHAVIOUR="auto"
@@ -693,21 +815,196 @@ apply_display_cap() {
   if [ "$BACKLIGHT_CAP_PCT" -eq 0 ] && [ -n "$DPMS_CMD" ]; then
     sh -c "$DPMS_CMD" 2>/dev/null || true
   fi
-  [ "$BACKLIGHT_CAP_PCT" -lt 100 ] || return 0
 
-  for _adc_bl in "$SYS_BACKLIGHT_DIR"/*; do
-    [ -d "$_adc_bl" ] || continue
-    [ -w "$_adc_bl/brightness" ] || continue
-    _adc_max="$(read_line_trimmed "$_adc_bl/max_brightness")"
-    _adc_cur="$(read_line_trimmed "$_adc_bl/brightness")"
-    if ! is_uint "$_adc_max" || ! is_uint "$_adc_cur"; then
-      continue
+  # Also without a cap: once every panel is dark, the last lit one counts.
+  find_lit_backlight
+  _adc_target=""
+  if [ "$BACKLIGHT_CAP_PCT" -lt 100 ] || [ -n "$DISPLAY_USER_PPM$DISPLAY_TOP_PPM" ]; then
+    if [ -n "$DISPLAY_BOOTING" ] && read_backlight "$SYS_BACKLIGHT_DIR/$DISPLAY_LIT"; then
+      note_restored_level
     fi
-    _adc_lim=$(( _adc_max * BACKLIGHT_CAP_PCT / 100 ))
-    if [ "$_adc_cur" -gt "$_adc_lim" ]; then
-      printf '%s\n' "$_adc_lim" > "$_adc_bl/brightness" 2>/dev/null || true
+    if display_booting; then
+      # Only tighten. Whose level this is shows once the boot has settled.
+      if read_backlight "$SYS_BACKLIGHT_DIR/$DISPLAY_LIT"; then
+        if [ "$BL_CUR" -eq 0 ]; then
+          DISPLAY_SET_PPM=0
+        elif [ "$BL_CUR" -gt "$BL_LIMIT" ]; then
+          DISPLAY_SET_PPM=$(( (BL_LIMIT * 1000000 + BL_MAX / 2) / BL_MAX ))
+          [ "$DISPLAY_SET_PPM" -le "$DISPLAY_RESTORE_PPM" ] || DISPLAY_SET_PPM="$DISPLAY_RESTORE_PPM"
+        fi
+      fi
+    elif read_backlight "$SYS_BACKLIGHT_DIR/$DISPLAY_LIT"; then
+      decide_display_level
+    fi
+  elif [ -z "$DISPLAY_FAILED" ]; then
+    # Nothing is held: a guard killed as it began to may have left the file.
+    save_display_level
+    return 0
+  fi
+  # Before a write that dims, or the level it replaces is lost if the guard or
+  # the phone dies here. After one that brings a level back: until then it is held.
+  _adc_back=""
+  if [ -n "$_adc_target" ] && [ "$_adc_target" -gt "$_ddl_cur" ]; then
+    _adc_back=1
+  else
+    save_display_level
+    save_persist
+  fi
+
+  # One level for every panel, so that it holds across a fold.
+  for _adc_bl in "$SYS_BACKLIGHT_DIR"/*; do
+    read_backlight "$_adc_bl" || continue
+    _adc_want="$BL_CUR"
+    if [ -n "$_adc_target" ]; then
+      _adc_want=$(( (_adc_target * BL_MAX + 500000) / 1000000 ))
+    fi
+    if [ "$_adc_want" -gt "$BL_LIMIT" ]; then
+      _adc_want="$BL_LIMIT"
+    fi
+    write_backlight "${_adc_bl##*/}" "$_adc_want"
+  done
+  [ -z "$_adc_back" ] || save_display_level
+}
+
+# Early in a boot, a level above the one last written here is systemd-backlight's
+# or the user's. Compare with what the first brings back from now on, so that a
+# lower level is known as the user's, also after an emergency had written 0. Once
+# the restored level has been seen, or below 5 %, which it never is, a lower one
+# can only be the user's: the boot has settled, before a next cap hides it.
+note_restored_level() {
+  [ "$BL_CUR" -gt 0 ] || return 0
+  _nrl_cur=$(( (BL_CUR * 1000000 + BL_MAX / 2) / BL_MAX ))
+  if [ "$DISPLAY_SET_PPM" -lt "$DISPLAY_RESTORE_PPM" ] && \
+     [ "$_nrl_cur" -gt $((DISPLAY_SET_PPM + DISPLAY_LEVEL_TOLERANCE)) ]; then
+    DISPLAY_SET_PPM="$DISPLAY_RESTORE_PPM"
+  fi
+  if [ "$_nrl_cur" -ge $((DISPLAY_RESTORE_PPM - DISPLAY_LEVEL_TOLERANCE)) ]; then
+    [ "$_nrl_cur" -gt $((DISPLAY_RESTORE_PPM + DISPLAY_LEVEL_TOLERANCE)) ] || DISPLAY_RESTORED=1
+  elif [ "$_nrl_cur" -lt $((DISPLAY_SET_PPM - DISPLAY_LEVEL_TOLERANCE)) ] && \
+       { [ "$DISPLAY_RESTORED" -eq 1 ] || [ "$_nrl_cur" -lt $((50000 - DISPLAY_LEVEL_TOLERANCE)) ]; }; then
+    DISPLAY_BOOTING=""
+  fi
+}
+
+# Sets the backlight $1, whose level is BL_CUR, to $2. The kernel stores a level
+# before it sends it to the panel, so after a failed write the stored level is
+# usually the wanted one while the panel may still be brighter: write it again,
+# at most DISPLAY_WRITE_RETRIES times. Another wanted level, or a level that is
+# not the one the failed write left behind, starts over.
+write_backlight() {
+  _wb_failed=0
+  _wb_others=""
+  for _wb_entry in $DISPLAY_FAILED; do
+    case "$_wb_entry" in
+      "$1/$2/$BL_CUR/"*) is_uint "${_wb_entry##*/}" && _wb_failed="${_wb_entry##*/}" ;;
+      "$1/"*) ;;
+      *) _wb_others="$_wb_others$_wb_entry " ;;
+    esac
+  done
+  if [ "$_wb_failed" -gt "$DISPLAY_WRITE_RETRIES" ]; then
+    keep_refused_level "$1" "$2" "$BL_CUR"
+    return 0
+  fi
+  if [ "$2" -eq "$BL_CUR" ] && [ "$_wb_failed" -eq 0 ]; then
+    DISPLAY_FAILED="$_wb_others"
+    return 0
+  fi
+
+  if printf '%s\n' "$2" 2>/dev/null > "$SYS_BACKLIGHT_DIR/$1/brightness"; then
+    [ "$_wb_failed" -eq 0 ] || log_msg "BACKLIGHT $1 took level $2 after $_wb_failed failed writes"
+    DISPLAY_FAILED="$_wb_others"
+    return 0
+  fi
+  _wb_failed=$((_wb_failed + 1))
+  _wb_left="$(read_line_trimmed "$SYS_BACKLIGHT_DIR/$1/brightness")"
+  is_uint "$_wb_left" || _wb_left="$BL_CUR"
+  DISPLAY_FAILED="$_wb_others$1/$2/$_wb_left/$_wb_failed "
+  keep_refused_level "$1" "$2" "$_wb_left"
+  if [ "$_wb_failed" -gt "$DISPLAY_WRITE_RETRIES" ]; then
+    log_msg "BACKLIGHT $1 did not take level $2 (failed write $_wb_failed), giving up until the level changes"
+  else
+    log_msg "BACKLIGHT $1 did not take level $2 (failed write $_wb_failed), trying again"
+  fi
+}
+
+# The lit backlight $1 was to get $2, but $3 still stands: not even stored. That
+# is not the user's choice, so compare with it from now on, and keep the level
+# that was to return.
+keep_refused_level() {
+  [ "$1" = "$DISPLAY_LIT" ] && [ -n "$_adc_target" ] && [ "$2" -ne "$3" ] || return 0
+  DISPLAY_SET_PPM=$(( ($3 * 1000000 + BL_MAX / 2) / BL_MAX ))
+  [ -n "$DISPLAY_USER_PPM" ] || DISPLAY_USER_PPM="$_adc_target"
+}
+
+# BL_CUR, BL_MAX and the capped BL_LIMIT of the backlight at $1.
+read_backlight() {
+  [ -d "$1" ] && [ -w "$1/brightness" ] || return 1
+  BL_MAX="$(read_line_trimmed "$1/max_brightness")"
+  BL_CUR="$(read_line_trimmed "$1/brightness")"
+  is_uint "$BL_MAX" && is_uint "$BL_CUR" && [ "$BL_MAX" -gt 0 ] || return 1
+  BL_LIMIT=$(( BL_MAX * BACKLIGHT_CAP_PCT / 100 ))
+}
+
+# The user's level is the lit panel's. With the screen off, the panel that was
+# lit last still has it.
+find_lit_backlight() {
+  _flb_first=""
+  for _flb_bl in "$SYS_BACKLIGHT_DIR"/*; do
+    [ -d "$_flb_bl" ] || continue
+    [ -n "$_flb_first" ] || _flb_first="${_flb_bl##*/}"
+    if [ "$(read_line_trimmed "$_flb_bl/bl_power")" = 0 ]; then
+      DISPLAY_LIT="${_flb_bl##*/}"
+      return 0
     fi
   done
+  if [ -z "$DISPLAY_LIT" ] || [ ! -d "$SYS_BACKLIGHT_DIR/$DISPLAY_LIT" ]; then
+    DISPLAY_LIT="$_flb_first"
+  fi
+}
+
+# Sets _adc_target, the level for every panel, from the lit panel's; empty when
+# there is nothing to change. What the user did shows against the level last
+# written here, not against the new cap, which nobody has seen yet.
+decide_display_level() {
+  _ddl_cur=$(( (BL_CUR * 1000000 + BL_MAX / 2) / BL_MAX ))
+  _ddl_cap=$(( BACKLIGHT_CAP_PCT * 10000 ))
+  _ddl_level="$_ddl_cur"
+
+  if [ -n "$DISPLAY_USER_PPM" ]; then
+    _ddl_diff=$(( _ddl_cur - DISPLAY_SET_PPM ))
+    if [ "$_ddl_diff" -ge "-$DISPLAY_LEVEL_TOLERANCE" ]; then
+      # Unchanged, or raised past the cap: the held level stands.
+      _ddl_level="$DISPLAY_USER_PPM"
+    elif [ "$BL_CUR" -eq 0 ]; then
+      # Dark for a moment while the power key locks the phone: the key puts
+      # the level back.
+      return 0
+    fi
+  elif [ "$BL_CUR" -eq 0 ]; then
+    [ "$BACKLIGHT_CAP_PCT" -lt 100 ] || DISPLAY_TOP_PPM=""
+    return 0
+  elif [ -n "$DISPLAY_TOP_PPM" ]; then
+    # Free up to the cap the user saw, but not past the level from before it.
+    _ddl_most=$(( DISPLAY_LAST_CAP_PCT * 10000 ))
+    [ "$DISPLAY_TOP_PPM" -le "$_ddl_most" ] || _ddl_most="$DISPLAY_TOP_PPM"
+    [ "$_ddl_level" -le "$_ddl_most" ] || _ddl_level="$_ddl_most"
+  fi
+
+  DISPLAY_USER_PPM=""
+  if [ "$BACKLIGHT_CAP_PCT" -ge 100 ]; then
+    DISPLAY_TOP_PPM=""
+  elif [ -z "$DISPLAY_TOP_PPM" ]; then
+    DISPLAY_TOP_PPM="$_ddl_level"
+  fi
+  _ddl_want="$_ddl_level"
+  if [ "$_ddl_want" -gt "$_ddl_cap" ]; then
+    DISPLAY_USER_PPM="$_ddl_level"
+    _ddl_want="$_ddl_cap"
+  fi
+  if [ "$_ddl_want" -ne "$_ddl_cur" ]; then
+    _adc_target="$_ddl_want"
+    DISPLAY_SET_PPM="$_ddl_want"
+  fi
 }
 
 kill_one_pid() {

@@ -82,7 +82,8 @@ WAP_PUSH = 2948
 
 def deliver(pdu):
     """Decode SMS-DELIVER. A WAP push (MMS) keeps its bytes as data; other
-    binary content stays a placeholder."""
+    binary content stays a placeholder. A Unicode text also keeps its bytes as
+    utf16: a long one can be cut in the middle of an emoji."""
     if len(pdu)<3 or pdu[0]&3: raise ValueError('Not an SMS delivery')
     first,n,toa=pdu[:3]; pos=3
     size=math.ceil(n/2)
@@ -120,16 +121,17 @@ def deliver(pdu):
         if concat and not 1<=concat[2]<=concat[1]<=32: raise ValueError('Invalid SMS part index')
     alphabet=(dcs>>2)&3 if dcs&0xc0==0 else (0 if dcs&0xf0 in (0xc0,0xd0) else 2 if dcs&0xf0==0xe0 else (1 if dcs&4 else 0))
     if dcs&0xc0==0 and dcs&0x20: alphabet=1  # compressed content unsupported
+    utf16=b''
     if alphabet==0:
         text=unpack7(data,length,math.ceil(header*8/7))
     elif alphabet==2:
         if length>len(data) or length<header: raise ValueError('Truncated Unicode SMS')
-        text=data[header:length].decode('utf-16-be',errors='replace')
+        utf16=bytes(data[header:length]); text=utf16.decode('utf-16-be',errors='replace')
     elif port==WAP_PUSH:
         if length>len(data) or length<header: raise ValueError('Truncated WAP push')
-        return dict(number=sender,text='',timestamp=timestamp,concat=concat,port=port,data=bytes(data[header:length]))
+        return dict(number=sender,text='',timestamp=timestamp,concat=concat,port=port,data=bytes(data[header:length]),utf16=b'')
     else: text='Received a multimedia or binary message that this phone cannot display yet.'
-    return dict(number=sender,text=text,timestamp=timestamp,concat=concat,port=port,data=b'')
+    return dict(number=sender,text=text,timestamp=timestamp,concat=concat,port=port,data=b'',utf16=utf16)
 
 
 def received_pdu(data):

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+# sdx55-sahara takes what the modem wants written back to its file system over
+# /dev/wwan0sahara1. RAM only: the partitions stay read-only. The files hold
+# the IMEI, so only root can read them.
+# Started by omamobile-instantnoodle-modem.service's script only.
+[Unit]
+Description=Omamobile: the modem's file system, in RAM
+
+[Service]
+Type=exec
+Environment=R8Q_MEMDUMP_MODULE=/usr/lib/omamobile/instantnoodle/sdx55-memdump.py
+ExecStart=/usr/bin/python3 -B /usr/lib/omamobile/instantnoodle/sdx55-sahara -d /dev/wwan0sahara1 --probe 0 --wait 1800 --idle 0 --dump-dir /run/omamobile-modem-efs/files
+RuntimeDirectory=omamobile-modem-efs
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+Restart=on-failure
+RestartSec=2
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

@@ -61,7 +61,10 @@ reported the screen off, but the CRTC never turned off. See
   (Pinning, below), not because of the version; `.5` for the lock surface
   (0003), since 3.4 is published; `.7` a rebuild, with no source change,
   against hyprgraphics 0.8.0 (`libhyprgraphics.so=7`, built 2026-12-06),
-  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302).
+  which replaced 0.7.0 in Arch Linux ARM: 3.5 needed so=6 (#1302); `.9` a
+  rebuild, with no source change, against hyprgraphics 0.9.0
+  (`libhyprgraphics.so=8`, built 2026-12-28), which replaced 0.8.0 in Arch
+  Linux ARM: 3.7 needed so=7 (#1739).
 - `arch=(aarch64)` only.
 - `build()` runs the two cmake steps of `make release` itself:
   - with Arch's `-DCMAKE_SKIP_RPATH=ON` (Arch's PKGBUILD seds it into the
@@ -79,6 +82,11 @@ of hyprwm/Hyprland#16343. 0.57.0 includes that change
 Omarchy dropped the patch, so it is gone here too.
 
 ## Status
+
+**0.57.0-3.9: 3.7 rebuilt against hyprgraphics 0.9.0 (2026-12-31), no
+source change.** Built in an Arch Linux ARM container (qemu aarch64) on a
+desktop against `extra`'s hyprgraphics 0.9.0-1; `.PKGINFO` lists
+`libhyprgraphics.so=8-64`. Not run on a phone yet.
 
 **0.57.0-3.7: 3.5 rebuilt against hyprgraphics 0.8.0 (2026-12-07), no
 source change.** Built in an Arch Linux ARM container (qemu aarch64) on a

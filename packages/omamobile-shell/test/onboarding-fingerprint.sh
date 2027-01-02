@@ -24,6 +24,9 @@ fake omarchy-shell 'echo "shell $*" >>"$T/log"'
 fake omarchy-notification-send 'echo "notify $*" >>"$T/log"'
 fake systemctl '[[ $* == "is-failed --quiet omamobile-fp.service" && -e $T/failed ]]'
 fake timeout 'shift; "$@"'
+# No SIM line here (test/onboarding-mobile.sh has those): on a phone PATH
+# reached the installed tool, which asked the live modem, with no time limit.
+fake omamobile-mobile-network 'true'
 ob() {
   env -u XDG_STATE_HOME T="$t" HOME="$t/home" USER=alice OMARCHY_PATH="$t/none" OMAMOBILE_FP_RUNNER="$t/runner" OMAMOBILE_FP_IMAGE="$t/image" OMAMOBILE_FP_UIDIR="$t/ui" \
     PATH="$F:/usr/bin:/bin" bash bin/omamobile-onboarding "$@" >"$t/out" 2>&1

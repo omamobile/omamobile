@@ -1,0 +1,24 @@
+From: Logan Night <96597232+flyboy-byte@users.noreply.github.com>
+Subject: [PATCH] panvk: don't crash on a modifier image query without the modifier info
+
+panvk's own panvk_CreateImage asks
+panvk_GetPhysicalDeviceImageFormatProperties2 about a
+multisampled-render-to-single-sampled image with no pNext chain. With
+tiling DRM_FORMAT_MODIFIER that reads drmFormatModifier through a null
+pointer. Report the combination as unsupported instead, as Mesa 26.3.0
+does.
+
+Drop this once the package is on Mesa 26.3.0 or newer.
+---
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -1171,6 +1171,8 @@
+       const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *mod_info =
+          vk_find_struct_const(
+             info->pNext, PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT);
++      if (!mod_info)
++         goto unsupported;
+ 
+       /* TODO: switch to using a more generic function for checking mod support here
+        * when adding new modifiers, so that this case doesn't become too big. */

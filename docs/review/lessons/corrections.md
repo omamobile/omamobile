@@ -3,6 +3,22 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **C-80 (2026-12-31). Two rounds on kernel #218 discussed panel rails for an
+  -EINVAL** that the msm DSI host returns only when the host is off. *Lesson:*
+  an error code in a bring-up report is looked up at its return statement
+  before a cause is discussed: grep the transfer function for each `return
+  -E...` and name the condition. *From:* kernel #218, round 102.
+- **C-79 (2026-12-31). Three rounds weighed kernel #267's 4.45 V float limit
+  against "134 cycles";** the register counts in hundredths of a cycle, so it
+  said nothing about the pack's age. *Lesson:* a raw register value quoted as
+  evidence for a limit is checked for its unit first: find the vendor's
+  conversion (here `reg_to_cycles()`), and compare the result with what the
+  phone's age makes plausible. *From:* kernel #267 with #439, round 102.
+- **C-78 (2026-12-31). We asked for Google's copyright line in three headers
+  of kernel #417** whose originals have only an SPDX line. *Lesson:* before
+  asking for a missing copyright line on an imported file, open the original
+  at the cited tag: `git show <tag>:<path> | grep -i copyright`. *From:*
+  kernel #417, round 102.
 - **C-77 (2026-12-24). Our earlier review of #1419 said nothing links into the
   plan it shortens;** NOTES linked a line range in it. *Lesson:* "nothing links
   here" is checked for line anchors and section numbers too, not only for
@@ -401,19 +417,3 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
   through a kernel parameter, read what it does in the tree the PR targets
   before posting it, and say which observable answers the question. L-135
   corrected in place. Extends C-5. *From:* kernel #9, round 20.
-- **C-8 (2026-10-27). Our 2026-10-26 comments on issue #36 accepted a
-  contributor's reading of stock's log, "the very first cold cycle already
-  passes auth", and built a request on it; the vendor driver's sequence
-  contradicts it.** cnss2's probe powers the chip on, enumerates it and
-  powers it off before the first BHI, and `wlan_buck_enable` logs on every
-  power-on, so the first cycle in the log is the probe's and the auth most
-  likely came from the second. No existing lesson was wrong; the gap was
-  that no lesson asked for the re-derivation. *Lesson:* L-204 (with L-203
-  for the rail history the read needed). *From:* issue #36, round 21.
-- **C-9 (2026-10-27). Our 2026-10-26 comment on issue #36 said lynx has no
-  BT_EN, XO-clock or bootstrap GPIO, after reading only the Wi-Fi node.**
-  Stock's Bluetooth node names the Wi-Fi buck pin as its `xo-clk-gpio`, reads
-  WLAN_EN and powers the chip's Bluetooth side before the first Wi-Fi load.
-  *Lesson:* a pin's role is read from every stock DT node that names it
-  (`grep -rn` the pin across the device's DTs, then each consumer's driver).
-  Extends L-94 and L-190. *From:* issue #36, round 22.

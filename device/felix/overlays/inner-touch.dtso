@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Bring-up only (INNER-TOUCH-PLAN.md): enable the Pixel Fold inner touch
+ * path. The board file leaves USI0, SPI0, the controller and both PMICs
+ * disabled. This turns them on: the sub-PMIC for LDO22S and LDO6S, and
+ * the main PMIC with it, as cover-touch.dtso does, so the sub-PMIC's
+ * driver masks the in-band interrupts they share. Applied with
+ * fdtoverlay; the felix DTB is built with -@. A kernel with "gs201-felix:
+ * enable the inner touch" needs no overlay.
+ */
+/dts-v1/;
+/plugin/;
+
+&usi0 {
+	status = "okay";
+};
+
+&spi_0 {
+	status = "okay";
+};
+
+&s2mpg12 {
+	status = "okay";
+};
+
+&s2mpg13 {
+	status = "okay";
+};
+
+&inner_touch {
+	status = "okay";
+};

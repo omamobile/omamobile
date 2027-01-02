@@ -1,0 +1,194 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# omamobile-instantnoodle-modem: the OnePlus 8's modem, an external SDX55M
+# without flash of its own. Off until its owner turns it on.
+#
+#   omamobile-instantnoodle-modem setup    copy the modem's firmware out of this
+#                                          phone's own modem partition
+#   omamobile-instantnoodle-modem on       start the modem now and at every boot
+#   omamobile-instantnoodle-modem off      not from the next boot on; a modem that
+#                                          runs stays up until then
+#   omamobile-instantnoodle-modem retry    after a start that never finished:
+#                                          clear its marker and start again
+#   omamobile-instantnoodle-modem status   what is there and what runs
+#
+# All but status need root. "start" is what the service runs.
+#
+# The modem's calibration and identity are never written: a start is refused
+# unless every partition below is read-only in the kernel, rmtfs only runs
+# with -r, and what the modem wants written back goes to RAM (/run).
+set -euo pipefail
+
+SYS=${OMAMOBILE_SYS:-/sys}
+PROC=${OMAMOBILE_PROC:-/proc}
+DEV=${OMAMOBILE_DEV:-/dev}
+FW=${OMAMOBILE_FW:-/usr/lib/firmware/updates/qcom}
+LINKS=${OMAMOBILE_RMTFS_DIR:-/var/lib/rmtfs}
+# Written and synced before the driver loads, removed once the modem has run
+# for a while. A phone that hung or reset in between finds it at its next boot
+# and leaves the modem alone until "retry".
+MARK=${OMAMOBILE_MODEM_MARK:-/var/lib/omamobile/modem-bringup-started}
+UNIT=omamobile-instantnoodle-modem.service
+START_WAIT=${OMAMOBILE_MODEM_START_WAIT:-60}
+SETTLE=${OMAMOBILE_MODEM_SETTLE:-60}
+
+# device/instantnoodle/device.conf's NV_PARTS
+NV_PARTS="modemst1 modemst2 fsg fsc mdm1m9kefs1 mdm1m9kefs2 mdm1m9kefs3 mdm1m9kefsc mdm1oemnvbktmp mdmddr mdm_oem_stanvbk mdm_oem_dycnvbk persist modem_a modem_b"
+# What the modem asks the loader for (sdx55-sahara's map); sbl1 is the
+# kernel's to send
+IMAGES="sbl1.mbn apps.mbn qdsp6sw.mbn aop.mbn tz.mbn hyp.mbn acdb.mbn multi_image.mbn multi_image_qti.mbn xbl_cfg.elf apdp.mbn devcfg.mbn sec.elf"
+
+say() { printf 'omamobile-instantnoodle-modem: %s\n' "$*" >&2; }
+die() { say "$*"; exit 1; }
+usage() { sed -n '3,17s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+root() { [[ $EUID == 0 || -n ${OMAMOBILE_MODEM_TEST:-} ]] || die "run this with sudo"; }
+
+# The kernel's name (sdX) of the one partition called $1
+partition() {
+  local m
+  m=$(grep -lx "PARTNAME=$1" "$SYS"/class/block/*/uevent 2>/dev/null) || return 1
+  [[ $m != *$'\n'* ]] || return 1
+  m=${m%/uevent}
+  printf '%s\n' "${m##*/}"
+}
+
+readonly_or_die() {
+  local p d
+  for p in $NV_PARTS; do
+    d=$(partition "$p") || die "no partition $p (or more than one): not starting the modem"
+    [[ $(cat "$SYS/class/block/$d/ro") == 1 ]] || die "$p is writable: not starting the modem"
+  done
+}
+
+# The modem's interrupts need the message frame of the interrupt controller,
+# which only a kernel with the modem port describes
+kernel_ok() {
+  [[ -e $PROC/device-tree/soc@0/interrupt-controller@17a00000/mbi-alias ]] &&
+    modinfo mhi_wwan_ctrl >/dev/null 2>&1
+}
+firmware_ok() {
+  local f
+  for f in $IMAGES; do [[ -s $FW/sdx55m/$f ]] || return 1; done
+  [[ -d $FW/sm8250/OnePlus/modem_pr/so ]]
+}
+port_up() { compgen -G "$SYS/class/wwan/wwan*qmi*" >/dev/null; }
+missing_tools() {
+  local t
+  for t in mcopy:mtools rmtfs:rmtfs tqftpserv:tqftpserv ModemManager:modemmanager qmicli:libqmi; do
+    command -v "${t%%:*}" >/dev/null || printf '%s ' "${t#*:}"
+  done
+}
+
+setup() {
+  local slot part d stage f
+  slot=$(tr ' ' '\n' < "$PROC/cmdline" | sed -n 's/^androidboot\.slot_suffix=//p')
+  part=modem${slot:-_b}
+  d=$(partition "$part") || die "no partition $part"
+  [[ $(cat "$SYS/class/block/$d/ro") == 1 ]] || die "$part is writable; nothing read"
+  command -v mcopy >/dev/null || die "mtools is not installed: pacman -S mtools"
+  mkdir -p "$FW/sm8250/OnePlus"
+  stage=$(mktemp -d "$FW/.modem-setup.XXXXXX")
+  # shellcheck disable=SC2064  # this directory, not a later value
+  trap "rm -rf '$stage'" EXIT
+  say "reading the modem's firmware from $part, without mounting it"
+  # mtools reads the FAT file system itself; the partition stays read-only
+  mcopy -s -n -i "$DEV/$d" ::/image/sdx55m ::/image/modem_pr "$stage" </dev/null ||
+    die "$part has no modem firmware that can be read"
+  for f in $IMAGES; do [[ -s $stage/sdx55m/$f ]] || die "$part lacks image/sdx55m/$f"; done
+  [[ -d $stage/modem_pr/so ]] || die "$part lacks image/modem_pr"
+  [[ $(head -c 4 "$stage/sdx55m/apps.mbn" | od -An -tx1 | tr -d ' \n') == 7f454c46 ]] || die "apps.mbn is not an ELF image"
+  # The factory's file system images: the phone's own are in its partitions
+  rm -f "$stage"/sdx55m/efs*.bin
+  chmod -R u=rwX,go=rX "$stage/sdx55m" "$stage/modem_pr"
+  rm -rf "$FW/sdx55m" "$FW/sm8250/OnePlus/modem_pr"
+  mv "$stage/sdx55m" "$FW/sdx55m"
+  mv "$stage/modem_pr" "$FW/sm8250/OnePlus/modem_pr"
+  sync
+  say "the firmware is in $FW/sdx55m and $FW/sm8250/OnePlus/modem_pr"
+}
+
+link() { # rmtfs's name, the partition's
+  ln -sfn "$DEV/$(partition "$2")" "$LINKS/$1"
+}
+
+start() {
+  local i
+  if port_up; then say "the modem is up already"; return; fi
+  kernel_ok || die "this kernel has no modem support (device/instantnoodle/NOTES.md, \"Modem\")"
+  firmware_ok || die "the modem's firmware is missing: omamobile-instantnoodle-modem setup"
+  if [[ -e $MARK ]]; then
+    say "the last start ($(cat "$MARK")) never finished; leaving the modem off (omamobile-instantnoodle-modem retry)"
+    return
+  fi
+  ! grep -q '^mhi_pci_generic ' "$PROC/modules" || die "the modem's driver has run in this boot already: restart the phone"
+  readonly_or_die
+
+  mkdir -p "$LINKS"
+  for i in modemst1 modemst2 fsc fsg; do link $i $i; done
+  # rmtfs's names for the maker's two; without them the modem gets no answer
+  link oem_stanvbk mdm_oem_stanvbk
+  link oem_dycnvbk mdm_oem_dycnvbk
+
+  systemctl start rmtfs.service tqftpserv.service \
+    omamobile-instantnoodle-modem-firmware.service omamobile-instantnoodle-modem-efs.service
+  modprobe -a qrtr_mhi mhi_wwan_ctrl mhi_net rmnet rmtfs_mem
+
+  mkdir -p "${MARK%/*}"
+  # A normal shutdown in the first minute is no hang
+  trap 'rm -f "$MARK"; sync; exit 0' TERM
+  date -Is > "$MARK"
+  sync
+  say "starting the modem"
+  timeout 30 modprobe mhi_pci_generic || say "the driver did not load in time"
+  for ((i = 0; i < START_WAIT; i++)); do
+    port_up && break
+    sleep 1
+  done
+  if ! port_up; then
+    # The marker stays, as after a hang: the next boot leaves the modem alone
+    die "no answer from the modem after $START_WAIT s (journalctl -b -k -u omamobile-instantnoodle-modem-firmware); off until omamobile-instantnoodle-modem retry"
+  fi
+  say "the modem is up"
+  systemctl start ModemManager.service || say "ModemManager did not start"
+  # The Galaxy S20 FE's modem once took the phone down 32 s after this point
+  sleep "$SETTLE"
+  rm -f "$MARK"
+  sync
+}
+
+on() {
+  local t
+  kernel_ok || die "this kernel has no modem support (device/instantnoodle/NOTES.md, \"Modem\")"
+  t=$(missing_tools)
+  [[ -z $t ]] || die "install first: pacman -S ${t% }"
+  readonly_or_die
+  firmware_ok || setup
+  [[ ! -e $MARK ]] || die "the last start never finished: omamobile-instantnoodle-modem retry"
+  systemctl enable "$UNIT"
+  systemctl restart "$UNIT"
+  say "on, now and at every boot; status shows when it is up (about 10 s)"
+}
+
+off() {
+  systemctl disable "$UNIT"
+  if port_up; then say "off from the next boot on; the modem runs until the phone restarts"; else say "off"; fi
+}
+
+status() {
+  local t
+  echo "at boot: $([[ $(systemctl is-enabled "$UNIT" 2>/dev/null) == enabled ]] && echo on || echo off)"
+  echo "running: $(port_up && echo yes || echo no)"
+  echo "kernel: $(kernel_ok && echo "has the modem port" || echo "without modem support")"
+  echo "firmware: $(firmware_ok && echo there || echo "missing (setup)")"
+  t=$(missing_tools)
+  echo "packages: ${t:+missing: }${t:-there}"
+  [[ ! -e $MARK ]] || echo "last start: never finished (retry), or still in its first minute"
+}
+
+case ${1:-} in
+  setup|on|off) root; "$1" ;;
+  start) root; start ;;
+  retry) root; rm -f "$MARK"; on ;;
+  status) status ;;
+  *) usage ;;
+esac

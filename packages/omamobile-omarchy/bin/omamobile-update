@@ -918,6 +918,8 @@ def start(args):
     if running():
         print("running")
         return 4
+    # Now, so a status call can't report it into the new run's events
+    report_dead_run()
     secret = sys.stdin.readline().rstrip("\n")
     if not secret:
         print("no password")

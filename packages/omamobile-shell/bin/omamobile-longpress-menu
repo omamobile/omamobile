@@ -48,7 +48,7 @@ DEBUG = os.environ.get("OMAMOBILE_LONGPRESS_DEBUG") == "1"   # log each hold and
 # OMAMOBILE_LONGPRESS_CLASSES (a regex) can replace the list.
 CLASSES = re.compile(os.environ.get(
     "OMAMOBILE_LONGPRESS_CLASSES",
-    r"(?i)^(brave(-browser)?|chromium(-browser)?|google-chrome(-\w+)?|"
+    r"(?i)^(brave(-browser|-origin)?|chromium(-browser)?|google-chrome(-\w+)?|"
     r"vivaldi(-stable)?|microsoft-edge(-\w+)?|thorium(-browser)?|"
     r"(brave|chrome|chromium|msedge|vivaldi|thorium)-\S*__\S*-\w+)$"))
 # Layer levels drawn above windows: top (2) and overlay (3).

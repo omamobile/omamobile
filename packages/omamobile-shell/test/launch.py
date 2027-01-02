@@ -208,12 +208,12 @@ def addresses_are_normalised():
 
 @test
 def matchers_read_the_desktop_entry():
-    classes, host = mod.matchers("org.gnome.Nautilus", {"Exec": "nautilus --new-window %U", "StartupWMClass": "Nautilus"})
-    assert {"org.gnome.nautilus", "nautilus"} <= classes and host is None, classes
-    classes, host = mod.matchers("chromium", {"Exec": "/usr/bin/chromium %U"})
+    classes, web_app = mod.matchers("org.gnome.Nautilus", {"Exec": "nautilus --new-window %U", "StartupWMClass": "Nautilus"})
+    assert {"org.gnome.nautilus", "nautilus"} <= classes and web_app is None, classes
+    classes, _ = mod.matchers("chromium", {"Exec": "/usr/bin/chromium %U"})
     assert classes == {"chromium"}, classes
-    _, host = mod.matchers("WhatsApp", {"Exec": "omarchy-launch-webapp https://web.whatsapp.com/"})
-    assert host == "web.whatsapp.com", host
+    _, web_app = mod.matchers("WhatsApp", {"Exec": "omarchy-launch-webapp https://web.whatsapp.com/"})
+    assert web_app == "web.whatsapp.com__", web_app
     classes, _ = mod.matchers("Docker", {"Exec": "xdg-terminal-exec --app-id=TUI.tile -e omarchy-launch-docker-tui"})
     assert classes == {"docker"}, classes
     classes, _ = mod.matchers("btop", {"Exec": "omarchy-launch-tui --app-id=org.omarchy.btop btop"})
@@ -228,9 +228,36 @@ def matchers_read_the_desktop_entry():
 def web_apps_match_their_own_window_only():
     wa = client("0x1", "chrome-web.whatsapp.com__-Default")
     browser = client("0x2", "chromium")
-    assert mod.find_window([wa, browser], set(), "web.whatsapp.com") is wa
+    assert mod.find_window([wa, browser], set(), "web.whatsapp.com__") is wa
     assert mod.find_window([wa, browser], {"chromium"}, None) is browser
     assert mod.find_window([wa], {"chromium"}, None) is None
+
+
+@test
+def web_apps_on_one_host_are_told_apart_by_path():
+    # The windows' classes as Chromium names them (#1750).
+    cases = {
+        "http://localhost:8766/": "chrome-localhost__-Default",
+        "http://localhost:8765/wake": "chrome-localhost__wake-Default",
+        "http://localhost:8765/wake-up?tab=1#now": "chrome-localhost__wake-up-Default",
+        "http://127.0.0.1:2283": "chrome-127.0.0.1__-Default",
+        "https://maps.google.com": "chrome-maps.google.com__-Default",
+        "https://discord.com/channels/@me": "chrome-discord.com__channels_@me-Default",
+        "https://X.com/Home": "chromium-x.com__Home-Profile_1",
+        "https://example.org/a/": "brave-example.org__a_-Default",
+        "https://example.org/a": "brave-example.org__a-Default",
+        "https://example.org/a b": "chrome-example.org__a%20b-Default",
+        # Browsers whose own name has a dash.
+        "https://app.hey.com": "brave-origin-app.hey.com__-Default",
+        "https://teams.example.org": "microsoft-edge-teams.example.org__-Default",
+    }
+    windows = {url: client(hex(i + 1), cls) for i, (url, cls) in enumerate(cases.items())}
+    for url, window in windows.items():
+        classes, web_app = mod.matchers("app", {"Exec": 'omarchy-launch-webapp "%s"' % url})
+        assert mod.find_window(list(windows.values()), classes, web_app) is window, (url, web_app)
+        others = [w for w in windows.values() if w is not window]
+        assert mod.find_window(others, classes, web_app) is None, (url, web_app)
+    assert mod.web_app_name("not a url") is None
 
 
 # ---------------------------------------------------------------- app

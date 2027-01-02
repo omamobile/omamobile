@@ -47,7 +47,7 @@ Item {
     anchors.fill: parent
     anchors.topMargin: 12
     anchors.bottomMargin: 28
-    interactive: !homeStub.editing && homeStub.sheet === ""
+    interactive: !homeStub.editing && homeStub.sheet === "" && !swipe.vertical
     clock: function() { return view.now }
     model: 3
 
@@ -164,6 +164,28 @@ Item {
       verify(homeStub.touches > 0, "a swipe proves the home screen shows")
     }
 
+    // A quick stroke that leans is still up or down: the pager needs only
+    // 10 px sideways and used to take it, to the left on the first page.
+    function test_leaning_strokes_data() {
+      var rows = []
+      for (var page of [0, 1]) for (var up of [true, false]) for (var lean of [-0.75, -0.36, 0.36, 0.75])
+        rows.push({ tag: "page " + page + (up ? " up " : " down ") + lean, page: page, up: up, lean: lean })
+      return rows
+    }
+    function test_leaning_strokes(data) {
+      pager.goTo(data.page, false)
+      wait(20)
+      swipeFinger(Qt.point(206, data.up ? 360 : 200), 120 * data.lean, data.up ? -120 : 120, 3, 16, 0)
+      compare(fakeDrawer.begins, data.up ? 1 : 0, "the drawer")
+      wait(300)
+      compare(pager.page, data.page, "the page stays")
+      verify(Math.abs(pager.contentX - pager.pageX(data.page)) < 1, "and is in its place")
+      // The other way about, it turns the page.
+      swipeFinger(Qt.point(300, 300), -120, 120 * data.lean, 3, 16, 0)
+      compare(pager.page, data.page + 1, "more sideways than up or down turns the page")
+      compare(fakeDrawer.begins, data.up ? 1 : 0, "and nothing else")
+    }
+
     function test_short_swipe_up_springs_back() {
       swipeFinger(empty, 0, -60, 6, 20, 150)
       compare(fakeDrawer.begins, 1)
@@ -175,6 +197,22 @@ Item {
       compare(fakeDrawer.begins, 1)
       verify(fakeDrawer.ends[0] < -350, "a flick up has its speed: " + fakeDrawer.ends[0])
       verify(fakeDrawer.opened, "a short flick up opens it")
+    }
+
+    function test_flick_back_after_old_positions_expire() {
+      // Cross the opening threshold and keep moving past the 200 ms
+      // history window. Only the last 100 ms should set the speed.
+      var t = touchEvent(view)
+      t.press(0, view, empty.x, 700).commit()
+      for (const travel of [40, 80, 120, 160, 200, 240, 280, 320, 360, 320, 280]) {
+        view.now += 50
+        t.move(0, view, empty.x, 700 - travel).commit()
+        tryCompare(fakeDrawer, "travel", travel)
+      }
+      t.release(0, view, empty.x, 420).commit()
+      compare(fakeDrawer.ends.length, 1)
+      compare(fakeDrawer.ends[0], 800, "the last two moves were down")
+      verify(!fakeDrawer.opened, "a downward flick wins even past a quarter of the way")
     }
 
     function test_swipe_up_from_a_tile_does_not_launch() {
@@ -220,6 +258,64 @@ Item {
       swipeFinger(Qt.point(300, 300), -70, 0, 6, 16, 0)
       compare(pager.page, 1, "a short sideways flick turns the page")
       tryCompare(pager, "contentX", pager.width, 3000)
+    }
+
+    function test_the_quickest_flicks_turn_the_page_data() {
+      return [{ tag: "one move", px: 40, moves: 1 }, { tag: "two moves", px: 30, moves: 2 }, { tag: "two, longer", px: 60, moves: 2 }]
+    }
+    function test_the_quickest_flicks_turn_the_page(data) {
+      swipeFinger(empty, -data.px, 6, data.moves, 16, 0)
+      compare(pager.page, 1, "on")
+      wait(300)
+      swipeFinger(empty, data.px, 6, data.moves, 16, 0)
+      compare(pager.page, 0, "and back")
+      wait(300)
+      swipeFinger(empty, -data.px, 6, data.moves, 16, 250)
+      compare(pager.page, 0, "a finger that rests before it lifts turns nothing")
+      compare(fakeDrawer.begins, 0)
+    }
+
+    // A tile or a widget under the finger takes the press: the flick still
+    // turns the page, and is neither a tap nor a scroll.
+    function test_flicks_from_what_is_under_the_finger_data() {
+      return [{ tag: "tile", from: tile }, { tag: "scroller", from: scroller }]
+    }
+    function test_flicks_from_what_is_under_the_finger(data) {
+      swipeFinger(data.from, -80, 6, 4, 16, 0)
+      compare(pager.page, 1, "on")
+      tryCompare(pager, "contentX", pager.width, 3000)
+      swipeFinger(Qt.point(data.from.x + 100, data.from.y), 80, 6, 4, 16, 0)
+      compare(pager.page, 0, "and back")
+      tryCompare(pager, "contentX", 0, 3000)
+      swipeFinger(data.from, -80, 6, 4, 16, 250)
+      compare(pager.page, 0, "a finger that rests before it lifts turns nothing")
+      tryCompare(pager, "contentX", 0, 3000)
+      compare(homeStub.launched, [], "nothing launches")
+      compare(fakeDrawer.begins, 0)
+    }
+
+    // The first direction holds for the whole touch.
+    function test_a_stroke_up_that_curves_sideways_is_the_drawers_data() {
+      return [{ tag: "to the left", dx: -200 }, { tag: "to the right", dx: 200 }]
+    }
+    function test_a_stroke_up_that_curves_sideways_is_the_drawers(data) {
+      pager.goTo(1, false)
+      wait(20)
+      var t = touchEvent(view), x = 206, y = 360
+      t.press(0, view, x, y).commit()
+      for (var i = 1; i <= 8; i++) {
+        wait(16)
+        view.now += 16
+        if (i <= 3) y -= 30
+        else x += data.dx / 5
+        t.move(0, view, x, y).commit()
+      }
+      t.release(0, view, x, y).commit()
+      compare(fakeDrawer.begins, 1, "the drawer")
+      compare(pager.page, 1, "the page stays")
+      wait(300)
+      compare(pager.page, 1)
+      verify(Math.abs(pager.contentX - pager.pageX(1)) < 1, "and is in its place")
     }
 
     function test_short_slow_drag_springs_back() {

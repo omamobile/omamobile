@@ -1178,6 +1178,17 @@ if [[ -n ${OMAMOBILE_UPDATE_RENDER:-} ]]; then
   bash test/update-render "$OMAMOBILE_UPDATE_RENDER" >/dev/null || fail "update sheet render"
 fi
 pass "update sheet"
+# A long warning wraps down from its glyph, never up over the row above.
+rc=0
+out=$(python3 -B test/info-row.py plugins/omamobile.update/Update.qml plugins/omamobile.mobilenetwork/MobileNetwork.qml 2>&1) || rc=$?
+if [[ $rc == 77 ]]; then
+  pass "wrapped info rows # SKIP no qmltestrunner"
+elif [[ $rc != 0 ]]; then
+  printf '%s\n' "$out" >&2
+  fail "wrapped info rows (test/info-row.py)"
+else
+  pass "a wrapped info row keeps to its own height (update sheet, mobile network)"
+fi
 # Its progress page ends when the run it follows was killed.
 rc=0
 out=$(python3 -B test/update-progress.py plugins/omamobile.update/Update.qml 2>&1) || rc=$?
@@ -1369,12 +1380,32 @@ python3 -c 'import json; assert {"id": "omamobile.access"} in json.load(open("pr
   || fail "the phone profile enables the permission sheet"
 grep -c 'add_plugin omamobile.access' bin/omamobile-setup-user >/dev/null || fail "existing users get the permission sheet"
 grep -cx 'org.freedesktop.impl.portal.Access=omamobile;gtk' portal/hyprland-portals.conf >/dev/null || fail "Hyprland's portals.conf picks the sheet for Access only"
+grep -cx 'org.freedesktop.impl.portal.AppChooser=gnome;gtk' portal/hyprland-portals.conf >/dev/null || fail "Open With comes from the gnome backend, as the file chooser does"
+grep -cF 'class = "^xdg-desktop-portal-gnome$" }, float = false, maximize = true' hypr/phone.lua >/dev/null || fail "and fills the screen"
 ! grep -c '^default' portal/hyprland-portals.conf >/dev/null || fail "the override leaves the default portals alone"
 # The file chooser's backend must not itself use the portal (#277): the
 # session's GDK_DEBUG=portals / GTK_USE_PORTAL=1 made it wait 25 s on the main
 # portal, which was waiting for it.
 grep -cx 'UnsetEnvironment=GDK_DEBUG GTK_USE_PORTAL' systemd/user/xdg-desktop-portal-gnome-omamobile.conf >/dev/null \
   || fail "xdg-desktop-portal-gnome runs without the session's portal variables"
+# Its "Open With" fits the phone: every layout file the drop-in names is one
+# we carry, and neither keeps what made the dialog 406 px wide.
+for ui in appchooserdialog appchooserrow; do
+  grep -c "/org/freedesktop/portal/desktop/gnome/$ui.ui=/usr/share/omamobile/portal/gnome/$ui.ui" systemd/user/xdg-desktop-portal-gnome-omamobile.conf >/dev/null || fail "the drop-in loads $ui.ui"
+  python3 -c 'import sys, xml.dom.minidom as m; m.parse(sys.argv[1])' "portal/gnome/$ui.ui" || fail "$ui.ui is well-formed"
+done
+! grep -E '"width-chars"|"resizable">0' portal/gnome/*.ui || fail "Open With can be as narrow as the phone"
+# They are copies, and a widget the next version renames would break the
+# dialog: where the package is installed, it is the version they came from.
+ui_from=$(sed -n 's/.*From xdg-desktop-portal-gnome \([0-9][0-9.]*[0-9]\)\..*/\1/p' portal/gnome/*.ui | sort -u)
+[[ $ui_from =~ ^[0-9]+(\.[0-9]+)+$ ]] || fail "both Open With layouts name the one version they came from (got: $ui_from)"
+if ui_now=$(pacman -Q xdg-desktop-portal-gnome 2>/dev/null); then
+  ui_now=${ui_now##* }; ui_now=${ui_now#*:}; ui_now=${ui_now%-*}
+  [[ $ui_now == "$ui_from" ]] || fail "xdg-desktop-portal-gnome is $ui_now, and portal/gnome/*.ui are from $ui_from: compare them with its new layouts"
+  pass "Open With's layouts are from the installed xdg-desktop-portal-gnome ($ui_now)"
+else
+  pass "Open With's layouts are from the installed xdg-desktop-portal-gnome # SKIP not installed"
+fi
 grep -cx 'DBusName=org.freedesktop.impl.portal.desktop.omamobile' portal/omamobile.portal >/dev/null || fail "omamobile.portal names the service"
 grep -cx 'BusName=org.freedesktop.impl.portal.desktop.omamobile' systemd/user/omamobile-portal-access.service >/dev/null || fail "the unit owns the bus name"
 if grep -n 'above_lock' hypr/phone.lua | grep -c 'omamobile-access' >/dev/null; then fail "the permission sheet never shows over the lock"; fi
@@ -1642,6 +1673,7 @@ grep -B3 'touch ~/.local/state/omarchy/toggles/omamobile-sleep$' bin/omamobile-s
 [[ -x $tmp/root/usr/bin/omamobile-setup-user ]] || fail "setup-user is installed where the unit runs it"
 [[ -x $tmp/root/usr/bin/omamobile-portal-access && -f $tmp/root/usr/share/xdg-desktop-portal/portals/omamobile.portal \
    && -f $tmp/root/etc/xdg/xdg-desktop-portal/hyprland-portals.conf \
+   && -f $tmp/root/usr/share/omamobile/portal/gnome/appchooserrow.ui && -f $tmp/root/usr/share/omamobile/portal/gnome/appchooserdialog.ui \
    && -f $tmp/root/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.omamobile.service \
    && -f $tmp/root/usr/lib/systemd/user/omamobile-portal-access.service \
    && -f $tmp/root/usr/share/omamobile/shell/plugins/omamobile.access/AccessSheet.qml ]] \

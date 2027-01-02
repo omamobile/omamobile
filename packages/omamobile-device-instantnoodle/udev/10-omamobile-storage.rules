@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# The storage guard, continued in Arch. The initramfs marks every UFS
+# partition read-only except userdata and removes the node of the main LUN,
+# sda. udev would create /dev/sda again, so that node is made inaccessible,
+# and desktop tools are kept off the Android partitions. This phone has six
+# LUNs, sda to sdf.
+#
+# By the kernel's PARTNAME: with /dev/sda inaccessible udev can't read that
+# LUN's partition table, so ID_PART_ENTRY_NAME is not there to match.
+SUBSYSTEM=="block", KERNEL=="sda", MODE="0000", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", KERNEL=="sd[a-f][0-9]*", ENV{PARTNAME}!="userdata", ENV{UDISKS_IGNORE}="1"
+# The radio's NV and calibration partitions (the descriptor's NV_PARTS):
+# read-only again whenever udev sees them, should a LUN ever be rescanned
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{PARTNAME}=="modemst1|modemst2|fsg|fsc|mdm1m9kefs1|mdm1m9kefs2|mdm1m9kefs3|mdm1m9kefsc|mdm1oemnvbktmp|mdm_oem_stanvbk|mdm_oem_dycnvbk|persist|modem_a|modem_b", RUN+="/usr/bin/blockdev --setro $devnode"

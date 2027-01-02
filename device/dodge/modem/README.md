@@ -28,6 +28,8 @@ are never started and a rollback stays safe even with the flag on.
 7. ModemManager (drop-in `ModemManager-omamobile.conf`) and the NM profile
    `omamobile-cellular.nmconnection` (APN `internet`, metric 700) bring up
    data on `rmnet_ipa0` / `qmapmux0.0`.
+8. IMS (VoLTE through imsd), inert without a flag of its own:
+   [../ims/README.md](../ims/README.md).
 
 ## EFS restore (no blobs in git)
 

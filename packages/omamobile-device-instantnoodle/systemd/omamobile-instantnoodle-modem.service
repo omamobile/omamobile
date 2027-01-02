@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# The external modem (SDX55M). Not enabled by the package: its owner turns it
+# on with "omamobile-instantnoodle-modem on". The script starts what the modem
+# asks for (rmtfs, tqftpserv, the two loaders), then its driver, and
+# ModemManager once it answers. It loads the driver once per boot, so a stop
+# of this unit leaves the modem as it is.
+[Unit]
+Description=Omamobile: the OnePlus 8's modem
+After=local-fs.target
+ConditionPathExists=/usr/lib/firmware/updates/qcom/sdx55m/apps.mbn
+# Skipped, not failed, under a kernel without the modem port
+ConditionPathExists=/proc/device-tree/soc@0/interrupt-controller@17a00000/mbi-alias
+
+[Service]
+Type=exec
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-instantnoodle-modem start
+
+[Install]
+WantedBy=multi-user.target

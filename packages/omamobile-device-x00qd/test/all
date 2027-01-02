@@ -1,0 +1,106 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Host-side verification for omamobile-device-x00qd.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+./install "$tmp"
+
+expected=(
+  usr/bin/omamobile-x00qd-diag
+  usr/bin/x00qd-display-init
+  usr/bin/x00qd-wifi-init
+  usr/share/omamobile/hypr/device.lua
+  usr/lib/udev/rules.d/10-omamobile-storage.rules
+  usr/lib/udev/rules.d/70-omamobile-x00qd-gpu.rules
+  usr/lib/sysctl.d/20-x00qd-quiet.conf
+  usr/lib/systemd/network/20-usb-gadget.network
+  usr/lib/systemd/logind.conf.d/10-omamobile-power-key.conf
+  usr/lib/systemd/sleep.conf.d/10-omamobile.conf
+  usr/lib/systemd/zram-generator.conf.d/10-x00qd-lz4.conf
+  usr/lib/systemd/system/x00qd-display-init.service
+  usr/lib/systemd/system/sddm.service.d/10-x00qd-display.conf
+  usr/lib/systemd/system/rmtfs.service.d/10-omamobile-x00qd.conf
+  usr/lib/systemd/system/x00qd-wifi-init.service
+  usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf
+  usr/lib/NetworkManager/conf.d/20-x00qd-wifi.conf
+  usr/lib/modprobe.d/omamobile-x00qd.conf
+  usr/lib/environment.d/20-omamobile-x00qd.conf
+  usr/share/omamobile/device.conf
+  etc/pacman.d/omamobile-mirrorlist
+  usr/share/licenses/omamobile-device-x00qd/LICENSE
+  usr/share/omamobile/device-x00qd/version
+)
+
+for rel in "${expected[@]}"; do
+  [[ -f "$tmp/$rel" ]] || { echo "FAIL: missing $rel" >&2; exit 1; }
+done
+
+# Shared Qualcomm helper units come from their own packages, never this one.
+for forbidden in \
+  usr/lib/systemd/system/tqftpserv.service \
+  usr/lib/systemd/system/rmtfs.service \
+  usr/lib/systemd/system/diag-router.service \
+  usr/lib/systemd/system/x00qd-rmtfs-ro.service
+do
+  [[ ! -e "$tmp/$forbidden" ]] || { echo "FAIL: must not ship $forbidden" >&2; exit 1; }
+done
+
+for bin in usr/bin/omamobile-x00qd-diag usr/bin/x00qd-display-init usr/bin/x00qd-wifi-init; do
+  [[ -x "$tmp/$bin" ]] || { echo "FAIL: $bin not executable" >&2; exit 1; }
+  bash -n "$tmp/$bin"
+done
+bash -n ./install
+bash -n ./omamobile-device-x00qd.install
+
+# Verify PKGBUILD declares shared Qualcomm helper dependencies.
+(
+  # shellcheck disable=SC1091
+  source ./PKGBUILD
+  for dep in qrtr rmtfs tqftpserv pd-mapper; do
+    [[ " ${depends[*]} " == *" $dep "* ]] || { echo "FAIL: PKGBUILD missing depends entry $dep" >&2; exit 1; }
+  done
+)
+
+grep -q 'KERNEL=="mmcblk\*".*MODE="0000".*blockdev --setro' "$tmp/usr/lib/udev/rules.d/10-omamobile-storage.rules"
+grep -q 'KERNEL=="5000000.gpu".*ATTR{max_freq}="430000000"' "$tmp/usr/lib/udev/rules.d/70-omamobile-x00qd-gpu.rules"
+grep -q '^kernel.printk = 4 4 1 7$' "$tmp/usr/lib/sysctl.d/20-x00qd-quiet.conf"
+grep -q '^compression-algorithm = lz4$' "$tmp/usr/lib/systemd/zram-generator.conf.d/10-x00qd-lz4.conf"
+grep -q '^ConditionPathExists=/var/lib/rmtfs/modemst1$' "$tmp/usr/lib/systemd/system/rmtfs.service.d/10-omamobile-x00qd.conf"
+grep -q '^ExecStart=/usr/bin/rmtfs -r -v -P -o /var/lib/rmtfs$' "$tmp/usr/lib/systemd/system/rmtfs.service.d/10-omamobile-x00qd.conf"
+grep -q '^Address=172.16.42.1/24$' "$tmp/usr/lib/systemd/network/20-usb-gadget.network"
+grep -q '^unmanaged-devices=interface-name:usb0$' "$tmp/usr/lib/NetworkManager/conf.d/10-omamobile-usb.conf"
+grep -q '^wifi.powersave=2$' "$tmp/usr/lib/NetworkManager/conf.d/20-x00qd-wifi.conf"
+if grep -q 'scan-rand-mac-address' "$tmp/usr/lib/NetworkManager/conf.d/20-x00qd-wifi.conf"; then
+  echo "FAIL: 20-x00qd-wifi.conf must not override scan-rand-mac-address" >&2; exit 1
+fi
+grep -q '/run/environment.d' "$tmp/usr/bin/x00qd-display-init"
+if grep -q '/etc/environment.d' "$tmp/usr/bin/x00qd-display-init"; then
+  echo "FAIL: x00qd-display-init must write under /run/environment.d, not /etc/environment.d" >&2; exit 1
+fi
+if grep -q 'iw reg set' "$tmp/usr/bin/x00qd-wifi-init"; then
+  echo "FAIL: x00qd-wifi-init must not hardcode a regulatory domain" >&2; exit 1
+fi
+grep -q 'systemctl start rmtfs.service' "$tmp/usr/bin/x00qd-wifi-init"
+grep -q '^blacklist msm$' "$tmp/usr/lib/modprobe.d/omamobile-x00qd.conf"
+grep -q '^blacklist ath10k_snoc$' "$tmp/usr/lib/modprobe.d/omamobile-x00qd.conf"
+if grep -q 'LIBGL_ALWAYS_SOFTWARE' "$tmp/usr/lib/environment.d/20-omamobile-x00qd.conf"; then
+  echo "FAIL: 20-omamobile-x00qd.conf must not force LIBGL_ALWAYS_SOFTWARE" >&2; exit 1
+fi
+grep -q 'blur = { enabled = false }' "$tmp/usr/share/omamobile/hypr/device.lua"
+grep -q '^BOOT_METHOD=ram-only$' "$tmp/usr/share/omamobile/device.conf"
+grep -q '^PACKAGE=omamobile-device-x00qd$' "$tmp/usr/share/omamobile/device.conf"
+
+# Verify device.conf in package matches device/x00qd/device.conf.
+if [[ -f ../../device/x00qd/device.conf ]]; then
+  for key in CODENAME SOC COMPATIBLE BOOT_METHOD PANEL_SIZE; do
+    v1=$(grep "^${key}=" device.conf)
+    v2=$(grep "^${key}=" ../../device/x00qd/device.conf)
+    [[ "$v1" == "$v2" ]] || { echo "FAIL: $key mismatch ($v1 vs $v2)" >&2; exit 1; }
+  done
+fi
+
+echo "PASS: omamobile-device-x00qd (${#expected[@]} staged files verified)"

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# ModemManager stays off the two ports the firmware loaders use.
+ACTION!="remove", KERNEL=="wwan*sahara*", ENV{ID_MM_PORT_IGNORE}="1"
+ACTION=="add|change", SUBSYSTEM=="wwan", KERNEL=="wwan*qmi*", SUBSYSTEMS=="pci", DRIVERS=="mhi-pci-generic", ATTRS{vendor}=="0x17cb", ATTRS{device}=="0x0306", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-instantnoodle-modem-wda.service"

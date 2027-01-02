@@ -1,0 +1,131 @@
+diff --git i/implementations/main.cpp w/implementations/main.cpp
+index 605f932..7b4ddd5 100644
+--- i/implementations/main.cpp
++++ w/implementations/main.cpp
+@@ -2892,7 +2892,15 @@ private:
+     // `what` says why there is no result.
+     std::optional<imsd::aka::AkaResult> AkaIn(const std::string& aid, std::span<const std::uint8_t> rand16, std::span<const std::uint8_t> autn16, std::string& what) {
+         UimChannel ch(reg_.slot, aid);
+-        if (!ch.Open()) { what = "no logical channel opened"; return std::nullopt; }
++        if (!ch.Open()) {
++            // Some cards refuse the USIM on a new logical channel (the SELECT
++            // answers '6A 82' although the card lists the application): ask
++            // the modem to run the AUTHENTICATE in its own provisioning
++            // session instead (QMI UIM Authenticate, imsd-uim-auth).
++            if (aid != usimAid_) { what = "no logical channel opened"; return std::nullopt; }
++            Log("AKA: no logical channel opened on the USIM; QMI UIM Authenticate");
++            return AkaViaQmi(rand16, autn16, what);
++        }
+         auto answer = ch.Transmit(imsd::aka::BuildAkaApdu(ch.Number(), rand16, autn16));
+         if (!answer) { what = "an exchange brought no answer with a status word"; return std::nullopt; }
+         auto result = imsd::aka::ParseAkaResponse(*answer);
+@@ -2904,6 +2912,29 @@ private:
+         return result;
+     }
+ 
++    // AUTHENTICATE in the 3G context of the provisioning USIM through the
++    // modem's UIM service (QMI UIM Authenticate 0x0034) — the path for a card
++    // that opens no logical channel to its USIM. IMSD_UIM_AUTH names the
++    // helper (default /usr/libexec/imsd-uim-auth).
++    std::optional<imsd::aka::AkaResult> AkaViaQmi(std::span<const std::uint8_t> rand16, std::span<const std::uint8_t> autn16, std::string& what) {
++        const char* helper = std::getenv("IMSD_UIM_AUTH");
++        auto r = RunCapture({helper ? helper : "/usr/libexec/imsd-uim-auth", std::to_string(reg_.slot), "3", imsd::aka::BuildAkaAuthData(rand16, autn16)});
++        auto answer = imsd::aka::ParseUimAuthOutput(r.out);
++        if (!answer) {
++            std::string_view err = r.out;
++            if (auto at = err.find("error="); at != std::string_view::npos) err = err.substr(at + 6, err.find('\n', at) - at - 6);
++            what = std::format("QMI UIM Authenticate gave no status word (exit {}{}{})", r.rc, err.empty() ? "" : ": ", err);
++            return std::nullopt;
++        }
++        auto result = imsd::aka::ParseAkaResponse(*answer);
++        if (!result) {
++            what = answer->data.empty() ? std::format("QMI UIM Authenticate: status word {}", answer->Status())
++                 : answer->data[0] == 0xDC ? std::string("QMI UIM Authenticate: a synchronisation failure, tag DC")
++                 : std::format("QMI UIM Authenticate: {} bytes that are no AKA result, status word {}", answer->data.size(), answer->Status());
++        }
++        return result;
++    }
++
+     // ---- keepalive refresh (only while idle) ------------------------------
+     void MaybeRefresh() {
+         if (call_ || reg_.callid.empty()) return;
+diff --git i/interfaces/Imsd-Aka.cppm w/interfaces/Imsd-Aka.cppm
+index e470a07..c1e43c2 100644
+--- i/interfaces/Imsd-Aka.cppm
++++ w/interfaces/Imsd-Aka.cppm
+@@ -391,6 +391,43 @@ export namespace imsd::aka {
+         return a;
+     }
+ 
++    // The data of AUTHENTICATE in the 3G (USIM) or IMS AKA (ISIM) context
++    // (TS 31.102 / TS 31.103 7.1.2.1): L(RAND) RAND L(AUTN) AUTN, as hex —
++    // what imsd-uim-auth takes for QMI UIM Authenticate.
++    std::string BuildAkaAuthData(std::span<const std::uint8_t> rand16, std::span<const std::uint8_t> autn16) {
++        return std::format("{:02x}{}{:02x}{}", rand16.size(), imsd::util::ToHex(rand16), autn16.size(), imsd::util::ToHex(autn16));
++    }
++
++    // The card's answer in what imsd-uim-auth prints: "sw=XXXX" (the status
++    // word) and, with a result, "content=HEX" (the response body, DB... or
++    // DC...). nullopt without a well-formed status word or with content that
++    // is no hex.
++    std::optional<ApduAnswer> ParseUimAuthOutput(std::string_view out) {
++        std::optional<ApduAnswer> a;
++        std::vector<std::uint8_t> content;
++        std::size_t pos = 0;
++        while (pos < out.size()) {
++            std::size_t eol = out.find('\n', pos);
++            if (eol == std::string_view::npos) eol = out.size();
++            std::string_view line = out.substr(pos, eol - pos);
++            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
++            if (line.starts_with("sw=")) {
++                auto sw = imsd::util::FromHex(line.substr(3));
++                if (!sw || sw->size() != 2) return std::nullopt;
++                a = ApduAnswer{};
++                a->sw1 = (*sw)[0];
++                a->sw2 = (*sw)[1];
++            } else if (line.starts_with("content=")) {
++                auto c = imsd::util::FromHex(line.substr(8));
++                if (!c) return std::nullopt;
++                content = std::move(*c);
++            }
++            pos = eol + 1;
++        }
++        if (a) a->data = std::move(content);
++        return a;
++    }
++
+     // The command to send after `answer` to get what `apdu` (hex) asked for,
+     // when the card asks for one (TS 102 221 7.3.1.1.5, the procedure bytes
+     // '61xx' and '6Cxx'): GET RESPONSE with the length a '61 XX' names, or,
+diff --git i/tests/Aka/main.cpp w/tests/Aka/main.cpp
+index 7cdad57..094157c 100644
+--- i/tests/Aka/main.cpp
++++ w/tests/Aka/main.cpp
+@@ -442,6 +442,27 @@ int main() {
+         Check(!no(P, D, "sip:" + std::string(251, 'a')), "a public identity of 255 characters is taken");
+     }
+ 
++    // ---- QMI UIM Authenticate path (imsd-uim-auth output)
++    {
++        std::array<std::uint8_t, 16> r{}, a{};
++        for (int i = 0; i < 16; i++) { r[i] = static_cast<std::uint8_t>(i); a[i] = static_cast<std::uint8_t>(0xF0 + i); }
++        auto d = BuildAkaAuthData(r, a);
++        Check(d == "10000102030405060708090a0b0c0d0e0f10f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff", "auth data is L RAND L AUTN in hex");
++        auto ok = ParseUimAuthOutput("sw=9000\ncontent=DB0411223344" "10" "000102030405060708090A0B0C0D0E0F" "10" "F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF\n");
++        Check(ok.has_value() && ok->Ok(), "helper success parses with 9000");
++        auto res = ok ? ParseAkaResponse(*ok) : std::nullopt;
++        Check(res && res->res.size() == 4 && res->ck.size() == 16 && res->ik.size() == 16 && res->ck[15] == 0x0F && res->ik[0] == 0xF0, "helper content gives RES, CK and IK");
++        auto mac = ParseUimAuthOutput("sw=9862\nerror=qmi 34 (AuthenticationFailed)\n");
++        Check(mac && mac->sw1 == 0x98 && mac->sw2 == 0x62 && mac->data.empty() && !ParseAkaResponse(*mac), "a MAC failure is a status word without a result");
++        auto sync = ParseUimAuthOutput("sw=9000\ncontent=DC0E00112233445566778899AABBCCDD\n");
++        Check(sync && !sync->data.empty() && sync->data[0] == 0xDC && !ParseAkaResponse(*sync), "a synchronisation failure is no result");
++        Check(!ParseUimAuthOutput("error=qmi bus: no node\n"), "no status word is nullopt");
++        Check(!ParseUimAuthOutput("sw=90\n"), "a short status word is nullopt");
++        Check(!ParseUimAuthOutput("sw=9000\ncontent=ZZ\n"), "content that is no hex is nullopt");
++        auto crlf = ParseUimAuthOutput("sw=9000\r\ncontent=DB01AA10000102030405060708090A0B0C0D0E0F10F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF\r\n");
++        Check(crlf && ParseAkaResponse(*crlf).has_value(), "CRLF line ends are taken");
++    }
++
+     if (Failures == 0) std::println("Aka: all tests passed");
+     return Failures != 0;   // not the count: `crafter-build test` takes an exit status of 77 for a skipped suite, and an exit status keeps 8 bits
+ }

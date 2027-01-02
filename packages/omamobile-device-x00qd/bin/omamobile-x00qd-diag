@@ -1,0 +1,37 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Read-only hardware and bring-up diagnostic summary for ASUS Zenfone 5 (X00QD).
+set -euo pipefail
+
+echo "=== X00QD kernel ==="
+uname -a
+echo "uptime: $(cat /proc/uptime)"
+
+echo "=== Storage isolation (/sys/class/block) ==="
+ls /sys/class/block 2>/dev/null || true
+
+echo "=== DRM / Display ==="
+ls -la /dev/dri 2>/dev/null || echo "(no /dev/dri)"
+for f in /sys/class/drm/card*-*/status /sys/class/drm/card*-*/modes; do
+  [[ -r $f ]] && printf '%s: %s\n' "$f" "$(tr '\n' ' ' < "$f")"
+done
+
+echo "=== Backlight ==="
+ls -la /sys/class/backlight 2>/dev/null || true
+
+echo "=== Input devices ==="
+for f in /sys/class/input/event*/device/name; do
+  [[ -r $f ]] && printf '%s: %s\n' "${f%/device/name}" "$(cat "$f")"
+done
+
+echo "=== I2C devices ==="
+ls -la /sys/bus/i2c/devices 2>/dev/null || true
+
+echo "=== Power supply ==="
+ls -la /sys/class/power_supply 2>/dev/null || true
+
+echo "=== USB network (usb0) ==="
+ip -4 -br addr show dev usb0 2>/dev/null || echo "(usb0 absent)"
+
+echo "=== Loaded modules (bring-up subset) ==="
+lsmod 2>/dev/null | grep -E '^(msm|edt_ft5x06|qcom_wled|qcom_fg|qcom_pmi8998_charger|zram|ext4)\b' || echo "(none of the bring-up modules loaded)"

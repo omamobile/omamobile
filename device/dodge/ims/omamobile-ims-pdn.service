@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MIT
+# The IMS PDN at boot for imsd (device/dodge/ims/README.md, docs/adr/0001):
+# the `ims` bearer through ModemManager on its own muxed netdev, its address
+# and the P-CSCF host route, by imsd's own idempotent ims-pdn-up.sh. After
+# the modem is online and ModemManager runs (device/dodge/modem steps 6-7),
+# so the internet bearer comes first and the IMS one beside it.
+#
+# Inert three ways: the dodge modem flag, the IMS flag of its own
+# (/etc/omamobile/ims.enable), and the kernel: imsd needs ESP and xfrm_user,
+# which only an IPsec-capable kernel (the ipsec1 build) has as modules. On
+# any other kernel the ExecCondition skips the unit, it doesn't fail it.
+# Not enabled by `install`; see the README for the switch.
+[Unit]
+Description=dodge IMS PDN (the ims bearer) for imsd
+ConditionPathExists=/etc/omamobile/modem-probe.enable
+ConditionPathExists=/etc/omamobile/ims.enable
+Wants=ModemManager.service omamobile-modem-online.service
+After=ModemManager.service omamobile-modem-online.service omamobile-mm-netport.service
+Before=imsd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/bin/modprobe -q -a xfrm_user esp4 esp6
+ExecStart=/usr/libexec/ims-pdn-up.sh
+# ims-pdn-up.sh waits up to IMS_REG_TIMEOUT for registration, then retries
+# its connect: imsd's own unit allows the same 15 minutes
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target

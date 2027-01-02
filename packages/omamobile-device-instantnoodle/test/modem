@@ -1,0 +1,211 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The modem's switch against a made-up phone: what it refuses, the order it
+# starts things in, and that nothing of it runs by itself. No phone needed.
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+fail() { echo "not ok - $*" >&2; [[ ! -s ${t:-}/out ]] || sed 's/^/  # /' "$t/out" >&2; exit 1; }
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+modem=bin/omamobile-instantnoodle-modem
+conf=../../device/instantnoodle/device.conf
+
+# --- The files ---
+r8q=../omamobile-device-r8q
+diff <(sed -e 's/r8q-sahara %9/sdx55-sahara %9/' -e 's#/usr/lib/omamobile/r8q/run17_diag.py#/usr/lib/omamobile/instantnoodle/sdx55-memdump.py#' \
+  -e 's#^FIRMWARE_DIR = .*#FIRMWARE_DIR = "/usr/lib/firmware/updates/qcom/sdx55m"#' "$r8q/r8q-sahara") modem/sdx55-sahara ||
+  fail "the firmware loader differs from the S20 FE's"
+cmp "$r8q/run17_diag.py" modem/sdx55-memdump.py || fail "the crash reader differs from the S20 FE's"
+diff <(sed 's/r8q-modem-wda: /sdx55-wda: /' "$r8q/r8q-modem-wda") modem/sdx55-wda || fail "the data-format helper differs from the S20 FE's"
+for f in sdx55-sahara sdx55-memdump.py; do
+  python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "modem/$f" || fail "$f parses"
+done
+
+# Off by default: no unit linked at boot, the driver never by itself
+! grep -E 'ln -s|wants' PKGBUILD | grep -c modem >/dev/null || fail "the package enables a modem unit"
+grep -qx 'blacklist mhi_pci_generic' conf/instantnoodle-modem-modprobe.conf || fail "the modem's driver loads by itself"
+[[ $(grep -l '^WantedBy=' systemd/omamobile-instantnoodle-modem*.service) == systemd/omamobile-instantnoodle-modem.service ]] ||
+  fail "a helper unit can be enabled"
+# An older kernel skips the unit by the same file the switch looks for
+dt=$(sed -n 's/^ *\[\[ -e \$PROC\(.*mbi-alias\) \]\] &&$/\1/p' "$modem")
+[[ -n $dt ]] && grep -qxF "ConditionPathExists=/proc$dt" systemd/omamobile-instantnoodle-modem.service || fail "the unit fails on a kernel without the port"
+# What the modem writes stays in RAM and with root
+for k in firmware efs; do
+  u=systemd/omamobile-instantnoodle-modem-$k.service
+  dir=$(sed -n 's/^RuntimeDirectory=//p' "$u")
+  grep -qE -- "^ExecStart=.*--dump-dir /run/$dir/" "$u" || fail "$k writes outside its directory in /run"
+  grep -qx 'RuntimeDirectoryMode=0700' "$u" && grep -qx 'UMask=0077' "$u" || fail "$k's files are for root only"
+done
+grep -qE '^ExecStart=/usr/bin/rmtfs -r ' ../rmtfs/rmtfs.service || fail "rmtfs could write to the modem's partitions"
+
+# Every partition of the descriptor's radio list is checked before a start
+nv=" $(sed -n 's/^NV_PARTS="\(.*\)"$/\1/p' "$modem") "
+for p in $(sed -n 's/^NV_PARTS="\(.*\)"$/\1/p' "$conf"); do [[ $nv == *" $p "* ]] || fail "$p is not checked before a start"; done
+# and every image the loader knows as this modem's is asked for by setup
+images=" $(sed -n 's/^IMAGES="\(.*\)"$/\1/p' "$modem") "
+for f in $(python3 - <<'PY'
+import re
+s = open('modem/sdx55-sahara').read()
+other = {int(n) for n in re.findall(r'\d+', re.search(r'CROSS_PLATFORM_IDS = \{([^}]*)\}', s)[1])}
+# 37 is another platform's on the S20 FE; the OnePlus 8 has the file
+print(*(f for n, f in re.findall(r'(\d+):\s+\("[^"]*", "file:([^"]*)"\)', s) if int(n) not in other - {37}))
+PY
+); do [[ $images == *" $f "* ]] || fail "setup doesn't ask for $f"; done
+echo "ok - modem files"
+
+# --- The SIM ---
+mkdir -p "$t/uim" "$t/wwan/wwan0qmi0"
+cat > "$t/uim/qmicli" <<'X'
+#!/bin/bash
+# a card in slot $CARD (0: none), its application's state in $T/uim/state
+if [[ $* == *--uim-change-provisioning-session=* ]]; then
+  a=$*; echo "${a##*session=}" >> "$T/uim/log"; [[ -z ${REFUSE:-} ]] || exit 1; [[ -z ${LATE:-} ]] || { echo ready > "$T/uim/state"; exit 124; }
+  echo "${AFTER:-ready}" > "$T/uim/state"; exit 0
+fi
+state=$(cat "$T/uim/state"); s="session doesn't exist"
+[[ $state == detected ]] || s="slot '$CARD', application '1'"
+printf "Provisioning applications:\n\tPrimary GW:   %s\n\tPrimary 1X:   session doesn't exist\n" "$s"
+for n in 1 2; do
+  printf "Slot [%s]:\n" $n
+  [[ $n == "$CARD" ]] || { printf "\tCard state: 'error: no-atr-received (3)'\n"; continue; }
+  printf "\tCard state: 'present'\n\tApplication [1]:\n\t\tApplication type:  'isim (5)'\n\t\tApplication ID:\n\t\t\tFF:FF\n"
+  printf "\tApplication [2]:\n\t\tApplication type:  'usim (2)'\n\t\tApplication state: '%s'\n\t\tApplication ID:\n\t\t\tA0:00:01\n" "$state"
+done
+X
+chmod +x "$t/uim/qmicli"
+sim() { : > "$t/uim/log"; echo "$1" > "$t/uim/state"; T=$t CARD=$2 QMICLI=$t/uim/qmicli WWAN=${3:-$t/wwan} CARD_WAIT=1 READY_WAIT=1 modem/sdx55-sim > "$t/out" 2>&1; }
+want='slot=1,activate=yes,session-type=primary-gw-provisioning,aid=A0:00:01'
+sim detected 1 && [[ $(cat "$t/uim/log") == "$want" ]] || fail "the SIM's USIM application is selected"
+! grep -q 'A0:00' "$t/out" || fail "the application's ID is logged"
+sim detected 2 && [[ $(cat "$t/uim/log") == "${want/slot=1/slot=2}" ]] || fail "a SIM in slot 2"
+sim ready 1 && [[ ! -s $t/uim/log ]] || fail "a SIM in use is left alone"
+sim detected 0 && [[ ! -s $t/uim/log ]] && grep -q 'no SIM card' "$t/out" || fail "no card"
+AFTER=pin1-or-upin-pin-required sim detected 1 && grep -q 'is selected$' "$t/out" || fail "a SIM with a PIN is left to ModemManager"
+! REFUSE=1 sim detected 1 || fail "a refusal goes unnoticed"
+LATE=1 sim detected 1 && grep -q 'is selected$' "$t/out" || fail "a late answer counts as a refusal"
+sim detected 1 "$t/none" && [[ ! -s $t/uim/log && ! -s $t/out ]] || fail "without a modem it asks nothing"
+c=conf/10-instantnoodle-modem-modemmanager.conf
+[[ $(grep -n 'sdx55-sim$' "$c" | cut -d: -f1) -lt $(grep -n '^ExecStart=/' "$c" | cut -d: -f1) ]] || fail "the SIM is selected before ModemManager starts"
+[[ $(grep '^ExecStart=/' "$c") == "ExecStart=/usr/bin/ModemManager --test-multiplex-requested --test-quick-suspend-resume" ]] || fail "ModemManager's options: the data path and a suspend that keeps the modem"
+echo "ok - modem SIM"
+
+# --- The switch ---
+mkdir -p "$t/bin"
+stub() { cat > "$t/bin/$1"; chmod +x "$t/bin/$1"; }
+stub systemctl <<'X'
+#!/bin/bash
+echo "systemctl $*" >> "$T/log"
+[[ $1 != is-enabled ]] || echo "${ENABLED:-disabled}"
+X
+stub modprobe <<'X'
+#!/bin/bash
+echo "modprobe $*" >> "$T/log"
+[[ $* == mhi_pci_generic ]] || exit 0
+[[ -e $OMAMOBILE_MODEM_MARK ]] && echo "marker there" >> "$T/log"
+[[ -n ${NO_ANSWER:-} ]] || mkdir -p "$OMAMOBILE_SYS/class/wwan/wwan0qmi0"
+X
+stub modinfo <<'X'
+#!/bin/bash
+[[ -z ${NO_MODULE:-} ]]
+X
+stub mcopy <<'X'
+#!/bin/bash
+echo "mcopy $*" >> "$T/log"
+out=${!#}
+mkdir -p "$out/sdx55m" "$out/modem_pr/so"
+for f in sbl1.mbn apps.mbn qdsp6sw.mbn aop.mbn tz.mbn hyp.mbn acdb.mbn multi_image.mbn multi_image_qti.mbn xbl_cfg.elf apdp.mbn devcfg.mbn sec.elf efs1.bin; do
+  [[ $f == "${LACKS:-}" ]] || printf '\177ELF new' > "$out/sdx55m/$f"
+done
+X
+for c in rmtfs tqftpserv ModemManager qmicli sync; do stub "$c" <<< '#!/bin/sh'; done
+
+phone() { # a fresh phone: every partition read-only
+  rm -rf "$t/ph"; mkdir -p "$t/ph/dev" "$t/ph/proc/device-tree/soc@0/interrupt-controller@17a00000"
+  : > "$t/ph/proc/modules"; : > "$t/ph/proc/device-tree/soc@0/interrupt-controller@17a00000/mbi-alias"
+  echo 'quiet androidboot.slot_suffix=_b x=1' > "$t/ph/proc/cmdline"
+  local n=0 p
+  for p in $nv userdata; do
+    n=$((n + 1)); mkdir -p "$t/ph/sys/class/block/sdx$n"
+    printf 'DEVNAME=sdx%s\nPARTNAME=%s\n' "$n" "$p" > "$t/ph/sys/class/block/sdx$n/uevent"
+    [[ $p == userdata ]] && echo 0 > "$t/ph/sys/class/block/sdx$n/ro" || echo 1 > "$t/ph/sys/class/block/sdx$n/ro"
+  done
+  : > "$t/log"
+}
+part() { basename "$(dirname "$(grep -lx "PARTNAME=$1" "$t"/ph/sys/class/block/*/uevent)")"; }
+run() {
+  env PATH="$t/bin:$PATH" T="$t" OMAMOBILE_MODEM_TEST=1 OMAMOBILE_SYS="$t/ph/sys" OMAMOBILE_PROC="$t/ph/proc" \
+    OMAMOBILE_DEV="$t/ph/dev" OMAMOBILE_FW="$t/ph/fw" OMAMOBILE_RMTFS_DIR="$t/ph/rmtfs" \
+    OMAMOBILE_MODEM_MARK="$t/ph/var/mark" OMAMOBILE_MODEM_START_WAIT="${WAIT:-2}" OMAMOBILE_MODEM_SETTLE="${SETTLE:-0}" \
+    "$modem" "$@" > "$t/out" 2>&1
+}
+line() { grep -nxF -- "$1" "$t/log" | sed -n 1p | cut -d: -f1; }
+untouched() { ! grep -q 'modprobe\|systemctl start\|systemctl enable' "$t/log" || fail "$1: something started"; }
+
+phone; run setup || fail "setup"
+[[ -s $t/ph/fw/sdx55m/apps.mbn && -d $t/ph/fw/sm8250/OnePlus/modem_pr/so ]] || fail "setup puts the firmware where it is looked for"
+[[ ! -e $t/ph/fw/sdx55m/efs1.bin ]] || fail "setup keeps the factory's file system"
+[[ -z $(find "$t/ph/fw" -name '.modem-setup*') ]] || fail "setup leaves its own files"
+grep -q "^mcopy .*-i $t/ph/dev/$(part modem_b) " "$t/log" || fail "setup reads the slot the phone runs from"
+echo old > "$t/ph/fw/sdx55m/tz.mbn"
+! LACKS=qdsp6sw.mbn run setup || fail "setup takes an incomplete set"
+[[ $(cat "$t/ph/fw/sdx55m/tz.mbn") == old ]] || fail "an incomplete set replaces a good one"
+echo 0 > "$t/ph/sys/class/block/$(part modem_b)/ro"; : > "$t/log"
+! run setup || fail "setup reads a writable partition"
+[[ ! -s $t/log ]] || fail "setup reads a writable partition"
+echo "ok - modem firmware setup"
+
+ready() { phone; run setup || fail "setup"; : > "$t/log"; }
+for p in $nv; do
+  ready; echo 0 > "$t/ph/sys/class/block/$(part "$p")/ro"
+  ! run start || fail "starts with $p writable"
+  untouched "$p writable"; [[ ! -e $t/ph/var/mark ]] || fail "a refused start leaves the marker"
+done
+ready; rm -r "$t/ph/sys/class/block/$(part fsc)"
+! run start || fail "starts without fsc"; untouched "fsc missing"
+ready; rm "$t/ph/fw/sdx55m/hyp.mbn"
+! run start || fail "starts without the firmware"; untouched "firmware missing"
+ready; rm -r "$t/ph/proc/device-tree"
+! run start || fail "starts on a kernel without the port"; untouched "old kernel"
+ready; ! NO_MODULE=1 run start || fail "starts without the module"; untouched "no module"
+ready; echo 'mhi_pci_generic 1 0 - Live 0x0' > "$t/ph/proc/modules"
+! run start || fail "loads the driver twice in a boot"; untouched "driver loaded"
+echo "ok - modem start refused"
+
+ready; run start || fail "start"
+units='systemctl start rmtfs.service tqftpserv.service omamobile-instantnoodle-modem-firmware.service omamobile-instantnoodle-modem-efs.service'
+a=$(line "$units"); b=$(line 'modprobe mhi_pci_generic'); c=$(line 'systemctl start ModemManager.service')
+[[ -n $a && -n $b && -n $c ]] && ((a < b && b < c)) || fail "the order: helpers, driver, ModemManager"
+[[ $(line 'marker there') -gt $b ]] || fail "the marker is written before the driver loads"
+[[ ! -e $t/ph/var/mark ]] || fail "the marker stays after a good start"
+for l in modemst1:modemst1 modemst2:modemst2 fsc:fsc fsg:fsg oem_stanvbk:mdm_oem_stanvbk oem_dycnvbk:mdm_oem_dycnvbk; do
+  [[ $(readlink "$t/ph/rmtfs/${l%%:*}") == "$t/ph/dev/$(part "${l#*:}")" ]] || fail "rmtfs's ${l%%:*}"
+done
+: > "$t/log"; run start || fail "start with the modem up"; untouched "modem up"
+
+ready; mkdir -p "$t/ph/var"; echo earlier > "$t/ph/var/mark"
+run start || fail "after a hang the unit fails"; untouched "after a hang"
+[[ -e $t/ph/var/mark ]] || fail "a start clears a hang's marker"
+! run on || fail "on ignores a hang"
+run retry || fail "retry"; [[ ! -e $t/ph/var/mark ]] || fail "retry keeps the marker"
+
+ready; ! NO_ANSWER=1 WAIT=1 run start || fail "a silent modem counts as up"
+[[ -e $t/ph/var/mark ]] || fail "a silent modem clears the marker"
+! grep -q ModemManager "$t/log" || fail "ModemManager starts without a modem"
+
+# A shutdown in the first minute (systemd ends every process of the unit)
+ready; SETTLE=20 run start & w=$!
+for ((i = 0; i < 50; i++)); do grep -q 'start ModemManager' "$t/log" && break; sleep 0.1; done
+[[ -e $t/ph/var/mark ]] || fail "the marker goes before the first minute is over"
+script=$(pgrep -P $w -f "$modem start" | sed -n 1p)
+kill -TERM "$script" $(pgrep -P "$script"); wait $w || true
+[[ ! -e $t/ph/var/mark ]] || fail "a normal shutdown counts as a hang"
+echo "ok - modem start"
+
+phone; run on || fail "on"
+[[ -s $t/ph/fw/sdx55m/apps.mbn ]] || fail "on sets the firmware up"
+[[ $(line 'systemctl enable omamobile-instantnoodle-modem.service') -lt $(line 'systemctl restart omamobile-instantnoodle-modem.service') ]] || fail "on enables and starts"
+: > "$t/log"; run off || fail "off"
+[[ $(cat "$t/log") == 'systemctl disable omamobile-instantnoodle-modem.service' ]] || fail "off touches a running modem"
+run status || fail "status"; grep -qx 'at boot: off' "$t/out" || fail "status"
+ENABLED=enabled run status; grep -qx 'at boot: on' "$t/out" && grep -qx 'firmware: there' "$t/out" || fail "status"
+! run nonsense || fail "takes anything"; grep -q 'modem on ' "$t/out" || fail "usage"
+echo "ok - modem switch"

@@ -3,6 +3,41 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-649. A tool's documentation isn't a record of a run, and a console that
+  ends at the confirm prompt doesn't show the write.** Kodiak's "both slots"
+  came from the installer's online description, through the contributor's
+  assistant; the correction's evidence then ended at "Flash these images? …
+  ^C". *Check:* for any "the installer wrote X" or "didn't write Y", ask for
+  the run's own write lines (`install.log`, the `fastboot flash` output), and
+  read a pasted console to its last step before accepting it as evidence of a
+  write. Extends L-29 and L-562. *From:* #511, round 46, 2026-11-09.
+- **L-650. A phone run in an app's preview or demo mode is checked for what
+  the mode skips.** #526's `--preview` replaces the device reads with
+  fictional data and skips the D-Bus registration, so the phone screenshot and
+  smoke report covered neither the real About page nor the single-instance
+  path, and the contributor's private app owned the same bus name. *Check:*
+  `grep -n 'preview\|demo' main.*` for every branch the flag skips, and ask
+  for the run on a phone where no other owner of the app's bus name or files
+  is installed. Extends L-361 and L-567. *From:* #526, round 46, 2026-11-09.
+- **L-651. A shell page with a pluggable backend is tested on the backend the
+  repository ships, not only on a private one.** #539 ran on the 9a against an
+  off-tree hostapd backend; NetworkManager, what every other phone gets, ran
+  only against a fake `nmcli`. *Check:* `git grep` the hook path
+  (`hotspot-backend`) on main and the open heads; if no shipped backend
+  implements it, ask for a phone run of the default path and a README line on
+  where a device's backend comes from. Extends L-61 and L-567. *From:* #539,
+  round 46, 2026-11-09.
+- **L-652. "Stopped after X" in a report about an upstream script is checked
+  against that script's order at the version the phone runs.** #548's body
+  and #549's known issue said `omarchy update` "stops after updating" in
+  `omarchy-update-dev`, but Omarchy 4.0.6's `omarchy-update` calls
+  `omarchy-update-dev` before `omarchy-update-system-pkgs`, so nothing was
+  installed, and that decides what the user is told. *Check:* extract the
+  pinned package
+  (`~/.cache/omamobile-rootfs/pkg/omarchy-<ver>-aarch64.pkg.tar.zst`, reading
+  its own `usr/bin` per L-498), then `grep -n` the failing step's
+  position in the caller. Extends L-29 and L-499. *From:* #548 with #549,
+  round 46, 2026-11-09.
 - **L-653. Release notes started from the previous release's are grepped for
   that release's version and for every sentence that rested on its
   evidence.** #549's Installing section kept `omamobile-cheetah-2026.11.03.tar`

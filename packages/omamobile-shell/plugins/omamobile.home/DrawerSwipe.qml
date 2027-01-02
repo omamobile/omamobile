@@ -10,7 +10,10 @@ import "HomeModel.js" as HomeModel
 //
 // The direction is Qt's own decision at its drag threshold (about 10 px):
 // a DragHandler with its x axis off activates only on a mostly vertical
-// drag, so a mostly sideways one stays the pager's and turns the page, and
+// drag, so a mostly sideways one stays the pager's and turns the page
+// (`vertical` holds the pager off a mostly vertical one: it needs only
+// 10 px sideways, and a quick stroke leaning 20 degrees has those in its
+// first move), and
 // a tap or a hold never moves that far, so tiles, widgets and the long
 // press keep theirs; once it activates it takes the touch, and whatever
 // was pressed under it lets go without a click. It takes touch only: a
@@ -37,6 +40,10 @@ Item {
   property real travel: 0
   // This touch landed on a widget's own vertical gesture.
   property bool blocked: false
+  // This touch went more up or down than sideways as it passed the drag
+  // threshold: the pager is not interactive meanwhile.
+  property bool vertical: false
+  property bool decided: false
   // The time (ms) the finger's speed is measured by; the tests set their own.
   property var clock: function() { return Date.now() }
 
@@ -79,7 +86,17 @@ Item {
     PointHandler {
       acceptedDevices: PointerDevice.TouchScreen
       enabled: swipe.active
+      onPointChanged: {
+        if (!active || swipe.decided || swipe.blocked) return
+        var dx = Math.abs(point.scenePosition.x - point.scenePressPosition.x)
+        var dy = Math.abs(point.scenePosition.y - point.scenePressPosition.y)
+        if (Math.max(dx, dy) < dragThreshold) return
+        swipe.decided = true
+        swipe.vertical = dy > dx
+      }
       onActiveChanged: {
+        swipe.vertical = false
+        swipe.decided = false
         if (!active) return
         swipe.blocked = swipe.innerGestureAt(point.scenePressPosition)
         // Wake the drawer's window now, while the finger hasn't moved, so
@@ -138,7 +155,7 @@ Item {
       onCentroidChanged: {
         if (!active || !up) return
         swipe.travel = Math.max(0, centroid.scenePressPosition.y - centroid.scenePosition.y)
-        samples = HomeModel.addSample(samples, swipe.clock(), centroid.scenePosition.y)
+        HomeModel.addSampleInPlace(samples, swipe.clock(), centroid.scenePosition.y)
         if (linked) {
           try { swipe.drawer.gestureMove(swipe.travel) } catch (e) { linked = false }
         }

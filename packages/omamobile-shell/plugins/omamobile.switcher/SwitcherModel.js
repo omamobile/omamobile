@@ -16,7 +16,7 @@
 //      with --app=URL): Chromium names its window
 //      "chrome-<host>_<path, '/' as '_'>-<profile>", so
 //      https://messages.google.com/web is "chrome-messages.google.com__web-Default"
-//      (then by host alone, as omamobile-launch matches it);
+//      (then by host alone, for a page of the app under another path);
 //   5. the id's last reverse-DNS part, then the program Exec starts, as
 //      omamobile-launch matches an open window to an entry.
 // Case is ignored throughout. Without a match: the window's title, then its
@@ -82,7 +82,7 @@ function entryFor(appId, entries) {
       var key = webAppKey(webAppUrl(list[d]))
       if (key && key.replace(/_+$/, "") === want) return list[d]
     }
-    // Then by host alone, as omamobile-launch finds a web app's window.
+    // Then by host alone: a page of the app under another path.
     for (var e = 0; e < list.length; e++) {
       var k = webAppKey(webAppUrl(list[e]))
       if (k && want.indexOf(k.split("_")[0] + "_") === 0) return list[e]

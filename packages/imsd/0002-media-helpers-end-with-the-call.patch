@@ -1,0 +1,476 @@
+diff --git c/implementations/media.cpp i/implementations/media.cpp
+index cdca9ab..fe0d82a 100644
+--- c/implementations/media.cpp
++++ i/implementations/media.cpp
+@@ -64,6 +64,7 @@ with no PipeWire and no network.)
+ #include <unistd.h>
+ 
+ import std;
++import ImsdProc;
+ 
+ namespace {
+ 
+@@ -461,11 +462,12 @@ const AudioSession& Session() {
+ // Spawn pw-record/pw-play in the desktop session's PipeWire instance (sudo -u
+ // when run as root; as ourselves when there is no session to aim at).
+ // `toChild` true = we write the child's stdin (pw-play); false = we read its
+-// stdout (pw-record). Returns {pid, fd}.
+-struct Child { pid_t pid = -1; int fd = -1; };
++// stdout (pw-record). Returns {pid, fd}. The helper leads its own process
++// group with default signal dispositions, on a close-on-exec pipe, and
++// imsd::proc::Stop ends the whole group (ImsdProc): nothing of it outlives
++// the call.
++using Child = imsd::proc::Child;
+ Child SpawnPw(bool play, bool toChild, int rate) {
+-    int pipefd[2];
+-    if (pipe(pipefd) != 0) return {};
+     std::vector<std::string> argv;
+     if (geteuid() == 0) {
+         const AudioSession& session = Session();
+@@ -478,28 +480,7 @@ Child SpawnPw(bool play, bool toChild, int rate) {
+     std::string rateStr = std::to_string(rate);
+     for (const char* a : {tool, "--raw", "--rate", rateStr.c_str(), "--channels", "1", "--format", "s16", "--latency", lat, "-"})
+         argv.emplace_back(a);
+-    pid_t pid = fork();
+-    if (pid == 0) {
+-        if (toChild) { dup2(pipefd[0], STDIN_FILENO); }
+-        else { dup2(pipefd[1], STDOUT_FILENO); }
+-        close(pipefd[0]); close(pipefd[1]);
+-        int devnull = open("/dev/null", O_RDWR);
+-        if (devnull >= 0) {
+-            dup2(devnull, STDERR_FILENO);
+-            // our stdin is the daemon's control pipe: not pw-record's to hold
+-            if (!toChild) dup2(devnull, STDIN_FILENO);
+-            close(devnull);
+-        }
+-        std::vector<char*> cargv;
+-        for (auto& s : argv) cargv.push_back(const_cast<char*>(s.c_str()));
+-        cargv.push_back(nullptr);
+-        execvp(cargv[0], cargv.data());
+-        _exit(127);
+-    }
+-    if (pid < 0) { close(pipefd[0]); close(pipefd[1]); return {}; }
+-    if (toChild) { close(pipefd[0]); return {pid, pipefd[1]}; }
+-    close(pipefd[1]);
+-    return {pid, pipefd[0]};
++    return imsd::proc::Spawn(argv, toChild);
+ }
+ 
+ bool ReadExact(int fd, std::uint8_t* buf, std::size_t n) {
+@@ -899,6 +880,7 @@ int main(int argc, char** argv) {
+             }
+             int fd = -1;
+             pid_t pid = -1;
++            Child rec;
+             if (!micSrc.empty()) {
+                 fd = open(micSrc.c_str(), O_RDONLY);
+                 if (fd < 0) {
+@@ -906,7 +888,7 @@ int main(int argc, char** argv) {
+                     return;
+                 }
+             } else {
+-                Child rec = SpawnPw(false, /*toChild=*/false, rate);
++                rec = SpawnPw(false, /*toChild=*/false, rate);
+                 if (rec.pid < 0) return;
+                 fd = rec.fd;
+                 pid = rec.pid;
+@@ -943,11 +925,11 @@ int main(int argc, char** argv) {
+                 { std::scoped_lock g(st.lock); st.txMic++; }
+             }
+             st.micOn.store(false);
+-            close(fd);
+-            if (pid > 0) {
+-                kill(pid, SIGKILL);
+-                waitpid(pid, nullptr, 0);
+-            }
++            // pw-record (and sudo's process group around it) ends with the
++            // call: a SIGKILL to sudo alone used to orphan the recorder,
++            // which then held the mic until imsd itself stopped.
++            if (rec.Running()) imsd::proc::Stop(rec);
++            else close(fd);
+         });
+     }
+ 
+@@ -1257,14 +1239,9 @@ int main(int argc, char** argv) {
+     if (dump) std::fclose(dump);
+     if (pcmFile) std::fclose(pcmFile);
+     if (playOn) {
+-        close(playCh.fd);
+-        int status;
+-        for (int i = 0; i < 20; i++) {
+-            if (waitpid(playCh.pid, &status, WNOHANG) != 0) break;
+-            usleep(100000);
+-        }
+-        kill(playCh.pid, SIGKILL);
+-        waitpid(playCh.pid, nullptr, 0);
++        // EOF first: pw-play drains what it holds (2 s at most), then the
++        // group is stopped.
++        imsd::proc::Stop(playCh, /*graceMs=*/2000);
+     }
+     close(sock);
+ 
+diff --git c/interfaces/ImsdProc.cppm i/interfaces/ImsdProc.cppm
+new file mode 100644
+index 0000000..309304a
+--- /dev/null
++++ i/interfaces/ImsdProc.cppm
+@@ -0,0 +1,137 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// SPDX-FileCopyrightText: Copyright (C) 2026 Catcrafts®
++
++/*
++ImsdProc — the helper processes imsd-media runs per call (pw-record for the
++uplink, pw-play for the downlink, through `sudo -u <seat user>` when root),
++started on a pipe and stopped so that nothing outlives the call.
++
++Three things keep a helper from outliving its call:
++
++- Its signal dispositions start at the defaults. imsd-media ignores
++  SIGPIPE (a far end that drops must surface as a send error), and an
++  ignored disposition survives exec: pw-record then never dies of the
++  broken pipe once imsd-media stops reading, and ignores the EPIPE its
++  writes get. The child resets every signal to SIG_DFL and unblocks them
++  before exec.
++- It leads a process group of its own. Root's helper is `sudo`, which
++  forks the tool and stays as its parent; a SIGKILL to sudo cannot be
++  relayed and orphans the tool. Stop() signals the whole group (and sudo
++  relays a SIGTERM from outside the group besides), then sweeps the
++  group with SIGKILL while the leader is still unreaped, so the group id
++  cannot have been reused.
++- The pipe is close-on-exec, so a helper spawned on another thread at the
++  same moment (the mic and the playout start concurrently) never inherits
++  the other's pipe end and keeps it open.
++
++Pure std + POSIX, no GLib: unit-tested in tests/Proc.
++*/
++
++module;
++#include <cerrno>
++#include <csignal>
++#include <fcntl.h>
++#include <sys/types.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++export module ImsdProc;
++import std;
++
++export namespace imsd::proc {
++
++// A helper on a pipe: `fd` is our end (the child's stdin when we write to
++// it, its stdout when we read from it); `pid` leads the helper's process
++// group.
++struct Child {
++    pid_t pid = -1;
++    int fd = -1;
++    bool Running() const { return pid > 0; }
++};
++
++// Fork and exec `argv` (PATH searched) with a pipe to it. `toChild`: we
++// write its stdin (pw-play); otherwise we read its stdout (pw-record),
++// and its stdin is /dev/null. stderr goes to /dev/null. Returns {-1, -1}
++// on failure.
++inline Child Spawn(const std::vector<std::string>& argv, bool toChild) {
++    if (argv.empty()) return {};
++    int pipefd[2];
++    if (pipe2(pipefd, O_CLOEXEC) != 0) return {};
++    std::vector<char*> cargv;
++    for (const std::string& s : argv) cargv.push_back(const_cast<char*>(s.c_str()));
++    cargv.push_back(nullptr);
++    pid_t pid = fork();
++    if (pid == 0) {
++        // Only async-signal-safe calls from here to exec.
++        setpgid(0, 0);
++        struct sigaction dfl {};
++        dfl.sa_handler = SIG_DFL;
++        for (int sig = 1; sig < NSIG; ++sig) sigaction(sig, &dfl, nullptr);
++        sigset_t none;
++        sigemptyset(&none);
++        sigprocmask(SIG_SETMASK, &none, nullptr);
++        // dup2 clears close-on-exec on the new descriptor
++        if (toChild) dup2(pipefd[0], STDIN_FILENO);
++        else dup2(pipefd[1], STDOUT_FILENO);
++        int devnull = open("/dev/null", O_RDWR);
++        if (devnull >= 0) {
++            dup2(devnull, STDERR_FILENO);
++            // our stdin is the daemon's control pipe: not the recorder's to hold
++            if (!toChild) dup2(devnull, STDIN_FILENO);
++        }
++        execvp(cargv[0], cargv.data());
++        _exit(127);
++    }
++    if (pid < 0) { close(pipefd[0]); close(pipefd[1]); return {}; }
++    // Also from the parent, so a signal sent before the child ran setpgid
++    // still finds the group (both orders are allowed to race).
++    setpgid(pid, pid);
++    if (toChild) { close(pipefd[0]); return {pid, pipefd[1]}; }
++    close(pipefd[1]);
++    return {pid, pipefd[0]};
++}
++
++namespace detail {
++    // Whether the leader has exited, without reaping it (a zombie leader
++    // keeps the group id ours).
++    inline bool Exited(pid_t pid) {
++        siginfo_t info {};
++        if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) != 0)
++            return errno == ECHILD;
++        return info.si_pid == pid;
++    }
++    inline bool WaitExited(pid_t pid, int ms) {
++        for (int waited = 0;; waited += 10) {
++            if (Exited(pid)) return true;
++            if (waited >= ms) return false;
++            struct timespec ts { 0, 10 * 1000 * 1000 };
++            nanosleep(&ts, nullptr);
++        }
++    }
++}
++
++// Stop a helper and everything in its process group: close our end first
++// (pw-play drains to EOF, pw-record meets a broken pipe), give it
++// `graceMs` to exit by itself, then SIGTERM the group (sudo also relays
++// it) and after `termMs` SIGKILL it; whatever else is left in the group
++// is killed before the leader is reaped. Returns the leader's wait status
++// (-1 when there was no helper).
++inline int Stop(Child& c, int graceMs = 200, int termMs = 1000) {
++    if (c.fd >= 0) { close(c.fd); c.fd = -1; }
++    if (c.pid <= 0) return -1;
++    pid_t pid = c.pid;
++    c.pid = -1;
++    if (!detail::WaitExited(pid, graceMs)) {
++        kill(-pid, SIGTERM);
++        kill(pid, SIGTERM);
++        if (!detail::WaitExited(pid, termMs)) kill(-pid, SIGKILL);
++    }
++    // The leader is gone (or dying) but unreaped: sweep the rest of its
++    // group, e.g. the tool sudo started.
++    kill(-pid, SIGKILL);
++    int status = 0;
++    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
++    return status;
++}
++
++}
+diff --git c/project.cpp i/project.cpp
+index 45a1aaf..7ff52c9 100644
+--- c/project.cpp
++++ i/project.cpp
+@@ -73,6 +73,24 @@ static std::unique_ptr<Configuration> BusLibrary(std::span<const std::string_vie
+     return bus;
+ }
+ 
++// ImsdProc — starting and stopping imsd-media's per-call helpers
++// (pw-record, pw-play, through sudo) so none outlives its call. Pure std +
++// POSIX; a static library of its own because imsd-media links no core.
++static std::unique_ptr<Configuration> ProcLibrary(std::span<const std::string_view> args) {
++    auto proc = std::make_unique<Configuration>();
++    proc->path = "./";
++    proc->name = "imsd-proc";
++    proc->outputName = "imsd-proc";
++    ApplyStandardArgs(*proc, args);
++    proc->type = ConfigurationType::LibraryStatic;
++    {
++        std::array<fs::path, 1> ifaces = { "interfaces/ImsdProc" };
++        std::array<fs::path, 0> impls = {};
++        proc->GetInterfacesAndImplementations(ifaces, impls);
++    }
++    return proc;
++}
++
+ extern "C" Configuration CrafterBuildProject(std::span<const std::string_view> args) {
+     // Five executables come out of this repo; which one a build produces is
+     // chosen by `--product=`:
+@@ -141,6 +159,8 @@ extern "C" Configuration CrafterBuildProject(std::span<const std::string_view> a
+         media.outputName = "imsd-media";
+         ApplyStandardArgs(media, args);
+         media.type = ConfigurationType::Executable;
++        static auto Proc = ProcLibrary(args);
++        media.dependencies = { Proc.get() };
+         {
+             std::array<fs::path, 0> ifaces = {};
+             std::array<fs::path, 1> impls = { "implementations/media" };
+@@ -221,6 +241,8 @@ extern "C" Configuration CrafterBuildProject(std::span<const std::string_view> a
+     cfg.AddTest("Sip").Dependencies({ Core.get() });
+     cfg.AddTest("Sdp").Dependencies({ Core.get() });
+     cfg.AddTest("Sms").Dependencies({ Core.get() });
++    static auto Proc = ProcLibrary(args);
++    cfg.AddTest("Proc").Dependencies({ Proc.get() });
+ 
+     return cfg;
+ }
+diff --git c/tests/Proc/main.cpp i/tests/Proc/main.cpp
+new file mode 100644
+index 0000000..2dfc440
+--- /dev/null
++++ i/tests/Proc/main.cpp
+@@ -0,0 +1,169 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// SPDX-FileCopyrightText: Copyright (C) 2026 Catcrafts®
++
++// ImsdProc unit tests — the per-call helpers imsd-media runs (pw-record,
++// pw-play, through sudo when root) must not outlive the call. Shell
++// stand-ins play the helpers: a writer that, like pw-record, keeps going
++// on EPIPE when SIGPIPE is ignored; a wrapper that, like sudo, forks the
++// real tool and stays as its parent; a reader that, like pw-play, drains
++// to EOF. The two "before" cases pin the mechanism of the bug seen on a
++// phone (the recorder kept the mic after the call until imsd stopped):
++// an inherited ignored SIGPIPE, and a SIGKILL to the wrapper alone.
++#include <cerrno>
++#include <csignal>
++#include <sys/prctl.h>
++#include <sys/types.h>
++#include <sys/wait.h>
++#include <unistd.h>
++import std;
++import ImsdProc;
++
++using namespace imsd::proc;
++
++namespace {
++    int Failures = 0;
++    void Check(bool cond, std::string_view msg) {
++        if (!cond) {
++            std::println(std::cerr, "FAIL: {}", msg);
++            ++Failures;
++        }
++    }
++
++    void Sleep(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
++
++    // Wait up to `ms` for `pid` (our child) to end; its status, or nullopt.
++    std::optional<int> Reap(pid_t pid, int ms) {
++        for (int waited = 0; waited <= ms; waited += 10) {
++            int st = 0;
++            pid_t r = waitpid(pid, &st, WNOHANG);
++            if (r == pid) return st;
++            if (r < 0) return std::nullopt;
++            Sleep(10);
++        }
++        return std::nullopt;
++    }
++
++    std::string ReadLine(int fd) {
++        std::string s;
++        char c;
++        while (read(fd, &c, 1) == 1 && c != '\n') s += c;
++        return s;
++    }
++
++    std::string ReadAll(int fd) {
++        std::string s;
++        char buf[256];
++        for (ssize_t n; (n = read(fd, buf, sizeof buf)) > 0;) s.append(buf, static_cast<std::size_t>(n));
++        return s;
++    }
++
++    // pw-record's stand-in: writes until killed, shrugging off EPIPE.
++    const std::vector<std::string> Writer = {"sh", "-c", "while :; do echo frame; sleep 0.02; done"};
++    // sudo's stand-in: forks the tool (which ignores SIGTERM and never
++    // writes, the worst case), prints its pid and waits for it.
++    const std::vector<std::string> Wrapper = {"sh", "-c",
++        "sh -c 'trap \"\" TERM; while :; do sleep 0.05; done' & echo $!; wait"};
++}
++
++int main() {
++    // As imsd-media: a far end that drops is a send error, not a signal.
++    std::signal(SIGPIPE, SIG_IGN);
++    // Orphaned grandchildren come back to us, so their end can be read.
++    prctl(PR_SET_CHILD_SUBREAPER, 1);
++
++    // ---- before: a child that inherits the ignored SIGPIPE outlives its
++    // reader (the bug). A plain fork+exec, as imsd-media did it.
++    {
++        int p[2];
++        Check(pipe(p) == 0, "before/sigpipe: pipe");
++        pid_t pid = fork();
++        if (pid == 0) {
++            dup2(p[1], STDOUT_FILENO);
++            close(p[0]); close(p[1]);
++            execvp("sh", const_cast<char* const*>(std::array<const char*, 4>{"sh", "-c", Writer[2].c_str(), nullptr}.data()));
++            _exit(127);
++        }
++        close(p[1]);
++        Check(ReadLine(p[0]) == "frame", "before/sigpipe: the writer writes");
++        close(p[0]);
++        Check(!Reap(pid, 400), "before/sigpipe: with SIGPIPE ignored the writer survives its reader");
++        kill(pid, SIGKILL);
++        Reap(pid, 2000);
++    }
++
++    // ---- after: Spawn resets the dispositions, so the broken pipe ends
++    // the writer by itself once our end closes.
++    {
++        Child c = Spawn(Writer, /*toChild=*/false);
++        Check(c.Running() && c.fd >= 0, "sigpipe: spawned");
++        Check(ReadLine(c.fd) == "frame", "sigpipe: the writer writes");
++        close(c.fd);
++        c.fd = -1;
++        auto st = Reap(c.pid, 2000);
++        Check(st && WIFSIGNALED(*st) && WTERMSIG(*st) == SIGPIPE, "sigpipe: the writer dies of the broken pipe");
++    }
++
++    // ---- before: SIGKILL to the wrapper alone orphans the tool (the bug).
++    {
++        Child c = Spawn(Wrapper, /*toChild=*/false);
++        pid_t tool = std::atoi(ReadLine(c.fd).c_str());
++        Check(tool > 0, "before/wrapper: the tool's pid");
++        kill(c.pid, SIGKILL);
++        Reap(c.pid, 2000);
++        Sleep(200);
++        Check(tool > 0 && kill(tool, 0) == 0 && !Reap(tool, 0), "before/wrapper: the orphaned tool lives on");
++        if (tool > 0) { kill(tool, SIGKILL); Reap(tool, 2000); }
++        close(c.fd);
++    }
++
++    // ---- after: Stop ends the wrapper's whole group, the tool with it,
++    // even a tool that ignores SIGTERM.
++    {
++        Child c = Spawn(Wrapper, /*toChild=*/false);
++        pid_t tool = std::atoi(ReadLine(c.fd).c_str());
++        Check(tool > 0, "wrapper: the tool's pid");
++        auto t0 = std::chrono::steady_clock::now();
++        Stop(c, /*graceMs=*/50, /*termMs=*/200);
++        auto took = std::chrono::steady_clock::now() - t0;
++        Check(!c.Running() && c.fd < 0, "wrapper: the handle is cleared");
++        auto st = tool > 0 ? Reap(tool, 2000) : std::nullopt;
++        Check(st && WIFSIGNALED(*st) && WTERMSIG(*st) == SIGKILL, "wrapper: the tool is killed with its group");
++        Check(took < std::chrono::seconds(2), "wrapper: Stop returns promptly");
++    }
++
++    // ---- pw-play's stand-in drains to EOF and exits by itself: Stop
++    // closes our end and reaps it without signals.
++    {
++        Child c = Spawn({"sh", "-c", "cat >/dev/null"}, /*toChild=*/true);
++        Check(c.Running(), "eof: spawned");
++        Check(write(c.fd, "0123456789", 10) == 10, "eof: written");
++        int st = Stop(c, /*graceMs=*/2000);
++        Check(WIFEXITED(st) && WEXITSTATUS(st) == 0, "eof: the reader exits on EOF, unsignalled");
++    }
++
++    // ---- a helper started while another runs does not inherit its pipe
++    // (the mic and the playout start on two threads at once).
++    {
++        Child a = Spawn(Writer, /*toChild=*/false);
++        char link[64] = {};
++        std::string self = std::format("/proc/self/fd/{}", a.fd);
++        ssize_t n = readlink(self.c_str(), link, sizeof link - 1);
++        Check(n > 0 && std::string_view(link).starts_with("pipe:"), "cloexec: our end is a pipe");
++        Child b = Spawn({"sh", "-c", "for f in /proc/$$/fd/*; do readlink $f; done"}, /*toChild=*/false);
++        std::string fds = ReadAll(b.fd);
++        Check(!fds.empty(), "cloexec: the second helper lists its descriptors");
++        Check(!fds.contains(link), "cloexec: the second helper holds no end of the first one's pipe");
++        Stop(b);
++        Stop(a);
++    }
++
++    // ---- nothing to stop
++    {
++        Child none;
++        Check(Stop(none) == -1, "stop: no helper");
++        Check(!Spawn({}, false).Running(), "spawn: no argv");
++    }
++
++    if (Failures == 0) std::println("Proc: all tests passed");
++    return Failures != 0;
++}

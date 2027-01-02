@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * CPUFreq DVFS overlay for Google Pixel 10 Pro XL (mustang).
+ * CPU and memory fabric DVFS overlay for Google Pixel 10 Pro XL (mustang).
  */
 
 /dts-v1/;
 /plugin/;
 
 &cpufreq {
+	status = "okay";
+};
+
+&gmc_freq {
+	status = "okay";
+};
+
+&memss_freq {
+	status = "okay";
+};
+
+&fabhbw_freq {
 	status = "okay";
 };

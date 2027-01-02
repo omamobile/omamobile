@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Adreno 509 (5000000.gpu, SDM636): keep simple_ondemand in 266-430 MHz so the
+# first frames after touch/swipe do not stall at 160 MHz while idle still
+# runtime-suspends the GPU.
+ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="5000000.gpu", ATTR{governor}="simple_ondemand"
+ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="5000000.gpu", ATTR{min_freq}="266000000"
+ACTION=="add|change", SUBSYSTEM=="devfreq", KERNEL=="5000000.gpu", ATTR{max_freq}="430000000"

@@ -28,7 +28,8 @@ Item {
     if (!s || s <= 0) return ""
     var minutes = Math.round(s / 60), h = Math.floor(minutes / 60), m = minutes % 60
     if (h >= 100) return ""
-    return h > 0 ? h + " h " + m + " min" : m + " min"
+    // No-break spaces: a wrapped line keeps each number with its unit.
+    return h > 0 ? h + "\u00a0h " + m + "\u00a0min" : m + "\u00a0min"
   }
 
   readonly property string detail: !present ? "No battery"
@@ -41,15 +42,37 @@ Item {
     : "Charging status unknown"
 
   readonly property color levelColor: percent >= 0 && percent <= 15 && !charging ? Commons.Color.urgent : Commons.Color.accent
-  readonly property bool compact: width < 100
+  readonly property string level: (percent >= 0 ? percent + "%" : "–") + (charging && !full ? " 󱐋" : "")
+  readonly property real pad: Style.spacing.lg
+  // Three layouts, by the card's size alone, so it doesn't change with the
+  // charge: the outline beside the text; stacked where that would touch the
+  // edges (on its side the home screen gives the widget one cell of about
+  // 120 px); and in a small cell the number over a bar.
+  readonly property bool compact: width < 100 || height < numberMetrics.height + detailMetrics.height + Style.spacing.xl * 2
+  readonly property bool stacked: !compact && width < outline.width + fullRow.spacing + numberMetrics.advanceWidth + pad * 2
+
+  TextMetrics {
+    id: numberMetrics
+    text: "100% 󱐋"
+    font.family: Style.font.family
+    font.pixelSize: Style.font.displayLarge
+  }
+  TextMetrics {
+    id: detailMetrics
+    text: widget.detail
+    font.family: Style.font.family
+    font.pixelSize: Style.font.body
+  }
 
   Row {
+    id: fullRow
     anchors.centerIn: parent
     spacing: Style.spacing.xl
-    visible: !widget.compact
+    visible: !widget.compact && !widget.stacked
 
     // A battery outline filled to the level.
     Item {
+      id: outline
       width: 22
       height: 40
       anchors.verticalCenter: parent.verticalCenter
@@ -81,23 +104,67 @@ Item {
     }
 
     Column {
+      readonly property real room: widget.width - widget.pad * 2 - outline.width - fullRow.spacing
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.spacing.xxs
 
       Text {
         textFormat: Text.PlainText
-        text: (widget.percent >= 0 ? widget.percent + "%" : "–") + (widget.charging && !widget.full ? " 󱐋" : "")
+        text: widget.level
         color: widget.home ? widget.home.foreground : "white"
         font.family: Style.font.family
         font.pixelSize: Style.font.displayLarge
       }
       Text {
+        // A long line gets the smaller size first, then wraps.
+        readonly property bool tight: detailMetrics.advanceWidth > parent.room
+        width: tight ? parent.room : Math.ceil(detailMetrics.advanceWidth)
         textFormat: Text.PlainText
         text: widget.detail
         color: widget.home ? widget.home.dimForeground : "white"
         font.family: Style.font.family
-        font.pixelSize: Style.font.body
+        font.pixelSize: tight ? Style.font.bodySmall : Style.font.body
+        wrapMode: Text.WordWrap
+        maximumLineCount: 2
+        elide: Text.ElideRight
       }
+    }
+  }
+
+  // Stacked: no outline and no bolt, the bar and the words say as much.
+  Column {
+    anchors.centerIn: parent
+    width: widget.width - widget.pad * 2
+    visible: widget.stacked
+    spacing: Style.spacing.xxs
+
+    Text {
+      width: parent.width
+      horizontalAlignment: Text.AlignHCenter
+      textFormat: Text.PlainText
+      text: widget.percent >= 0 ? widget.percent + "%" : "–"
+      color: widget.home ? widget.home.foreground : "white"
+      font.family: Style.font.family
+      font.pixelSize: Style.font.displayLarge
+    }
+    Text {
+      width: parent.width
+      horizontalAlignment: Text.AlignHCenter
+      textFormat: Text.PlainText
+      text: widget.detail
+      color: widget.home ? widget.home.dimForeground : "white"
+      font.family: Style.font.family
+      font.pixelSize: Style.font.bodySmall
+      wrapMode: Text.WordWrap
+      maximumLineCount: widget.height < 90 ? 1 : 2
+      elide: Text.ElideRight
+    }
+    Item { width: 1; height: Style.spacing.sm }
+    Rectangle {
+      anchors.horizontalCenter: parent.horizontalCenter
+      width: widget.width * 0.6; height: 4; radius: Math.min(Style.cornerRadius, 2)
+      color: Qt.rgba(1, 1, 1, 0.2)
+      Rectangle { width: parent.width * Math.max(0, widget.percent) / 100; height: parent.height; radius: Math.min(Style.cornerRadius, 2); color: widget.levelColor }
     }
   }
 

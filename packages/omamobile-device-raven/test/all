@@ -95,6 +95,7 @@ for u in omamobile-modem omamobile-sitd omamobile-sitd-2 omamobile-sit-data-rest
 done
 [ ! -e vendor/omamobile/modem-sit.d ] || fail "no modem-sit defaults here yet"
 grep -qx 'MemorySleepMode=s2idle' vendor/systemd/sleep.conf.d/10-omamobile.conf || fail "sleep is s2idle"
+grep -qx 'SuspendState=freeze' vendor/systemd/sleep.conf.d/10-omamobile.conf || fail "a refused sleep is not tried a second time (#619)"
 grep -q 'modprobe -r brcmfmac_wcc brcmfmac pcie_gs201' bin/omamobile-sleep || fail "unload mode unloads the PCIe host"
 grep -q 'wifi_pci=0000:01:00.0' bin/omamobile-sleep || fail "a Wi-Fi D3 failure falls back to unload mode"
 pass "sleep policy"

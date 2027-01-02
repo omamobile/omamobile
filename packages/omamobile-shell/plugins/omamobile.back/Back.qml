@@ -182,35 +182,46 @@ Item {
             }
           }
           onActiveChanged: {
-            if (active) { atY = centroid.position.y; wasArmed = false; feedbackSent = false; return }
+            if (active) { went.stop(); atY = centroid.position.y; wasArmed = false; feedbackSent = false; return }
             console.log("omamobile-back: swipe", win.rightEdge ? "right" : "left", wasArmed ? "back" : "")
-            if (wasArmed) root.back()
+            if (wasArmed) { went.restart(); root.back() }
           }
         }
       }
 
       // The arrow: comes in with the finger and fills in once letting go
-      // would go back.
+      // would go back. It stays a moment after that: a quick swipe is over
+      // before anyone sees it, and the thumb covers it until then.
       Rectangle {
         id: arrow
-        readonly property real shown: swipe.progress
-        visible: swipe.active && shown > 0
+        readonly property real shown: went.running ? 1 : swipe.progress
+        readonly property bool filled: went.running || swipe.armed
+        property real leaving: 0
+        visible: went.running || (swipe.active && shown > 0)
         width: root.arrowSize
         height: root.arrowSize
         radius: width / 2
         x: win.rightEdge ? parent.width - shown * (width + 12) : -width + shown * (width + 12)
         y: Math.max(0, Math.min(parent.height - height, swipe.atY - height / 2))
-        opacity: 0.4 + 0.55 * shown
-        color: swipe.armed ? Commons.Color.accent : Commons.Color.bar.background
+        opacity: (0.6 + 0.4 * shown) * (1 - leaving)
+        color: filled ? Commons.Color.accent : Commons.Color.bar.background
         border.width: 1
-        border.color: Qt.rgba(Commons.Color.bar.text.r, Commons.Color.bar.text.g, Commons.Color.bar.text.b, 0.3)
+        border.color: Commons.Color.accent
+
+        SequentialAnimation {
+          id: went
+          onStarted: arrow.leaving = 0
+          onStopped: arrow.leaving = 0
+          PauseAnimation { duration: 180 }
+          NumberAnimation { target: arrow; property: "leaving"; from: 0; to: 1; duration: 220 }
+        }
 
         Text {
           anchors.centerIn: parent
           textFormat: Text.PlainText
           // nf-md-chevron_left / chevron_right: pointing back at the edge
           text: String.fromCodePoint(win.rightEdge ? 0xF0142 : 0xF0141)
-          color: swipe.armed ? Commons.Color.background : Commons.Color.bar.text
+          color: arrow.filled ? Commons.Color.background : Commons.Color.bar.text
           font.family: Style.font.family
           font.pixelSize: Math.round(root.arrowSize * 0.6)
         }

@@ -1,0 +1,172 @@
+From 03729589577fec0ba777864449d3245840162596 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Thu, 31 Dec 2026 12:54:37 -0700
+Subject: [PATCH] software_isp: Prefer the system DMA-buf heap for output
+ buffers
+
+Add an opt-in flag to SoftwareIsp to prefer the system DMA-BUF heap for
+software ISP output buffers, falling back to the existing CMA/udmabuf
+allocator if the system heap is unavailable or allocation fails. MediaTek
+CAMSV opts in by default because its large 12 MP output frames can
+exhaust a small CMA heap; other pipelines keep the CMA-first allocator
+unchanged, and LIBCAMERA_SOFTISP_SYSTEM_HEAP lets another pipeline opt in
+for testing.
+
+Create the system-heap allocator lazily in exportBuffers() only after the
+pipeline has opted in, so non-opted pipelines neither probe
+/dev/dma_heap/system nor log an error when it is absent.
+
+Based on Serlk/titan2-camera patch 0011.
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+Co-Authored-By: Serlk <22211586+Serlk@users.noreply.github.com>
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ .../internal/software_isp/software_isp.h      |  5 +++-
+ src/libcamera/pipeline/simple/simple.cpp      | 17 +++++++++--
+ src/libcamera/software_isp/software_isp.cpp   | 30 +++++++++++++++++--
+ 3 files changed, 46 insertions(+), 6 deletions(-)
+
+diff --git a/include/libcamera/internal/software_isp/software_isp.h b/include/libcamera/internal/software_isp/software_isp.h
+index a92dff8..b06a6fb 100644
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -49,7 +49,7 @@ class SoftwareIsp : public Object
+ {
+ public:
+ 	SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+-		    ControlInfoMap *ipaControls);
++		    ControlInfoMap *ipaControls, bool preferSystemHeap = false);
+ 	~SoftwareIsp();
+ 
+ 	int loadConfiguration([[maybe_unused]] const std::string &filename) { return 0; }
+@@ -104,6 +104,9 @@ private:
+ 	SharedMemObject<DebayerParams> sharedParams_;
+ 	DebayerParams debayerParams_;
+ 	DmaBufAllocator dmaHeap_;
++	/* Created lazily for output buffers when the pipeline opts in. */
++	std::unique_ptr<DmaBufAllocator> systemHeap_;
++	bool preferSystemHeap_;
+ 	bool ccmEnabled_;
+ 	/* The camera's controls, which depend on the configured sensor mode */
+ 	ControlInfoMap *ipaControls_ = nullptr;
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 5fb7e1f..ebca60c 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -24,6 +24,7 @@
+ #include <linux/media-bus-format.h>
+ 
+ #include <libcamera/base/log.h>
++#include <libcamera/base/utils.h>
+ 
+ #include <libcamera/camera.h>
+ #include <libcamera/color_space.h>
+@@ -436,6 +437,7 @@ public:
+ 	V4L2Subdevice *subdev(const MediaEntity *entity);
+ 	std::shared_ptr<MediaDevice> converter() { return converter_; }
+ 	bool swIspEnabled() const { return swIspEnabled_; }
++	bool swIspSystemHeap() const { return swIspSystemHeap_; }
+ 
+ protected:
+ 	int queueRequestDevice(Camera *camera, Request *request) override;
+@@ -469,6 +471,7 @@ private:
+ 
+ 	std::shared_ptr<MediaDevice> converter_;
+ 	bool swIspEnabled_;
++	bool swIspSystemHeap_;
+ };
+ 
+ /* -----------------------------------------------------------------------------
+@@ -630,7 +633,8 @@ int SimpleCameraData::init()
+ 	 * Instantiate Soft ISP if this is enabled for the given driver and no converter is used.
+ 	 */
+ 	if (!converter_ && pipe->swIspEnabled()) {
+-		swIsp_ = std::make_unique<SoftwareIsp>(pipe, sensor_.get(), &controlInfo_);
++		swIsp_ = std::make_unique<SoftwareIsp>(pipe, sensor_.get(), &controlInfo_,
++						       pipe->swIspSystemHeap());
+ 		if (!swIsp_->isValid()) {
+ 			LOG(SimplePipeline, Warning)
+ 				<< "Failed to create software ISP, disabling software debayering";
+@@ -1450,7 +1454,7 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
+ 
+ SimplePipelineHandler::SimplePipelineHandler(CameraManager *manager)
+ 	: PipelineHandler(manager, kMaxQueuedRequestsDevice),
+-	  converter_(nullptr)
++	  converter_(nullptr), swIspEnabled_(false), swIspSystemHeap_(false)
+ {
+ }
+ 
+@@ -1980,6 +1984,15 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
+ 	}
+ 
+ 	swIspEnabled_ = info.swIspEnabled;
++	/*
++	 * MediaTek CAMSV output frames are large and its 12 MP pipeline can
++	 * exhaust a small CMA heap; prefer the system DMA-BUF heap there.
++	 * Other pipelines keep the CMA-first allocator. The environment
++	 * override lets another pipeline (such as gs201-csis) opt in for
++	 * testing.
++	 */
++	swIspSystemHeap_ = strcmp(info.driver, "mtk-camsv") == 0 ||
++			   utils::secure_getenv("LIBCAMERA_SOFTISP_SYSTEM_HEAP");
+ 	const GlobalConfiguration &configuration = cameraManager()->_d()->configuration();
+ 	for (const ValueNode &entry :
+ 	     configuration.configuration()["pipelines"]["simple"]["supported_devices"]
+diff --git a/src/libcamera/software_isp/software_isp.cpp b/src/libcamera/software_isp/software_isp.cpp
+index 2041dac..1025b13 100644
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -79,14 +79,15 @@ LOG_DEFINE_CATEGORY(SoftwareIsp)
+  * \param[in] pipe The pipeline handler in use
+  * \param[in] sensor Pointer to the CameraSensor instance owned by the pipeline
+  * \param[out] ipaControls The IPA controls to update
+- * handler
++ * \param[in] preferSystemHeap Use the system heap for output buffers first
+  */
+ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
+-			 ControlInfoMap *ipaControls)
++			 ControlInfoMap *ipaControls, bool preferSystemHeap)
+ 	: ispWorkerThread_("SWIspWorker"),
+ 	  dmaHeap_(DmaBufAllocator::DmaBufAllocatorFlag::CmaHeap |
+ 		   DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap |
+-		   DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf)
++		   DmaBufAllocator::DmaBufAllocatorFlag::UDmaBuf),
++	  preferSystemHeap_(preferSystemHeap)
+ {
+ 	if (!dmaHeap_.isValid()) {
+ 		LOG(SoftwareIsp, Error) << "Failed to create DmaBufAllocator object";
+@@ -343,6 +344,29 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
+ 	if (stream == nullptr)
+ 		return -EINVAL;
+ 
++	/*
++	 * A pipeline can opt in to taking output buffers from the system
++	 * heap first: CMA heaps are often small and full-resolution RGB
++	 * frames are written by the CPU or rendered by the GPU behind its
++	 * MMU without needing physically contiguous memory. Fall back to
++	 * the CMA/udmabuf allocator if the system heap cannot satisfy the
++	 * allocation or is not available. Other pipelines keep the
++	 * original CMA-first behavior.
++	 */
++	if (preferSystemHeap_) {
++		if (!systemHeap_)
++			systemHeap_ = std::make_unique<DmaBufAllocator>(
++				DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap);
++
++		if (systemHeap_->isValid()) {
++			int ret = systemHeap_->exportBuffers(
++				count, { debayer_->frameSize() }, buffers);
++			if (ret >= 0)
++				return ret;
++			buffers->clear();
++		}
++	}
++
+ 	return dmaHeap_.exportBuffers(count, { debayer_->frameSize() }, buffers);
+ }
+ 
+-- 
+2.98.0
+

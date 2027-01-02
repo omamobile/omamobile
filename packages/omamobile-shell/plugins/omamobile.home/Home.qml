@@ -1289,7 +1289,7 @@ Item {
         anchors.topMargin: Style.spacing.lg
         // In edit mode a drag moves items; pages change by swiping empty
         // space or tapping the dots.
-        interactive: !root.editing && root.sheet === ""
+        interactive: !root.editing && root.sheet === "" && !drawerSwipe.vertical
         model: root.viewLayout.pages.length
         onPageChanged: root.currentPage = page
         onMovementStarted: root.sawTouch()
@@ -1410,6 +1410,7 @@ Item {
       // ---------- swipe up anywhere: the app drawer, with the finger
       // Above the long press; a mostly sideways drag stays the pager's.
       DrawerSwipe {
+        id: drawerSwipe
         anchors.fill: pager
         z: 51
         home: root

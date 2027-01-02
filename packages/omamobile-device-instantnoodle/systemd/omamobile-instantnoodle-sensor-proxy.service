@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# net.hadess.SensorProxy from the phone's IIO sensors. A unit of its own, not
+# a drop-in for omamobile-sensors' omamobile-sensor-proxy.service: that one
+# has Requires=omamobile-aoc.service (the Pixel's sensor DSP), and systemd
+# doesn't let a drop-in take a dependency away. It never starts here, but it
+# is loaded at boot, and systemd refuses a second unit with the same BusName=:
+# so this one is not Type=dbus and doesn't name the bus name.
+[Unit]
+Description=Sensor proxy for the accelerometer and light sensor (net.hadess.SensorProxy)
+Requires=dbus.socket
+After=dbus.socket
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/omamobile-instantnoodle-sensor-proxy
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

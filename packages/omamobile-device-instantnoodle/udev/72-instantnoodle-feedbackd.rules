@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Let feedbackd drive the Awinic AW8697 vibration motor, in the same form as
+# its own 72-feedbackd.rules, which has only the AW8695 and AW86927.
+# Before 73-seat-late.rules, which turns the uaccess tag into an ACL.
+ACTION=="remove", GOTO="instantnoodle_feedbackd_end"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT}=="1", SUBSYSTEMS=="input", ATTRS{name}=="aw8697-haptics", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"
+LABEL="instantnoodle_feedbackd_end"

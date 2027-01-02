@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# The data path's format, set again whenever the modem's QMI port appears
+# (udev/77-instantnoodle-modem.rules): ModemManager 1.24 leaves it unset for
+# a modem on PCIe, and then no packet gets through.
+[Unit]
+Description=Omamobile: the modem's data format
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/timeout 40 /usr/lib/omamobile/instantnoodle/sdx55-wda

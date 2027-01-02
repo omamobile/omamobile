@@ -225,7 +225,7 @@
 +}
 --- /dev/null
 +++ w/shell/plugins/lock/LockGlance.qml
-@@ -0,0 +1,628 @@
+@@ -0,0 +1,649 @@
 +import QtQuick
 +import Quickshell
 +import Quickshell.Io
@@ -308,6 +308,7 @@
 +  function show() {
 +    if (!active || (lock && lock.authenticatingPassword)) return
 +    shown = true
++    pendingFocus = false
 +    expanded = ({})
 +    shellFile.reload()
 +    if (lock.passwordText.length > 0) lock.passwordTextEdited("")
@@ -321,6 +322,7 @@
 +    if (!showing) return
 +    shown = false
 +    pendingFocus = true
++    if (lock.padShown) Qt.callLater(lock.forcePasswordFocus)
 +    lock.wakeRequested()
 +  }
 +
@@ -444,15 +446,34 @@
 +  onHeightChanged: Qt.callLater(refit)
 +
 +  // A typed key on the glance moves to the PIN view and keeps the key: a
-+  // digit (or, for a password, any character) goes into the field.
++  // digit (or, for a password, any character) goes into the field. Keys that
++  // arrive while pendingFocus is true (before the reveal animation advances
++  // and hands focus off) are forwarded instead of dropped.
 +  Keys.onPressed: function(event) {
-+    if (!showing) return
++    if (!showing && !pendingFocus) return
 +    var t = event.text
 +    var printable = t.length === 1 && t.charCodeAt(0) >= 32 && !(event.modifiers & Qt.ControlModifier)
-+    if (printable && lock.inputEnabled && !lock.authenticatingPassword
++    if (printable && !event.isAutoRepeat && lock.inputEnabled && !lock.authenticatingPassword
 +        && (!lock.padShown || (t >= "0" && t <= "9"))) {
 +      if (lock.failureMessage.length > 0) lock.clearFailureRequested()
 +      lock.passwordTextEdited(lock.passwordText + t)
++    } else if (pendingFocus && lock.inputEnabled && !lock.authenticatingPassword
++               && (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete)) {
++      if (lock.passwordText.length > 0)
++        lock.passwordTextEdited(lock.passwordText.slice(0, -1))
++      event.accepted = true
++      return
++    } else if (pendingFocus && !event.isAutoRepeat && lock.inputEnabled && !lock.authenticatingPassword
++               && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
++      var submitted = lock.passwordText
++      lock.passwordTextEdited("")
++      if (submitted.length > 0) lock.submitPassword(submitted)
++      event.accepted = true
++      return
++    } else if (pendingFocus && event.key === Qt.Key_Escape) {
++      show()
++      event.accepted = true
++      return
 +    } else if (!printable && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter
 +               && event.key !== Qt.Key_Up && event.key !== Qt.Key_Space) {
 +      return

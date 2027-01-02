@@ -1,0 +1,59 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Select the SIM's USIM application, before ModemManager starts. After a cold
+# start the modem finds the card and its application but binds neither to a
+# session. ModemManager 1.24 doesn't do it, says "sim-missing" and keeps to
+# that until it is restarted. The OnePlus 13's port does the same.
+#
+# Nothing is written to the card or the modem's storage, and no PIN is
+# entered. The application's ID is part of the card's identity: not logged.
+set -eu
+
+QMICLI="${QMICLI:-qmicli}"
+# The modem's QRTR node
+QMI_DEV="${QMI_DEV:-qrtr://3}"
+WWAN="${WWAN:-/sys/class/wwan}"
+CARD_WAIT="${CARD_WAIT:-10}"
+READY_WAIT="${READY_WAIT:-15}"
+
+say() { echo "sdx55-sim: $*"; }
+card() { timeout 10 "$QMICLI" -d "$QMI_DEV" --uim-get-card-status 2>/dev/null || true; }
+# "slot ID" of the first USIM application
+usim() {
+  awk '/^Slot \[/ { slot = $2; gsub(/[^0-9]/, "", slot); u = f = 0 }
+    /Application type:/ { u = /usim/; f = 0 }
+    u && f { gsub(/[ \t]/, ""); print slot, $0; exit }
+    u && /Application ID:/ { f = 1 }'
+}
+bound() { grep -q "Primary GW:.*slot '"; }
+
+set -- "$WWAN"/wwan*qmi*
+[ -e "$1" ] || exit 0
+command -v "$QMICLI" >/dev/null 2>&1 || exit 0
+
+i=0
+while :; do
+  status=$(card)
+  if printf '%s\n' "$status" | bound; then say "the SIM is in use already"; exit 0; fi
+  app=$(printf '%s\n' "$status" | usim)
+  [ -z "$app" ] || break
+  i=$((i + 1))
+  if [ "$i" -ge "$CARD_WAIT" ]; then say "no SIM card"; exit 0; fi
+  sleep 1
+done
+
+slot=${app%% *}
+# The answer can take longer than the wait for it: what the card says counts
+answer=0
+timeout 10 "$QMICLI" -d "$QMI_DEV" \
+  --uim-change-provisioning-session="slot=$slot,activate=yes,session-type=primary-gw-provisioning,aid=${app#* }" >/dev/null 2>&1 || answer=$?
+i=0
+while :; do
+  # Ready, or waiting for its PIN, which is ModemManager's to ask for
+  if card | grep -qE "Application state: +'(ready|pin|puk)"; then say "the SIM in slot $slot is selected"; exit 0; fi
+  i=$((i + 1))
+  [ "$i" -lt "$READY_WAIT" ] || break
+  sleep 1
+done
+say "the SIM in slot $slot is not ready (answer $answer)"
+exit 1

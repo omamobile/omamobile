@@ -30,7 +30,11 @@ ListView {
   readonly property bool swiping: moving || settle.running
   readonly property bool settling: settle.running
 
-  // The drag's recent scroll positions, for its speed at release.
+  // The finger's recent positions, for its speed at release, from the
+  // moment it touches: the ListView starts to follow only past the drag
+  // threshold, and a quick flick is over by the move after that. An icon or
+  // a widget that takes the press keeps it from `finger`: then they are the
+  // pages' scroll positions, from the ListView's first move.
   property var samples: []
   // The time (ms) the speed is measured by; the tests set their own.
   property var clock: function() { return Date.now() }
@@ -79,13 +83,45 @@ ListView {
 
   onDraggingChanged: {
     if (!dragging) return
+    finger.followed = true
     settle.stop()
-    samples = HomeModel.addSample([], pager.clock(), contentX)
+    if (!finger.active) samples = HomeModel.addSample([], pager.clock(), contentX)
   }
-  onContentXChanged: if (dragging) samples = HomeModel.addSample(samples, pager.clock(), contentX)
-  onDragEnded: {
+  onContentXChanged: if (dragging && !finger.active) HomeModel.addSampleInPlace(samples, pager.clock(), contentX)
+  onDragEnded: letGo(finger.active)
+  // `tracked`: the samples are the finger's, not the pages'.
+  function letGo(tracked) {
     var speed = HomeModel.speedOf(samples, pager.clock())
-    slideTo(HomeModel.pageAfterSwipe(contentX - originX, width, count, speed), speed)
+    // A flick counts from where the finger is: in its first moves the pages
+    // still lag it by the drag threshold, or haven't moved yet.
+    var flick = tracked && Math.abs(speed) >= HomeModel.PAGE_FLING && samples.length > 0
+    var x = flick ? finger.fromX + samples[samples.length - 1].pos - finger.pressPos : contentX
+    slideTo(HomeModel.pageAfterSwipe(x - originX, width, count, speed), speed)
+  }
+  PointHandler {
+    id: finger
+    property bool followed: false
+    // Where the pages and the finger were as it touched.
+    property real fromX: 0
+    property real pressPos: 0
+    onActiveChanged: {
+      if (active) {
+        followed = false
+        fromX = pager.contentX
+        pressPos = -point.scenePosition.x
+        pager.samples = HomeModel.addSample([], pager.clock(), -point.scenePosition.x)
+        return
+      }
+      // Over in one move: the ListView never followed it.
+      var dx = Math.abs(point.scenePosition.x - point.scenePressPosition.x)
+      var dy = Math.abs(point.scenePosition.y - point.scenePressPosition.y)
+      if (!followed && pager.interactive && dx > dragThreshold && dx > dy) pager.letGo(true)
+    }
+    onPointChanged: {
+      if (!active) return
+      var x = -point.scenePosition.x, last = pager.samples[pager.samples.length - 1]
+      if (!last || last.pos !== x) HomeModel.addSampleInPlace(pager.samples, pager.clock(), x)
+    }
   }
   // The ListView's own flick would carry on past the page: the slide above
   // has already taken over.
@@ -100,5 +136,12 @@ ListView {
     currentIndex = page
   }
   onWidthChanged: Qt.callLater(realign)
+  // Held off a touch, perhaps one it had begun to follow: back onto the
+  // page, and the rest of that touch is not the pager's, wherever it goes.
+  onInteractiveChanged: {
+    if (interactive) return
+    finger.followed = true
+    Qt.callLater(realign)
+  }
   onCountChanged: Qt.callLater(realign)
 }

@@ -45,6 +45,7 @@ cat >"$fake/systemd-run" <<EOF
 #!/bin/bash
 echo "systemd-run \$*" >>"$calls"
 while [[ \$1 != -- ]]; do shift; done; shift
+if [[ -e "$t/ask" ]]; then python3 -I "$t/update-fixture.py" status --json >"$t/status-asked.json"; fi
 if [[ -e "$t/steal" ]]; then flock "$XDG_RUNTIME_DIR/omamobile-update/run.lock" sleep 12 >/dev/null 2>&1 & sleep 0.5; fi
 setsid "\$@" </dev/null >"$t/unit.out" 2>&1 &
 EOF
@@ -482,6 +483,12 @@ ok "a dead run: the sheet's events get the result" '[[ $(grep -c "^result" "$run
 echo running >"$run/state"; : >"$run/events"
 for _ in 1 2 3; do python3 -I "$U" status --json >"$t/status-$_.json" & pids+=($!); done; wait "${pids[@]}"
 ok "a dead run is reported once" '[[ $(grep -c "^result" "$run/events") == 1 ]]'
+# Nothing asked for the status since that run died, until the next one starts
+echo running >"$run/state"; : >"$run/events"; rm -f "$t/sudo-ok"; touch "$t/ask"
+rc=0; out=$(printf '1234\n' | python3 -I "$U" start) || rc=$?
+rm -f "$t/ask"; wait_done
+ok "a dead run isn't taken for the next update's result (exit $rc, '$out')" '[[ $rc == 0 && $out == started ]]'
+ok "the next update's events have its own result only" '[[ $(grep -c "^result" "$run/events") == 1 ]] && grep "^result" "$run/events" | grep -c "\"result\": \"ok\"" >/dev/null'
 
 # Wrong PIN
 rm -f "$t/sudo-ok"; : >"$calls"

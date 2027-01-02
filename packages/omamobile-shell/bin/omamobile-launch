@@ -265,10 +265,26 @@ def is_terminal(entry):
     return "TerminalEmulator" in categories or (entry.get("Terminal") or "").lower() == "true"
 
 
+def web_app_name(url):
+    """The part of the window class Chromium makes from a web app's URL: the
+    host, "_", then the path with "_" for "/" (no port, query or fragment).
+    https://example.org/a/b gives example.org__a_b."""
+    match = re.match(r"^[a-z][a-z0-9+.-]*://(?:[^/?#@]*@)?(\[[^\]]*\]|[^/:?#]+)(?::\d*)?([^?#]*)", url, re.I)
+    if not match:
+        return None
+    return class_text(match.group(1) + "_" + (match.group(2) or "/").replace(" ", "%20"))
+
+
+def class_text(value):
+    """value in lower case, with "_" for what may differ between a URL and
+    the class made from it."""
+    return re.sub(r"[^a-z0-9.-]", "_", str(value or "").lower())
+
+
 def matchers(app_id, entry):
-    """(window classes, web-app host) that mean this app is already open."""
+    """(window classes, web-app name) that mean this app is already open."""
     classes = set()
-    host = None
+    web_app = None
     if entry.get("StartupWMClass"):
         classes.add(entry["StartupWMClass"])
     classes.add(app_id)
@@ -282,8 +298,7 @@ def matchers(app_id, entry):
     if words:
         program = os.path.basename(words[0])
         if program == "omarchy-launch-webapp" and len(words) > 1:
-            match = re.match(r"^[a-z]+://([^/:?#]+)", words[1], re.I)
-            host = match.group(1) if match else None
+            web_app = web_app_name(words[1])
         elif program in ("xdg-terminal-exec", "omarchy-launch-tui", "omarchy-launch-or-focus-tui"):
             for word in words[1:]:
                 # TUI.float and TUI.tile are shared by many entries: no match.
@@ -295,27 +310,29 @@ def matchers(app_id, entry):
                 classes.add(rest[0])
         elif program not in WRAPPERS:
             classes.add(program)
-    return {c.lower() for c in classes if c}, (host.lower() if host else None)
+    return {c.lower() for c in classes if c}, web_app
 
 
-def window_matches(client, classes, host):
+def window_matches(client, classes, web_app):
     cls = str(client.get("class") or "").lower()
     initial = str(client.get("initialClass") or "").lower()
     if not cls and not initial:
         return False
     if cls in SKIP_CLASSES or initial in SKIP_CLASSES:
         return False
-    if host:
+    if web_app:
         # Chromium-family --app windows: <browser>-<host>_<path>-<profile>.
-        pattern = "-" + re.escape(host) + "_"
-        return bool(re.search(pattern, cls) or re.search(pattern, initial))
+        # The path counts too: two web apps can share a host (#1750). A
+        # profile's name has no dash, so /wake isn't taken for /wake-up.
+        pattern = "(?:brave-origin|microsoft-edge|[a-z0-9_]+)-" + re.escape(web_app) + "-[^-]+"
+        return any(re.fullmatch(pattern, class_text(c)) for c in (cls, initial))
     return cls in classes or initial in classes
 
 
-def find_window(clients, classes, host):
+def find_window(clients, classes, web_app):
     """The most recently focused open window matching, or None."""
     found = [c for c in (clients or []) if isinstance(c, dict) and c.get("mapped", True)
-             and window_matches(c, classes, host)]
+             and window_matches(c, classes, web_app)]
     if not found:
         return None
     def recency(client):
@@ -330,10 +347,10 @@ def window_for_app(app_id, clients=None):
     entry = read_entry(path) if path else {}
     if is_terminal(entry):
         return None, entry
-    classes, host = matchers(app_id, entry)
+    classes, web_app = matchers(app_id, entry)
     if clients is None:
         clients = query("clients")
-    return find_window(clients, classes, host), entry
+    return find_window(clients, classes, web_app), entry
 
 
 # ---------------------------------------------------------------- commands
