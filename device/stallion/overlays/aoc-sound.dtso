@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Pixel 10a bring-up, sound: the AoC sound card on. The board file
+ * describes it, disabled: stock's DAI links (the 9a's, which stock
+ * describes the same way) and the TDM 0 back end to the two TAS2572
+ * amplifiers. Nothing binds at boot from this node alone: the card's
+ * driver (aoc_alsa_dev) is blacklisted with the rest of the AoC's, and
+ * omamobile-stallion-aoc-start loads them in order, the amplifiers last.
+ * Needs a kernel with the card driver that takes its links from the AoC's
+ * DAIs (linux-omamobile#193).
+ */
+&{/sound-aoc} {
+	status = "okay";
+};

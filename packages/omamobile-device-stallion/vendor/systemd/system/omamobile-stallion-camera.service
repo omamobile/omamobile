@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# Load the camera drivers (hang-safe script; device/stallion/BRINGUP-M2.md
+# M2.8). Started by omamobile-stallion-camera.timer, after the boot has
+# settled. The condition is the main camera's receiver, which only a DTB
+# with the cameras overlay has.
+[Unit]
+Description=Load the Pixel 10a camera drivers (hang-safe)
+After=multi-user.target
+ConditionPathExists=/sys/bus/platform/devices/1c040000.csis
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-stallion-camera-start
+RemainAfterExit=yes
+TimeoutStartSec=120

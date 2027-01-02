@@ -1,0 +1,302 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Bring up the Pixel 10a's GPU, display, haptics, torch, battery gauge,
+# Bluetooth controller, NFC and Wi-Fi at boot, hang-safe. The Pixel 9a's
+# start (omamobile-tegu-graphics-start): the 10a has the 9a's SoC and these
+# parts at the same device-tree paths. All nine drivers are in the kernel
+# tree and blacklisted for autoload (modprobe.d/omamobile-stallion-guards.conf),
+# so this script is the only thing that loads them, in this order, after a
+# marker has been written and synced. Each step keys on its own device node
+# (the GPU on 1f000000.gpu, the display on 19470000.display-controller, the
+# rest on their device-tree nodes), so a DTB without the GPU still gets its
+# display. A load or bind that returns but fails is logged and skipped, and
+# the start goes on to the next step: panthor without mali_csffw.bin must not
+# take the display with it. Only a step that never comes back keeps the
+# marker: the next boot finds it, leaves all of it alone and says so; after
+# reading the previous boot's log, run "omamobile-stallion-graphics-start --retry".
+#
+# The panel's DSI commands (gs_dsim_cmd.allow_tx, for brightness, sleep and
+# 120 Hz) are allowed only when the bootloader names the google-staea panel
+# on the command line (exynos_drm.panel_name=google-staea, with the panel's
+# id appended by the bootloader), and before gs_decon loads, since gs-decon
+# decides on 120 Hz at probe. The kernel's panel-google-tg4c drives the
+# STAEA too (google,staea) and checks the panel's ID before its first
+# command. On another panel the display stays read-only at 60 Hz.
+#   omamobile-stallion-graphics-start [--retry]
+# OMAMOBILE_STALLION_ROOT: a scratch root for the package tests (fake /sys, /proc).
+set -uo pipefail
+
+root=${OMAMOBILE_STALLION_ROOT:-}
+if [[ -n $root ]]; then
+  [[ $root == /* && $root != / && -d $root ]] || exit 2
+fi
+state=$root/var/lib/omamobile
+marker=$state/stallion-graphics-started
+dt=$root/proc/device-tree
+cmdline=$root/proc/cmdline
+allow_tx=$root/sys/module/gs_dsim_cmd/parameters/allow_tx
+gpu=$root/sys/bus/platform/devices/1f000000.gpu
+decon=$root/sys/bus/platform/devices/19470000.display-controller
+torch=$root/sys/class/leds/white:torch
+gauge=$root/sys/class/power_supply/max77779-battery
+haptics_node=$dt/soc/usi@10c900c0/i2c@10c90000/haptic-driver@43
+torch_node=$dt/soc/usi@108b00c0/i2c@108b0000/led-controller@63
+bluetooth_node=$dt/soc/usi@155d00c0/serial@155d0000/bluetooth
+nfc_node=$dt/soc/usi@10c900c0/i2c@10c90000/nfc@8
+nfc=$root/sys/class/nfc/nfc0
+wifi_pcie=$root/sys/bus/platform/devices/13120000.pcie
+wifi_pool=$dt/reserved-memory/wifi-dma-pool
+wifi_fw=$root/usr/lib/firmware/updates/brcm/brcmfmac4383-pcie.google,zumapro-stallion.bin
+
+log() { echo "omamobile-stallion-graphics: $*"; }
+loaded() { [[ -d $root/sys/module/$1 ]]; }
+# A device-tree node is enabled when it exists and has no status or "okay".
+enabled() {
+  [[ -d $1 ]] || return 1
+  [[ -e $1/status ]] || return 0
+  case $(tr -d '\0' < "$1/status") in okay|ok) return 0 ;; *) return 1 ;; esac
+}
+# Wait for a device to bind to a driver: device dir, driver name, quarter seconds.
+bound() {
+  local i
+  for ((i = 0; i < $3; i++)); do
+    [[ $(readlink -f "$1/driver" 2>/dev/null) == */$2 ]] && return 0
+    sleep 0.25
+  done
+  return 1
+}
+# The panel the bootloader named on the kernel command line, or nothing.
+panel_name() {
+  local word
+  for word in $(cat "$cmdline" 2>/dev/null); do
+    [[ $word == exynos_drm.panel_name=* ]] && { echo "${word#*=}"; return 0; }
+  done
+  echo ""
+}
+
+# The panel's backlight is registered when gs_dsim_cmd binds the panel,
+# before this start allows DSI commands, and udev starts
+# systemd-backlight@ for it right then: its restore of the saved brightness
+# gets EPERM and fails (the Pixel 9a's #512). Once allow_tx is on, a
+# restore that failed is run again (after waiting out one still running),
+# at the very end, each start bounded to 10 s: a brightness write that
+# hangs costs neither the later steps their time nor the next boot its
+# GPU, display and Wi-Fi.
+restore_backlight() {
+  local b unit state i
+  for b in "$root"/sys/class/backlight/*; do
+    [[ -e $b ]] || continue
+    unit="systemd-backlight@backlight:${b##*/}.service"
+    for ((i = 0; i < 20; i++)); do
+      state=$(systemctl show -P ActiveState "$unit" 2>/dev/null) || state=
+      [[ $state == activating ]] || break
+      sleep 0.25
+    done
+    [[ $state == failed ]] || continue
+    systemctl reset-failed "$unit" 2>/dev/null
+    if timeout 10 systemctl start "$unit" 2>/dev/null; then
+      log "${b##*/}: the saved brightness, refused before DSI commands were allowed, is restored"
+    else
+      log "${b##*/}: restoring the saved brightness failed again or took over 10 s (systemctl status $unit)"
+    fi
+  done
+}
+
+case ${1:-} in
+  '') ;;
+  --retry) rm -f "$marker" ;;
+  *) log "usage: omamobile-stallion-graphics-start [--retry]"; exit 2 ;;
+esac
+
+if [[ -e $marker ]]; then
+  log "the last start ($(cat "$marker" 2>/dev/null)) never finished; the GPU, display, haptics, torch, gauge, Bluetooth, NFC and Wi-Fi stay off this boot."
+  log "after checking the previous boot's log, retry with: omamobile-stallion-graphics-start --retry"
+  exit 0
+fi
+if [[ ! -e $gpu && ! -e $decon ]]; then
+  log "no GPU and no display controller in this DTB; nothing to do"
+  exit 0
+fi
+# Once per boot: a loaded driver is never unloaded or retried (AGENTS.md).
+# --retry goes on from where the last start stopped: modprobe leaves a
+# loaded driver as it is, so the steps already done cost nothing.
+if [[ ${1:-} != --retry ]] && { loaded panthor || loaded gs_decon; }; then
+  log "already started this boot"
+  exit 0
+fi
+
+mkdir -p "$state" "$root/run"
+# The marker names the step in progress, so a hang is easy to place.
+phase() { printf '%s %s\n' "$(date -Is)" "$1" > "$marker"; sync -f "$marker" 2>/dev/null || sync; }
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+# A step that returned and failed: logged, skipped, the start goes on to the
+# next one. The marker is cleared at the end as after a good start: it is for
+# a step that never comes back, not for one that said no.
+up=
+failed=
+dsi_allowed=0
+display_up=0
+skip() { log "$2; skipped"; failed+="${failed:+, }$1"; }
+
+if [[ -e $gpu ]]; then
+  phase gpu
+  if ! modprobe panthor; then
+    skip GPU "panthor failed (no mali_csffw.bin yet? see dmesg)"
+  elif ! bound "$gpu" panthor 60; then
+    skip GPU "the GPU did not bind to panthor (see dmesg)"
+  else
+    # The session's environment (uwsm/env.d/omamobile-stallion-graphics)
+    # reads this and picks hardware GL.
+    printf '{"gpu": "panthor", "by": "omamobile-stallion-graphics-start"}\n' > "$root/run/omamobile-stallion-gpu-ready.json"
+    up+="GPU"
+  fi
+else
+  log "no GPU in this DTB; skipped"
+fi
+
+if [[ -e $decon ]]; then
+  phase display
+  # gs_dsim_cmd is not guarded: it autoloads from its node ahead of this
+  # start and sends nothing until allow_tx is on. Loading it here (a no-op
+  # when it already is) makes the parameter file exist before the write.
+  modprobe gs_dsim_cmd 2>/dev/null || true
+  panel=$(panel_name)
+  # the bootloader appends the panel's id (google-staea.3500a040 on the 10a)
+  if [[ $panel == google-staea || $panel == google-staea.* ]]; then
+    if echo 1 > "$allow_tx" 2>/dev/null; then
+      dsi_allowed=1
+      log "panel $panel: DSI commands allowed (gs_dsim_cmd.allow_tx=1)"
+    else
+      log "panel $panel: could not write $allow_tx; the display stays read-only at 60 Hz"
+    fi
+  else
+    log "panel ${panel:-unnamed}: DSI commands stay off; the display stays read-only at 60 Hz"
+  fi
+  # stage=2 is the full driver (the lower stages are bring-up probes); the
+  # refresh-rate ceiling and the screen-off behaviour come from modprobe.d.
+  if ! modprobe gs_decon stage=2 fbdev=0; then
+    skip display "gs_decon failed (see dmesg)"
+  elif ! bound "$decon" gs-decon 60; then
+    skip display "the display controller did not bind to gs-decon (see dmesg)"
+  else
+    # The session's environment reads the display controller's DRM node,
+    # whichever card number it got (the GPU may take card0).
+    card=$(readlink -f "$root/dev/dri/by-path/platform-19470000.display-controller-card" 2>/dev/null || true)
+    [[ -n $card ]] && printf '%s\n' "${card#"$root"}" > "$root/run/omamobile-stallion-display-card"
+    up+="${up:+, }display"
+    display_up=1
+  fi
+else
+  log "no display controller in this DTB; skipped"
+fi
+
+if enabled "$haptics_node"; then
+  phase haptics
+  if modprobe cs40l26_vibra; then up+="${up:+, }haptics"; else skip haptics "cs40l26_vibra failed (see dmesg)"; fi
+else
+  log "no haptics in this DTB; skipped"
+fi
+
+if enabled "$torch_node"; then
+  phase torch
+  if ! modprobe leds_lm3644; then
+    skip torch "leds_lm3644 failed (see dmesg)"
+  else
+    for _ in $(seq 40); do [[ -e $torch/brightness ]] && break; sleep 0.25; done
+    if [[ ! -e $torch/brightness ]]; then
+      log "no white:torch LED after the driver loaded (see dmesg)"
+    elif [[ $(cat "$torch/brightness") != 0 ]]; then
+      # It must start off: turn it off here and say so.
+      echo 0 > "$torch/brightness" 2>/dev/null
+      skip torch "the torch came up lit; turned off (brightness now $(cat "$torch/brightness" 2>/dev/null))"
+    else
+      up+="${up:+, }torch"
+    fi
+  fi
+else
+  log "no torch in this DTB; skipped"
+fi
+
+phase gauge
+if ! modprobe max77779_battery; then
+  skip gauge "max77779_battery failed (see dmesg)"
+else
+  for _ in $(seq 40); do [[ -e $gauge/capacity ]] && break; sleep 0.25; done
+  if [[ -e $gauge/capacity ]]; then
+    up+="${up:+, }gauge $(cat "$gauge/capacity") %"
+  else
+    log "no max77779-battery supply after the driver loaded (see dmesg)"
+  fi
+fi
+
+# The address and the power-on are omamobile-bt-addr@'s, started by udev.
+if enabled "$bluetooth_node"; then
+  phase bluetooth
+  if modprobe hci_uart; then up+="${up:+, }Bluetooth"; else skip Bluetooth "hci_uart failed (see dmesg)"; fi
+else
+  log "no Bluetooth in this DTB; skipped"
+fi
+
+# NFC: nxp-nci on the haptics' bus, with the PMU's NFC clock pad as its
+# reference clock (clk-exynos-clkout); on the 9a the ST54L didn't answer on
+# I2C without the clock, so the node names it and the driver turns it on.
+# Only a node that names its clock.
+if enabled "$nfc_node" && [[ -e $nfc_node/clocks ]]; then
+  phase nfc
+  if ! modprobe nxp_nci_i2c; then
+    skip NFC "nxp_nci_i2c failed (see dmesg)"
+  else
+    for _ in $(seq 20); do [[ -e $nfc ]] && break; sleep 0.25; done
+    if [[ -e $nfc ]]; then up+="${up:+, }NFC"; else skip NFC "no nfc0 after the driver loaded (see dmesg)"; fi
+  fi
+else
+  log "no NFC with its clock in this DTB; skipped"
+fi
+
+# Wi-Fi: the PCIe host for channel 1, whose probe brings the link up, then
+# the BCM4383 on brcmfmac. The host is the shared zuma-family pair
+# (phy_zuma_pcie, then pcie_gs201) when the node says google,zuma-pcie
+# (linux-omamobile#178; the 10a's board file has it), else the older
+# standalone pcie_zumapro (#168).
+# Only with the host's node, the restricted DMA pool the endpoint needs, and
+# the owner's firmware (tools/extract-vendor-firmware -d stallion, the
+# board's own calibration). Never unloaded: a reboot undoes it.
+wifi_host=pcie_zumapro
+[[ -f $dt/soc/pcie@13120000/compatible ]] &&
+  tr -d '\0' < "$dt/soc/pcie@13120000/compatible" | grep -c 'google,zuma-pcie' >/dev/null &&
+  wifi_host="phy_zuma_pcie pcie_gs201"
+if [[ -e $wifi_pcie && -e $wifi_pool && -e $wifi_fw ]]; then
+  phase wifi
+  failed_host=
+  for m in $wifi_host; do modprobe "$m" || { failed_host=$m; break; }; done
+  if [[ -n $failed_host ]]; then
+    skip Wi-Fi "$failed_host failed (see dmesg)"
+  else
+    for _ in $(seq 20); do [[ -e $root/sys/bus/pci/devices/0000:01:00.0 ]] && break; sleep 0.25; done
+    if [[ ! -e $root/sys/bus/pci/devices/0000:01:00.0 ]]; then
+      skip Wi-Fi "no Wi-Fi endpoint on the PCIe link (see dmesg)"
+    elif ! modprobe brcmfmac; then
+      skip Wi-Fi "brcmfmac failed (see dmesg)"
+    else
+      wl=
+      for _ in $(seq 60); do
+        for d in "$root"/sys/class/net/wl*; do [[ -e $d ]] && wl=${d##*/} && break; done
+        [[ -n $wl ]] && break; sleep 0.5
+      done
+      if [[ -n $wl ]]; then up+="${up:+, }Wi-Fi ($wl)"; else skip Wi-Fi "brcmfmac brought up no interface (see dmesg)"; fi
+    fi
+  fi
+else
+  log "no Wi-Fi host, DMA pool or BCM4383 firmware in this boot; skipped"
+fi
+
+finish
+# Only where the display came up (allow_tx is not read back: the kernel
+# shows the bool as Y, not 1).
+(( dsi_allowed && display_up )) && restore_backlight
+log "up: ${up:-nothing}"
+if [[ -n $failed ]]; then
+  log "failed: $failed (these loads returned, so the marker is clear; --retry tries them again)"
+  exit 1
+fi
+exit 0

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+# The AoC (audio and sensor DSP) at boot, through the hang-safe
+# omamobile-stallion-aoc-start, at every boot (the package's wants link)
+# once the device tree has the AoC node; without it the condition skips the
+# unit. It is also omamobile-aoc.service (a link beside it), the name the
+# sensor proxy, the audio units and the fingerprint service order
+# themselves after. The AoC, Trusty and amplifier modules are blacklisted
+# for autoload (modprobe.d/omamobile-stallion-aoc.conf) so only the script
+# loads them. After the fingerprint stack's Trusty start, which loads the
+# same Trusty drivers under a marker of its own.
+[Unit]
+Description=Boot the Pixel 10a AoC audio and sensor DSP (hang-safe)
+After=local-fs.target systemd-modules-load.service omamobile-stallion-trusty.service
+ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-stallion-aoc-start
+RemainAfterExit=yes
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

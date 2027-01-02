@@ -1,0 +1,182 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The sleep hooks in a scratch root with fake lsmod, modprobe, rmmod,
+# systemctl, logger and busctl: Wi-Fi is left alone when kept and present,
+# unloaded and reloaded otherwise, and falls back after a lost sleep; NFC's
+# poll loop is stopped before the sleep and started again after it, and the
+# adapter is powered off only behind the flag file; the deeper CPU idle
+# states are disabled for the sleep and enabled again after it.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+wifi=$PWD/vendor/systemd/system-sleep/omamobile-stallion-wifi
+nfc=$PWD/vendor/systemd/system-sleep/omamobile-stallion-nfc
+cpuidle=$PWD/vendor/systemd/system-sleep/omamobile-stallion-cpuidle
+fail() { printf 'not ok - sleep-hooks: %s\n' "$1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export OMAMOBILE_STALLION_ROOT=$tmp/root
+export TEST_LOG=$tmp/calls
+export TEST_LOADED=$tmp/loaded
+export TEST_NFC=$tmp/nfc
+export TEST_RUNS=$tmp/runs
+mkdir -p "$tmp/bin" "$OMAMOBILE_STALLION_ROOT/etc/omamobile" "$TEST_NFC"
+export PATH=$tmp/bin:$PATH
+printf '#!/bin/bash\n[[ -e $TEST_LOADED ]] && echo "brcmfmac 1 0"\nexit 0\n' > "$tmp/bin/lsmod"
+printf '#!/bin/bash\necho "modprobe $*" >> "$TEST_LOG"; : > "$TEST_LOADED"\n' > "$tmp/bin/modprobe"
+printf '#!/bin/bash\necho "rmmod $*" >> "$TEST_LOG"; rm -f "$TEST_LOADED"\n' > "$tmp/bin/rmmod"
+printf '#!/bin/bash\necho "systemctl $*" >> "$TEST_LOG"\n' > "$tmp/bin/systemctl"
+printf '#!/bin/bash\necho "logger $*" >> "$TEST_LOG"\n' > "$tmp/bin/logger"
+printf '#!/bin/bash\nshift; exec "$@"\n' > "$tmp/bin/timeout"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/sleep"
+printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/sync"
+# systemd-run: logged to TEST_RUNS, then the command runs here, in the test's
+# environment
+printf '#!/bin/bash\nwhile [[ $1 == -* ]]; do shift; done\necho "$*" >> "$TEST_RUNS"; exec "$@"\n' > "$tmp/bin/systemd-run"
+# busctl: Polling and Powered are files in TEST_NFC; calls and sets are logged
+cat > "$tmp/bin/busctl" <<'EOF'
+#!/bin/bash
+case $1 in
+  get-property) [[ -e $TEST_NFC/$5 ]] && echo 'b true' || echo 'b false' ;;
+  call) echo "busctl call $5" >> "$TEST_LOG"
+        [[ $5 == StopPollLoop ]] && rm -f "$TEST_NFC/Polling"
+        [[ $5 == StartPollLoop ]] && : > "$TEST_NFC/Polling" ;;
+  set-property) echo "busctl set $5 $7" >> "$TEST_LOG"
+        [[ $7 == true ]] && : > "$TEST_NFC/Powered" || rm -f "$TEST_NFC/Powered"
+        [[ $7 == true ]] || rm -f "$TEST_NFC/Polling" ;;
+esac
+exit 0
+EOF
+chmod +x "$tmp/bin/"*
+calls() { tr '\n' ';' < "$TEST_LOG" | sed 's/;$//'; }
+run=$OMAMOBILE_STALLION_ROOT/run/omamobile
+keep=$OMAMOBILE_STALLION_ROOT/etc/omamobile/wifi-keep-across-sleep
+power_off=$OMAMOBILE_STALLION_ROOT/etc/omamobile/nfc-power-off-across-sleep
+nfc_log=$OMAMOBILE_STALLION_ROOT/var/log/omamobile/nfc-sleep.log
+iface() { mkdir -p "$OMAMOBILE_STALLION_ROOT/sys/bus/pci/drivers/brcmfmac/0000:01:00.0" "$OMAMOBILE_STALLION_ROOT/sys/class/ieee80211/phy0"; }
+no_iface() { rm -rf "$OMAMOBILE_STALLION_ROOT/sys"; }
+
+# Wi-Fi never loaded this boot: the hook does nothing
+: > "$TEST_LOG"; rm -f "$TEST_LOADED" "$keep"
+"$wifi" pre; "$wifi" post
+[[ -z $(calls) ]] || fail "an unloaded Wi-Fi was touched: $(calls)"
+
+# Loaded, no keep flag: unload before, reload after
+: > "$TEST_LOG"; : > "$TEST_LOADED"
+"$wifi" pre
+[[ $(calls) == "systemctl stop iwd;rmmod brcmfmac_wcc brcmfmac" && -e $run/wifi-unloaded-for-sleep ]] \
+  || fail "no keep flag: not unloaded before the sleep: $(calls)"
+"$wifi" post
+[[ $(calls) == "systemctl stop iwd;rmmod brcmfmac_wcc brcmfmac;modprobe brcmfmac;systemctl start iwd" && ! -e $run/wifi-unloaded-for-sleep ]] \
+  || fail "no keep flag: not reloaded after the sleep: $(calls)"
+
+# Kept and back after the sleep: nothing happens, and the check runs as its
+# own unit, so the hook doesn't hold user.slice frozen while it waits
+: > "$TEST_LOG"; : > "$TEST_LOADED"; : > "$keep"; iface; : > "$TEST_RUNS"
+"$wifi" pre; "$wifi" post
+[[ -z $(calls) ]] || fail "kept Wi-Fi was touched: $(calls)"
+[[ $(cat "$TEST_RUNS") == "$wifi check" ]] || fail "the kept check is not handed to systemd-run: $(cat "$TEST_RUNS")"
+
+# Kept but lost in the sleep: fall back to unloading for the rest of the boot
+: > "$TEST_LOG"; no_iface
+"$wifi" post
+[[ $(calls) == "logger -t omamobile-stallion-wifi Wi-Fi lost across sleep; unloading it around sleeps until reboot;systemctl stop iwd;rmmod brcmfmac_wcc brcmfmac;modprobe brcmfmac;systemctl start iwd" ]] \
+  || fail "a lost Wi-Fi was not reloaded: $(calls)"
+[[ -e $run/wifi-unload-across-sleep ]] || fail "no fallback flag after a lost sleep"
+: > "$TEST_LOG"
+"$wifi" pre
+[[ $(calls) == "systemctl stop iwd;rmmod brcmfmac_wcc brcmfmac" ]] || fail "the fallback flag is not honoured: $(calls)"
+
+# NFC powered and polling, no flag file: the poll loop is stopped before and
+# started again after; the adapter stays powered; both readings are logged
+: > "$TEST_LOG"; rm -f "$power_off" "$nfc_log"; : > "$TEST_NFC/Polling"; : > "$TEST_NFC/Powered"
+"$nfc" pre
+[[ $(calls) == "busctl call StopPollLoop" ]] || fail "NFC pre: $(calls)"
+[[ -e $run/nfc-was-polling && ! -e $run/nfc-was-powered ]] || fail "NFC pre notes: polling only"
+[[ -e $TEST_NFC/Powered ]] || fail "NFC pre powered the adapter off without the flag"
+"$nfc" post
+[[ $(calls) == "busctl call StopPollLoop;busctl call StartPollLoop" ]] || fail "NFC post: $(calls)"
+[[ ! -e $run/nfc-was-polling && ! -e $run/nfc-was-powered ]] || fail "NFC post left its notes"
+grep -q ' pre: polling=b false powered=b true$' "$nfc_log" || fail "NFC pre is not logged: $(cat "$nfc_log")"
+grep -q ' post: polling=b true powered=b true$' "$nfc_log" || fail "NFC post is not logged: $(cat "$nfc_log")"
+
+# Powered but not polling: nothing to stop, nothing to restart, still logged
+: > "$TEST_LOG"; rm -f "$nfc_log" "$TEST_NFC/Polling"
+"$nfc" pre; "$nfc" post
+[[ -z $(calls) ]] || fail "an idle NFC adapter was touched: $(calls)"
+grep -q ' pre: polling=b false powered=b true$' "$nfc_log" || fail "an idle adapter is not logged"
+
+# With the flag file: stopped and powered off before, powered on and polling after
+: > "$TEST_LOG"; : > "$power_off"; : > "$TEST_NFC/Polling"
+"$nfc" pre
+[[ $(calls) == "busctl call StopPollLoop;busctl set Powered false" ]] || fail "NFC pre with the flag: $(calls)"
+[[ -e $run/nfc-was-polling && -e $run/nfc-was-powered ]] || fail "NFC pre with the flag left no notes"
+"$nfc" post
+[[ $(calls) == "busctl call StopPollLoop;busctl set Powered false;busctl set Powered true;busctl call StartPollLoop" ]] || fail "NFC post with the flag: $(calls)"
+[[ -e $TEST_NFC/Powered && -e $TEST_NFC/Polling ]] || fail "NFC post with the flag did not bring the adapter back"
+rm -f "$power_off"
+
+# NFC off (no neard): nothing is called
+: > "$TEST_LOG"; rm -f "$TEST_NFC"/*
+"$nfc" pre; "$nfc" post
+[[ -z $(calls) ]] || fail "an off NFC adapter was touched: $(calls)"
+
+# CPU idle states: a scratch /sys with two CPUs, state0 (WFI) and two deeper
+# states each; cpu1's state2 was disabled by hand before
+cpus=$OMAMOBILE_STALLION_ROOT/sys/devices/system/cpu
+idle_log=$OMAMOBILE_STALLION_ROOT/var/log/omamobile/cpuidle-sleep.log
+keep_idle=$OMAMOBILE_STALLION_ROOT/etc/omamobile/cpuidle-keep-across-sleep
+for c in 0 1; do for s in 0 1 2; do mkdir -p "$cpus/cpu$c/cpuidle/state$s"; echo 0 > "$cpus/cpu$c/cpuidle/state$s/disable"; done; done
+echo 1 > "$cpus/cpu1/cpuidle/state2/disable"
+states() { for c in 0 1; do for s in 0 1 2; do printf '%s' "$(cat "$cpus/cpu$c/cpuidle/state$s/disable")"; done; done; }
+rm -f "$idle_log" "$keep_idle"
+"$cpuidle" pre suspend
+[[ $(states) == 011011 ]] || fail "cpuidle pre: the deeper states are not all disabled, or state0 was touched: $(states)"
+[[ $(wc -l < "$run/cpuidle-disabled-for-sleep") -eq 3 ]] || fail "cpuidle pre notes the three states it disabled, not the one disabled by hand"
+"$cpuidle" post suspend
+[[ $(states) == 000001 ]] || fail "cpuidle post: its own states are enabled again and the hand-disabled one stays off: $(states)"
+[[ ! -e $run/cpuidle-disabled-for-sleep ]] || fail "cpuidle post left its note"
+grep -q ' pre: 3 deeper idle states disabled for the sleep$' "$idle_log" && grep -q ' post: 3 idle states enabled again$' "$idle_log" \
+  || fail "cpuidle is not logged: $(cat "$idle_log")"
+# A post without a pre (a boot's first hook run, or the keep flag): nothing changes
+"$cpuidle" post suspend
+[[ $(states) == 000001 ]] || fail "cpuidle post without a note changed something: $(states)"
+# A pre whose post never ran (systemd-sleep killed between the passes), then a
+# whole sleep: the second pre must not take the first one's states for
+# hand-disabled ones, so the post still enables all three
+rm -f "$idle_log"
+"$cpuidle" pre suspend; "$cpuidle" pre suspend
+[[ $(states) == 011011 && $(wc -l < "$run/cpuidle-disabled-for-sleep") -eq 3 ]] \
+  || fail "cpuidle pre after a pre without a post: $(states), note $(cat "$run/cpuidle-disabled-for-sleep" 2>&1)"
+"$cpuidle" post suspend
+[[ $(states) == 000001 && ! -e $run/cpuidle-disabled-for-sleep ]] || fail "cpuidle pre, pre, post left deeper states disabled: $(states)"
+grep -q 'the note of a sleep whose post pass never ran' "$idle_log" || fail "the leftover note is not logged: $(cat "$idle_log")"
+# The same leftover with the keep flag set since: the states come back, and stay
+"$cpuidle" pre suspend; : > "$keep_idle"; "$cpuidle" pre suspend
+[[ $(states) == 000001 ]] || fail "cpuidle with the keep flag left an earlier sleep's states disabled: $(states)"
+"$cpuidle" post suspend; rm -f "$keep_idle"
+[[ $(states) == 000001 ]] || fail "cpuidle post after a kept sleep changed something: $(states)"
+# A state that can't be enabled again is logged
+"$cpuidle" pre suspend
+if [[ $EUID -ne 0 ]]; then
+  chmod a-w "$cpus/cpu0/cpuidle/state1/disable"; rm -f "$idle_log"
+  "$cpuidle" post suspend
+  chmod u+w "$cpus/cpu0/cpuidle/state1/disable"
+  grep -q ' post: could not enable .*/cpu0/cpuidle/state1/disable$' "$idle_log" && grep -q ' post: 2 idle states enabled again$' "$idle_log" \
+    || fail "a failed write in post is not logged: $(cat "$idle_log")"
+  echo 0 > "$cpus/cpu0/cpuidle/state1/disable"
+else
+  "$cpuidle" post suspend
+fi
+[[ $(states) == 000001 ]] || fail "cpuidle after the failed write: $(states)"
+# The keep flag: the states are left alone, and it is logged
+: > "$keep_idle"; rm -f "$idle_log"
+"$cpuidle" pre suspend; "$cpuidle" post suspend
+[[ $(states) == 000001 ]] || fail "cpuidle with the keep flag touched the states: $(states)"
+grep -q 'cpuidle-keep-across-sleep exists' "$idle_log" || fail "the keep flag is not logged"
+rm -f "$keep_idle"
+# No deeper states (the published device tree): nothing happens, no note, no log line
+rm -rf "$cpus"; mkdir -p "$cpus/cpu0/cpuidle/state0"; echo 0 > "$cpus/cpu0/cpuidle/state0/disable"; rm -f "$idle_log"
+"$cpuidle" pre suspend; "$cpuidle" post suspend
+[[ $(cat "$cpus/cpu0/cpuidle/state0/disable") == 0 && ! -e $run/cpuidle-disabled-for-sleep && ! -s $idle_log ]] \
+  || fail "cpuidle without deeper states did something"
+rm -rf "$OMAMOBILE_STALLION_ROOT/sys"
+echo 'ok - sleep-hooks: Wi-Fi kept or reloaded as flagged, NFC polling stopped and restored, power-off behind the flag, deeper CPU idle states off for the sleep'

@@ -1,0 +1,79 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Load the Pixel 10a's camera drivers once the system is up
+# (device/stallion/BRINGUP-M2.md M2.8), hang-safe like the graphics start.
+#
+# The modules stay blacklisted for autoload
+# (modprobe.d/omamobile-stallion-camera.conf): this script is what loads
+# them, from omamobile-stallion-camera.timer some time after boot, so
+# nothing camera-related runs while the boot is still settling, and after
+# the regulator core's clean-up of unused rails. The order is the one the
+# bring-up ran by hand:
+#   1. the PMICs' GPIO blocks (the fixed camera supplies' enables), the
+#      camera buck-boost and the camera PMIC;
+#   2. the DC-PHY receiver and the CSIS links;
+#   3. the sensors (each is powered once for its model ID and off again),
+#      and the main camera's lens controller where the DTB has its node:
+#      with the node the main camera's media graph waits for it.
+# Nothing streams until an application asks. A marker is written and synced
+# first and removed at the end: if a boot hangs here, the next boot leaves
+# the cameras off; "omamobile-stallion-camera-start --retry" tries again.
+# A load that returns and fails is logged and the start goes on.
+#   omamobile-stallion-camera-start [--retry]
+# OMAMOBILE_STALLION_ROOT: a scratch root for the package tests (fake /sys, /proc).
+set -uo pipefail
+
+root=${OMAMOBILE_STALLION_ROOT:-}
+if [[ -n $root ]]; then
+  [[ $root == /* && $root != / && -d $root ]] || exit 2
+fi
+marker=$root/var/lib/omamobile/stallion-camera-started
+csis=$root/sys/bus/platform/devices/1c040000.csis
+lens_node=$root/proc/device-tree/soc/usi@108c00c0/i2c@108c0000/lens@24
+log() { echo "omamobile-stallion-camera: $*"; }
+
+case ${1:-} in
+  '') ;;
+  --retry) rm -f "$marker" ;;
+  *) log "usage: omamobile-stallion-camera-start [--retry]"; exit 2 ;;
+esac
+if [[ -e $marker ]]; then
+  log "the last start ($(cat "$marker" 2>/dev/null)) never finished; the cameras stay off this boot."
+  log "after checking the previous boot's log, retry with: omamobile-stallion-camera-start --retry"
+  exit 0
+fi
+if [[ ! -e $csis ]]; then
+  log "the camera receiver is not enabled in this DTB; nothing to do"
+  exit 0
+fi
+
+mkdir -p "${marker%/*}"
+# The marker names the step in progress, so a hang is easy to place.
+phase() { printf '%s %s\n' "$(date -Is)" "$1" > "$marker"; sync -f "$marker" 2>/dev/null || sync; }
+failed=
+load() {
+  local m
+  for m; do
+    phase "$m"
+    modprobe "$m" || { log "modprobe $m failed"; failed+="${failed:+, }$m"; }
+  done
+}
+settle() { [[ -n $root ]] || udevadm settle -t 10 || true; }
+
+load gpio_s2mpg13 rt6160_regulator slg51002_regulator
+settle
+load phy_gs201_mipi_dcphy_rx gs201_csis
+settle
+load imx386 s5kgn1
+[[ -d $lens_node ]] && load lc898129
+settle
+
+rm -f "$marker"
+sync -f "${marker%/*}" 2>/dev/null || sync
+n=$(ls -d "$root"/sys/bus/media/devices/media* 2>/dev/null | wc -l)
+log "camera drivers loaded; $n media devices"
+if [[ -n $failed ]]; then
+  log "failed: $failed (these loads returned, so the marker is clear; --retry tries them again)"
+  exit 1
+fi
+exit 0
