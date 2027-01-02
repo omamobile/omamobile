@@ -1,0 +1,34 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The quick-settings panels' swipe-down close (SwipeDismiss.qml) under a
+# finger, offscreen in qmltestrunner with Omarchy's modules stubbed
+# (test/qml-stubs): a long swipe down closes, a short one or one upward
+# springs back, a tap does nothing, and a list above it keeps its own drag.
+# No compositor, no Quickshell. Exits 77 without qmltestrunner.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+runner=$(command -v qmltestrunner6 || command -v /usr/lib/qt6/bin/qmltestrunner || command -v /usr/lib64/qt6/bin/qmltestrunner || command -v qmltestrunner || true)
+[[ -n $runner ]] || { echo "sheet-swipe: no qmltestrunner" >&2; exit 77; }
+# Each panel that fades fades as one layer (no see-through children).
+for f in WifiPanel BluetoothPanel RecordPanel; do
+  grep -q 'layer.enabled: root.reveal > 0' "$here/../plugins/omamobile.quicksettings/$f.qml" \
+    || { echo "sheet-swipe: $f.qml panel fades without a layer" >&2; exit 1; }
+done
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/qs"
+cp "$here/../plugins/omamobile.quicksettings/SwipeDismiss.qml" \
+  "$here/../plugins/omamobile.quicksettings/ScrimTap.qml" "$work/qs/"
+# The Bluetooth page's own swipe, cut from the panel with its rules, over a
+# stand-in for the few things of the panel it reads.
+{
+  printf '%s\n' 'import QtQuick' 'Item {' '  id: root' '  property bool opened: true' \
+    '  property string activeSheet: ""' '  property string actionKind: ""' \
+    '  property int closed: 0' '  property alias offset: panelSwipe.offset' '  function close() { closed++ }'
+  awk '/^      SwipeDismiss \{$/ { on = 1 } on { print } on && /^      \}$/ { exit }' \
+    "$here/../plugins/omamobile.quicksettings/BluetoothPanel.qml"
+  echo '}'
+} > "$work/qs/BluetoothSwipe.qml"
+cp "$here/sheet-swipe.qml" "$work/tst_sheet_swipe.qml"
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
+"$runner" -import "$here/qml-stubs" -input "$work/tst_sheet_swipe.qml" "$@"
