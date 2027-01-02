@@ -25,6 +25,7 @@ const QHash<QString, ToolLimits> &toolLimits() {
         {"display", {}},
         {"charge", {}},
         {"accessibility", {}},
+        {"lock", {}},
         // the Apps list can be up to 64 KiB (backends/apps.sh cuts it below that)
         {"apps", {2, 65536, 20000, {}}},
         {"services", {3, 4096, 50000, {}}}, // eight units to ask, and a start waits for its service
