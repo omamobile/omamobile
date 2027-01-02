@@ -31,6 +31,8 @@ It exits when stdout closes.
 
 import json
 import os
+import signal
+import stat
 import subprocess
 import sys
 
@@ -144,6 +146,28 @@ def wake():
             pass
 
 
+def watch_lifecycle(loop, GLib):
+    """Stop the watcher on SIGTERM/SIGINT or when its stdout pipe closes (#990)."""
+    try:
+        from gi.repository import GLibUnix
+        signal_add = GLibUnix.signal_add
+    except (ImportError, AttributeError, ValueError):
+        signal_add = GLib.unix_signal_add
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal_add(GLib.PRIORITY_DEFAULT, sig, lambda: (loop.quit(), False)[1])
+    try:
+        fd = sys.stdout.fileno()
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+            GLib.io_add_watch(
+                fd, GLib.PRIORITY_DEFAULT,
+                GLib.IOCondition.ERR | GLib.IOCondition.HUP | GLib.IOCondition.NVAL,
+                lambda *_args: (loop.quit(), False)[1],
+            )
+    except (OSError, ValueError):
+        pass
+
+
 def main(argv):
     import dbus
     import dbus.mainloop.glib
@@ -208,8 +232,13 @@ def main(argv):
     # A call's elapsed time is the plugin's job; this only re-reads the
     # agent now and then in case a signal was missed.
     GLib.timeout_add_seconds(30, lambda: (emit(), True)[1])
-    emit()
-    loop.run()
+    try:
+        watch_lifecycle(loop, GLib)
+        emit()
+        loop.run()
+    finally:
+        if hold is not None:
+            hold.update(False)
     return 0
 
 
