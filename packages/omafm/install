@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+dest=${1:?Usage: install ABSOLUTE_DESTDIR}
+case "$dest" in /*) ;; *) echo 'Use an absolute staging directory.' >&2; exit 2 ;; esac
+[ "$(realpath -m -- "$dest")" != / ] || { echo 'Refusing to stage into the running system.' >&2; exit 1; }
+install -d "$dest/usr/lib/omafm/omafm"
+for f in __init__ iris rpmsg sim daemon audio calls app; do
+  install -m644 "$here/omafm/$f.py" "$dest/usr/lib/omafm/omafm/$f.py"
+done
+install -Dm755 -t "$dest/usr/bin" "$here/data/omafm" "$here/data/omafmd"
+install -Dm644 -t "$dest/usr/lib/systemd/system" "$here/data/omafmd.socket" "$here/data/omafmd.service"
+install -Dm644 "$here/data/modules.conf" "$dest/usr/lib/modules-load.d/omafm.conf"
+install -Dm644 "$here/data/org.omamobile.Radio.desktop" "$dest/usr/share/applications/org.omamobile.Radio.desktop"
+install -Dm644 "$here/data/org.omamobile.Radio.svg" "$dest/usr/share/icons/hicolor/scalable/apps/org.omamobile.Radio.svg"
+install -Dm644 "$here/COPYING" "$dest/usr/share/licenses/omafm/COPYING"
+install -Dm644 "$here/README.md" "$dest/usr/share/doc/omafm/README.md"

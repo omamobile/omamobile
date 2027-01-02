@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=FM radio service socket
+
+[Socket]
+ListenStream=/run/omafm/socket
+SocketGroup=audio
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

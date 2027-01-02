@@ -1,0 +1,3 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+PYTHONPATH=/usr/lib/omafm exec python3 -m omafm.app "$@"

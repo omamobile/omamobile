@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Desktop Entry]
+Type=Application
+Name=FM Radio
+Name[fr]=Radio FM
+Comment=Listen to FM stations; headphones are the antenna
+Exec=omafm
+Icon=org.omamobile.Radio
+Categories=AudioVideo;Audio;Tuner;
+Keywords=radio;fm;music;news;
+StartupNotify=true

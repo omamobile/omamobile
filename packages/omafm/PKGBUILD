@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+pkgname=omafm
+pkgver=$(cat "${startdir:-.}/version")
+pkgrel=1
+pkgdesc="FM Radio: listen to FM stations on phones with a Qualcomm WCNSS receiver"
+arch=(any)
+url="https://github.com/omamobile/omamobile"
+license=(GPL-2.0-only)
+depends=(python python-gobject gtk4 'libadwaita>=1.6' alsa-utils pipewire-audio util-linux hicolor-icon-theme)
+checkdepends=(dbus)
+
+check() { "$startdir/test/all"; }
+package() { "$startdir/install" "$pkgdir"; }

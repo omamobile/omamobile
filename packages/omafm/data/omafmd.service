@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=FM radio service
+Requires=omafmd.socket
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/omafmd
+# Root only for the radio chip's control device; everything else is closed.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+DevicePolicy=closed
+DeviceAllow=char-rpmsg_ctrl rw
+DeviceAllow=char-rpmsg_char rw
+DeviceAllow=char-input r
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes

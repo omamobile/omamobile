@@ -1,0 +1,33 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# omafm's own checks. No phone and no radio: the chip is omafm/sim.py, and
+# ModemManager a stand-in on a private bus. The window isn't opened.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { echo "not ok - $1" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+export PYTHONDONTWRITEBYTECODE=1
+
+python3 - <<'PY' || fail "the app parses"
+import ast, glob
+for name in glob.glob("omafm/*.py"): ast.parse(open(name).read(), name)
+PY
+
+./install "$tmp/root"
+for f in usr/bin/omafm usr/bin/omafmd usr/lib/systemd/system/omafmd.socket usr/lib/modules-load.d/omafm.conf \
+  usr/share/applications/org.omamobile.Radio.desktop usr/share/licenses/omafm/COPYING; do
+  [[ -e $tmp/root/$f ]] || fail "install puts $f in place"
+done
+for f in omafm/*.py; do [[ -e $tmp/root/usr/lib/omafm/$f ]] || fail "install puts $f in place"; done
+if ./install / 2>/dev/null; then fail "install refuses the running system"; fi
+
+run() { python3 -m unittest "$@" > "$tmp/out" 2>&1 || { cat "$tmp/out" >&2; fail "$1"; }; }
+run test.test_radio
+if ! command -v dbus-run-session >/dev/null || ! python3 - <<'PY' 2>/dev/null
+import gi
+gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")
+from gi.repository import Adw, GLibUnix, Gtk
+PY
+then echo "skip - no dbus-run-session, GTK 4 or libadwaita: the phone call tests"
+else run test.test_calls; fi
+echo "ok - omafm: the receiver, its service and phone calls, against stand-ins"
