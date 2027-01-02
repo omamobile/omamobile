@@ -906,6 +906,10 @@ dialog, menu or popover, a terminal app, or a shell sheet or the drawer.
 Before that it puts the on-screen keyboard away, or closes the topmost shell
 surface that doesn't take the keyboard (below).
 
+A plain tap on a strip is not for Back: it is clicked through to what is below
+(`BackModel.tapArgv`, with `wlrctl`), so an app's buttons at the screen's edge
+work. A long press or a slide on a strip clicks nothing.
+
 Each edge is a 14 px strip on the overlay layer, masked like the home pill,
 in a window wide enough to draw the arrow that follows the finger. Normal
 exclusion keeps the strips between the status bar and the on-screen keyboard

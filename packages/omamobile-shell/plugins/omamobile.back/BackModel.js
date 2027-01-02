@@ -47,6 +47,32 @@ var ESCAPE_ARGV = ["sh", "-c",
 // asks. `shell call omamobile.back home ''` runs it too.
 var HOME_ARGV = ["omamobile-home"]
 
+// A tap on a strip, clicked through to what is below it once the strip's input
+// mask is empty: the pointer goes there and clicks with wlrctl, as
+// bin/omamobile-longpress-menu does; without wlrctl the tap is lost, as before.
+// x and y are in the strip's window, whose place comes from `hyprctl layers`
+// (the bar above it has no fixed height): the leftmost or the rightmost one.
+function tapArgv(monitor, rightEdge, x, y) {
+  return ["sh", "-c",
+          'command -v wlrctl >/dev/null 2>&1 || exit 0; ' +
+          'at=$(hyprctl -j layers 2>/dev/null | jq -r --arg m "$1" --arg edge "$2" --argjson x "$3" --argjson y "$4" ' +
+          '\'[.[$m].levels[][] | select(.namespace == "omamobile-back")] | sort_by(.x) | ' +
+          '(if $edge == "right" then last else first end) | select(. != null) | ' +
+          '"hl.dsp.cursor.move({ x = \\(.x + $x | floor), y = \\(.y + $y | floor) })"\' 2>/dev/null); ' +
+          '[ -n "$at" ] && hyprctl dispatch "$at" >/dev/null && wlrctl pointer click left',
+          "sh", String(monitor || ""), rightEdge ? "right" : "left",
+          String(Math.floor(Number(x) || 0)), String(Math.floor(Number(y) || 0))]
+}
+
+// A thumb slips during a quick tap, further than a drag's threshold: up to
+// this far (logical px) and this short (ms) it is still a tap, not a slide.
+var SLIP = 24
+var SLIP_MS = 300
+
+function slippedTap(strayed, ms) {
+  return strayed >= 0 && strayed <= SLIP && ms >= 0 && ms <= SLIP_MS
+}
+
 // How far the finger has to come in from the edge (logical px), and how far
 // a swipe may wander along the edge for each pixel it comes in: a mostly
 // vertical drag that starts on the strip is not a back.
@@ -75,6 +101,6 @@ function inwardFor(rightEdge, translationX) {
 if (typeof module !== "undefined") {
   module.exports = { TERMINALS: TERMINALS, isTerminal: isTerminal,
     ESCAPE_DOWN: ESCAPE_DOWN, ESCAPE_UP: ESCAPE_UP, ESCAPE_ARGV: ESCAPE_ARGV, HOME_ARGV: HOME_ARGV, THRESHOLD: THRESHOLD,
-    progress: progress, fires: fires, inwardFor: inwardFor
+    progress: progress, fires: fires, inwardFor: inwardFor, tapArgv: tapArgv, slippedTap: slippedTap
   }
 }

@@ -87,6 +87,49 @@ test("a swipe in past the threshold goes back; short, outward or mostly vertical
   assert.ok(M.fires(M.THRESHOLD, 0))
 })
 
+test("a quick tap that slips a little is still a tap; a slide or a slow one isn't", () => {
+  // a thumb's own taps on a Pixel 7 Pro: 19 px in 237 ms, 22 px in 59 ms
+  assert.strictEqual(M.slippedTap(19.3, 237), true)
+  assert.strictEqual(M.slippedTap(21.9, 59), true)
+  assert.strictEqual(M.slippedTap(30, 150), false)
+  assert.strictEqual(M.slippedTap(15, 400), false)
+  assert.strictEqual(M.slippedTap(NaN, 100), false)
+  assert.ok(M.THRESHOLD > 24, "a swipe that goes back is never a tap")
+})
+
+test("a tap on a strip is clicked through at its place on the screen", () => {
+  const fs = require("fs"), os = require("os"), path = require("path")
+  const { spawnSync } = require("child_process")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "back-tap-"))
+  try {
+    const log = path.join(dir, "log")
+    const put = (name, body) => fs.writeFileSync(path.join(dir, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 })
+    const strips = (x) => [{ x: x + 416, y: 44, w: 64, h: 952, namespace: "omamobile-back" }, { x: x, y: 44, w: 64, h: 952, namespace: "omamobile-back" }]
+    const layers = (left) => JSON.stringify({
+      "DSI-1": { levels: { "0": [{ x: 0, y: 0, namespace: "omarchy-background" }], "3": left } },
+      "HDMI-A-1": { levels: { "3": strips(480) } } })
+    const run = (argv, left, wlrctl) => {
+      fs.writeFileSync(log, "")
+      put("hyprctl", 'if [ "$1" = -j ]; then cat <<\'J\'\n' + layers(left) + '\nJ\nelse echo "hyprctl $*" >> "' + log + '"; fi')
+      if (wlrctl) put("wlrctl", 'echo "wlrctl $*" >> "' + log + '"'); else fs.rmSync(path.join(dir, "wlrctl"), { force: true })
+      const jq = spawnSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).stdout.trim()
+      if (!fs.existsSync(path.join(dir, "jq"))) fs.symlinkSync(jq, path.join(dir, "jq"))
+      if (!fs.existsSync(path.join(dir, "cat"))) fs.symlinkSync("/usr/bin/cat", path.join(dir, "cat"))
+      spawnSync("/bin/sh", argv.slice(1), { env: { PATH: dir } })
+      return fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean)
+    }
+    const click = (x, y) => ["hyprctl dispatch hl.dsp.cursor.move({ x = " + x + ", y = " + y + " })", "wlrctl pointer click left"]
+    assert.deepStrictEqual(run(M.tapArgv("DSI-1", false, 5.7, 20.2), strips(0), true), click(5, 64))
+    assert.deepStrictEqual(run(M.tapArgv("DSI-1", true, 58, 20), strips(0), true), click(474, 64))
+    // the strips of the screen that was tapped, not another one's
+    assert.deepStrictEqual(run(M.tapArgv("HDMI-A-1", false, 5, 20), strips(0), true), click(485, 64))
+    // no strip found, or no wlrctl: nothing at all, never a click in the wrong place
+    assert.deepStrictEqual(run(M.tapArgv("DSI-1", false, 5, 20), [], true), [])
+    assert.deepStrictEqual(run(M.tapArgv("DSI-9", false, 5, 20), strips(0), true), [])
+    assert.deepStrictEqual(run(M.tapArgv("DSI-1", false, 5, 20), strips(0), false), [])
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
   try { fn(); console.log("ok - back model: " + name) } catch (e) { failed++; console.log("not ok - back model: " + name + "\n  " + (e.stack || e)) }

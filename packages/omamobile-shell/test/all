@@ -116,7 +116,8 @@ for sc in 3 '8 \/ 3' 1.25; do
 done
 grep -c 'Quickshell.execDetached(BackModel.ESCAPE_ARGV)' "$b" >/dev/null || fail "back sends Escape through BackModel"
 grep -c 'WlrLayershell.namespace: "omamobile-back"' "$b" >/dev/null || fail "back strips' namespace"
-grep -c 'mask: Region { item: strip }' "$b" >/dev/null || fail "only the edge strip takes touches"
+# the strip alone, or nothing while a tap is clicked through to what is below
+grep -cF 'mask: Region { item: tapThrough.running ? null : strip }' "$b" >/dev/null || fail "only the edge strip takes touches"
 grep -c 'exclusionMode: ExclusionMode.Normal' "$b" >/dev/null || fail "back strips stay clear of the bar and the keyboard"
 grep -c 'visible: !root.fullscreenOnScreen' "$b" >/dev/null || fail "back strips hide for fullscreen windows"
 if grep -n 'omamobile-back' hypr/phone.lua | grep -c above_lock >/dev/null; then fail "back strips never work over the lock"; fi
