@@ -3,6 +3,189 @@
 
 Tracking issue: https://github.com/omamobile/omamobile/issues/199
 
+## 2026-12-26 persistent development build and matrix evidence
+
+These results are from one Pixel 11 Pro XL on the unreleased persistent Slot B
+development image `#14d`: `7.3.0-rc6-omamobile-kodiak-slotb #14`, built
+2026-12-25 18:18:28 UTC. The root was `/dev/sda42` (`ext4`, read-write).
+The kernel and device support are a development integration of open
+`linux-omamobile` work, not a released Omamobile kernel or device package.
+Where an individual public branch is relevant, it is linked below; the tested
+image is not represented by any one of those branches. Earlier Stock-D1 and
+RAM-root findings remain separately labelled below and in the subsystem plans.
+
+### Boot, storage and retained state
+
+- `[V]` The native system booted repeatedly from Slot B into the persistent
+  Hyprland and Quickshell session. A paired warm rollback and restore of
+  `boot_b` plus `vendor_kernel_boot_b` passed all three boots: user state was
+  retained in `12/12` domains, the AoC sound card enumerated in `3/3`, and a
+  quiet playback check passed in `3/3`. The restored image used `boot_b`
+  SHA-256 prefix `5147530b` and `vendor_kernel_boot_b` prefix `60d9f54a`.
+- `[V]` A later attended power-off/on retained `12/12` observed user-state
+  domains, and the low-write power sampler returned enabled and running with
+  its three installed files unchanged. This does not yet prove the bootloader
+  retry count or pre-arm reboot-mode state: the sampler saw the reboot-mode
+  service only after it had armed, so a pre-arm capture is still required.
+- `[V]` The paired storage checks around the qualifying runs kept 38 Slot-A
+  partitions, 13 calibration/NV partitions and `super` at zero writes. This is
+  a development install on `userdata`, not released install support, and it
+  ran **before Gate U4 in [`UFS-PLAN.md`](UFS-PLAN.md) was cleared**:
+  - **Tool and allowlist:** Staged and dry-run locally with our persistent
+    Slot-B staging/install helper (verify-only and dry-run both exited `0`),
+    then flashed via Fastboot (`18d1:4ee0`, verified `product=kodiak`,
+    `unlocked=yes`, `current-slot=b`, `userdata=0x52e815000` / `22,255,063,040`
+    bytes) using the 6-partition allowlist `{boot_b, init_boot_b,
+    vendor_boot_b, vendor_kernel_boot_b, dtbo_b, userdata}`.
+  - **Backups taken first:** Existing read-only backups on disk preceded the
+    write (`kodiak-d1`, 22 files; `kodiak-slotb-ro-c239-20261213`, 15 files;
+    both include `SHA256SUMS`).
+  - **Who approved it:** The phone owner (`davidsilvasmith`) gave owner
+    authorization on 2026-12-13 (initial persistent `userdata` + Slot-B
+    install) and 2026-12-16 (rebuilt persistent install with `ufw` and USB
+    fixes). That was owner authorization, not Gate U4 maintainer clearance.
+  - **Return to stock on Slot A:** All 38 Slot-A partitions (`boot_a` through
+    `dtbo_a`, `super`, etc.) were never written. Returning to stock requires
+    `fastboot --set-active=a` (or ABL slot-retry fallback to Slot A) and
+    declining any stock-recovery factory-reset prompt. Slot-B rollback does
+    not restore Android's previous `userdata` contents.
+  - **Was Slot B marked successful?** No as of the 2026-12-26 `#14d` snapshot
+    in this section (`devinfo` v3.19 had only been read read-only). Note for
+    the record as of 2026-12-30: a later owner-authorized local dev step on
+    2026-12-28 (re-applied 2026-12-30 after a Slot-B/`userdata` reinstall) set
+    bit 1 (`slot-successful:b=yes`) via a single-byte write to `/dev/sdd1`
+    (`devinfo` v3.19 offset `0x35`, `0x04 -> 0x06`, with an on-device 128-byte
+    backup and `sdd`/`sdd1` restored `ro=1`). Test kernels are
+    still being written to Slot B on the owner's decision (`boot_b` six times
+    and `vendor_kernel_boot_b` once between 2026-12-30 20:22 UTC and
+    2026-12-31 01:27 UTC), and the running system writes to `userdata`. Gate
+    U4 has not been cleared.
+  The upstream UFS support and read-only guards remain under review in
+  [linux-omamobile#398](https://github.com/omamobile/linux-omamobile/pull/398).
+
+### Display, GPU, input and sessions
+
+- `[V]` The native `1344x2992` OLED, Hyprland and Quickshell session rendered
+  on the physical panel. Natural idle lock followed by DRM DPMS off produced a
+  fully dark panel, and wake returned to a clean lock UI. The display series is
+  still open as
+  [linux-omamobile#402](https://github.com/omamobile/linux-omamobile/pull/402)
+  and [#403](https://github.com/omamobile/linux-omamobile/pull/403); the separate
+  Sway documentation PR [omamobile#1318](https://github.com/omamobile/omamobile/pull/1318)
+  remains open and was not changed here.
+- `[V]` The development PowerVR stack rendered the native session and survived
+  the checked suspend/wake paths without a recorded PVR/DRM fault. The stack
+  consisted of a development out-of-tree `powervr.ko` kernel module
+  (Imagination Volcanic/DXT-48-1536, derived from `linux-omamobile` PowerVR
+  work such as [linux-omamobile#416](https://github.com/omamobile/linux-omamobile/pull/416)
+  plus local development patches) and development Mesa FreePVR userspace
+  (`freesilicon/mesa` `feat/pvr-volcanic-dxt-48-1536`, `libvulkan_powervr_mesa.so`
+  via Zink/EGL). This is local test-image evidence, not released GPU support or
+  broad application compatibility.
+- `[V]` Basic physical touch and the hardware buttons have been used in the
+  native session. Touch survives the checked sleep path, but broad gesture,
+  edge and application coverage is incomplete; the SPI sleep fix merged in
+  [linux-omamobile#391](https://github.com/omamobile/linux-omamobile/pull/391).
+
+### USB, connectivity and power hardware
+
+- `[V]` USB NCM networking and SSH work on the development image. USB data
+  correctly inhibited automatic sleep while attached. The DWC3/USB work is
+  still open in [linux-omamobile#395](https://github.com/omamobile/linux-omamobile/pull/395)
+  and [#399](https://github.com/omamobile/linux-omamobile/pull/399).
+- `[V]` Wi-Fi associated and carried traffic; it was up in every sample of the
+  3.06-hour unplugged observation, and reconnected with HTTP and HTTPS checks
+  after the checked 114.56-second deep suspend. BCM4390 IDs merged in
+  [linux-omamobile#481](https://github.com/omamobile/linux-omamobile/pull/481),
+  while the remaining power-management work is open in
+  [#390](https://github.com/omamobile/linux-omamobile/pull/390).
+- `[V]` Bluetooth powered up, paired-headset A2DP playback and HFP microphone
+  capture have worked manually, and the controller was powered after the
+  checked suspend. Automatic headset reconnect and broad coexistence remain
+  unqualified; the BCM4390 work is open in
+  [linux-omamobile#386](https://github.com/omamobile/linux-omamobile/pull/386).
+- `[V]` The MAX77779 gauge reported percentage, voltage, current and
+  temperature, and the development image exposed a charging supply. Safe
+  charging policy, charge limits and a full charge are not qualified. The SPMI
+  power work remains open in
+  [linux-omamobile#357](https://github.com/omamobile/linux-omamobile/pull/357)
+  and [#401](https://github.com/omamobile/linux-omamobile/pull/401).
+
+### Audio, peripherals and Android-container scope
+
+- `[V]` AoC audio enumerated on all three paired rollback/restore boots, and
+  quiet speaker playback passed on each. Microphone capture and manual
+  Bluetooth audio have also been exercised. These are manual development-image
+  results; the AoC series remains open in
+  [linux-omamobile#394](https://github.com/omamobile/linux-omamobile/pull/394).
+- `[V]` The CS40L26 haptic and LM3644 torch have each worked by hand. The
+  haptic change remains open in
+  [linux-omamobile#384](https://github.com/omamobile/linux-omamobile/pull/384);
+  camera capture has not been demonstrated, so the torch result is not a
+  camera result.
+- `[V]` NFC polling worked manually on the development image. GNSS exposed a
+  device node in an earlier manual probe but returned no fix, so GNSS remains
+  work in progress rather than working. AoC sensor sessions reached only a
+  partial sensor result without auto-rotate; sensors remain work in progress.
+- `[V]` A RAM-staged Waydroid session displayed Android Settings and Calculator
+  on the physical OLED and passed the bounded two-app network soak. That is not
+  broad Android-app compatibility, camera coverage, or evidence that Waydroid
+  is enabled by default.
+
+### Suspend and measured power limits
+
+- `[V]` Five `deep`-suspend probes were recorded on the earlier `#13`
+  development kernel built from local commit `2733c2f5e4b6` with upstream
+  commit `beeec0404622` (alongside one 35-second `s2idle` probe; raw
+  `/sys/power/mem_sleep` output from `#13` was not re-read for this update). On
+  `#14d`, natural idle blanking worked and one detached 114.56-second sleep
+  (2026-12-27 03:47–03:49 UTC) genuinely ran in **`deep` mode**:
+  `/sys/power/mem_sleep` read `s2idle [deep]` (via systemd `SuspendState=mem`
+  and `MemorySleepMode=deep`), and `dmesg` logged `PM: suspend entry (deep)`
+  through `PM: suspend exit` (DA9188 RTC wake IRQ 56,
+  `suspend_stats/success=1`, `fail=0`, Wi-Fi reconnected, Bluetooth powered).
+  That ran `deep` before `SUSPEND-PLAN.md` cleared a `deep` step; the owner
+  is continuing `deep` runs on this phone without that step having been
+  agreed. There were at least 15 between 2026-12-30 19:09 UTC and 2026-12-31
+  12:00 UTC, and the phone came back from each. They do not show that `deep`
+  saves power: in the three runs measured against the boot clock, the
+  phone slept for 0.02 s or less. The contemporaneous read-only provenance for that
+  one `#14d` suspend run was incomplete, so it is functional suspend evidence,
+  not a complete storage-qualification run. The relevant watchdog and RTC changes
+  remain open in [linux-omamobile#392](https://github.com/omamobile/linux-omamobile/pull/392)
+  and [#363](https://github.com/omamobile/linux-omamobile/pull/363).
+- `[V]` A low-write sampler recorded 576 consecutive one-minute samples over
+  9.625 hours with no gaps. Its longest unplugged span was 3.06 hours, all with
+  the screen on and Wi-Fi up: battery `85 -> 65%`, mean `355.39 mA` discharge,
+  approximately `6.532%/h`. This is a partial, non-comparable screen-on
+  observation. No screen-off floor, multi-hour standby run or full discharge
+  has been measured.
+
+### Still unresolved
+
+- `[V]` Restricted RF-off probes detected the eSIM path without enabling the
+  radio. Each probe loaded a runtime modem kernel module with a minimal modem
+  overlay, started a local RFS responder, and sent only RF-off MIPC requests:
+  the 2026-12-25/26 probe sent `0x0549` (`SIM_SET_SIM_POWER`) plus
+  `0x053B`/`0x0585` status reads (zero AT/`0x0003`, zero `CFUN=1`, zero
+  `0x0403`); the 2026-12-27 04:09 UTC three-arm discriminator tested `CFUN=4`
+  on `sim_ps_id=0x02`, `0x0549` on `0x01`, and per-slot `0x0307` plus `CFUN=4`
+  on `0x01` (zero APDUs, zero `CFUN=1`, zero `0x0403`).
+  - **NV read-only check first:** Yes — paired `T0 -> T1` storage-guard checks
+    verified all 38 Slot-A and 13 NV/calibration partitions `ro=1` with zero
+    writes (and `super` `ro=1`, `write_ios=0`) for the 2026-12-25/26 probe and
+    all three 2026-12-27 arms.
+  - **Backup checksum check first:** No explicit `sha256sum -c` verification
+    of the host backup manifests appears in those probe logs; only a pre/post
+    host file-hash equality check confirmed the backup directories
+    (`kodiak-d1`, `kodiak-slotb-ro-c239-20261213`, including their
+    `SHA256SUMS` files) stayed unchanged during the run.
+  Cellular registration, calls, texts, mobile data and emergency calls do not
+  work and were not claimed by these probes.
+- `[U]` Camera capture and fingerprint enrollment/unlock have not been
+  demonstrated on this development build. They remain `no` in the device
+  matrix. No result above is a claim of released or default-on support.
+
 ## Verified Stock-D1 + M1/G7/G8 bringup findings (2026-12-03 / 2026-12-04)
 
 - `[V]` **2026-12-03 — Stock D1 (`CP4A.261105.040.D1`) DTB & DTBO:** `vendor_kernel_boot.img` carries two separate base DTBs with `/soc_compatible` `A0` (`0x06:0:0:0`) and `B0` (`0x06:1:0:0`); a second retail unit (originally `CD1A.260905.001.A1`, updated to `CP4A.261105.040.D1`) reports `B0`. `dtbo.img` carries two `kodiak` (`board_id=0x80406`) overlays: entry `37` (`board_rev=0x10000`, `google,malibu-kodiak`) and entry `48` (`board_rev=0x10001`, `google,malibu-kodiak_2`).
