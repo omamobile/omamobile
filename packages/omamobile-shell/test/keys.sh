@@ -459,3 +459,61 @@ grep -q "screenshot" "$log" && fail "the next volume down takes no screenshot"
 grep -c "volume lower" "$log" >/dev/null || fail "the next volume down lowers the volume"
 
 echo "ok - power + volume up without push-to-talk leaves no power press behind"
+
+# Power held 2 s with the screen dark toggles the torch, only when
+# ~/.config/omamobile/power-torch exists; the press is then no wake. A
+# shorter press on a dark screen still wakes it, and a lit screen never
+# reaches the torch.
+mkdir -p "$t/cfg/omamobile"; export XDG_CONFIG_HOME="$t/cfg"
+echo 0 >"$t/torch"
+cat >"$t/bin/brightnessctl" <<STUB
+#!/bin/bash
+if [[ \$1 == --device=white:torch ]]; then
+  [[ \$2 == get ]] && { cat "$t/torch"; exit 0; }
+  [[ \$2 == --quiet && \$3 == set ]] && { echo "torch \$4" >>"$log"; [[ \$4 == 0 ]] && echo 0 >"$t/torch" || echo 17 >"$t/torch"; exit 0; }
+fi
+[[ "\$*" == *" get" ]] && { echo 2083; exit 0; }
+echo "brightnessctl \$*" >>"$log"
+STUB
+cat >"$t/bin/fbcli" <<STUB
+#!/bin/bash
+echo "fbcli \$*" >>"$log"
+STUB
+chmod +x "$t"/bin/*
+dark() { echo false >"$t/dpms"; echo 4 >"$t/sys/class/backlight/panel/bl_power"; echo Off >"$t/sys/class/drm/card0-DSI-1/dpms"; }
+hold() { reset; keys power-down; sleep "$1"; keys power-up; sleep 0.5; }
+woke() { grep -q "omarchy-shell lock wake\|omarchy-brightness-display on" "$log"; }
+echo true >"$t/locked"
+touch "$t/cfg/omamobile/power-torch"
+dark; hold 2.4
+grep -qx "torch 100%" "$log" || fail "power-torch on, dark: a 2 s hold turns the torch on"
+woke && fail "power-torch on, dark: the torch hold doesn't wake the screen"
+grep -q "fbcli -E button-pressed" "$log" || fail "the torch toggle gives a haptic tick"
+dark; hold 2.4
+grep -qx "torch 0" "$log" || fail "power-torch on, dark: a second 2 s hold turns the torch off"
+dark; hold 0.1
+grep -q "^torch" "$log" && fail "power-torch on, dark: a short press leaves the torch alone"
+woke || fail "power-torch on, dark: a short press still wakes the screen"
+rm "$t/cfg/omamobile/power-torch"
+dark; hold 2.4
+grep -q "^torch" "$log" && fail "power-torch off: a dark 2 s hold leaves the torch alone"
+touch "$t/cfg/omamobile/power-torch"
+panel_on; hold 2.4
+grep -q "^torch" "$log" && fail "power-torch on, lit: a 2 s hold is no torch"
+# A release while the haptic tick still plays (a slow fbcli) is the torch's
+# release, never a wake too.
+cat >"$t/bin/fbcli" <<STUB
+#!/bin/bash
+sleep 0.4; echo "fbcli \$*" >>"$log"
+STUB
+chmod +x "$t/bin/fbcli"; echo 0 >"$t/torch"
+dark; hold 2.15
+grep -qx "torch 100%" "$log" || fail "power-torch on, dark: a hold released during the tick still turns the torch on"
+woke && fail "power-torch on, dark: a release during the haptic tick doesn't wake the screen"
+# A call keeps the screen dark for the ear: no torch then.
+echo '{"calls": [{"state": "active"}]}' >"$t/sit-state.json"; export OMAMOBILE_SIT_STATE="$t/sit-state.json"
+echo 0 >"$t/torch"; dark; hold 2.4
+grep -q "^torch" "$log" && fail "power-torch on, in a call: a 2 s hold is no torch"
+unset OMAMOBILE_SIT_STATE
+rm "$t/cfg/omamobile/power-torch"; unset XDG_CONFIG_HOME
+echo "ok - power held 2 s on a dark screen: the torch, only when power-torch is turned on"

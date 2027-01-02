@@ -256,8 +256,21 @@ def pickup_wanted():
     return os.path.exists(os.path.expanduser("~/.config/omamobile/pickup-wake"))
 
 
+def wake_turned_off():
+    """~/.config/omamobile/doubletap-off: the owner turned the double-tap wake
+    off (a touchscreen that can report one touch as two woke the phone). Only
+    the wake: the dark-and-unlocked lock below keeps running."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.exists(os.path.join(base, "omamobile", "doubletap-off"))
+
+
 def wake():
     subprocess.run(["omamobile-keys", "double-tap"], check=False)
+
+
+def wake_on_double_tap():
+    if not wake_turned_off():
+        wake()
 
 
 def lock_dark_unlocked():
@@ -336,7 +349,7 @@ def watch(fd, prox, pickup=None):
                     if prox.near():
                         print("omamobile-doubletap: proximity near, double tap ignored", flush=True)
                     else:
-                        wake()
+                        wake_on_double_tap()
     finally:
         prox.release()
         os.close(fd)

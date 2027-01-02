@@ -13,6 +13,8 @@
 #                      nothing while the omamobile-sleep toggle is off)
 #   power, held 0.6 s  unlocked: Omarchy's system menu, while still held
 #                      locked: screen on
+#   power, held 2 s    dark, with ~/.config/omamobile/power-torch: the torch on
+#                      or off; the screen stays dark (off by default)
 #   power + volume down together: screenshot (Omarchy's, full screen)
 #   wake                omamobile-sleepd, after Power woke the phone from
 #                       sleep: the PIN pad, as the lost press would have
@@ -47,6 +49,25 @@ mkdir -p "$state"
 # reading in ten is wrong by up to 900 ms, and a wait measured with it can end
 # early. %N is nine digits on both.
 now() { local t; t=$(date +%s%N); echo $((t / 1000000)); }
+
+# Power held 2 s with the screen dark: the torch, as on Android (LineageOS's
+# "long-press power for torch"). Off unless ~/.config/omamobile/power-torch
+# exists; the screen stays dark and the press is no wake.
+torch_hold=2
+power_torch_enabled() { [[ -f ${XDG_CONFIG_HOME:-$HOME/.config}/omamobile/power-torch ]]; }
+toggle_torch() {
+  local level
+  level=$(brightnessctl --device=white:torch get 2>/dev/null) || return 1
+  if (( level > 0 )); then
+    brightnessctl --device=white:torch --quiet set 0
+  else
+    brightnessctl --device=white:torch --quiet set 100%
+  fi
+}
+# A call keeps the screen dark for the ear: a long press then is no torch.
+in_call() {
+  jq -e '(.calls // []) | length > 0' "${OMAMOBILE_SIT_STATE:-/run/omamobile-sit/state.json}" >/dev/null 2>&1
+}
 
 # Keys count as pressed together within this many milliseconds.
 window=500
@@ -193,6 +214,7 @@ sleep_now() {
 }
 
 long_press() {
+  [[ -f $state/dark-press ]] && return 0
   touch "$state/long"
   # This press already woke the phone as it went down: held, it stays lit,
   # with no second wake.
@@ -385,6 +407,7 @@ wake_locked() {
 }
 
 long_press() {
+  [[ -f $state/dark-press ]] && return 0
   touch "$state/long"
   if locked; then
     wake_locked
@@ -454,6 +477,17 @@ case "${1:-}" in
     rm -f "$state/chord" "$state/long"
     press=$(now)
     echo "$press" >"$state/power"
+    rm -f "$state/dark-press" "$state/torch-done"
+    if power_torch_enabled && { panel_dark "$(omarchy-hw-display 2>/dev/null)" || screen_off; }; then
+      echo "$press" >"$state/dark-press"
+      (
+        sleep "$torch_hold"
+        # Marked done before the haptic tick: a release as the tick is felt
+        # must find it, or it also wakes the screen.
+        [[ $(cat "$state/power" 2>/dev/null) == "$press" && ! -f $state/chord ]] && ! in_call &&
+          toggle_torch && touch "$state/torch-done" && { fbcli -E button-pressed >/dev/null 2>&1 || true; }
+      ) >/dev/null 2>&1 &
+    fi
     if recent volume-down; then
       chord
     elif [[ -f $state/volume-up-held ]] && recent volume-up && voice_ptt_enabled; then
@@ -469,7 +503,7 @@ case "${1:-}" in
       # (it wakes on the press, not the release), so the screen answers the
       # press itself. The release then has nothing left to do (short_press
       # sees the mark).
-      elif [[ $android_power == 1 ]] && { panel_dark "$(omarchy-hw-display 2>/dev/null)" || screen_off; }; then
+      elif [[ $android_power == 1 && ! -f $state/dark-press ]] && { panel_dark "$(omarchy-hw-display 2>/dev/null)" || screen_off; }; then
         echo "$press" >"$state/woke-on-press"
         serially wake_locked >/dev/null 2>&1 &
       fi
@@ -541,6 +575,11 @@ case "${1:-}" in
     # second, longer than the long-press timer, which then found power still
     # "held" and woke the lock it had just taken (a flash of the PIN pad).
     rm -f "$state/power"
+    if [[ -f $state/torch-done ]]; then
+      rm -f "$state/torch-done" "$state/dark-press" "$state/long"
+      exit 0
+    fi
+    rm -f "$state/dark-press"
     # Push-to-talk ends on whichever key's release still arrives: Hyprland
     # drops a key's release bind once another key went down after it, so
     # with volume up pressed first only power's release comes.
