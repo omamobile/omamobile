@@ -17,6 +17,8 @@ ConditionPathExists=|/sys/bus/platform/devices/19470000.display-controller
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/omamobile-tegu-graphics-start
+# a stop during the start (a restart of the phone) removes its hang marker
+ExecStopPost=/usr/bin/omamobile-tegu-graphics-start --stopped
 RemainAfterExit=yes
 TimeoutStartSec=120
 

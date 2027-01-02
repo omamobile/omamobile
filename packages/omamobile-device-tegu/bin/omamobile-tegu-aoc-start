@@ -22,7 +22,9 @@
 # after a step that returned and failed too (that is not a hang). If a boot
 # hangs here, the next one finds the marker and leaves the AoC off;
 # "omamobile-tegu-aoc-start --retry" tries again.
-#   omamobile-tegu-aoc-start [--retry]
+# A restart of the phone in the middle of this is no hang: the unit's
+# ExecStopPost (--stopped) then removes the marker.
+#   omamobile-tegu-aoc-start [--retry | --stopped]
 set -uo pipefail
 
 root=${OMAMOBILE_TEGU_ROOT:-}
@@ -38,10 +40,22 @@ trusty=$root/proc/device-tree/trusty/status
 
 log() { echo "omamobile-tegu-aoc: $*"; }
 
+# ExecStopPost. Exit 143 is the trap below: this run wrote the marker, and the
+# driver call it was in returned after the SIGTERM. systemd calls a start that
+# ran into a timeout "timeout" whatever its exit status, and a stop that ended
+# in SIGKILL "timeout" or "signal": those keep the marker.
+stopped() {
+  [[ ${SERVICE_RESULT:-} == exit-code && ${EXIT_STATUS:-} == 143 && -e $marker ]] || return 0
+  finish
+  log "stopped during the start (not a hang); the next boot starts the AoC"
+}
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+
 case ${1:-} in
   '') ;;
   --retry) rm -f "$marker" ;;
-  *) log "usage: omamobile-tegu-aoc-start [--retry]"; exit 2 ;;
+  --stopped) stopped; exit 0 ;;
+  *) log "usage: omamobile-tegu-aoc-start [--retry | --stopped]"; exit 2 ;;
 esac
 
 if [[ -e $marker ]]; then
@@ -76,11 +90,13 @@ if [[ -z $fw ]]; then
   exit 1
 fi
 
+# bash runs this only once the current command has returned, so a driver call
+# that never does still ends in systemd's SIGKILL.
+trap 'exit 143' TERM
 mkdir -p "$state"
 date -Is > "$marker"
 sync -f "$marker" 2>/dev/null || sync
 
-finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
 fail() { log "$*"; finish; exit 1; }
 
 # 1. Trusty

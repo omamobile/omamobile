@@ -22,7 +22,9 @@
 # This is the curated start of the bring-up (device/tegu/bringup) without its
 # file-hash manifest, EGL smoke test, mask checks, sddm start and bootloader
 # dead-man: the marker is the safety net, as on the Pixel 7 Pro.
-#   omamobile-tegu-graphics-start [--retry]
+# A restart of the phone in the middle of this is no hang: the unit's
+# ExecStopPost (--stopped) then removes the marker.
+#   omamobile-tegu-graphics-start [--retry | --stopped]
 # OMAMOBILE_TEGU_ROOT: a scratch root for the package tests (fake /sys, /proc).
 set -uo pipefail
 
@@ -104,10 +106,22 @@ restore_backlight() {
   done
 }
 
+# ExecStopPost. Exit 143 is the trap below: this run wrote the marker, and the
+# driver call it was in returned after the SIGTERM. systemd calls a start that
+# ran into a timeout "timeout" whatever its exit status, and a stop that ended
+# in SIGKILL "timeout" or "signal": those keep the marker.
+stopped() {
+  [[ ${SERVICE_RESULT:-} == exit-code && ${EXIT_STATUS:-} == 143 && -e $marker ]] || return 0
+  finish
+  log "stopped during the start (not a hang); the next boot starts the GPU, display and the rest"
+}
+finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
+
 case ${1:-} in
   '') ;;
   --retry) rm -f "$marker" ;;
-  *) log "usage: omamobile-tegu-graphics-start [--retry]"; exit 2 ;;
+  --stopped) stopped; exit 0 ;;
+  *) log "usage: omamobile-tegu-graphics-start [--retry | --stopped]"; exit 2 ;;
 esac
 
 if [[ -e $marker ]]; then
@@ -127,13 +141,15 @@ if [[ ${1:-} != --retry ]] && { loaded panthor || loaded gs_decon; }; then
   exit 0
 fi
 
+# bash runs this only once the current command has returned, so a driver call
+# that never does still ends in systemd's SIGKILL.
+trap 'exit 143' TERM
 mkdir -p "$state" "$root/run"
 # Set only by the display step: allow_tx written, and gs_decon loaded and bound.
 dsi_allowed=0
 display_up=0
 # The marker names the step in progress, so a hang is easy to place.
 phase() { printf '%s %s\n' "$(date -Is)" "$1" > "$marker"; sync -f "$marker" 2>/dev/null || sync; }
-finish() { rm -f "$marker"; sync -f "$state" 2>/dev/null || sync; }
 # A step that returned and failed: logged, skipped, the start goes on to the
 # next one. The marker is cleared at the end as after a good start: it is for
 # a step that never comes back, not for one that said no.

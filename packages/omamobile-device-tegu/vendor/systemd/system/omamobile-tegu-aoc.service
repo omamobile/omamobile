@@ -14,7 +14,11 @@ ConditionPathExists=/sys/bus/platform/devices/154b0000.aoc
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/omamobile-tegu-aoc-start
+# a stop during the start (a restart of the phone) removes its hang marker
+ExecStopPost=/usr/bin/omamobile-tegu-aoc-start --stopped
 RemainAfterExit=yes
+# a hung driver call ends here, which keeps the marker, not at the restart
+TimeoutStartSec=120
 
 [Install]
 WantedBy=multi-user.target
