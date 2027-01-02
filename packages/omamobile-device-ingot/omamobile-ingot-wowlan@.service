@@ -1,0 +1,10 @@
+[Unit]
+Description=Wi-Fi wake from suspend (WoWLAN) on %I
+ConditionPathExists=/etc/omamobile/wowlan-tcp-sources
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omamobile-ingot-wowlan arm %I
+ExecStop=/usr/bin/omamobile-ingot-wowlan disarm %I

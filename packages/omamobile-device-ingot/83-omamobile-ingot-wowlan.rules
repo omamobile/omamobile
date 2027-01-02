@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Arm Wi-Fi wake (WoWLAN) on the WCN6855 when its phy registers, before
+# NetworkManager first sees a sleep. Off unless the owner lists a server in
+# /etc/omamobile/wowlan-tcp-sources (omamobile-ingot-wowlan).
+SUBSYSTEM=="ieee80211", ACTION=="add", DRIVERS=="ath11k_pci", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omamobile-ingot-wowlan@%k.service"

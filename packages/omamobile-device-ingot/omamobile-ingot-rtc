@@ -1,0 +1,44 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The PMK8350 RTC is read-only on the Saga (the bootloader owns it), but it
+# keeps counting across reboots and power-off. Keep wall time as RTC plus a
+# stored offset: restore it at boot, save it while the clock is good.
+set -eu
+rtc=${OMAMOBILE_RTC:-/sys/class/rtc/rtc0}
+state=${OMAMOBILE_RTC_STATE:-/var/lib/omamobile/rtc-offset}
+clockfile=/var/lib/systemd/timesync/clock
+min=1767225600 # 2026-01-01: anything earlier is not wall time
+
+rtc_now() { cat "$rtc/since_epoch"; }
+
+case "${1:-}" in
+restore)
+	r=$(rtc_now)
+	if [ -s "$state" ]; then
+		t=$((r + $(cat "$state")))
+	elif [ -e "$clockfile" ]; then
+		t=$(stat -c %Y "$clockfile")
+	else
+		exit 0
+	fi
+	[ "$t" -ge "$min" ] || exit 0
+	now=$(date +%s)
+	d=$((t - now))
+	if [ "$now" -lt "$min" ] || [ "${d#-}" -gt 2 ]; then
+		date -u -s "@$t" > /dev/null
+		echo "wall time restored: $(date -u +%FT%TZ) (rtc $r)"
+	fi
+	;;
+save)
+	r=$(rtc_now)
+	now=$(date +%s)
+	[ "$now" -ge "$min" ] || { echo "clock not set, offset not saved"; exit 0; }
+	mkdir -p "${state%/*}"
+	echo $((now - r)) > "$state.new"
+	mv "$state.new" "$state"
+	;;
+*)
+	echo "usage: $0 restore|save" >&2
+	exit 2
+	;;
+esac
