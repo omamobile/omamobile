@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Wi-Fi at boot, enabled by the vendor multi-user.target.wants link. The PCIe
+# controller and ath11k_pci are blacklisted for autoload
+# (modprobe.d/omamobile-wifi.conf), so this hang-safe script is the only thing
+# that powers the chip. On the 7a the chip answers only while the AoC runs.
+[Unit]
+Description=Bring up Wi-Fi (hang-safe)
+Requires=omamobile-aoc.service
+After=omamobile-aoc.service local-fs.target systemd-modules-load.service
+ConditionPathExists=/sys/bus/platform/devices/14520000.pcie
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/omamobile-wifi-start
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
