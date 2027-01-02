@@ -24,6 +24,7 @@ const QHash<QString, ToolLimits> &toolLimits() {
     static const QHash<QString, ToolLimits> table = {
         {"display", {}},
         {"charge", {}},
+        {"keyboard", {3, 32768, 20000, {}}}, // the layout list is long
         {"accessibility", {}},
         // the Apps list can be up to 64 KiB (backends/apps.sh cuts it below that)
         {"apps", {2, 65536, 20000, {}}},
@@ -40,6 +41,8 @@ void ActionRunner::post(const QString &tool, const QVariantMap &result, int id) 
 
 int ActionRunner::run(const QString &tool, const QStringList &args) {
     static const QRegularExpression word("\\A[a-z0-9]{1,16}\\z");
+    // keyboard takes layout lists (us,gr:polytonic), and switch-key names (alt_shift, ctrl_shift, caps, default)
+    static const QRegularExpression kbdWord("\\A[a-z][A-Za-z0-9_:,-]{0,159}\\z");
     // an app's desktop ID (org.foo.Bar, foo-bar): no slash, no leading dot or dash, no ".." (the backend checks it again
     // and only matches it against the IDs it scans; it never builds a path from it)
     static const QRegularExpression appId("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z");
@@ -51,8 +54,8 @@ int ActionRunner::run(const QString &tool, const QStringList &args) {
     const int timeoutMs = args.isEmpty() ? lim.timeoutMs : lim.slowVerbs.value(args.first(), lim.timeoutMs);
     for (qsizetype i = 0; i < args.size(); ++i) {
         const QString &a = args.at(i);
-        // apps: the verb is a word, the second argument a desktop ID
-        const bool ok = (tool == "apps" && i == 1) ? appId.match(a).hasMatch() && !a.contains(QLatin1String("..")) : word.match(a).hasMatch();
+        // apps: the verb is a word, the second argument a desktop ID; keyboard: layout lists and key names
+        const bool ok = (tool == "apps" && i == 1) ? appId.match(a).hasMatch() && !a.contains(QLatin1String("..")) : (tool == "keyboard" ? kbdWord : word).match(a).hasMatch();
         if (!ok) return fail("bad argument");
     }
     auto *p = new QProcess(this);

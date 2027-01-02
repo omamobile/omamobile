@@ -9,6 +9,8 @@
     <file>AppsPage.qml</file>
     <file>ServicesPage.qml</file>
     <file>icons/battery.svg</file>
+    <file>KeyboardPage.qml</file>
+    <file>icons/keyboard.svg</file>
     <file>icons/display.svg</file>
     <file>catalog.json</file>
     <file>credits.json</file>
