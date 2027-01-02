@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 import env  # noqa: F401  (paths and sys.path first)
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import socket
 import subprocess
@@ -355,11 +357,12 @@ class SwitchedOffTests(unittest.TestCase):
 class RoamingServiceTests(unittest.TestCase):
     """The whole service against a stand-in ip: when the route is there."""
 
-    def serve(self, states, roaming='no', probe=None, sleeps=None, wifi=()):
+    def serve(self, states, roaming='no', probe=None, sleeps=None, wifi=(), roaming_on=None):
         """Runs main() through the registration states (None: no state file),
         one per wait; the default route's presence at each, and the state at
         every time it was added. sleeps: {wait number: sleep starts or ends};
-        wifi: the wait numbers from which on Wi-Fi leads out, or not."""
+        wifi: the wait numbers from which on Wi-Fi leads out, or not;
+        roaming_on: the wait number that ends with data roaming switched on."""
         import json
         states = list(states)
         seen, routes, log = [], set(), []
@@ -376,6 +379,8 @@ class RoamingServiceTests(unittest.TestCase):
 
             def step(*_):
                 seen.append((states.pop(0), bool(routes)))
+                if len(seen) == roaming_on:
+                    conf.write_text('[data]\nroaming = yes\n')
                 events = [sleeps[len(seen)]] if sleeps and len(seen) in sleeps else []
                 if states:
                     become(states[0])
@@ -438,6 +443,15 @@ class RoamingServiceTests(unittest.TestCase):
         seen, added = self.serve(['home', 'searching', 'roaming', 'searching', None, 'home'])
         self.assertEqual([routed for _, routed in seen], [True, False, False, False, False, True])
         self.assertEqual(added, ['home', 'home'])
+
+    def test_roaming_switched_on_abroad_brings_the_route_back(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            seen, added = self.serve(['home', 'roaming', 'roaming'], roaming_on=2)
+        self.assertEqual([routed for _, routed in seen], [True, False, True])
+        self.assertEqual(added, ['home', 'roaming'])
+        self.assertIn('the cellular default route is back', out.getvalue())
+        self.assertNotIn('On the home network', out.getvalue())   # it isn't
 
     def test_with_roaming_on_nothing_waits(self):
         seen, added = self.serve([None, 'searching', 'roaming'], roaming='yes')

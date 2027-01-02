@@ -537,7 +537,7 @@ def main():
         seen = counters(json.loads(run('ip', '-j', '-s', 'link', 'show', 'dev', dev)))
         check_at = time.monotonic() + 30
         hold = SleepHold()
-        taken = False   # the route went with the home network; it returns with it
+        taken = False   # the route went with the home network; it returns with it, or with data roaming
 
         def watch():
             nonlocal last, seen, check_at, taken
@@ -560,7 +560,7 @@ def main():
                 taken = False
                 if not routed:
                     run('ip', 'route', 'add', 'default', 'dev', dev, 'src', address, 'metric', '700')
-                    print('On the home network again; the cellular default route is back', flush=True)
+                    print('Data is allowed again; the cellular default route is back', flush=True)
                     routed = True
             # With Wi-Fi up but rated limited, the carrier's DNS would keep
             # NetworkManager's own check failing and Wi-Fi penalised.
