@@ -278,6 +278,51 @@ Then `fbcli -E phone-incoming-call` (or any feedback event) should vibrate.
 After H4 passes: remove the blacklist file and make the overlay's nodes
 `okay` in `gs201-cheetah.dts` (main kernel).
 
+### H5 firmer key and button ticks (omamobile-device-cheetah 0.1.67)
+
+feedbackd 0.8.9's default theme plays `key-pressed` and `button-pressed` at
+magnitude 0.2 for 7 ms, about one cycle of the CS40L26 at 145 Hz
+([NOTES](NOTES.md) 2026-12-11). 0.1.67 ships a device theme,
+`/usr/share/feedbackd/themes/google,gs201-cheetah.json`, named after the
+DT's first compatible, which raises only the quiet profile's two events to
+0.35 for 12 ms (the full profile plays the quiet profile's vibration too).
+On 2026-12-14 the owner felt 0.5 for 20 ms as firm but too aggressive and
+0.35 for 12 ms as right, on the reference phone in hand (a local copy in
+`/usr/local/share/feedbackd/themes`, which comes first in feedbackd's
+`XDG_DATA_DIRS`; feedbackd reads only the system data dirs, not
+`~/.local/share`).
+`button-pressed` has callers beyond the keyboard: the shell's Back swipe
+(`omamobile.back`), the launcher's assistant hold (`omamobile.launcher`),
+the voice input's start and end ticks (`omamobile.voice`) and the home
+screen owl's `haptic` action (`omamobile.home`); find them all with
+`git grep -n 'button-pressed' -- packages/omamobile-shell/plugins`. Installed
+in [CPUFREQ-PLAN](CPUFREQ-PLAN.md) C11b, so the reboot already loaded it.
+Owner-attended: it buzzes the phone in hand, announce it.
+
+```sh
+tools/phone-ssh 'ls -l /usr/share/feedbackd/themes/'
+# on the phone, in a terminal of the session's user, one event at a time:
+fbcli -E button-pressed
+fbcli -E key-pressed
+```
+
+Then by hand, in this order: type a line on the on-screen keyboard; one Back
+swipe; one launcher hold (the assistant gesture); one voice input hold,
+start to end.
+
+- **Expect:** `google,gs201-cheetah.json` next to `default.json`; each
+  event a clearly felt short tick, the same for the keyboard, the Back
+  swipe, the launcher hold and both voice ticks; no tick lingers.
+- **Pass:** every caller above ticks, felt, none buzzes on; the owner finds
+  the keyboard's rate of ticks acceptable while typing fast.
+- **Stop:** any buzz longer than about 100 ms or one that doesn't stop
+  (the driver's `max_buzz_ms` of 10 s bounds it), or a tick the owner finds
+  too strong for one of the callers (note which).
+- **Risk:** low (two magnitudes in a theme; the driver's limits stand).
+- **Rollback:** `pacman -U` the previous `omamobile-device-cheetah`; for a
+  quick test, move the file out of `/usr/share/feedbackd/themes/` and send
+  the user's feedbackd `SIGHUP` (it logs "reloading feedback theme").
+
 ### T1 torch bus, read-only
 
 ```sh

@@ -580,6 +580,76 @@ domains in ACPM DVFS order; `GS/drivers/soc/google/cal-if/fvmap.h`.)
 - **Risk:** low (reads of always-on SRAM, nothing written).
 - **Rollback:** none needed.
 
+### C11. schedutil's rate limit, packaged (omamobile-device-cheetah 0.1.67)
+
+Why: at the kernel's 750 us the governor threads took about 22 % of a CPU
+at idle, 8 % at 4000 us ([NOTES](NOTES.md) 2026-12-11). 0.1.67 ships
+`omamobile-schedutil` (a oneshot behind a vendor wants link) that waits up
+to 10 s for the global tunable and writes 4000; with no tunable by then it
+logs why and exits 0. This step is also where 0.1.67 is installed for
+[ACPM-PLAN](ACPM-PLAN.md) A6, [AOC-PLAN](AOC-PLAN.md) C6r and
+[HAPTICS-TORCH-PLAN](HAPTICS-TORCH-PLAN.md) H5. Announce it: the install
+restarts the sensor proxy and the reboot restarts the phone.
+
+**C11a. Before (read-only).**
+
+```sh
+tools/phone-ssh 'uname -r; pacman -Q omamobile-device-cheetah omamobile-sensors
+  cat /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us /sys/class/devfreq/28000000.gpu/max_freq
+  ls -l /etc/systemd/system/omamobile-cpu-tune.service /etc/udev/rules.d/70-omamobile-gpu.rules 2>&1
+  systemctl --failed --no-legend; dmesg | grep -cE "ufshcd_err_handler|I/O error"'
+```
+
+- **Expect:** the release kernel, device-cheetah 0.1.65 or earlier; on the
+  reference phone the two hand copies of 2026-12-11 present, so 4000 and
+  572000000 (750 and 848000000 without them). Note the failed units and the
+  UFS error count as the baseline.
+- **Stop:** a kernel other than the one recorded, or battery under 50 %.
+- **Risk:** none.
+
+**C11b. Install, remove the hand copies, reboot (the owner's go).**
+`omamobile-sensors` first, so the device package's new dependency is met
+by the tree's version, not an older published one:
+
+```sh
+tools/phone-install-package packages/omamobile-sensors        # 0.2.3 or later
+tools/phone-install-package packages/omamobile-device-cheetah # 0.1.67
+tools/phone-ssh 'systemctl disable omamobile-cpu-tune
+  rm /etc/systemd/system/omamobile-cpu-tune.service /etc/udev/rules.d/70-omamobile-gpu.rules
+  systemctl daemon-reload; systemctl reboot'
+```
+
+- **Expect:** both installs succeed; `systemctl reboot` stops the modem
+  cleanly (never `reboot-to` here: AGENTS.md section 2).
+- **Stop:** an install error (then nothing is half-installed: pacman
+  refuses before it writes). The phone not back on SSH within about two
+  minutes: wait, then ask the owner (AGENTS.md section 1).
+- **Risk:** low (packages and a reboot; no partition write).
+- **Rollback:** `pacman -U` the previous `omamobile-device-cheetah`
+  package from `/var/cache/pacman/pkg`, and put the two hand copies back
+  if wanted.
+
+**C11c. After the reboot (read-only), on three boots in a row.**
+
+```sh
+tools/phone-ssh 'uname -r; systemctl status --no-pager omamobile-schedutil; journalctl -b -u omamobile-schedutil --no-pager
+  cat /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us
+  systemctl --failed --no-legend; dmesg | grep -cE "ufshcd_err_handler|I/O error"'
+# 10 s sample of the governor threads at idle (the second frame counts)
+tools/phone-ssh 'top -b -d 10 -n 2 -p "$(pgrep -d, sugov)" | tail -n 4'
+```
+
+- **Expect:** `omamobile-schedutil: /devices/system/cpu/cpufreq/schedutil/rate_limit_us = 4000`
+  in the journal, the unit active (exited), the file reads 4000; no new
+  failed unit and the same UFS error count as C11a; the three `sugov`
+  rows add up to about 8 % of a CPU or less.
+- **Pass:** all three boots as expected.
+- **Stop:** the file reads 750 with the unit logging success (something
+  else rewrites it), a new UFS error, or the UI clearly slower.
+- **Risk:** low.
+- **Rollback:** `systemctl mask omamobile-schedutil`, then reboot (or
+  `echo 750 >` the file for this boot).
+
 ## 8. Results
 
 On 2026-10-31 unless noted, release
@@ -655,6 +725,10 @@ On 2026-10-31 unless noted, release
   falling with the rate. This chip's table is in `logs/fvmap-20261101.txt`
   (not committed: it's one phone's fused values) for the energy model
   (section 11).
+- **2026-12-11** (`7.3.0-rc6-omamobile-g00860bdedea4`, by hand as an
+  `/etc` unit): `rate_limit_us` 750 to 4000 took the `sugov` threads from
+  about 22 % to 8 % of a CPU at idle; 2000 gave 11 % ([NOTES](NOTES.md)
+  2026-12-11). C11, the packaged form, not run yet.
 - **Not run:** C6 (boost). Boost stays off for the first release: without a
   BCL driver the turbo levels need a BCL (section 12) before they run on
   battery.

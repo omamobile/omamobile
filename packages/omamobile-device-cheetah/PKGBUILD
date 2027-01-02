@@ -8,7 +8,8 @@ arch=(aarch64)
 url="https://github.com/omamobile/omamobile"
 license=(MIT Apache-2.0)
 depends=(bash systemd util-linux omamobile-keyring i2c-tools
-         python)  # omamobile-charger-mode
+         python  # omamobile-charger-mode
+         'omamobile-sensors>=0.2.3')  # OMAMOBILE_PANEL_HZ=drm (sensor-proxy drop-in)
 # Keep CPIF and its link driver behind the modem's guarded startup.
 provides=(omamobile-modem-policy omamobile-sitd-policy)
 # The suspend-verified declaration holds only with sitd's internet bearer

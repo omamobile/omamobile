@@ -374,6 +374,9 @@ tools/acpm-stage --max 848000 --load 60 a4 # full table, only with a temperature
 ```
 
 - **Does:** cap 572000, min/max opened, `simple_ondemand` scales with load.
+  (Bring-up only: from `omamobile-device-cheetah` 0.1.67 devfreq's
+  `max_freq` is held at the same 572 MHz at boot, A6, so the governor no
+  longer asks for 701-848 MHz while the clock is capped.)
 - **Expect:** `trans_stat` spread over 151–572 MHz under load and back to
   151/202 MHz when idle; g3dl2 always ≥ g3d; glmark2/vkcube scores clearly
   above A2's. Thermal zones listed at the end (none for the GPU yet).
@@ -388,6 +391,39 @@ lines with `options clk_acpm gs201_gpu_max_khz=572000`, bump the
 `omamobile-device-cheetah` version, publish it to `[omamobile]`
 (`tools/repo-build`, `tools/repo-push`), and merge `omamobile-acpm` into
 `omamobile`. Raise the cap to 848000 when GPU thermal throttling exists.
+
+### A6. devfreq's ceiling at the clock's cap (omamobile-device-cheetah 0.1.67)
+
+Why: with `gs201_gpu_max_khz=572000` the firmware never runs the GPU above
+572 MHz, but devfreq's `max_freq` stayed at 848 MHz, so `simple_ondemand`
+asked for 701-848 MHz and `trans_stat` booked 58 s at 848 MHz in one idle
+boot ([NOTES](NOTES.md) 2026-12-11). 0.1.67's
+`71-omamobile-gpu-devfreq.rules` writes `max_freq` 572000000 when the
+devfreq device appears; `test/all` keeps it equal to
+`gs201_gpu_max_khz` x 1000. The GPU cooling device keeps its 11 states from
+the full OPP table (the top three still change nothing). Installed in
+[CPUFREQ-PLAN](CPUFREQ-PLAN.md) C11b; this step only reads.
+
+```sh
+tools/phone-ssh 'uname -r; cat /sys/module/clk_acpm/parameters/gs201_gpu_max_khz
+  d=/sys/class/devfreq/28000000.gpu; cat $d/governor $d/max_freq $d/cur_freq; cat $d/trans_stat
+  udevadm info -q path /sys/class/devfreq/28000000.gpu; ls /etc/udev/rules.d/70-omamobile-gpu.rules 2>&1'
+# a short GPU load, then trans_stat again
+tools/phone-ssh 'timeout 30 glmark2-es2-drm --off-screen -b build >/dev/null 2>&1; cat /sys/class/devfreq/28000000.gpu/trans_stat'
+```
+
+- **Expect:** 572000, `simple_ondemand`, `max_freq` 572000000; the hand
+  copy gone; after the load, time booked from 151 up to 572 MHz and 0 ms
+  in the 701, 762 and 848 MHz rows.
+- **Pass:** as expected on the three boots of C11c.
+- **Stop:** `max_freq` reads 848000000 (the rule didn't apply: read
+  `udevadm test` for the device before anything else), any panthor fault,
+  timeout or reset in `dmesg`, or a hung session.
+- **Risk:** low: the clock was already capped by `clk_acpm`; the rule only
+  tells devfreq so.
+- **Rollback:** none needed for the clock. To drop the rule:
+  `ln -s /dev/null /etc/udev/rules.d/71-omamobile-gpu-devfreq.rules`,
+  then reboot. Raise it only together with `gs201_gpu_max_khz` (A5).
 
 ## 8. After this
 

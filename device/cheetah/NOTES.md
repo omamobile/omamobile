@@ -26,6 +26,65 @@ The stock panel is fine at 10 MHz, so the overlay is opt-in (not in the default
 Release-install owners: using it means building and flashing your own images,
 since the release update only stages the default overlay list.
 
+## 2026-12-11: schedutil's idle cost, the GPU's devfreq ceiling, and the light sensor at 120 Hz
+
+Measured on the reference phone, `7.3.0-rc6-omamobile-g00860bdedea4`
+(`kernel-2026.11.24`), `omamobile-device-cheetah` 0.1.61 and
+`omamobile-sensors` 0.2.2, idle on the charger unless noted. The first two
+were then applied by hand as `/etc` copies (a unit and a udev rule) and held
+across a reboot; `omamobile-device-cheetah` 0.1.67 packages them under other
+names. The runbooks are in [CPUFREQ-PLAN](CPUFREQ-PLAN.md) C11,
+[ACPM-PLAN](ACPM-PLAN.md) A6, [AOC-PLAN](AOC-PLAN.md) C6r and
+[HAPTICS-TORCH-PLAN](HAPTICS-TORCH-PLAN.md) H5.
+
+- **schedutil costs a fifth of a CPU at idle.** At the kernel's
+  `rate_limit_us` of 750 the three `sugov` threads took about 22 % of a CPU
+  over 15 s windows, and the policies changed frequency about 280 (policy0)
+  and 215 (policy4) times a second. At 4000 us: about 8 %, and 79 and 110
+  changes a second; 2000 us gave 11 %. The tunable is global on this kernel
+  (`cpufreq/schedutil/rate_limit_us`; the `policy*` folders have no
+  `schedutil/`), and it exists only once `clk_acpm` has created the
+  policies, about 4 to 5 s into the boot. A later 10 s sample with the
+  setting in place read about 6.5 % and 203 changes a second in all.
+- **devfreq offered GPU clocks the GPU never runs.** `clk_acpm` holds the G3D
+  clock at 572 MHz (`gs201_gpu_max_khz=572000`, ACPM-PLAN A5), but the GPU's
+  devfreq kept `max_freq` at 848 MHz, so `simple_ondemand` asked for 701,
+  762 and 848 MHz and `trans_stat` booked 58 s at 848 MHz in one idle boot.
+  With `max_freq` written to 572000000 (a udev rule on the device's add) the
+  next boot booked 0 ms at 701-848 MHz and 50.5 s at 572 MHz. The cooling
+  device `devfreq-28000000.gpu` still lists 11 states from the full OPP
+  table, so its first three states still change nothing: only the governor
+  and its statistics follow the cap.
+- **The TMD3719 under the panel needs the panel's real rate.** With the panel
+  at 120 Hz and the proxy telling the AoC 60 Hz (all `omamobile-sensors`
+  before 0.2.3 do; 0.2.3 does unless `OMAMOBILE_PANEL_HZ` says otherwise),
+  lux stayed at 0 and the AoC's log (`/dev/acd-logging`) showed a TMD3719
+  watchdog. With the display set to 60 Hz the same claim read lux 0-3.7,
+  proximity flipped near and far, and the first light sample came 108 ms
+  after the claim. So on main the 7 Pro's light and proximity read nothing
+  at its default 120 Hz. `drm_panel_hz()` of `omamobile-sensors` 0.2.3 read
+  120 from this phone's live DRM state (both `state` files, about 0.05 ms a
+  read). Not yet shown on this phone: that the sensor converts when the AoC
+  is told 120 at 120 Hz (the Pixel 8 Pro showed it on its panel,
+  [husky SENSORS-PLAN](../husky/SENSORS-PLAN.md)).
+- **Key ticks:** feedbackd 0.8.9's default theme plays `key-pressed` and
+  `button-pressed` at magnitude 0.2 for 7 ms, about one cycle of the
+  CS40L26 at its 145 Hz resonance. The device theme in 0.1.67 is a stopgap
+  that has not been felt on the phone yet (H5).
+- **Installed, 2026-12-14** (`omamobile-device-cheetah` built as 0.1.63,
+  now 0.1.67, and `omamobile-sensors` 0.2.3, both from these branches, same
+  kernel, one reboot): `omamobile-schedutil` set `rate_limit_us` to 4000,
+  `max_freq` read 572000000, and the proxy ran with `OMAMOBILE_PANEL_HZ=drm`.
+  At 120 Hz a 30 s claim of light and proximity got its first light sample
+  in 83 ms and 26 distinct lux values (0-3.8), with no TMD3719 watchdog in
+  the AoC's log. Proximity did not read near in that run (the sensor was not held
+  covered); a second 30 s run with a palm held over the top of the screen
+  for about 3 s at a time read near and far 10 times, following the hand,
+  with near and far events in the AoC's log and no watchdog. The quiet-profile
+  key tap at 0.5 for 20 ms was felt as firm but too aggressive; 0.35 for
+  12 ms, tried next, felt right, and 0.1.67 ships that. The boot hook
+  rebuilt the images and found slot B already holding them: nothing written.
+
 ## 2026-12-07: the eSIM chip through lpac (omamobile-esim)
 
 On a Pixel 7 Pro with the tray empty and no profile on the eSIM, running

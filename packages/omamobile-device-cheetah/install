@@ -19,6 +19,7 @@ while IFS= read -r -d '' file; do
   install -d "$destination/usr/lib/$(dirname "${file#vendor/}")"
   ln -sfn "$(readlink "$file")" "$destination/usr/lib/${file#vendor/}"
 done < <(find vendor -type l -print0)
+install -Dm644 feedbackd/google,gs201-cheetah.json "$destination/usr/share/feedbackd/themes/google,gs201-cheetah.json"
 install -Dm644 wireplumber/50-omamobile-cameras.conf "$destination/usr/share/wireplumber/wireplumber.conf.d/50-omamobile-cameras.conf"
 install -Dm644 etc/omamobile-mirrorlist "$destination/etc/pacman.d/omamobile-mirrorlist"
 # The charge limit this phone declares (omamobile-settings' Battery page and root helper read it); the udev rule

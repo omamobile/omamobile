@@ -1,0 +1,51 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Raise schedutil's rate limit from the kernel's 750 us to 4000 us. At idle
+# the three sugov threads took about 22 % of a CPU and the cores changed
+# frequency about three times as often; at 4000 us they took about 8 %
+# (2000 us: 11 %), measured on 2026-12-11. clk_acpm creates the cpufreq
+# policies about 4 s into the boot, so wait for the tunable rather than race
+# it. On gs201 the tunable is global (cpufreq/schedutil/); a per-policy one
+# (policy*/schedutil/) is written too where a kernel has it.
+set -uo pipefail
+
+sysfs=${OMAMOBILE_SYSFS:-/sys}
+rate=4000
+wait_s=${OMAMOBILE_SCHEDUTIL_WAIT:-10}
+cpufreq=$sysfs/devices/system/cpu/cpufreq
+log() { echo "omamobile-schedutil: $*"; }
+
+files() {
+  local f
+  for f in "$cpufreq"/schedutil/rate_limit_us "$cpufreq"/policy*/schedutil/rate_limit_us; do
+    [[ -f $f ]] && printf '%s\n' "$f"
+  done
+}
+
+deadline=$((SECONDS + wait_s))
+mapfile -t found < <(files)
+while (( ${#found[@]} == 0 && SECONDS < deadline )); do
+  sleep 0.1
+  mapfile -t found < <(files)
+done
+# No tunable (cpufreq not up: an ACPM start held off by its hang marker, a
+# late module load, another governor) leaves the kernel's 750 us, which is
+# harmless: say why and succeed, so the unit isn't a failed unit in the
+# smoke report. A value that doesn't read back still fails.
+if (( ${#found[@]} == 0 )); then
+  log "no schedutil rate_limit_us after ${wait_s} s (cpufreq not up, or schedutil not the governor); left at the kernel's default"
+  exit 0
+fi
+
+rc=0
+for f in "${found[@]}"; do
+  { echo "$rate" > "$f"; } 2>/dev/null
+  got=$(cat "$f" 2>/dev/null) || got=
+  if [[ $got == "$rate" ]]; then
+    log "${f#"$sysfs"} = $rate"
+  else
+    log "${f#"$sysfs"} reads '${got}' after writing $rate"
+    rc=1
+  fi
+done
+exit "$rc"

@@ -239,6 +239,79 @@ pass "sitd waits for the CP; the modem stack is on by default through the target
 grep -q 'omamobile-sitd-policy' PKGBUILD || fail "the package provides its sitd policy capability"
 pass "the device sitd policy is staged and provided"
 
+# Light and proximity need the panel's real rate (2026-12-11: told 60 at
+# 120 Hz, the TMD3719 read nothing). The proxy reads it from DRM, which only
+# omamobile-sensors 0.2.3 and later understand.
+sp=$tmp/root/usr/lib/systemd/system/omamobile-sensor-proxy.service.d/10-omamobile-cheetah.conf
+[[ -f $sp ]] || fail "the sensor-proxy panel-rate drop-in is staged"
+grep -qx 'Environment=OMAMOBILE_PANEL_HZ=drm' "$sp" || fail "the proxy reads the panel's rate from DRM"
+grep -q '^\[Service\]' "$sp" && ! grep -q '^\[Unit\]' "$sp" || fail "the sensor-proxy drop-in only adds to [Service]"
+grep -q "'omamobile-sensors>=0.2.3'" PKGBUILD || fail "depends on a proxy that honours OMAMOBILE_PANEL_HZ"
+pass "light and proximity get the panel's real rate"
+
+# schedutil's rate limit (omamobile-schedutil): enabled by a vendor wants
+# link, under a name the owner's local /etc unit (omamobile-cpu-tune) can't
+# shadow, and it waits for the tunable that clk_acpm creates late.
+[[ $(readlink "$tmp/root/usr/lib/systemd/system/multi-user.target.wants/omamobile-schedutil.service") == ../omamobile-schedutil.service ]] \
+  || fail "the schedutil unit is enabled by a vendor wants link"
+[[ -x $tmp/root/usr/bin/omamobile-schedutil ]] || fail "install stages omamobile-schedutil"
+grep -qx 'ExecStart=/usr/bin/omamobile-schedutil' vendor/systemd/system/omamobile-schedutil.service || fail "the unit runs the script"
+grep -qx 'Type=oneshot' vendor/systemd/system/omamobile-schedutil.service || fail "the schedutil unit is a oneshot"
+sch=$tmp/sched
+mkdir -p "$sch/a/devices/system/cpu/cpufreq/schedutil"
+echo 750 > "$sch/a/devices/system/cpu/cpufreq/schedutil/rate_limit_us"
+OMAMOBILE_SYSFS=$sch/a bin/omamobile-schedutil >/dev/null || fail "omamobile-schedutil sets the global tunable"
+[[ $(<"$sch/a/devices/system/cpu/cpufreq/schedutil/rate_limit_us") == 4000 ]] || fail "the global rate limit reads 4000"
+for pol in 0 4 6; do mkdir -p "$sch/b/devices/system/cpu/cpufreq/policy$pol/schedutil"; echo 750 > "$sch/b/devices/system/cpu/cpufreq/policy$pol/schedutil/rate_limit_us"; done
+OMAMOBILE_SYSFS=$sch/b bin/omamobile-schedutil >/dev/null || fail "omamobile-schedutil sets per-policy tunables"
+for pol in 0 4 6; do [[ $(<"$sch/b/devices/system/cpu/cpufreq/policy$pol/schedutil/rate_limit_us") == 4000 ]] || fail "policy$pol's rate limit reads 4000"; done
+mkdir -p "$sch/c/devices/system/cpu/cpufreq"
+start=$SECONDS
+out=$(OMAMOBILE_SYSFS=$sch/c OMAMOBILE_SCHEDUTIL_WAIT=1 bin/omamobile-schedutil) || fail "no tunable at all is logged, not a failed unit"
+grep -c "no schedutil rate_limit_us after 1 s" <<<"$out" >/dev/null || fail "no tunable at all says why"
+(( SECONDS - start <= 3 )) || fail "the wait for the tunable is bounded"
+mkdir -p "$sch/e/devices/system/cpu/cpufreq/schedutil"
+echo 750 > "$sch/e/devices/system/cpu/cpufreq/schedutil/rate_limit_us"
+chmod 444 "$sch/e/devices/system/cpu/cpufreq/schedutil/rate_limit_us"
+if [[ $(id -u) != 0 ]] && OMAMOBILE_SYSFS=$sch/e bin/omamobile-schedutil >/dev/null; then fail "a value that doesn't read back fails"; fi
+pass "schedutil's rate limit is 4000, global or per policy, waited for within a bound (none: logged, not failed), and checked by reading it back"
+
+# The GPU's devfreq ceiling is the clock clk_acpm really allows.
+gpurule=$tmp/root/usr/lib/udev/rules.d/71-omamobile-gpu-devfreq.rules
+[[ -f $gpurule ]] || fail "the GPU devfreq rule is staged"
+khz=$(sed -n 's/^options clk_acpm .*gs201_gpu_max_khz=\([0-9]*\).*/\1/p' vendor/modprobe.d/omamobile-acpm.conf)
+[[ -n $khz ]] || fail "omamobile-acpm.conf caps the GPU clock"
+hz=$(sed -n 's/.*KERNEL=="28000000.gpu".*ATTR{max_freq}="\([0-9]*\)".*/\1/p' "$gpurule")
+[[ $hz == "$((khz * 1000))" ]] || fail "the devfreq ceiling ($hz) equals gs201_gpu_max_khz x 1000 ($((khz * 1000)))"
+grep -q 'SUBSYSTEM=="devfreq"' "$gpurule" || fail "the rule matches the devfreq device"
+[[ ! -e $tmp/root/usr/lib/systemd/system/omamobile-cpu-tune.service ]] || fail "no packaged omamobile-cpu-tune.service (a local unit of that name would shadow it)"
+[[ ! -e $tmp/root/usr/lib/udev/rules.d/70-omamobile-gpu.rules ]] || fail "no packaged 70-omamobile-gpu.rules (a local rule of that name would shadow it)"
+pass "GPU devfreq stops at clk_acpm's 572 MHz cap, and the two numbers can't drift"
+
+# Haptics: cheetah's device theme, found by the DT compatible, raises only
+# the quiet profile's key and button taps; everything else is the default.
+fbtheme=$tmp/root/usr/share/feedbackd/themes/google,gs201-cheetah.json
+[[ -f $fbtheme ]] || fail "the feedbackd device theme is staged under the DT compatible"
+python3 -I - "$fbtheme" <<'PY' || fail "the device theme overrides only the quiet key and button taps, short and within range"
+import json, sys
+t = json.load(open(sys.argv[1]))
+assert t["name"] == "google,gs201-cheetah" and t["parent-name"] == "default", t
+assert [p["name"] for p in t["profiles"]] == ["quiet"], "only the quiet profile (full keeps its sounds)"
+fb = {f["event-name"]: f for f in t["profiles"][0]["feedbacks"]}
+assert set(fb) == {"key-pressed", "button-pressed"}, sorted(fb)
+for f in fb.values():
+    assert f["type"] == "VibraPattern"
+    assert len(f["magnitudes"]) == len(f["durations"]) > 0
+    assert all(0 < m <= 1.0 for m in f["magnitudes"]), f
+    assert all(0 < d <= 50 for d in f["durations"]), f
+PY
+if command -v fbd-theme-validate >/dev/null && [[ -f /usr/share/feedbackd/themes/default.json ]]; then
+  fbd-theme-validate "$fbtheme" >/dev/null 2>&1 || fail "fbd-theme-validate accepts the device theme"
+  pass "the device theme raises the quiet key and button taps (fbd-theme-validate passes)"
+else
+  pass "the device theme raises the quiet key and button taps (fbd-theme-validate not installed: skipped)"
+fi
+
 # MODEM-PLAN M6, on by default on this phone: the device's declaration that
 # suspend with the modem up is verified, which omamobile-modem's sleep
 # policy reads (beside the owner's opt-out and the kernel's early refusal);

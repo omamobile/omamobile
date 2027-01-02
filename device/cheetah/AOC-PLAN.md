@@ -2892,7 +2892,7 @@ no Trusty needed, the IOMMU is a static table, and ACPM works.
 | **Speaker damage** | `AUDIO-PLAN.md` section 4 limits apply unchanged: boost peak ≤ 2.5 A, `Analog PCM Volume` ≤ 6 for the top amp as earpiece and ≤ 10 for either amp with the DSP bypassed, `Digital PCM Volume` ≤ 657 for first sound, 1 kHz bursts of 1-2 s, ≤ 30 s without protection, mapping and calibration confirmed before tuning loads. Also AoC-specific: the amps take their PLL reference from the AoC's TDM BCLK, so the TDM link must run before an amp's `GLOBAL_EN` and the amp must be muted before the AoC stops TDM |
 | Mic rails off: recordings are a burst then zeros | turn LDO20M, LDO19S, LDO20S on (ACPM ch 2) before the first capture |
 | Sensor rails off when the registry loads: only virtual sensors until the AoC restarts | LDO7S then LDO5S on before loading the registry |
-| Under-display light/proximity (TMD3719) never converts | send the display state (panel on/off, brightness, refresh rate) to the AoC's display-info service at start and on every change |
+| Under-display light/proximity (TMD3719) never converts | send the display state (panel on/off, brightness, refresh rate) to the AoC's display-info service at start and on every change; the rate must be the panel's real one (told 60 at 120 Hz: no light, no proximity and a TMD3719 watchdog, 2026-12-11), so the device package sets `OMAMOBILE_PANEL_HZ=drm` (C6r) |
 
 ---
 
@@ -3282,6 +3282,64 @@ tools/aoc-stage --watchdog c4a && tools/aoc-stage --watchdog c4b
   again until that is understood.
 
 ---
+
+### C6r: the panel's real rate to the light sensor (omamobile-device-cheetah 0.1.67)
+
+Why: with the panel at 120 Hz and the proxy telling the AoC 60 Hz, lux
+stayed at 0 and the AoC log showed a TMD3719 watchdog; at a real 60 Hz
+light and proximity worked ([NOTES](NOTES.md) 2026-12-11). 0.1.67's
+sensor-proxy drop-in sets `OMAMOBILE_PANEL_HZ=drm` (`omamobile-sensors`
+0.2.3), so the proxy reads the CRTC's mode from DRM's debugfs state. Not
+yet shown on this phone: that the TMD3719 converts when told 120 at
+120 Hz. Installed in [CPUFREQ-PLAN](CPUFREQ-PLAN.md) C11b. Announce step 2
+(the owner covers the sensor) and step 3 (the display changes rate).
+
+1. Read-only, screen on:
+
+   ```sh
+   tools/phone-ssh 'uname -r; pacman -Q omamobile-sensors; systemctl show omamobile-sensor-proxy -p Environment -p NRestarts
+     journalctl -b -u omamobile-sensor-proxy --no-pager | grep -E "panel|DSI|registry" | tail -n 5
+     grep -h -A20 ": crtc-0$" /sys/kernel/debug/dri/*/state | grep -m1 "mode:"'
+   ```
+
+   (The CRTC's `mode:` line sits 12 lines below `crtc-0` on the 7 Pro, so
+   `-A8` printed nothing; found by a tester's run on #1425.)
+
+   - **Expect:** `omamobile-sensors` 0.2.3 or later,
+     `OMAMOBILE_PANEL_HZ=drm`, no "no active DSI panel mode" line while the
+     screen is on, and the CRTC's mode at 120.
+   - **Stop:** the environment is empty (the drop-in isn't loaded:
+     `systemctl cat omamobile-sensor-proxy`).
+2. At 120 Hz, claim light and proximity and cover the sensor (top of the
+   screen, near the front camera) three times:
+
+   ```sh
+   tools/phone-ssh 'timeout 30 monitor-sensor --light --proximity' &
+   tools/phone-ssh 'timeout 20 cat /dev/acd-logging' | grep -E "TMD3719|tmd3719"
+   ```
+
+   - **Expect:** lux changes with the room's light and drops when
+     covered, proximity flips near and far, no "TMD3719: Watchdog" in the
+     AoC log.
+   - **Pass:** as expected, and no stutter or dropped frames while the
+     claim runs: with `drm` the proxy reads DRM's debugfs `state` once a
+     second while light or proximity is claimed and the screen is on
+     (`omamobile-sensors` README), so scroll a long page during the claim.
+   - **Stop:** lux frozen at 0, or the watchdog line: the AoC takes 120 but
+     this TMD3719 still doesn't convert. Don't try other rates on the AoC by
+     hand; set the display to 60 Hz as the stopgap and record it here.
+     Also stop on visible stutter during the claim that goes away without it.
+3. Optional, announced: switch the display to 60 Hz and back to 120 while
+   `monitor-sensor` runs. **Expect:** lux keeps updating within about 2 s of
+   each change.
+
+- **Risk:** low (a claim and a read of the AoC log; nothing written to the
+  AoC beyond what the proxy sends).
+- **Rollback:** `ln -s /dev/null
+  /etc/systemd/system/omamobile-sensor-proxy.service.d/10-omamobile-cheetah.conf`
+  (an empty override of the same name), `systemctl daemon-reload`, then
+  reboot: the proxy is back to 60 Hz. Never restart the AoC to recover
+  the sensors (AGENTS.md, AoC notes): reboot.
 
 ## 8. Open questions
 

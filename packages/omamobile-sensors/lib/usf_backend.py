@@ -73,12 +73,17 @@ AOC_CLOCK_RESYNC_S = 1.0
 # the display state Android's HAL sends (usf.display_info) it never converts,
 # for light or proximity. Read from the panel's DRM connector and backlight
 # when they exist; until the panel driver does, the panel counts as on at
-# 60 Hz. On the Pixel 8 Pro the rate must be the panel's real one: its
-# panel switches between 60 and 120 Hz, and told 60 while it runs at 120
-# the TMD3719 reports no light (-1) and no proximity. With
-# OMAMOBILE_PANEL_HZ=drm (set by that phone's device package) the rate comes
-# from the mode of the CRTC that drives the DSI panel, in DRM's debugfs
-# state (needs root, as the proxy runs); a number sets it; unset keeps 60.
+# 60 Hz. On the Pixel 7 Pro and the Pixel 8 Pro the rate must be the
+# panel's real one: both panels switch between 60 and 120 Hz (the 7 Pro's
+# runs at 120 unless set to 60), and told 60 while at 120 the TMD3719
+# reports no light and no proximity (the 7 Pro's AoC logs a TMD3719
+# watchdog). With OMAMOBILE_PANEL_HZ=drm (set by those phones' device
+# packages) the rate comes from the mode of the CRTC that drives the DSI
+# panel, in DRM's debugfs state (needs root, as the proxy runs); a number
+# sets it; unset is 60, a fallback only. With the panel off the AoC is told
+# off (0 Hz, display_state); drm falls back to 60 only when the panel reads
+# on but the debugfs state has no active DSI mode (no debugfs, or a CRTC
+# that isn't active).
 PANEL_DPMS_GLOB = '/sys/class/drm'
 PANEL_DBV_DIR = '/sys/class/backlight'
 DRM_STATE_GLOB = '/sys/kernel/debug/dri/*/state'

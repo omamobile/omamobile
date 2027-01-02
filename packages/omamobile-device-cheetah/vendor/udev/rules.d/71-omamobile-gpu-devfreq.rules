@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# clk_acpm caps the G3D clock at 572 MHz (gs201_gpu_max_khz in
+# omamobile-acpm.conf), so devfreq's top three OPPs (701, 762, 848 MHz) never
+# run, yet the governor picked them and trans_stat booked time there (58 s at
+# 848 MHz in one idle boot, 2026-12-11). Cap devfreq at the same clock so the
+# governor and its statistics match the real one. Thermal cooling states still
+# come from the OPP table and are not changed by this. Must equal
+# gs201_gpu_max_khz x 1000: raise or remove both together (test/all checks).
+ACTION=="add", SUBSYSTEM=="devfreq", KERNEL=="28000000.gpu", ATTR{max_freq}="572000000"

@@ -1,0 +1,23 @@
+{
+  "name": "google,gs201-cheetah",
+  "parent-name": "default",
+  "profiles": [
+    {
+      "name": "quiet",
+      "feedbacks": [
+        {
+          "event-name": "key-pressed",
+          "type": "VibraPattern",
+          "magnitudes": [0.35],
+          "durations": [12]
+        },
+        {
+          "event-name": "button-pressed",
+          "type": "VibraPattern",
+          "magnitudes": [0.35],
+          "durations": [12]
+        }
+      ]
+    }
+  ]
+}

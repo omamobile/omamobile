@@ -65,9 +65,17 @@ two = ('crtc[36]: crtc-1\n\tactive=1\n\tmode: "1920x1080": 30 1 1 1 1 1 1 1 1 1 
        'connector[38]: DP-1\n\tcrtc=crtc-1\nconnector[39]: DSI-1\n\tcrtc=crtc-0\n')
 assert b.drm_panel_hz(on) == 120 and b.drm_panel_hz(off) is None and b.drm_panel_hz(two) == 60
 assert b.drm_panel_hz(dpms) is None                  # mode kept, but not active
+# a Pixel 7 Pro dump (screen on, 120 Hz), reconstructed, not copied from the phone: the
+# connector name is the 7 Pro's (card1-DSI-1 in sysfs) and the mode is DISPLAY-PLAN's
+# 1440x3120 at 120 Hz; plane blocks name the CRTC before its block, which the parser skips
+cheetah = ('plane[31]: plane-0\n\tcrtc=crtc-0\n\tfb=40\nplane[32]: plane-1\n\tcrtc=(null)\n\tfb=0\n'
+           'crtc[35]: crtc-0\n\tenable=1\n\tactive=1\n'
+           '\tmode: "1440x3120": 120 597240 1440 1520 1544 1580 3120 3132 3136 3150 0x48 0x0\n'
+           'connector[37]: DSI-1\n\tcrtc=crtc-0\n')
+assert b.drm_panel_hz(cheetah) == 120
 os.environ.pop('OMAMOBILE_PANEL_HZ', None)
 open(st, 'w').write(on)
-assert b.panel_refresh_hz() == 60                     # unset: 60, as before (the 7 Pro)
+assert b.panel_refresh_hz() == 60                     # unset: 60, a fallback only
 os.environ['OMAMOBILE_PANEL_HZ'] = '90'
 assert b.panel_refresh_hz() == 90
 os.environ['OMAMOBILE_PANEL_HZ'] = 'drm'
