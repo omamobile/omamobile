@@ -1,0 +1,18 @@
+{
+  "app": "App",
+  "back": "Indietro",
+  "cancel": "Annulla",
+  "clearAll": "Chiudi tutto",
+  "closeApps": {
+    "one": "Chiudere %1 app?",
+    "many": "Chiudere %1 app?",
+    "other": "Chiudere %1 app?"
+  },
+  "empty": "Nessuna app recente",
+  "home": "Home",
+  "ownScreen": "Sposta su uno schermo a sé",
+  "ownScreen.hint": "Smetti di condividere lo schermo",
+  "showWith": "Mostra con…",
+  "showWith.hint": "Condividi lo schermo con un'altra app aperta",
+  "showWith.none": "Nessun'altra app è aperta"
+}

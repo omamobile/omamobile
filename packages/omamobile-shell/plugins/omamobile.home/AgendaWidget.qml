@@ -13,6 +13,8 @@ import "Readable.js" as Readable
 // the network: syncing is khal's and vdirsyncer's business.
 Item {
   id: widget
+  // The home screen's catalog (Home.qml's tr), English without a home.
+  function tr(key, english) { return home ? home.tr(key, english) : english }
 
   property var home: null
   property var entry: null
@@ -63,7 +65,7 @@ Item {
       id: heading
       width: parent.width
       textFormat: Text.PlainText
-      text: Qt.formatDate(clock.date, widget.listMode ? "dddd d MMMM" : "MMMM yyyy")
+      text: Qt.locale(Commons.I18n.formatLocale).toString(clock.date, widget.listMode ? "dddd d MMMM" : "MMMM yyyy")
       color: widget.fg
       font.family: Style.font.family
       font.pixelSize: Style.font.heading
@@ -105,7 +107,7 @@ Item {
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: (modelData.date === widget.todayIso ? "Today" : modelData.date) + (modelData.time ? "  " + modelData.time : "  all day")
+              text: (modelData.date === widget.todayIso ? widget.tr("agenda.today", "Today") : modelData.date) + "  " + (modelData.time || widget.tr("agenda.allDay", "all day"))
               color: widget.dim
               font.family: Style.font.family
               font.pixelSize: Readable.px(Style.font.caption)
@@ -126,7 +128,8 @@ Item {
       readonly property real cellH: Math.min(cellW, (widget.height - heading.height - Style.spacing.xl * 2 - Style.spacing.md) / 7)
 
       Repeater {
-        model: ["M", "T", "W", "T", "F", "S", "S"]
+        // Monday first; the locale's one-letter day names (Qt counts from Sunday).
+        model: [1, 2, 3, 4, 5, 6, 0].map(function(d) { return Qt.locale(Commons.I18n.formatLocale).dayName(d, Locale.NarrowFormat) })
         delegate: Text {
           required property var modelData
           width: month.cellW; height: month.cellH

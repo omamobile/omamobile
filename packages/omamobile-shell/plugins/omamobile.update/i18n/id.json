@@ -1,0 +1,73 @@
+{
+  "auth.password": "Kata sandi",
+  "auth.passwordPrompt": "Masukkan kata sandi Anda untuk memperbarui",
+  "auth.pin": "PIN",
+  "auth.pinPrompt": "Masukkan PIN Anda untuk memperbarui",
+  "auth.wrongPassword": "Kata sandi salah. Coba lagi.",
+  "auth.wrongPin": "PIN salah. Coba lagi.",
+  "battery.charging": "%1%, mengisi daya",
+  "battery.none": "Tidak ada baterai",
+  "battery.percent": "%1%",
+  "battery.row": "Baterai: %1",
+  "battery.rowNeeds": "Baterai: %1 (pembaruan memerlukan %2% atau pengisi daya)",
+  "cancel": "Batal",
+  "checkAgain": "Periksa lagi",
+  "checking": "Memeriksa pembaruan",
+  "checkingBody": "Menghubungi repositori (butuh beberapa detik).",
+  "checkingDots": "Memeriksa pembaruan…",
+  "checkingShort": "Memeriksa…",
+  "details.hide": {
+    "other": "Sembunyikan detail (%1 baris)"
+  },
+  "details.show": {
+    "other": "Detail (%1 baris)"
+  },
+  "done": "Selesai",
+  "overview.kernelKeep": "Termasuk paket kernel (%1); ponsel ini tetap memakai kernelnya sendiri.",
+  "overview.kernelWrite": "Termasuk kernel (%1): kernel ditulis ke ponsel dan aktif setelah mulai ulang.",
+  "overview.packageUpdates": {
+    "other": "%1 pembaruan paket"
+  },
+  "overview.packages": {
+    "other": "%1 paket"
+  },
+  "overview.packagesBody": "Omarchy %1 tetap; paket sistem diperbarui.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "Dari %1, total %2.",
+  "overview.upToDate": "Terbaru",
+  "overview.upToDateBody": "Omarchy %1 dan paketnya sudah terbaru.",
+  "patches.applied": {
+    "other": "%1 tambalan"
+  },
+  "patches.failed": "Tambalan ponsel tidak dapat diterapkan: papan tombol PIN di layar kunci mungkin hilang. File milik Omarchy tetap utuh. Log: %1",
+  "patches.failedNamed": "Tambalan ponsel tidak dapat diterapkan (%1): papan tombol PIN di layar kunci mungkin hilang. File milik Omarchy tetap utuh. Log: %2",
+  "patches.never": "Tambalan ponsel: belum diterapkan",
+  "patches.ok": "Tambalan ponsel diterapkan: %1",
+  "patches.okUpstream": "Tambalan ponsel diterapkan: %1, %2",
+  "patches.other": "Tambalan ponsel: %1",
+  "patches.upstream": {
+    "other": "%1 kini menjadi bagian Omarchy"
+  },
+  "progress.closeNote": "Anda boleh menutup ini; pembaruan tetap berjalan dan jendela ini akan kembali dengan hasilnya.",
+  "releaseNotes": "Yang baru di Omarchy",
+  "restartNow": "Mulai ulang sekarang",
+  "result.authFailed": "PIN atau kata sandi salah",
+  "result.current": "Semuanya sudah terbaru.",
+  "result.held": "Ditahan untuk ditinjau (menyangkut proses boot di komputer): migrasi %1",
+  "result.log": "Log: %1",
+  "result.nothingChanged": "Tidak ada yang berubah.",
+  "result.ok": "Diperbarui",
+  "result.omarchy": "Omarchy %1 ke %2. %3",
+  "result.patchesFailed": "Diperbarui, tetapi tambalan ponsel gagal",
+  "result.refused": "Tidak diperbarui",
+  "result.restart": "Diperbarui: mulai ulang untuk menyelesaikan",
+  "result.stopped": "Pembaruan berhenti",
+  "starting": "Memulai",
+  "title": "Pembaruan Omarchy",
+  "update": "Perbarui",
+  "warning": "Pembaruan tidak dapat dihentikan setelah dimulai. Biarkan ponsel menyala; antarmuka akan dimulai ulang di akhir.",
+  "overview.notChecked": "Tidak dapat memeriksa pembaruan",
+  "overview.installed": "Omarchy %1 terpasang.",
+  "overview.unfinished": "Pembaruan terakhir tidak selesai",
+  "overview.unfinishedBody": "Tidak ada lagi paket yang perlu diperbarui, tetapi langkah setelahnya mungkin belum dijalankan. Perbarui lagi untuk menjalankannya."
+}

@@ -1,0 +1,17 @@
+{
+  "app": "App",
+  "back": "Tilbake",
+  "cancel": "Avbryt",
+  "clearAll": "Lukk alle",
+  "closeApps": {
+    "one": "Lukke %1 app?",
+    "other": "Lukke %1 apper?"
+  },
+  "empty": "Ingen nylige apper",
+  "home": "Hjem",
+  "ownScreen": "Flytt til egen skjerm",
+  "ownScreen.hint": "Slutt å dele skjermen",
+  "showWith": "Vis sammen med…",
+  "showWith.hint": "Del skjermen med en annen åpen app",
+  "showWith.none": "Ingen andre apper er åpne"
+}

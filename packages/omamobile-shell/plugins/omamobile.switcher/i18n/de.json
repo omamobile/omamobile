@@ -1,0 +1,17 @@
+{
+  "app": "App",
+  "back": "Zurück",
+  "cancel": "Abbrechen",
+  "clearAll": "Alle schließen",
+  "closeApps": {
+    "one": "%1 App schließen?",
+    "other": "%1 Apps schließen?"
+  },
+  "empty": "Keine kürzlich verwendeten Apps",
+  "home": "Start",
+  "ownScreen": "Auf eigenen Bildschirm verschieben",
+  "ownScreen.hint": "Bildschirm nicht mehr teilen",
+  "showWith": "Anzeigen mit…",
+  "showWith.hint": "Den Bildschirm mit einer anderen offenen App teilen",
+  "showWith.none": "Keine andere App ist offen"
+}

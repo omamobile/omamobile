@@ -36,6 +36,7 @@ TestCase {
     property string authError: ""
     QtObject { id: tailProc; property bool running: false }
     function recheck() {}
+    function tr(key, english) { return english; }
     PARTS
     function answer(status) {
         verify(statusProc.running);

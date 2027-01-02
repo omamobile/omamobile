@@ -1,0 +1,79 @@
+{
+  "auth.password": "Mot de passe",
+  "auth.passwordPrompt": "Saisissez votre mot de passe pour mettre à jour",
+  "auth.pin": "Code PIN",
+  "auth.pinPrompt": "Saisissez votre code PIN pour mettre à jour",
+  "auth.wrongPassword": "Mot de passe incorrect. Réessayez.",
+  "auth.wrongPin": "Code PIN incorrect. Réessayez.",
+  "battery.charging": "%1 %, en charge",
+  "battery.none": "Aucune batterie",
+  "battery.percent": "%1 %",
+  "battery.row": "Batterie : %1",
+  "battery.rowNeeds": "Batterie : %1 (la mise à jour demande %2 % ou le chargeur)",
+  "cancel": "Annuler",
+  "checkAgain": "Vérifier à nouveau",
+  "checking": "Recherche de mises à jour",
+  "checkingBody": "Interrogation des dépôts (cela prend quelques secondes).",
+  "checkingDots": "Recherche de mises à jour…",
+  "checkingShort": "Vérification…",
+  "details.hide": {
+    "one": "Masquer les détails (%1 ligne)",
+    "other": "Masquer les détails (%1 lignes)"
+  },
+  "details.show": {
+    "one": "Détails (%1 ligne)",
+    "other": "Détails (%1 lignes)"
+  },
+  "done": "Terminé",
+  "overview.kernelKeep": "Inclut le paquet du noyau (%1) ; ce téléphone garde son noyau actuel.",
+  "overview.kernelWrite": "Inclut le noyau (%1) : il est écrit sur le téléphone, et un redémarrage le lance.",
+  "overview.packageUpdates": {
+    "one": "%1 mise à jour de paquet",
+    "other": "%1 mises à jour de paquets"
+  },
+  "overview.packages": {
+    "one": "%1 paquet",
+    "other": "%1 paquets"
+  },
+  "overview.packagesBody": "Omarchy %1 reste ; les paquets du système sont mis à jour.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "Depuis %1, avec %2 au total.",
+  "overview.upToDate": "À jour",
+  "overview.upToDateBody": "Omarchy %1 et ses paquets sont à jour.",
+  "patches.applied": {
+    "one": "%1 correctif",
+    "other": "%1 correctifs"
+  },
+  "patches.failed": "Les correctifs du téléphone n'ont pas pu être appliqués : le pavé PIN de l'écran de verrouillage peut manquer. Les fichiers d'Omarchy sont en place. Journal : %1",
+  "patches.failedNamed": "Les correctifs du téléphone n'ont pas pu être appliqués (%1) : le pavé PIN de l'écran de verrouillage peut manquer. Les fichiers d'Omarchy sont en place. Journal : %2",
+  "patches.never": "Correctifs du téléphone : pas encore appliqués",
+  "patches.ok": "Correctifs du téléphone en place : %1",
+  "patches.okUpstream": "Correctifs du téléphone en place : %1, %2",
+  "patches.other": "Correctifs du téléphone : %1",
+  "patches.upstream": {
+    "one": "%1 désormais intégré à Omarchy",
+    "other": "%1 désormais intégrés à Omarchy"
+  },
+  "progress.closeNote": "Vous pouvez fermer ceci ; la mise à jour continue et cette fenêtre revient avec le résultat.",
+  "releaseNotes": "Nouveautés d'Omarchy",
+  "restartNow": "Redémarrer maintenant",
+  "result.authFailed": "Code PIN ou mot de passe incorrect",
+  "result.current": "Tout est à jour.",
+  "result.held": "Mise de côté pour vérification (liée au démarrage sur un ordinateur) : migration %1",
+  "result.log": "Journal : %1",
+  "result.nothingChanged": "Rien n'a été modifié.",
+  "result.ok": "Mis à jour",
+  "result.omarchy": "Omarchy %1 vers %2. %3",
+  "result.patchesFailed": "Mis à jour, mais les correctifs du téléphone ont échoué",
+  "result.refused": "Non mis à jour",
+  "result.restart": "Mis à jour : redémarrez pour terminer",
+  "result.stopped": "La mise à jour s'est arrêtée",
+  "starting": "Démarrage",
+  "title": "Mise à jour d'Omarchy",
+  "update": "Mettre à jour",
+  "warning": "La mise à jour ne peut pas être interrompue une fois lancée. Gardez le téléphone allumé ; l'interface redémarre à la fin.",
+  "overview.notChecked": "Impossible de vérifier les mises à jour",
+  "overview.installed": "Omarchy %1 est installé.",
+  "overview.unfinished": "La dernière mise à jour ne s'est pas terminée",
+  "overview.unfinishedBody": "Il ne reste aucun paquet à mettre à jour, mais les étapes suivantes n'ont peut-être pas été exécutées. Relancez la mise à jour pour les exécuter."
+}

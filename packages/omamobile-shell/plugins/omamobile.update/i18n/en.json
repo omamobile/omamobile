@@ -1,0 +1,79 @@
+{
+  "auth.password": "Password",
+  "auth.passwordPrompt": "Enter your password to update",
+  "auth.pin": "PIN",
+  "auth.pinPrompt": "Enter your PIN to update",
+  "auth.wrongPassword": "Wrong password. Try again.",
+  "auth.wrongPin": "Wrong PIN. Try again.",
+  "battery.charging": "%1%, charging",
+  "battery.none": "No battery",
+  "battery.percent": "%1%",
+  "battery.row": "Battery: %1",
+  "battery.rowNeeds": "Battery: %1 (updates need %2% or the charger)",
+  "cancel": "Cancel",
+  "checkAgain": "Check again",
+  "checking": "Checking for updates",
+  "checkingBody": "Asking the repositories (this takes a few seconds).",
+  "checkingDots": "Checking for updates...",
+  "checkingShort": "Checking...",
+  "details.hide": {
+    "one": "Hide details (%1 line)",
+    "other": "Hide details (%1 lines)"
+  },
+  "details.show": {
+    "one": "Details (%1 line)",
+    "other": "Details (%1 lines)"
+  },
+  "done": "Done",
+  "overview.kernelKeep": "Includes the kernel package (%1); this phone keeps the kernel it has.",
+  "overview.kernelWrite": "Includes the kernel (%1): it is written to the phone, and a restart boots it.",
+  "overview.packageUpdates": {
+    "one": "%1 package update",
+    "other": "%1 package updates"
+  },
+  "overview.packages": {
+    "one": "%1 package",
+    "other": "%1 packages"
+  },
+  "overview.packagesBody": "Omarchy %1 stays; the system packages update.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "From %1, with %2 in all.",
+  "overview.upToDate": "Up to date",
+  "overview.upToDateBody": "Omarchy %1 and its packages are current.",
+  "patches.applied": {
+    "one": "%1 patch",
+    "other": "%1 patches"
+  },
+  "patches.failed": "Phone patches could not be applied: the lock screen's PIN pad may be missing. Omarchy's own files are in place. Log: %1",
+  "patches.failedNamed": "Phone patches could not be applied (%1): the lock screen's PIN pad may be missing. Omarchy's own files are in place. Log: %2",
+  "patches.never": "Phone patches: not applied yet",
+  "patches.ok": "Phone patches in place: %1",
+  "patches.okUpstream": "Phone patches in place: %1, %2",
+  "patches.other": "Phone patches: %1",
+  "patches.upstream": {
+    "one": "%1 now part of Omarchy",
+    "other": "%1 now part of Omarchy"
+  },
+  "progress.closeNote": "You can close this; the update keeps running and this sheet comes back with the result.",
+  "releaseNotes": "What's new in Omarchy",
+  "restartNow": "Restart now",
+  "result.authFailed": "Wrong PIN or password",
+  "result.current": "Everything is current.",
+  "result.held": "Held for review (boot-related on a desktop): migration %1",
+  "result.log": "Log: %1",
+  "result.nothingChanged": "Nothing was changed.",
+  "result.ok": "Updated",
+  "result.omarchy": "Omarchy %1 to %2. %3",
+  "result.patchesFailed": "Updated, but the phone patches failed",
+  "result.refused": "Not updated",
+  "result.restart": "Updated: restart to finish",
+  "result.stopped": "The update stopped",
+  "starting": "Starting",
+  "title": "Omarchy update",
+  "update": "Update",
+  "warning": "The update can't be stopped once it starts. Keep the phone on; the shell restarts at the end.",
+  "overview.notChecked": "Couldn't check for updates",
+  "overview.installed": "Omarchy %1 is installed.",
+  "overview.unfinished": "The last update didn't finish",
+  "overview.unfinishedBody": "No packages are left to update, but the steps after them may not have run. Update again to run them."
+}

@@ -1,0 +1,14 @@
+{
+  "apps": "Apps",
+  "ask": "Preguntar a %1",
+  "chooseAgent": "Elige tu agente",
+  "count": {
+    "one": "%1 app",
+    "many": "%1 apps",
+    "other": "%1 apps"
+  },
+  "noMatch": "Ninguna app coincide",
+  "pillHint": "Mantén presionada la píldora para hablar · toca dos veces para el teclado",
+  "search": "Buscar apps…",
+  "search.agent": "Buscar apps o preguntar a %1…"
+}

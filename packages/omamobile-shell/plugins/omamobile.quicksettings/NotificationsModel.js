@@ -191,19 +191,25 @@ function tapArgv(e) {
 }
 
 // How long ago, in a few characters: "now", "5 min", "3 h", "2 d".
-function ago(timestamp, now) {
+// tr: the QML's catalog lookup (key, English), as TilesModel.label's.
+function english(key, text) { return text }
+
+function ago(timestamp, now, tr) {
+  var t = tr || english
   var ms = Number(now) - Number(timestamp)
   if (!isFinite(ms) || Number(timestamp) <= 0) return ""
   var minutes = Math.floor(Math.max(0, ms) / 60000)
-  if (minutes < 1) return "now"
-  if (minutes < 60) return minutes + " min"
+  if (minutes < 1) return t("notifications.now", "now")
+  if (minutes < 60) return t("notifications.minutes", "%1 min").replace("%1", function() { return minutes })
   var hours = Math.floor(minutes / 60)
-  if (hours < 24) return hours + " h"
-  return Math.floor(hours / 24) + " d"
+  if (hours < 24) return t("notifications.hours", "%1 h").replace("%1", function() { return hours })
+  return t("notifications.days", "%1 d").replace("%1", function() { return Math.floor(hours / 24) })
 }
 
-function title(count) {
-  return count > 0 ? "Notifications · " + count : "Notifications"
+function title(count, tr) {
+  var t = tr || english
+  return count > 0 ? t("notifications.titleCount", "Notifications · %1").replace("%1", function() { return count })
+                   : t("notifications.title", "Notifications")
 }
 
 if (typeof module !== "undefined") {

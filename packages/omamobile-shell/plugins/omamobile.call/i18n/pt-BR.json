@@ -1,0 +1,22 @@
+{
+  "answer": "Atender",
+  "caller.unknown": "Chamada desconhecida",
+  "close": "Fechar",
+  "decline": "Recusar",
+  "declineAndSend": "Recusar e enviar",
+  "emergency.body": "As chamadas de emergência (911, 112) ainda não funcionam neste telefone. Tenha outro telefone para emergências.",
+  "emergency.title": "As chamadas de emergência ainda não funcionam",
+  "mute": "Desativar som",
+  "muted": "Sem som",
+  "reply": "Responder",
+  "speaker": "Alto-falante",
+  "state.connected": "Conectado",
+  "state.dialing": "Chamando…",
+  "state.ended": "Chamada encerrada",
+  "state.held": "Em espera",
+  "state.incoming": "Chamada recebida",
+  "state.ringing": "Tocando…",
+  "state.waiting": "Chamada em espera",
+  "swipeHint": "Deslize para cima para atender · para baixo para recusar",
+  "unlockToOpen": "Desbloqueie para abrir o \"Phone\""
+}

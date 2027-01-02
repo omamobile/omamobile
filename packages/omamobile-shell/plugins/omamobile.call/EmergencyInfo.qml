@@ -13,6 +13,11 @@ Item {
 
   signal closed()
 
+  // The strings, from the call plugin's catalog through Call.qml (English
+  // without it, as in test/call-render.qml).
+  property var translator: null
+  function tr(key, english) { return translator ? translator.tr(key, english) : english }
+
   readonly property color foreground: Commons.Color.foreground
   readonly property color warn: "#d9362b"
 
@@ -53,7 +58,7 @@ Item {
       width: parent.width
       horizontalAlignment: Text.AlignHCenter
       textFormat: Text.PlainText
-      text: "Emergency calls don't work yet"
+      text: info.tr("emergency.title", "Emergency calls don't work yet")
       color: info.foreground
       font.family: Style.font.family
       font.pixelSize: 30
@@ -66,7 +71,7 @@ Item {
       width: parent.width
       horizontalAlignment: Text.AlignHCenter
       textFormat: Text.PlainText
-      text: "Emergency calls (911, 112) don't work on this phone yet. Keep another phone for emergencies."
+      text: info.tr("emergency.body", "Emergency calls (911, 112) don't work on this phone yet. Keep another phone for emergencies.")
       color: info.foreground
       opacity: 0.85
       font.family: Style.font.family
@@ -88,7 +93,7 @@ Item {
     Text {
       anchors.centerIn: parent
       textFormat: Text.PlainText
-      text: "Close"
+      text: info.tr("close", "Close")
       color: info.foreground
       font.family: Style.font.family
       font.pixelSize: 19

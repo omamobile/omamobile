@@ -26,6 +26,7 @@ Item {
     property var owlApprovals: ({})
     property int writes: 0
     property string created: ""
+    function tr(key, english) { return english }
     function guardWrite() { writes++ }
     function openCreate(mode, id) { created = id }
     function openOwlApproval(id) {}
@@ -41,6 +42,7 @@ Item {
     Item {
         id: owlCell
         property var home: root
+        function tr(key, english) { return english }
         property string widgetId: "owl:simonschubert.today"
         property var card: root.owlCard(widgetId)
         property bool editing: false

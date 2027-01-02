@@ -225,9 +225,15 @@ Item {
 
   // The app's name: its desktop entry's, else the window's title, else its
   // class. Re-evaluated when the desktop entries change.
+  // The switcher's strings (i18n/<code>.json), in the language Omarchy is
+  // set to. trn: a plural, %1 filled with the count.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+  function trn(key, count) { return strings.tn(key, count).replace("%1", function() { return count }) }
+
   function appName(toplevel) {
     if (!toplevel) return ""
-    return SwitcherModel.appName(toplevel.appId, toplevel.title, DesktopEntries.applications.values || [])
+    return SwitcherModel.appName(toplevel.appId, toplevel.title, DesktopEntries.applications.values || [], root.tr)
   }
 
   function windowLabel(toplevel) {
@@ -277,7 +283,7 @@ Item {
       anchors.centerIn: parent
       visible: root.windows.length === 0
       textFormat: Text.PlainText
-      text: "No recent apps"
+      text: root.tr("empty", "No recent apps")
       color: Qt.darker(root.foreground, 1.4)
       font.family: Style.font.family
       font.pixelSize: Style.font.subtitle
@@ -479,8 +485,8 @@ Item {
         // A fixed model: one that read root.windows rebuilt both buttons
         // whenever a window opened or closed, under a finger too.
         model: [
-          { label: "Clear all", action: "clear" },
-          { label: "Home", action: "home" }
+          { action: "clear" },
+          { action: "home" }
         ]
 
         delegate: BorderSurface {
@@ -502,8 +508,9 @@ Item {
             id: label
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: !bottomButton.armed ? bottomButton.modelData.label
-              : root.windows.length === 1 ? "Close 1 app?" : "Close " + root.windows.length + " apps?"
+            text: !bottomButton.armed
+              ? (bottomButton.danger ? root.tr("clearAll", "Clear all") : root.tr("home", "Home"))
+              : root.trn("closeApps", root.windows.length)
             color: bottomButton.armed ? Commons.Color.background
               : bottomButton.danger ? Commons.Color.urgent : root.foreground
             font.family: Style.font.family
@@ -565,7 +572,7 @@ Item {
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            text: root.actionPage === "pick" ? "Show with…" : root.windowLabel(root.actionTarget)
+            text: root.actionPage === "pick" ? root.tr("showWith", "Show with…") : root.windowLabel(root.actionTarget)
             elide: Text.ElideRight
             color: Qt.darker(root.foreground, 1.3)
             font.family: Style.font.family
@@ -577,15 +584,15 @@ Item {
           SheetRow {
             visible: root.actionPage === "menu"
             enabled: root.actionsOpen && root.partners(root.actionTarget).length > 0
-            text: "Show with…"
-            hint: enabled ? "Share the screen with another open app" : "No other app is open"
+            text: root.tr("showWith", "Show with…")
+            hint: enabled ? root.tr("showWith.hint", "Share the screen with another open app") : root.tr("showWith.none", "No other app is open")
             onActivated: root.actionPage = "pick"
           }
 
           SheetRow {
             visible: root.actionPage === "menu" && root.actionsOpen && root.screenMates(root.actionTarget).length > 0
-            text: "Move to its own screen"
-            hint: "Stop sharing the screen"
+            text: root.tr("ownScreen", "Move to its own screen")
+            hint: root.tr("ownScreen.hint", "Stop sharing the screen")
             onActivated: root.moveToOwnScreen(root.actionTarget)
           }
 
@@ -602,7 +609,7 @@ Item {
           }
 
           SheetRow {
-            text: root.actionPage === "pick" ? "Back" : "Cancel"
+            text: root.actionPage === "pick" ? root.tr("back", "Back") : root.tr("cancel", "Cancel")
             onActivated: {
               if (root.actionPage === "pick") root.actionPage = "menu"
               else root.closeActions()

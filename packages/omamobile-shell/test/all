@@ -160,7 +160,7 @@ hs=plugins/omamobile.home/HomeSheets.qml
 grep -c 'onPatchChanged: sheets.settingsUnsaved = HomeModel.settingsChanged(patch, config)' "$hs" >/dev/null || fail "the settings sheet knows its unsaved edits"
 grep -c 'MouseArea { anchors.fill: parent; onClicked: sheets.requestClose() }' "$hs" >/dev/null || fail "a tap outside a sheet asks about unsaved settings"
 grep -c 'if (which === "settings" && settingsUnsaved) askDiscard()' "$hs" >/dev/null || fail "leaving unsaved settings asks first"
-grep -c 'label: "Discard changes"' "$hs" >/dev/null || fail "unsaved settings are dropped only by Discard changes"
+grep -c 'label: sheets.tr("settings.discard", "Discard changes")' "$hs" >/dev/null || fail "unsaved settings are dropped only by Discard changes"
 rc=0
 out=$(python3 -B test/home-unsaved.py 2>&1) || rc=$?
 if [[ $rc == 77 ]]; then
@@ -233,7 +233,7 @@ awk '/function voiceHold/,/^  }/' "$l" | grep -c 'fbcli -E button-pressed' >/dev
 grep -c '"call", "shell", "call", "omamobile.keyboard", method, ""' "$l" >/dev/null || fail "keyboard calls go through omamobile.keyboard's IPC"
 if grep -n 'gesturePolicy' "$l" | grep -v '^[0-9]*: *//' ; then fail "the pill's tap handlers grab passively, so swipes get through"; fi
 grep -c 'omarchy-done ensure omamobile-pill-hint && exec omarchy-notification-send' "$l" >/dev/null || fail "the pill's hint shows once"
-grep -c 'pillHintText: "Hold the pill to talk · double-tap for the keyboard"' "$l" >/dev/null || fail "the pill's hint's text"
+grep -c 'pillHintText: root.tr("pillHint", "Hold the pill to talk · double-tap for the keyboard")' "$l" >/dev/null || fail "the pill's hint's text"
 grep -c 'onStripShownChanged: stripShown ? hintDelay.restart() : hintDelay.stop()' "$l" >/dev/null || fail "the hint waits for the strip to stay"
 rc=0; out=$(bash test/pill-touch 2>&1) || rc=$?
 if [[ $rc == 77 ]]; then
@@ -486,6 +486,7 @@ if command -v node >/dev/null; then
   node test/media-model.js >/dev/null || { node test/media-model.js; fail "the shade's media card model"; }
   node test/home-model.js || fail "home screen model"
   node test/back-model.js || fail "back gesture model"
+  python3 -B test/i18n-catalogs.py >/dev/null || { python3 -B test/i18n-catalogs.py | grep -v '^ok'; fail "plugin string catalogs (test/i18n-catalogs.py)"; }
   node test/back-link.js >/dev/null || { node test/back-link.js | grep -v '^ok'; fail "Back's list (BackLink.js)"; }
   node test/switcher-model.js || fail "recent apps' app names"
   # Our OWL runtime's core: probes against the reference runtime's recorded

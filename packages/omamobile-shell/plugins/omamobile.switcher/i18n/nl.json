@@ -1,0 +1,17 @@
+{
+  "app": "App",
+  "back": "Terug",
+  "cancel": "Annuleren",
+  "clearAll": "Alles sluiten",
+  "closeApps": {
+    "one": "%1 app sluiten?",
+    "other": "%1 apps sluiten?"
+  },
+  "empty": "Geen recente apps",
+  "home": "Start",
+  "ownScreen": "Naar een eigen scherm verplaatsen",
+  "ownScreen.hint": "Scherm niet meer delen",
+  "showWith": "Tonen met…",
+  "showWith.hint": "Het scherm delen met een andere open app",
+  "showWith.none": "Er is geen andere app open"
+}

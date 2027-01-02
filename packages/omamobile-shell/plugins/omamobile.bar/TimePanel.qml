@@ -139,7 +139,7 @@ Panel {
 
         Text {
           id: zoneLabel
-          text: "Time zone"
+          text: root.bar && root.bar.tr ? root.bar.tr("time.zone", "Time zone") : "Time zone"
           textFormat: Text.PlainText
           color: root.bar.foreground
           opacity: 0.6

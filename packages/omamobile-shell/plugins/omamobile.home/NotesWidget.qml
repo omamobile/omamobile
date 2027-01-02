@@ -8,6 +8,8 @@ import qs.Commons as Commons
 // for editing (the home screen's settings sheet, with the keyboard).
 Item {
   id: widget
+  // The home screen's catalog (Home.qml's tr), English without a home.
+  function tr(key, english) { return home ? home.tr(key, english) : english }
 
   property var home: null
   property var entry: null
@@ -18,7 +20,7 @@ Item {
     anchors.fill: parent
     anchors.margins: Style.spacing.xxl
     textFormat: Text.PlainText
-    text: widget.body.length > 0 ? widget.body : "Tap to write a note"
+    text: widget.body.length > 0 ? widget.body : widget.tr("notes.tapToWrite", "Tap to write a note")
     color: widget.home ? (widget.body.length > 0 ? widget.home.foreground : widget.home.dimForeground) : "white"
     font.family: Style.font.family
     font.pixelSize: Style.font.title

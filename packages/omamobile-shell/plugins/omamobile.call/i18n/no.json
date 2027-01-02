@@ -1,0 +1,22 @@
+{
+  "answer": "Svar",
+  "caller.unknown": "Ukjent anroper",
+  "close": "Lukk",
+  "decline": "Avvis",
+  "declineAndSend": "Avvis og send",
+  "emergency.body": "Nødanrop (911, 112) fungerer ikke på denne telefonen ennå. Ha en annen telefon til nødsituasjoner.",
+  "emergency.title": "Nødanrop fungerer ikke ennå",
+  "mute": "Lyd av",
+  "muted": "Lyden er av",
+  "reply": "Svar med SMS",
+  "speaker": "Høyttaler",
+  "state.connected": "Tilkoblet",
+  "state.dialing": "Ringer…",
+  "state.ended": "Anropet er avsluttet",
+  "state.held": "Parkert",
+  "state.incoming": "Innkommende anrop",
+  "state.ringing": "Ringer…",
+  "state.waiting": "Ventende anrop",
+  "swipeHint": "Sveip opp for å svare · ned for å avvise",
+  "unlockToOpen": "Lås opp for å åpne «Phone»"
+}

@@ -11,6 +11,7 @@ Item {
   id: widget
 
   property var home: null
+  function tr(key, english) { return home ? home.tr(key, english) : english }
   property var entry: null
   property bool editing: false
 
@@ -32,7 +33,7 @@ Item {
     anchors.centerIn: parent
     visible: !widget.player
     textFormat: Text.PlainText
-    text: "󰝛  Nothing playing"
+    text: "󰝛  " + widget.tr("media.nothing", "Nothing playing")
     color: widget.dim
     font.family: Style.font.family
     font.pixelSize: Style.font.title

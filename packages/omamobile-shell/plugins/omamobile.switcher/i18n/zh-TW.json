@@ -1,0 +1,16 @@
+{
+  "app": "應用程式",
+  "back": "返回",
+  "cancel": "取消",
+  "clearAll": "全部關閉",
+  "closeApps": {
+    "other": "要關閉 %1 個應用程式嗎？"
+  },
+  "empty": "沒有最近使用的應用程式",
+  "home": "主畫面",
+  "ownScreen": "移到獨立畫面",
+  "ownScreen.hint": "停止分割畫面",
+  "showWith": "一起顯示…",
+  "showWith.hint": "與另一個開啟的應用程式分割畫面",
+  "showWith.none": "沒有其他開啟的應用程式"
+}

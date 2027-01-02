@@ -1,0 +1,13 @@
+{
+  "apps": "Uygulamalar",
+  "ask": "%1 ajanına sor",
+  "chooseAgent": "Ajanınızı seçin",
+  "count": {
+    "one": "%1 uygulama",
+    "other": "%1 uygulama"
+  },
+  "noMatch": "Eşleşen uygulama yok",
+  "pillHint": "Konuşmak için hapı basılı tutun · klavye için iki kez dokunun",
+  "search": "Uygulama ara…",
+  "search.agent": "Uygulama ara veya %1 ajanına sor…"
+}

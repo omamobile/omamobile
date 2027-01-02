@@ -1,0 +1,22 @@
+{
+  "answer": "Rispondi",
+  "caller.unknown": "Chiamante sconosciuto",
+  "close": "Chiudi",
+  "decline": "Rifiuta",
+  "declineAndSend": "Rifiuta e invia",
+  "emergency.body": "Le chiamate di emergenza (911, 112) non funzionano ancora su questo telefono. Tieni un altro telefono per le emergenze.",
+  "emergency.title": "Le chiamate di emergenza non funzionano ancora",
+  "mute": "Disattiva audio",
+  "muted": "Audio disattivato",
+  "reply": "Rispondi con SMS",
+  "speaker": "Vivavoce",
+  "state.connected": "Connesso",
+  "state.dialing": "Chiamata in corso…",
+  "state.ended": "Chiamata terminata",
+  "state.held": "In attesa",
+  "state.incoming": "Chiamata in arrivo",
+  "state.ringing": "Squilla…",
+  "state.waiting": "Avviso di chiamata",
+  "swipeHint": "Scorri in alto per rispondere · in basso per rifiutare",
+  "unlockToOpen": "Sblocca per aprire «Phone»"
+}

@@ -1,0 +1,18 @@
+{
+  "app": "Aplicació",
+  "back": "Enrere",
+  "cancel": "Cancel·la",
+  "clearAll": "Tanca-les totes",
+  "closeApps": {
+    "one": "Vols tancar %1 aplicació?",
+    "many": "Vols tancar %1 aplicacions?",
+    "other": "Vols tancar %1 aplicacions?"
+  },
+  "empty": "No hi ha aplicacions recents",
+  "home": "Inici",
+  "ownScreen": "Mou a una pantalla pròpia",
+  "ownScreen.hint": "Deixa de compartir la pantalla",
+  "showWith": "Mostra amb…",
+  "showWith.hint": "Comparteix la pantalla amb una altra aplicació oberta",
+  "showWith.none": "No hi ha cap altra aplicació oberta"
+}

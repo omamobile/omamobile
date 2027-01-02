@@ -130,15 +130,20 @@ function canPlayPause(player) {
 }
 
 // The label the play/pause button reads out (and its glyph's meaning).
-function playPauseName(player) {
-  return playing(player) ? "Pause" : "Play"
+// tr: the QML's catalog lookup (key, English), as TilesModel.label's.
+function english(key, text) { return text }
+
+function playPauseName(player, tr) {
+  var t = tr || english
+  return playing(player) ? t("media.pause", "Pause") : t("media.play", "Play")
 }
 
 // What a screen reader hears for the card.
-function accessibleName(player) {
+function accessibleName(player, tr) {
   if (!player) return ""
   var parts = [str(player.trackTitle), artist(player), appName(player)].filter(function(p) { return !!p })
-  return (playing(player) ? "Playing: " : "Paused: ") + parts.join(", ")
+  var t = tr || english
+  return (playing(player) ? t("media.playing", "Playing: %1") : t("media.paused", "Paused: %1")).replace("%1", function() { return parts.join(", ") })
 }
 
 // A pattern for omarchy-hyprland-focus-app, which matches window classes

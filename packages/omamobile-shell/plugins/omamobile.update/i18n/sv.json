@@ -1,0 +1,79 @@
+{
+  "auth.password": "Lösenord",
+  "auth.passwordPrompt": "Ange ditt lösenord för att uppdatera",
+  "auth.pin": "PIN-kod",
+  "auth.pinPrompt": "Ange din PIN-kod för att uppdatera",
+  "auth.wrongPassword": "Fel lösenord. Försök igen.",
+  "auth.wrongPin": "Fel PIN-kod. Försök igen.",
+  "battery.charging": "%1 %, laddar",
+  "battery.none": "Inget batteri",
+  "battery.percent": "%1 %",
+  "battery.row": "Batteri: %1",
+  "battery.rowNeeds": "Batteri: %1 (uppdateringar kräver %2 % eller laddaren)",
+  "cancel": "Avbryt",
+  "checkAgain": "Kontrollera igen",
+  "checking": "Söker efter uppdateringar",
+  "checkingBody": "Frågar förråden (det tar några sekunder).",
+  "checkingDots": "Söker efter uppdateringar…",
+  "checkingShort": "Kontrollerar…",
+  "details.hide": {
+    "one": "Dölj detaljer (%1 rad)",
+    "other": "Dölj detaljer (%1 rader)"
+  },
+  "details.show": {
+    "one": "Detaljer (%1 rad)",
+    "other": "Detaljer (%1 rader)"
+  },
+  "done": "Klar",
+  "overview.kernelKeep": "Innehåller kärnpaketet (%1); den här telefonen behåller sin kärna.",
+  "overview.kernelWrite": "Innehåller kärnan (%1): den skrivs till telefonen och en omstart startar den.",
+  "overview.packageUpdates": {
+    "one": "%1 paketuppdatering",
+    "other": "%1 paketuppdateringar"
+  },
+  "overview.packages": {
+    "one": "%1 paket",
+    "other": "%1 paket"
+  },
+  "overview.packagesBody": "Omarchy %1 är kvar; systempaketen uppdateras.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "Från %1, med totalt %2.",
+  "overview.upToDate": "Uppdaterad",
+  "overview.upToDateBody": "Omarchy %1 och dess paket är aktuella.",
+  "patches.applied": {
+    "one": "%1 patch",
+    "other": "%1 patchar"
+  },
+  "patches.failed": "Telefonens patchar kunde inte tillämpas: låsskärmens PIN-knappsats kan saknas. Omarchys egna filer finns kvar. Logg: %1",
+  "patches.failedNamed": "Telefonens patchar kunde inte tillämpas (%1): låsskärmens PIN-knappsats kan saknas. Omarchys egna filer finns kvar. Logg: %2",
+  "patches.never": "Telefonpatchar: inte tillämpade än",
+  "patches.ok": "Telefonpatchar tillämpade: %1",
+  "patches.okUpstream": "Telefonpatchar tillämpade: %1, %2",
+  "patches.other": "Telefonpatchar: %1",
+  "patches.upstream": {
+    "one": "%1 nu en del av Omarchy",
+    "other": "%1 nu en del av Omarchy"
+  },
+  "progress.closeNote": "Du kan stänga det här; uppdateringen fortsätter och det här fönstret kommer tillbaka med resultatet.",
+  "releaseNotes": "Nyheter i Omarchy",
+  "restartNow": "Starta om nu",
+  "result.authFailed": "Fel PIN-kod eller lösenord",
+  "result.current": "Allt är aktuellt.",
+  "result.held": "Hålls kvar för granskning (rör uppstart på en dator): migrering %1",
+  "result.log": "Logg: %1",
+  "result.nothingChanged": "Inget ändrades.",
+  "result.ok": "Uppdaterad",
+  "result.omarchy": "Omarchy %1 till %2. %3",
+  "result.patchesFailed": "Uppdaterad, men telefonpatcharna misslyckades",
+  "result.refused": "Inte uppdaterad",
+  "result.restart": "Uppdaterad: starta om för att slutföra",
+  "result.stopped": "Uppdateringen stoppades",
+  "starting": "Startar",
+  "title": "Omarchy-uppdatering",
+  "update": "Uppdatera",
+  "warning": "Uppdateringen kan inte stoppas när den väl har startat. Håll telefonen på; gränssnittet startar om i slutet.",
+  "overview.notChecked": "Det gick inte att söka efter uppdateringar",
+  "overview.installed": "Omarchy %1 är installerat.",
+  "overview.unfinished": "Den senaste uppdateringen slutfördes inte",
+  "overview.unfinishedBody": "Det finns inga fler paket att uppdatera, men stegen efter dem kanske inte har körts. Uppdatera igen för att köra dem."
+}

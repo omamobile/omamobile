@@ -1,0 +1,14 @@
+{
+  "apps": "Aplicacions",
+  "ask": "Pregunta a %1",
+  "chooseAgent": "Tria el teu agent",
+  "count": {
+    "one": "%1 aplicació",
+    "many": "%1 aplicacions",
+    "other": "%1 aplicacions"
+  },
+  "noMatch": "Cap aplicació coincideix",
+  "pillHint": "Mantén premuda la píndola per parlar · toca dues vegades per al teclat",
+  "search": "Cerca aplicacions…",
+  "search.agent": "Cerca aplicacions o pregunta a %1…"
+}

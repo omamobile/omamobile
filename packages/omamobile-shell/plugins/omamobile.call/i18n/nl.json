@@ -1,0 +1,22 @@
+{
+  "answer": "Opnemen",
+  "caller.unknown": "Onbekende beller",
+  "close": "Sluiten",
+  "decline": "Weigeren",
+  "declineAndSend": "Weigeren en versturen",
+  "emergency.body": "Noodoproepen (911, 112) werken nog niet op deze telefoon. Houd een andere telefoon bij de hand voor noodgevallen.",
+  "emergency.title": "Noodoproepen werken nog niet",
+  "mute": "Dempen",
+  "muted": "Gedempt",
+  "reply": "Antwoorden",
+  "speaker": "Luidspreker",
+  "state.connected": "Verbonden",
+  "state.dialing": "Bellen…",
+  "state.ended": "Oproep beëindigd",
+  "state.held": "In de wacht",
+  "state.incoming": "Inkomende oproep",
+  "state.ringing": "Gaat over…",
+  "state.waiting": "Wisselgesprek",
+  "swipeHint": "Veeg omhoog om op te nemen · omlaag om te weigeren",
+  "unlockToOpen": "Ontgrendel om ‘Phone’ te openen"
+}

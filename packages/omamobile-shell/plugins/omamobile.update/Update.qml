@@ -51,11 +51,18 @@ Item {
   property bool updateAvailable: false
   property string availableText: ""
 
-  readonly property var summary: UpdateModel.overview(info)
-  readonly property var outcome: UpdateModel.resultView(lastResult)
+  readonly property var summary: UpdateModel.overview(info, root.tr, root.trn)
+  readonly property var outcome: UpdateModel.resultView(lastResult, root.tr, root.trn)
   readonly property int touchSize: Math.max(44, Style.space(48))
   readonly property int pad: Style.spacing.panelPadding
   readonly property color foreground: Commons.Color.popups.text
+
+  // The sheet's strings (i18n/<code>.json), in the language Omarchy is set
+  // to. trn: a plural, %1 filled with the count. omamobile-update's own
+  // steps and messages come in English.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+  function trn(key, count) { return strings.tn(key, count).replace("%1", function() { return count }) }
 
   // ---------------------------------------------------------------- host API
 
@@ -138,7 +145,7 @@ Item {
   function followEvents(path) {
     eventsPath = path
     detailLines = []
-    stepText = "Starting"
+    stepText = root.tr("starting", "Starting")
     progressText = ""
     page = "progress"
     tailProc.running = false
@@ -246,7 +253,7 @@ Item {
       if (how === "started" || how === "running") {
         root.refreshStatus()
       } else if (how === "auth-failed") {
-        root.authError = root.digits ? "Wrong PIN. Try again." : "Wrong password. Try again."
+        root.authError = root.digits ? root.tr("auth.wrongPin", "Wrong PIN. Try again.") : root.tr("auth.wrongPassword", "Wrong password. Try again.")
         // Shown here, so the next open doesn't show it again as a result.
         // If the sheet was closed while the PIN was checked, it still does.
         if (root.opened && root.page === "auth") Quickshell.execDetached(UpdateModel.ACK_ARGV)
@@ -383,7 +390,7 @@ Item {
             anchors.right: closeButton.left
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: "Omarchy update"
+            text: root.tr("title", "Omarchy update")
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title
@@ -422,7 +429,7 @@ Item {
             Text {
               width: parent.width
               textFormat: Text.PlainText
-              text: root.checking && !root.info ? "Checking for updates..." : root.summary.title
+              text: root.checking && !root.info ? root.tr("checkingDots", "Checking for updates...") : root.summary.title
               color: root.foreground
               font.family: Style.font.family
               font.pixelSize: Style.font.title
@@ -434,7 +441,7 @@ Item {
               width: parent.width
               visible: text !== ""
               textFormat: Text.PlainText
-              text: root.checking ? "Asking the repositories (this takes a few seconds)." : root.summary.body
+              text: root.checking ? root.tr("checkingBody", "Asking the repositories (this takes a few seconds).") : root.summary.body
               color: root.foreground
               opacity: 0.8
               font.family: Style.font.family
@@ -445,7 +452,7 @@ Item {
             SheetAction {
               width: parent.width
               visible: !!root.info && !!root.info.omarchy_update
-              label: "What's new in Omarchy"
+              label: root.tr("releaseNotes", "What's new in Omarchy")
               onTapped: {
                 Quickshell.execDetached(["omamobile-launch", "url", root.info.release_notes])
                 root.dismiss()
@@ -455,15 +462,17 @@ Item {
             InfoRow {
               width: parent.width
               glyph: root.info && root.info.battery && root.info.battery.charging ? "󰂄" : "󰁹"
-              text: "Battery: " + UpdateModel.batteryText(root.info) +
-                (root.info ? " (updates need " + root.info.min_battery + "% or the charger)" : "")
+              text: root.info
+                ? root.tr("battery.rowNeeds", "Battery: %1 (updates need %2% or the charger)")
+                    .replace("%1", function() { return UpdateModel.batteryText(root.info, root.tr) }).replace("%2", function() { return root.info.min_battery })
+                : root.tr("battery.row", "Battery: %1").replace("%1", function() { return UpdateModel.batteryText(root.info, root.tr) })
               urgent: !!root.info && root.info.battery_ok === false
             }
 
             InfoRow {
               width: parent.width
               glyph: "󰌾"
-              text: UpdateModel.patchesText(root.info ? root.info.patches : null)
+              text: UpdateModel.patchesText(root.info ? root.info.patches : null, root.tr, root.trn)
               urgent: !!root.info && !!root.info.patches && root.info.patches.result === "failed"
             }
 
@@ -484,7 +493,7 @@ Item {
               width: parent.width
               visible: root.summary.canUpdate
               glyph: "󰀦"
-              text: "The update can't be stopped once it starts. Keep the phone on; the shell restarts at the end."
+              text: root.tr("warning", "The update can't be stopped once it starts. Keep the phone on; the shell restarts at the end.")
               foreground: root.foreground
             }
           }
@@ -502,7 +511,7 @@ Item {
 
           SheetAction {
             width: (parent.width - parent.spacing) / 2
-            label: "Update"
+            label: root.tr("update", "Update")
             primary: true
             enabled: root.summary.canUpdate && !root.checking
             onTapped: root.askPin()
@@ -510,7 +519,7 @@ Item {
 
           SheetAction {
             width: (parent.width - parent.spacing) / 2
-            label: root.checking ? "Checking..." : "Check again"
+            label: root.checking ? root.tr("checkingShort", "Checking...") : root.tr("checkAgain", "Check again")
             enabled: !root.checking
             onTapped: root.recheck()
           }
@@ -528,7 +537,7 @@ Item {
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            text: root.digits ? "Enter your PIN to update" : "Enter your password to update"
+            text: root.digits ? root.tr("auth.pinPrompt", "Enter your PIN to update") : root.tr("auth.passwordPrompt", "Enter your password to update")
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.subtitle
@@ -540,7 +549,7 @@ Item {
             width: parent.width
             visible: text !== ""
             textFormat: Text.PlainText
-            text: root.submitting ? "Checking..." : root.authError
+            text: root.submitting ? root.tr("checkingShort", "Checking...") : root.authError
             color: root.submitting ? root.foreground : Commons.Color.urgent
             font.family: Style.font.family
             font.pixelSize: Style.font.body
@@ -561,7 +570,7 @@ Item {
               verticalAlignment: TextInput.AlignVCenter
               font.pixelSize: Style.font.title
               foreground: root.foreground
-              placeholderText: root.digits ? "PIN" : "Password"
+              placeholderText: root.digits ? root.tr("auth.pin", "PIN") : root.tr("auth.password", "Password")
               password: true
               enabled: !root.submitting
               inputMethodHints: root.digits
@@ -594,7 +603,7 @@ Item {
 
             SheetAction {
               width: (parent.width - parent.spacing) / 2
-              label: "Update"
+              label: root.tr("update", "Update")
               primary: true
               enabled: pinField.text.length > 0 && !root.submitting
               onTapped: root.submitPin()
@@ -602,7 +611,7 @@ Item {
 
             SheetAction {
               width: (parent.width - parent.spacing) / 2
-              label: "Cancel"
+              label: root.tr("cancel", "Cancel")
               enabled: !root.submitting
               onTapped: {
                 pinField.text = ""
@@ -669,7 +678,7 @@ Item {
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            text: "You can close this; the update keeps running and this sheet comes back with the result."
+            text: root.tr("progress.closeNote", "You can close this; the update keeps running and this sheet comes back with the result.")
             color: root.foreground
             opacity: 0.6
             font.family: Style.font.family
@@ -733,7 +742,7 @@ Item {
                 required property var modelData
                 width: parent ? parent.width : 0
                 glyph: "󰏤"
-                text: "Held for review (boot-related on a desktop): migration " + String(modelData)
+                text: root.tr("result.held", "Held for review (boot-related on a desktop): migration %1").replace("%1", function() { return String(modelData) })
               }
             }
 
@@ -754,7 +763,7 @@ Item {
               readOnly: true
               selectByMouse: true
               textFormat: TextEdit.PlainText
-              text: "Log: " + root.outcome.log
+              text: root.tr("result.log", "Log: %1").replace("%1", function() { return root.outcome.log })
               color: root.foreground
               opacity: 0.7
               font.family: Style.font.family
@@ -776,7 +785,7 @@ Item {
 
           SheetAction {
             width: root.outcome.restart ? (parent.width - parent.spacing) / 2 : parent.width
-            label: "Done"
+            label: root.tr("done", "Done")
             primary: !root.outcome.restart
             onTapped: root.dismiss()
           }
@@ -784,7 +793,7 @@ Item {
           SheetAction {
             visible: root.outcome.restart
             width: (parent.width - parent.spacing) / 2
-            label: "Restart now"
+            label: root.tr("restartNow", "Restart now")
             primary: true
             onTapped: {
               Quickshell.execDetached(UpdateModel.ACK_ARGV)
@@ -823,7 +832,7 @@ Item {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            label: (root.detailsOpen ? "Hide details" : "Details") + " (" + root.detailLines.length + " lines)"
+            label: (root.detailsOpen ? root.trn("details.hide", root.detailLines.length) : root.trn("details.show", root.detailLines.length))
             onTapped: root.detailsOpen = !root.detailsOpen
           }
 

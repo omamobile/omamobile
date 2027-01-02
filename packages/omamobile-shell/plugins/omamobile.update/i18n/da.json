@@ -1,0 +1,79 @@
+{
+  "auth.password": "Adgangskode",
+  "auth.passwordPrompt": "Indtast din adgangskode for at opdatere",
+  "auth.pin": "Pinkode",
+  "auth.pinPrompt": "Indtast din pinkode for at opdatere",
+  "auth.wrongPassword": "Forkert adgangskode. Prøv igen.",
+  "auth.wrongPin": "Forkert pinkode. Prøv igen.",
+  "battery.charging": "%1 %, oplader",
+  "battery.none": "Intet batteri",
+  "battery.percent": "%1 %",
+  "battery.row": "Batteri: %1",
+  "battery.rowNeeds": "Batteri: %1 (opdateringer kræver %2 % eller opladeren)",
+  "cancel": "Annuller",
+  "checkAgain": "Tjek igen",
+  "checking": "Søger efter opdateringer",
+  "checkingBody": "Spørger pakkearkiverne (det tager et par sekunder).",
+  "checkingDots": "Søger efter opdateringer…",
+  "checkingShort": "Tjekker…",
+  "details.hide": {
+    "one": "Skjul detaljer (%1 linje)",
+    "other": "Skjul detaljer (%1 linjer)"
+  },
+  "details.show": {
+    "one": "Detaljer (%1 linje)",
+    "other": "Detaljer (%1 linjer)"
+  },
+  "done": "Færdig",
+  "overview.kernelKeep": "Indeholder kernepakken (%1); denne telefon beholder sin kerne.",
+  "overview.kernelWrite": "Indeholder kernen (%1): den skrives til telefonen, og en genstart starter den.",
+  "overview.packageUpdates": {
+    "one": "%1 pakkeopdatering",
+    "other": "%1 pakkeopdateringer"
+  },
+  "overview.packages": {
+    "one": "%1 pakke",
+    "other": "%1 pakker"
+  },
+  "overview.packagesBody": "Omarchy %1 bliver; systempakkerne opdateres.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "Fra %1, med i alt %2.",
+  "overview.upToDate": "Opdateret",
+  "overview.upToDateBody": "Omarchy %1 og dets pakker er opdaterede.",
+  "patches.applied": {
+    "one": "%1 patch",
+    "other": "%1 patches"
+  },
+  "patches.failed": "Telefonens patches kunne ikke anvendes: låseskærmens pinkodetastatur mangler måske. Omarchys egne filer er på plads. Log: %1",
+  "patches.failedNamed": "Telefonens patches kunne ikke anvendes (%1): låseskærmens pinkodetastatur mangler måske. Omarchys egne filer er på plads. Log: %2",
+  "patches.never": "Telefonpatches: ikke anvendt endnu",
+  "patches.ok": "Telefonpatches anvendt: %1",
+  "patches.okUpstream": "Telefonpatches anvendt: %1, %2",
+  "patches.other": "Telefonpatches: %1",
+  "patches.upstream": {
+    "one": "%1 nu en del af Omarchy",
+    "other": "%1 nu en del af Omarchy"
+  },
+  "progress.closeNote": "Du kan lukke dette; opdateringen fortsætter, og dette vindue kommer tilbage med resultatet.",
+  "releaseNotes": "Nyt i Omarchy",
+  "restartNow": "Genstart nu",
+  "result.authFailed": "Forkert pinkode eller adgangskode",
+  "result.current": "Alt er opdateret.",
+  "result.held": "Holdt tilbage til gennemgang (vedrører opstart på en computer): migrering %1",
+  "result.log": "Log: %1",
+  "result.nothingChanged": "Intet blev ændret.",
+  "result.ok": "Opdateret",
+  "result.omarchy": "Omarchy %1 til %2. %3",
+  "result.patchesFailed": "Opdateret, men telefonens patches mislykkedes",
+  "result.refused": "Ikke opdateret",
+  "result.restart": "Opdateret: genstart for at afslutte",
+  "result.stopped": "Opdateringen stoppede",
+  "starting": "Starter",
+  "title": "Omarchy-opdatering",
+  "update": "Opdater",
+  "warning": "Opdateringen kan ikke stoppes, når den er startet. Hold telefonen tændt; brugerfladen genstarter til sidst.",
+  "overview.notChecked": "Kunne ikke søge efter opdateringer",
+  "overview.installed": "Omarchy %1 er installeret.",
+  "overview.unfinished": "Den seneste opdatering blev ikke færdig",
+  "overview.unfinishedBody": "Der er ikke flere pakker at opdatere, men trinnene efter dem er måske ikke blevet kørt. Opdater igen for at køre dem."
+}

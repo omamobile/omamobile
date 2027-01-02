@@ -1,0 +1,15 @@
+{
+  "apps": "Aplikacje",
+  "ask": "Zapytaj %1",
+  "chooseAgent": "Wybierz agenta",
+  "count": {
+    "one": "%1 aplikacja",
+    "few": "%1 aplikacje",
+    "many": "%1 aplikacji",
+    "other": "%1 aplikacji"
+  },
+  "noMatch": "Brak pasujących aplikacji",
+  "pillHint": "Przytrzymaj pigułkę, aby mówić · dotknij dwukrotnie, aby otworzyć klawiaturę",
+  "search": "Szukaj aplikacji…",
+  "search.agent": "Szukaj aplikacji lub zapytaj %1…"
+}

@@ -1,0 +1,18 @@
+{
+  "app": "App",
+  "back": "Voltar",
+  "cancel": "Cancelar",
+  "clearAll": "Fechar tudo",
+  "closeApps": {
+    "one": "Fechar %1 app?",
+    "many": "Fechar %1 apps?",
+    "other": "Fechar %1 apps?"
+  },
+  "empty": "Nenhum app recente",
+  "home": "Início",
+  "ownScreen": "Mover para uma tela própria",
+  "ownScreen.hint": "Parar de compartilhar a tela",
+  "showWith": "Mostrar com…",
+  "showWith.hint": "Compartilhar a tela com outro app aberto",
+  "showWith.none": "Nenhum outro app está aberto"
+}

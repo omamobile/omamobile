@@ -14,6 +14,8 @@ import qs.Commons as Commons
 // appears, after a tap, and every 30 s.
 Item {
   id: widget
+  // The home screen's catalog (Home.qml's tr), English without a home.
+  function tr(key, english) { return home ? home.tr(key, english) : english }
 
   property var home: null
   property var entry: null
@@ -25,11 +27,11 @@ Item {
   property bool dnd: false
 
   readonly property var tiles: [
-    { name: "wifi", label: "Wi-Fi", glyph: Networking.wifiEnabled ? "󰖩" : "󰖪", on: Networking.wifiEnabled === true },
-    { name: "bluetooth", label: "Bluetooth", glyph: "󰂯",
+    { name: "wifi", label: widget.tr("toggles.wifi", "Wi-Fi"), glyph: Networking.wifiEnabled ? "󰖩" : "󰖪", on: Networking.wifiEnabled === true },
+    { name: "bluetooth", label: widget.tr("toggles.bluetooth", "Bluetooth"), glyph: "󰂯",
       on: !!Bluetooth.defaultAdapter && Bluetooth.defaultAdapter.enabled === true },
-    { name: "dnd", label: "Silence", glyph: widget.dnd ? "󰂛" : "󰂚", on: widget.dnd },
-    { name: "more", label: "More", glyph: "󰒓", on: false }
+    { name: "dnd", label: widget.tr("toggles.silence", "Silence"), glyph: widget.dnd ? "󰂛" : "󰂚", on: widget.dnd },
+    { name: "more", label: widget.tr("toggles.more", "More"), glyph: "󰒓", on: false }
   ]
 
   function ipc(args) {

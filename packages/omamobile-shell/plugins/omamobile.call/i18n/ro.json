@@ -1,0 +1,22 @@
+{
+  "answer": "Răspunde",
+  "caller.unknown": "Apelant necunoscut",
+  "close": "Închide",
+  "decline": "Respinge",
+  "declineAndSend": "Respinge și trimite",
+  "emergency.body": "Apelurile de urgență (911, 112) încă nu funcționează pe acest telefon. Păstrează alt telefon pentru urgențe.",
+  "emergency.title": "Apelurile de urgență încă nu funcționează",
+  "mute": "Fără sunet",
+  "muted": "Sunet dezactivat",
+  "reply": "Răspunde prin SMS",
+  "speaker": "Difuzor",
+  "state.connected": "Conectat",
+  "state.dialing": "Se apelează…",
+  "state.ended": "Apel încheiat",
+  "state.held": "În așteptare",
+  "state.incoming": "Apel primit",
+  "state.ringing": "Sună…",
+  "state.waiting": "Apel în așteptare",
+  "swipeHint": "Glisează în sus pentru a răspunde · în jos pentru a respinge",
+  "unlockToOpen": "Deblochează pentru a deschide „Phone”"
+}

@@ -400,6 +400,12 @@ Item {
   property int stagesTotal: 20
   property int hintSeq: -1
   property string hint: ""
+
+  // The setup's strings (i18n/<code>.json), in the language Omarchy is set
+  // to. trn: a plural, %1 filled with the count.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+  function trn(key, count) { return strings.tn(key, count).replace("%1", function() { return count }) }
   property bool gotDone: false
 
   readonly property real progress: page === "done" ? 1
@@ -407,7 +413,7 @@ Item {
       ? SensorModel.enrollProgress(sensor.remaining, firstRemaining, secondRemaining)
       : stagesTotal > 0 ? Math.min(1, stagesPassed / stagesTotal) : 0
   readonly property bool touchedOnce: firstRemaining >= 0 || stagesPassed > 0
-  readonly property var stageText: SensorModel.enrollText(touchedOnce, progress)
+  readonly property var stageText: SensorModel.enrollText(touchedOnce, progress, root.tr)
 
   function showEnroll() {
     if (screenOpen && (page === "waiting" || page === "enrolling")) return
@@ -525,9 +531,9 @@ Item {
       if (ev.result === "enroll-stage-passed") {
         stagesPassed++
         hint = ""
-      } else if (SensorModel.retryHint(ev.result) && !(sensor && sensor.seq > hintSeq)) {
+      } else if (SensorModel.retryHint(ev.result, root.tr) && !(sensor && sensor.seq > hintSeq)) {
         // the bridge's own hint is finer; this one only when it has none
-        hint = SensorModel.retryHint(ev.result)
+        hint = SensorModel.retryHint(ev.result, root.tr)
       }
     } else if (ev.event === "done") {
       gotDone = true
@@ -539,14 +545,14 @@ Item {
         screenOpen = false
         page = "intro"
       } else {
-        fail(SensorModel.failureText(ev.result, "", sensor, baseSeq))
+        fail(SensorModel.failureText(ev.result, "", sensor, baseSeq, root.tr))
       }
     } else if (ev.event === "error") {
       gotDone = true
       authPending = false
       if (ev.kind === "no-device") sensorAvailable = false
       if (userCanceled) { screenOpen = false; page = "intro" }
-      else fail(SensorModel.failureText("", ev.kind, sensor, baseSeq))
+      else fail(SensorModel.failureText("", ev.kind, sensor, baseSeq, root.tr))
     } else if (ev.event === "deleted") {
       authPending = false
       enrolledFingers = []
@@ -565,7 +571,7 @@ Item {
       hintSeq = sensor.seq
       if (sensor.acquired === 1) hint = ""          // GOOD: the stage's own words
       else {
-        var h = SensorModel.acquiredHint(sensor.acquired)
+        var h = SensorModel.acquiredHint(sensor.acquired, root.tr)
         if (h) hint = h
       }
     }
@@ -582,7 +588,7 @@ Item {
       if (root.gotDone) return
       if (root.userCanceled) { root.screenOpen = false; root.page = "intro"; return }
       if (root.screenOpen && (root.page === "waiting" || root.page === "enrolling"))
-        root.fail("Fingerprint setup stopped unexpectedly. Try again")
+        root.fail(root.tr("error.stopped", "Fingerprint setup stopped unexpectedly. Try again"))
     }
   }
 
@@ -662,11 +668,11 @@ Item {
           font.family: Style.font.family
           font.pixelSize: Style.font.displayLarge
           font.bold: true
-          text: root.page === "intro" ? "Fingerprint unlock"
-            : root.page === "waiting" ? "Getting ready"
+          text: root.page === "intro" ? root.tr("title.intro", "Fingerprint unlock")
+            : root.page === "waiting" ? root.tr("title.waiting", "Getting ready")
             : root.page === "enrolling" ? root.stageText.title
-            : root.page === "done" ? "Fingerprint added"
-            : "Couldn't add the fingerprint"
+            : root.page === "done" ? root.tr("title.done", "Fingerprint added")
+            : root.tr("title.failed", "Couldn't add the fingerprint")
         }
 
         Text {
@@ -678,16 +684,15 @@ Item {
           font.pixelSize: Style.font.subtitle
           lineHeight: 1.15
           text: root.page === "intro"
-            ? "Unlock the phone, and approve sudo and other prompts, with a touch. The sensor is under the screen, inside the circle below.\n\n"
-              + (!root.sensorAvailable ? "No fingerprint sensor is available. Is omamobile-fp running?"
+            ? root.tr("intro.body", "Unlock the phone, and approve sudo and other prompts, with a touch. The sensor is under the screen, inside the circle below.") + "\n\n"
+              + (!root.sensorAvailable ? root.tr("intro.noSensor", "No fingerprint sensor is available. Is omamobile-fp running?")
                  : !root.fingersKnown ? ""
-                 : root.enrolledFingers.length === 0 ? "No fingerprints added yet."
-                 : root.enrolledFingers.length === 1 ? "1 fingerprint added."
-                 : root.enrolledFingers.length + " fingerprints added.")
-            : root.page === "waiting" ? "If asked, confirm with your password first."
+                 : root.enrolledFingers.length === 0 ? root.tr("intro.none", "No fingerprints added yet.")
+                 : root.trn("intro.added", root.enrolledFingers.length))
+            : root.page === "waiting" ? root.tr("waiting.body", "If asked, confirm with your password first.")
             : root.page === "enrolling" ? root.stageText.body
             : root.page === "done"
-              ? "Your " + SensorModel.fingerLabel(root.addedFinger) + " can now unlock the phone. Touch the sensor when you see the fingerprint icon."
+              ? root.tr("done.body", "Your %1 can now unlock the phone. Touch the sensor when you see the fingerprint icon.").replace("%1", function() { return SensorModel.fingerLabel(root.addedFinger, root.tr) })
             : root.failure
         }
 
@@ -798,7 +803,7 @@ Item {
           visible: root.page === "intro" && root.enrolledFingers.length > 0
           enabled: !root.deleting
           danger: true
-          label: root.deleting ? "Deleting…" : "Delete all fingerprints"
+          label: root.deleting ? root.tr("deleting", "Deleting…") : root.tr("deleteAll", "Delete all fingerprints")
           onTapped: { root.deleting = true; root.authPending = true; deleteProc.running = true }
         }
 
@@ -809,7 +814,7 @@ Item {
 
           FpButton {
             width: root.page === "waiting" || root.page === "enrolling" ? parent.width : parent.half
-            label: root.page === "done" ? "Add another" : "Cancel"
+            label: root.page === "done" ? root.tr("addAnother", "Add another") : root.tr("cancel", "Cancel")
             onTapped: root.page === "done" ? root.startEnroll() : root.cancelEnroll()
           }
 
@@ -818,7 +823,7 @@ Item {
             visible: root.page === "intro" || root.page === "done" || root.page === "error"
             enabled: root.page !== "intro" || root.sensorAvailable
             primary: true
-            label: root.page === "intro" ? "Start" : root.page === "done" ? "Done" : "Try again"
+            label: root.page === "intro" ? root.tr("start", "Start") : root.page === "done" ? root.tr("done", "Done") : root.tr("tryAgain", "Try again")
             onTapped: root.page === "done" ? root.closeScreen() : root.startEnroll()
           }
         }

@@ -1,0 +1,13 @@
+{
+  "apps": "Apper",
+  "ask": "Spør %1",
+  "chooseAgent": "Velg agenten din",
+  "count": {
+    "one": "%1 app",
+    "other": "%1 apper"
+  },
+  "noMatch": "Ingen apper samsvarer",
+  "pillHint": "Hold pillen for å snakke · trykk to ganger for tastaturet",
+  "search": "Søk etter apper…",
+  "search.agent": "Søk etter apper, eller spør %1…"
+}

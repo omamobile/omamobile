@@ -89,7 +89,16 @@ function cleanTranscript(text) {
   return String(text || "").replace(/\s+/g, " ").trim()
 }
 
+// tr(key, English) looks a string up in the voice plugin's catalog (i18n/);
+// the node tests pass none and get the English.
+function english(key, text) { return text }
+
 var NOTHING_HEARD = "Didn't catch that. Try again, a little closer to the phone."
+
+function nothingHeard(tr) {
+  var t = tr || english
+  return t("error.nothingHeard", NOTHING_HEARD)
+}
 
 // Push-to-talk: does letting go stop the recording? Not when the finger
 // let go within HOLD_MS of listening starting (a press: it keeps
@@ -129,47 +138,53 @@ function destinations(appOnScreen, agentInFront) {
   return list.concat(["copy", "search"])
 }
 
-function agentLabel(agentName) {
-  return agentName || "your agent"
+function agentLabel(agentName, tr) {
+  var t = tr || english
+  return agentName || t("agent.yours", "your agent")
 }
 
 // The chip's words, the list's second column, and the primary button's verb.
-function destinationLabel(dest, agentName) {
+function destinationLabel(dest, agentName, tr) {
+  var t = tr || english
   switch (dest) {
-  case "type": return "Type here"
-  case "agent": return "Send to " + agentLabel(agentName)
-  case "ask": return "Ask " + agentLabel(agentName)
-  case "copy": return "Copy to clipboard"
-  case "search": return "Search apps"
+  case "type": return t("dest.type", "Type here")
+  case "agent": return t("dest.agent", "Send to %1").replace("%1", function() { return agentLabel(agentName, tr) })
+  case "ask": return t("dest.ask", "Ask %1").replace("%1", function() { return agentLabel(agentName, tr) })
+  case "copy": return t("dest.copy", "Copy to clipboard")
+  case "search": return t("dest.search", "Search apps")
   default: return ""
   }
 }
 
-function destinationNote(dest) {
+function destinationNote(dest, tr) {
+  var t = tr || english
   switch (dest) {
-  case "type": return "into the focused field"
-  case "agent": return "prompt, then Enter"
-  case "ask": return "new prompt"
-  case "copy": return "paste anywhere"
-  case "search": return "launcher"
+  case "type": return t("dest.type.note", "into the focused field")
+  case "agent": return t("dest.agent.note", "prompt, then Enter")
+  case "ask": return t("dest.ask.note", "new prompt")
+  case "copy": return t("dest.copy.note", "paste anywhere")
+  case "search": return t("dest.search.note", "launcher")
   default: return ""
   }
 }
 
-function doneVerb(dest) {
+// (Array.map hands its index as the second argument: only a function is a tr.)
+function doneVerb(dest, tr) {
+  var t = typeof tr === "function" ? tr : english
   switch (dest) {
-  case "type": return "type it"
-  case "agent": return "send"
-  case "ask": return "ask"
-  case "copy": return "copy"
-  case "search": return "search"
-  default: return "done"
+  case "type": return t("verb.type", "type it")
+  case "agent": return t("verb.agent", "send")
+  case "ask": return t("verb.ask", "ask")
+  case "copy": return t("verb.copy", "copy")
+  case "search": return t("verb.search", "search")
+  default: return t("verb.done", "done")
   }
 }
 
 // The line under the meter, for the one destination that acts on its own.
-function destinationHint(dest) {
-  return dest === "agent" ? "Types what you say into the prompt and presses Enter." : ""
+function destinationHint(dest, tr) {
+  var t = tr || english
+  return dest === "agent" ? t("dest.agent.hint", "Types what you say into the prompt and presses Enter.") : ""
 }
 
 // How the transcript is delivered once it is text: an argv to run, or
@@ -193,9 +208,9 @@ function deliveryArgv(dest, text) {
 // to the result step (or straight to the agent with the check off), the
 // rest deliver at once; the bar shows the final words for a moment in the
 // preview's place (delivered), then closes.
-function afterRead(dest, text, confirmAsk) {
+function afterRead(dest, text, confirmAsk, tr) {
   var t = cleanTranscript(text)
-  if (!t) return { phase: "error", text: "", error: NOTHING_HEARD, argv: null, send: false }
+  if (!t) return { phase: "error", text: "", error: nothingHeard(tr), argv: null, send: false }
   if (dest === "ask") {
     if (confirmAsk === false) return { phase: "delivered", text: t, error: "", argv: null, send: true }
     return { phase: "result", text: t, error: "", argv: null, send: false }
@@ -253,8 +268,11 @@ function liveLine(phase, partial, finalText) {
 // The result step's warning: Omarchy starts every agent unattended (Claude
 // Code with --permission-mode auto, and the like), so a misheard prompt is
 // acted on without another question.
-function permissionText(agentName) {
-  return (agentName || "Your agent") + " runs with full permissions on this phone. Check the words before it starts."
+function permissionText(agentName, tr) {
+  var t = tr || english
+  return agentName
+    ? t("permission.named", "%1 runs with full permissions on this phone. Check the words before it starts.").replace("%1", function() { return agentName })
+    : t("permission", "Your agent runs with full permissions on this phone. Check the words before it starts.")
 }
 
 // ---------------------------------------------------------------- the bar's words
@@ -269,19 +287,22 @@ function clock(seconds) {
 
 // The time at the top right: elapsed, and the cap (max, in seconds) once it
 // is near.
-function elapsedText(seconds, max) {
+function elapsedText(seconds, max, tr) {
+  var t = tr || english
   var cap = Math.max(1, Math.floor(Number(max) || MAX_SECONDS))
   var s = Math.max(0, Math.floor(Number(seconds) || 0))
-  if (s >= cap - 10) return clock(Math.min(s, cap)) + " · stops at " + clock(cap)
+  if (s >= cap - 10)
+    return t("elapsed.cap", "%1 · stops at %2").replace("%1", function() { return clock(Math.min(s, cap)) }).replace("%2", function() { return clock(cap) })
   return clock(s)
 }
 
 // The word beside the meter.
-function statusText(phase) {
+function statusText(phase, tr) {
+  var t = tr || english
   switch (phase) {
-  case "starting": return "starting"
-  case "listening": return "listening"
-  case "transcribing": return "transcribing"
+  case "starting": return t("status.starting", "starting")
+  case "listening": return t("status.listening", "listening")
+  case "transcribing": return t("status.transcribing", "transcribing")
   default: return ""
   }
 }
@@ -433,11 +454,14 @@ function configMaxSeconds(text) {
 
 // The rows of "Longest recording": each cap, its words, and whether it is
 // the one in use.
-function durationRows(current) {
+function englishN(key, n, one, other) { return (n === 1 ? one : other).replace("%1", function() { return n }) }
+
+function durationRows(current, tr, trn) {
+  var t = tr || english, tn = trn || englishN
   return DURATIONS.map(function(s) {
     var min = s / 60
-    return { seconds: s, name: min + (min === 1 ? " minute" : " minutes"),
-             line: s === MAX_SECONDS ? "Omarchy's default" : "a longer wait for the text after Done",
+    return { seconds: s, name: tn("duration.minutes", min, "%1 minute", "%1 minutes"),
+             line: s === MAX_SECONDS ? t("duration.default", "Omarchy's default") : t("duration.longer", "a longer wait for the text after Done"),
              chosen: s === current }
   })
 }
@@ -459,13 +483,25 @@ function installedModels(listing) {
 }
 
 // Each model's row: chosen, downloaded, and its line under the name.
-function modelRows(current, installed) {
+// A model's name and note in the catalog's words.
+function modelWords(id, m, t) {
+  switch (id) {
+  case "tiny.en": return { name: t("model.tiny", "Fast"), note: t("model.tiny.note", "quickest, rougher") }
+  case "base.en": return { name: t("model.base", "Balanced"), note: t("model.base.note", "the default") }
+  case "small.en": return { name: t("model.small", "Accurate"), note: t("model.small.note", "slower") }
+  }
+  return { name: m.name, note: m.note }
+}
+
+function modelRows(current, installed, tr) {
+  var t = tr || english
   var have = installed || []
   return MODELS.map(function(m) {
     var downloaded = have.indexOf(m.id) >= 0
+    var words = modelWords(m.id, m, t)
     return {
-      id: m.id, name: m.name, chosen: m.id === current, downloaded: downloaded, size: m.size,
-      line: m.detail + " · " + m.size + " · " + (downloaded ? m.note : "download")
+      id: m.id, name: words.name, chosen: m.id === current, downloaded: downloaded, size: m.size,
+      line: m.detail + " · " + m.size + " · " + (downloaded ? words.note : t("model.download", "download"))
     }
   })
 }
@@ -507,7 +543,7 @@ function ticks(was, now) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = {
+  module.exports = { english: english, englishN: englishN, nothingHeard: nothingHeard,
     VOXTYPE: VOXTYPE, MAX_SECONDS: MAX_SECONDS, DURATIONS: DURATIONS, TRANSCRIPT_NAME: TRANSCRIPT_NAME, HOLD_MS: HOLD_MS,
     LEVEL_BARS: LEVEL_BARS, STOP_ARGV: STOP_ARGV, CANCEL_ARGV: CANCEL_ARGV, NOTHING_HEARD: NOTHING_HEARD,
     startArgv: startArgv, transcriptPath: transcriptPath, voxState: voxState, step: step,

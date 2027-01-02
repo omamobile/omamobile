@@ -1,0 +1,16 @@
+{
+  "app": "应用",
+  "back": "返回",
+  "cancel": "取消",
+  "clearAll": "全部关闭",
+  "closeApps": {
+    "other": "要关闭 %1 个应用吗？"
+  },
+  "empty": "没有最近使用的应用",
+  "home": "主屏幕",
+  "ownScreen": "移到单独的屏幕",
+  "ownScreen.hint": "停止分屏",
+  "showWith": "一起显示…",
+  "showWith.hint": "与另一个打开的应用分屏",
+  "showWith.none": "没有其他打开的应用"
+}

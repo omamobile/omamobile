@@ -1,0 +1,13 @@
+{
+  "apps": "Apps",
+  "ask": "%1 vragen",
+  "chooseAgent": "Kies je agent",
+  "count": {
+    "one": "%1 app",
+    "other": "%1 apps"
+  },
+  "noMatch": "Geen apps gevonden",
+  "pillHint": "Houd de pil vast om te praten · tik twee keer voor het toetsenbord",
+  "search": "Apps zoeken…",
+  "search.agent": "Apps zoeken of %1 vragen…"
+}

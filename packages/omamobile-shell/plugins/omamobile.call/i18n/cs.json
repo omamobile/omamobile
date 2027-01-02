@@ -1,0 +1,22 @@
+{
+  "answer": "Přijmout",
+  "caller.unknown": "Neznámý volající",
+  "close": "Zavřít",
+  "decline": "Odmítnout",
+  "declineAndSend": "Odmítnout a odeslat",
+  "emergency.body": "Tísňová volání (911, 112) na tomto telefonu zatím nefungují. Mějte pro nouzové situace jiný telefon.",
+  "emergency.title": "Tísňová volání zatím nefungují",
+  "mute": "Ztlumit",
+  "muted": "Ztlumeno",
+  "reply": "Odpovědět",
+  "speaker": "Reproduktor",
+  "state.connected": "Spojeno",
+  "state.dialing": "Volání…",
+  "state.ended": "Hovor ukončen",
+  "state.held": "Přidrženo",
+  "state.incoming": "Příchozí hovor",
+  "state.ringing": "Vyzvání…",
+  "state.waiting": "Čekající hovor",
+  "swipeHint": "Přejeďte nahoru pro přijetí · dolů pro odmítnutí",
+  "unlockToOpen": "Odemkněte pro otevření „Phone“"
+}

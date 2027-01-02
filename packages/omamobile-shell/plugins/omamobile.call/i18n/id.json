@@ -1,0 +1,22 @@
+{
+  "answer": "Jawab",
+  "caller.unknown": "Penelepon tidak dikenal",
+  "close": "Tutup",
+  "decline": "Tolak",
+  "declineAndSend": "Tolak dan kirim",
+  "emergency.body": "Panggilan darurat (911, 112) belum berfungsi di ponsel ini. Siapkan ponsel lain untuk keadaan darurat.",
+  "emergency.title": "Panggilan darurat belum berfungsi",
+  "mute": "Bisukan",
+  "muted": "Dibisukan",
+  "reply": "Balas dengan SMS",
+  "speaker": "Speaker",
+  "state.connected": "Tersambung",
+  "state.dialing": "Memanggil…",
+  "state.ended": "Panggilan berakhir",
+  "state.held": "Ditahan",
+  "state.incoming": "Panggilan masuk",
+  "state.ringing": "Berdering…",
+  "state.waiting": "Panggilan menunggu",
+  "swipeHint": "Geser ke atas untuk menjawab · ke bawah untuk menolak",
+  "unlockToOpen": "Buka kunci untuk membuka \"Phone\""
+}

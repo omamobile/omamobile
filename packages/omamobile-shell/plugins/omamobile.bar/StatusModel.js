@@ -94,7 +94,11 @@ function parseCell(line) {
 
 // The call chip: the elapsed time of the call in progress, "" for none.
 // Calls as bin/omamobile-call-watch reports them.
-function callChip(line, nowMs) {
+// tr(key, English) looks a string up in the bar's catalog (i18n/); the node
+// tests pass none and get the English.
+function english(key, text) { return text }
+
+function callChip(line, nowMs, tr) {
   var v
   try { v = JSON.parse(String(line || "")) } catch (e) { return null }
   if (!v || !v.agent || !Array.isArray(v.calls)) return ""
@@ -104,7 +108,8 @@ function callChip(line, nowMs) {
       var c = v.calls[i]
       if (!c || c.state !== order[o]) continue
       if (c.state === "active" && Number(c.answeredMs) > 0) return elapsed(nowMs - Number(c.answeredMs))
-      return c.state === "held" ? "On hold" : "Calling"
+      var t = tr || english
+      return c.state === "held" ? t("call.held", "On hold") : t("call.calling", "Calling")
     }
   return ""
 }

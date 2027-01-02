@@ -21,6 +21,10 @@ Item {
 
   // KeyboardModel.parseListing's result (null: nothing loaded yet).
   property var listing: null
+
+  // The sheet's strings (i18n/<code>.json), in the language Omarchy is set to.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
   // 0 hidden .. 1 shown: the card slides up from the bottom edge.
   property real reveal: 1
   // "languages" or "add"
@@ -34,7 +38,7 @@ Item {
   readonly property bool wide: width > height
   // TOUCH-PLAN: rows at least 48 logical px, taller with a larger font
   readonly property int rowHeight: Math.max(56, Style.space(56))
-  readonly property var rows: sheet.page === "add" ? KeyboardModel.addRows(sheet.listing) : KeyboardModel.languageRows(sheet.listing)
+  readonly property var rows: sheet.page === "add" ? KeyboardModel.addRows(sheet.listing) : KeyboardModel.languageRows(sheet.listing, sheet.tr)
 
   function reset() { page = "languages"; swipe.offset = 0 }
 
@@ -137,7 +141,7 @@ Item {
           anchors.verticalCenter: parent.verticalCenter
           anchors.verticalCenterOffset: 3
           textFormat: Text.PlainText
-          text: sheet.page === "add" ? "Add a language" : "Keyboard language"
+          text: sheet.page === "add" ? sheet.tr("add", "Add a language") : sheet.tr("title", "Keyboard language")
           color: sheet.foreground
           font.family: Style.font.family
           font.pixelSize: Style.font.heading

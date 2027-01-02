@@ -41,6 +41,11 @@ Item {
   // OSD place themselves clear of the bar with these).
   readonly property bool barHidden: false
   readonly property string position: "top"
+
+  // The bar's strings (i18n/<code>.json), in the language Omarchy is set
+  // to; its time and mobile network cards look theirs up here.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
   readonly property bool vertical: false
   readonly property string fontFamily: Style.font.family
   // A phone status bar is a touch target, and the Pixel's camera cutout sits
@@ -196,7 +201,7 @@ Item {
   // the waking, name-holding copy).
   property string callLine: ""
   property double nowMs: Date.now()
-  readonly property string callChip: StatusModel.callChip(callLine, nowMs) || ""
+  readonly property string callChip: StatusModel.callChip(callLine, nowMs, root.tr) || ""
 
   Process {
     id: callWatch

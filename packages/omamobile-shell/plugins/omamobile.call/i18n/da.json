@@ -1,0 +1,22 @@
+{
+  "answer": "Besvar",
+  "caller.unknown": "Ukendt opkalder",
+  "close": "Luk",
+  "decline": "Afvis",
+  "declineAndSend": "Afvis og send",
+  "emergency.body": "Nødopkald (911, 112) virker endnu ikke på denne telefon. Hav en anden telefon til nødsituationer.",
+  "emergency.title": "Nødopkald virker endnu ikke",
+  "mute": "Slå lyd fra",
+  "muted": "Lyd slået fra",
+  "reply": "Svar med sms",
+  "speaker": "Højttaler",
+  "state.connected": "Forbundet",
+  "state.dialing": "Ringer op…",
+  "state.ended": "Opkaldet er afsluttet",
+  "state.held": "Parkeret",
+  "state.incoming": "Indgående opkald",
+  "state.ringing": "Ringer…",
+  "state.waiting": "Ventende opkald",
+  "swipeHint": "Stryg op for at besvare · ned for at afvise",
+  "unlockToOpen": "Lås op for at åbne \"Phone\""
+}

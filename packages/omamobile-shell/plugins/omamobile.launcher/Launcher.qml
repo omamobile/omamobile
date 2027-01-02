@@ -35,6 +35,13 @@ Item {
   property var shell: null
   property var manifest: null
 
+  // The launcher's strings (i18n/<code>.json), in the language Omarchy is
+  // set to. trn: a plural, %1 filled with the count. App names come from
+  // their desktop files.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+  function trn(key, count) { return strings.tn(key, count).replace("%1", function() { return count }) }
+
   readonly property string pluginId: (manifest && manifest.id) || "omamobile.launcher"
   readonly property var appLibrary: shell && shell.appLibrary ? shell.appLibrary : localLibrary.item
 
@@ -468,7 +475,7 @@ Item {
           anchors.fill: parent
           anchors.margins: Style.spacing.xxl
           anchors.bottomMargin: root.dockBottomMargin
-          placeholder: (root.hasAgent ? "Search apps or ask " + root.agentName + "…" : "Search apps…")
+          placeholder: (root.hasAgent ? root.tr("search.agent", "Search apps or ask %1…").replace("%1", function() { return root.agentName }) : root.tr("search", "Search apps…"))
           onTapped: root.expand()
           // Hold: the voice bar, as a hold on the pill over an app.
           onHeld: root.voiceHold()
@@ -635,7 +642,7 @@ Item {
   // omamobile-setup-user's steps), and `ensure` claims it atomically, so the
   // toast shows once even with two screens or two shells. A new marker for
   // 0.2.61: the earlier tips named the buttons and gestures this replaced.
-  readonly property string pillHintText: "Hold the pill to talk · double-tap for the keyboard"
+  readonly property string pillHintText: root.tr("pillHint", "Hold the pill to talk · double-tap for the keyboard")
   function pillHint() {
     Quickshell.execDetached(["sh", "-c", "omarchy-done ensure omamobile-pill-hint && exec omarchy-notification-send -g \"$2\" \"$1\"",
                              "sh", root.pillHintText, String.fromCodePoint(0xF036C)])
@@ -902,7 +909,7 @@ Item {
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: root.hasQuery ? (root.apps.length === 1 ? "1 app" : root.apps.length + " apps") : "Apps"
+          text: root.hasQuery ? root.trn("count", root.apps.length) : root.tr("apps", "Apps")
           color: Qt.darker(root.foreground, 1.4)
           font.family: Style.font.family
           font.pixelSize: Style.font.subtitle
@@ -976,7 +983,7 @@ Item {
         anchors.centerIn: grid
         visible: root.hasQuery && root.apps.length === 0
         textFormat: Text.PlainText
-        text: "No apps match"
+        text: root.tr("noMatch", "No apps match")
         color: Qt.darker(root.foreground, 1.6)
         font.family: Style.font.family
         font.pixelSize: Style.font.body
@@ -1041,7 +1048,7 @@ Item {
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            text: root.hasAgent ? "Ask " + root.agentName : "Choose your agent"
+            text: root.hasAgent ? root.tr("ask", "Ask %1").replace("%1", function() { return root.agentName }) : root.tr("chooseAgent", "Choose your agent")
             color: root.promptMode ? Commons.Color.menu.selectedText : root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.subtitle
@@ -1099,7 +1106,7 @@ Item {
           verticalAlignment: TextInput.AlignVCenter
           font.pixelSize: Style.font.title
           leftPadding: Style.spacing.controlPaddingX + Style.font.iconLarge + Style.spacing.xl
-          placeholderText: (root.hasAgent ? "Search apps or ask " + root.agentName + "…" : "Search apps…")
+          placeholderText: (root.hasAgent ? root.tr("search.agent", "Search apps or ask %1…").replace("%1", function() { return root.agentName }) : root.tr("search", "Search apps…"))
           foreground: root.foreground
           text: root.query
           onTextEdited: root.query = text

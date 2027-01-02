@@ -91,7 +91,7 @@ Item {
     onPressAndHold: function(mouse) { mouse.accepted = true }
     onClicked: {
       if (!tile.home) return
-      if (tile.missing) tile.home.flash("Not installed: hold to edit")
+      if (tile.missing) tile.home.flash(tile.home.tr("home.notInstalled", "Not installed: hold to edit"))
       else tile.home.launch(tile.entry.app)
     }
   }

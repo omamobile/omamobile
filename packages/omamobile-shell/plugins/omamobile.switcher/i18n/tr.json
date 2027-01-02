@@ -1,0 +1,17 @@
+{
+  "app": "Uygulama",
+  "back": "Geri",
+  "cancel": "İptal",
+  "clearAll": "Tümünü kapat",
+  "closeApps": {
+    "one": "%1 uygulama kapatılsın mı?",
+    "other": "%1 uygulama kapatılsın mı?"
+  },
+  "empty": "Yakın zamanda kullanılan uygulama yok",
+  "home": "Ana ekran",
+  "ownScreen": "Kendi ekranına taşı",
+  "ownScreen.hint": "Ekranı paylaşmayı durdur",
+  "showWith": "Şununla göster…",
+  "showWith.hint": "Ekranı başka bir açık uygulamayla paylaş",
+  "showWith.none": "Başka açık uygulama yok"
+}

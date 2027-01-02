@@ -97,12 +97,17 @@ function mode(state, locked, folded) {
   return "none"
 }
 
+// tr(key, English) looks a string up in the call plugin's catalog (i18n/);
+// the node tests pass none and get the English.
+function english(key, text) { return text }
+
 // The caller as shown: the contact's name, else the number, else "Unknown".
-function title(call) {
+function title(call, tr) {
   if (!call) return ""
   if (call.name) return call.name
   if (call.number) return formatNumber(call.number)
-  return "Unknown caller"
+  var t = tr || english
+  return t("caller.unknown", "Unknown caller")
 }
 
 // The line under the title: the number when a name is shown.
@@ -135,16 +140,17 @@ function initials(call) {
 
 // The state line: "Incoming call", "Call waiting", "Calling…", "On hold",
 // or the elapsed time of an answered call.
-function stateLabel(call, nowMs) {
+function stateLabel(call, nowMs, tr) {
   if (!call) return ""
+  var t = tr || english
   switch (call.state) {
-  case "ringing-in": return "Incoming call"
-  case "waiting": return "Call waiting"
-  case "dialing": return "Calling…"
-  case "ringing-out": return "Ringing…"
-  case "held": return "On hold"
-  case "active": return call.answeredMs > 0 ? duration(nowMs - call.answeredMs) : "Connected"
-  case "terminated": return "Call ended"
+  case "ringing-in": return t("state.incoming", "Incoming call")
+  case "waiting": return t("state.waiting", "Call waiting")
+  case "dialing": return t("state.dialing", "Calling…")
+  case "ringing-out": return t("state.ringing", "Ringing…")
+  case "held": return t("state.held", "On hold")
+  case "active": return call.answeredMs > 0 ? duration(nowMs - call.answeredMs) : t("state.connected", "Connected")
+  case "terminated": return t("state.ended", "Call ended")
   }
   return ""
 }
@@ -195,7 +201,7 @@ function swipeResult(fraction, threshold) {
 
 if (typeof module !== "undefined") {
   module.exports = {
-    PHONE_NAME: PHONE_NAME, PHONE_PATH: PHONE_PATH, MESSAGES_NAME: MESSAGES_NAME,
+    english: english, PHONE_NAME: PHONE_NAME, PHONE_PATH: PHONE_PATH, MESSAGES_NAME: MESSAGES_NAME,
     emptyState: emptyState, parseLine: parseLine, isRinging: isRinging, isLive: isLive,
     ringing: ringing, current: current, mode: mode, title: title, subtitle: subtitle,
     formatNumber: formatNumber, initials: initials, stateLabel: stateLabel, duration: duration,

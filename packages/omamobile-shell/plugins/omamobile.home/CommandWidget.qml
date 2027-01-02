@@ -14,6 +14,8 @@ import "Readable.js" as Readable
 // only from the user's own home.json; the widget runs nothing by default.
 Item {
   id: widget
+  // The home screen's catalog (Home.qml's tr), English without a home.
+  function tr(key, english) { return home ? home.tr(key, english) : english }
 
   property var home: null
   property var entry: null
@@ -82,7 +84,7 @@ Item {
       height: parent.height - (titleText.visible ? titleText.height + parent.spacing : 0)
       textFormat: Text.PlainText
       text: widget.body.length > 0 ? widget.body
-        : (widget.command ? "…" : "Tap to set text or a command")
+        : (widget.command ? "…" : widget.tr("command.tapToSet", "Tap to set text or a command"))
       color: widget.body.length > 0 ? widget.fg : widget.dim
       font.family: Style.font.family
       font.pixelSize: widget.command ? Style.font.body : Style.font.title

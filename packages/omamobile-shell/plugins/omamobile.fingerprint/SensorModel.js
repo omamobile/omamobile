@@ -78,86 +78,101 @@ function enrollStage(progress) {
 
 // android.hardware.biometrics.fingerprint.AcquiredInfo -> what to tell the
 // user, or "" for nothing new (GOOD and START keep the stage's own words).
-function acquiredHint(code) {
+// tr(key, English) looks a string up in the setup's catalog (i18n/); the
+// node tests pass none and get the English.
+function english(key, text) { return text }
+
+function acquiredHint(code, tr) {
+  var t = tr || english
   switch (Number(code)) {
-  case 2: case 3: return "Press your whole finger on the sensor"
-  case 4: return "Clean the screen over the sensor, then try again"
-  case 5: return "Finger moved too slowly. Try again"
-  case 6: return "Finger moved too fast. Try again"
-  case 8: case 12: return "Keep your finger still"
-  case 9: return "Couldn't see your finger. Press it flat on the sensor"
-  case 10: return "Too bright. Shade the screen from strong light"
-  case 11: return "Move your finger slightly each time"
-  case 13: return "Lifted too soon. Hold your finger on the sensor a moment longer"
+  case 2: case 3: return t("hint.wholeFinger", "Press your whole finger on the sensor")
+  case 4: return t("hint.clean", "Clean the screen over the sensor, then try again")
+  case 5: return t("hint.tooSlow", "Finger moved too slowly. Try again")
+  case 6: return t("hint.tooFast", "Finger moved too fast. Try again")
+  case 8: case 12: return t("hint.still", "Keep your finger still")
+  case 9: return t("hint.notSeen", "Couldn't see your finger. Press it flat on the sensor")
+  case 10: return t("hint.tooBright", "Too bright. Shade the screen from strong light")
+  case 11: return t("hint.move", "Move your finger slightly each time")
+  case 13: return t("hint.tooSoon", "Lifted too soon. Hold your finger on the sensor a moment longer")
   default: return ""
   }
 }
 
 // fprintd's EnrollStatus retry results -> words, for when the bridge's
 // finer hint is not there (an older bridge).
-function retryHint(result) {
+function retryHint(result, tr) {
+  var t = tr || english
   switch (String(result || "")) {
-  case "enroll-retry-scan": return "Couldn't read your fingerprint. Try again"
-  case "enroll-swipe-too-short": return "Lifted too soon. Hold your finger on the sensor a moment longer"
-  case "enroll-finger-not-centered": return "Press your whole finger on the sensor"
-  case "enroll-remove-and-retry": return "Lift your finger, then try again"
+  case "enroll-retry-scan": return t("hint.retryScan", "Couldn't read your fingerprint. Try again")
+  case "enroll-swipe-too-short": return t("hint.tooSoon", "Lifted too soon. Hold your finger on the sensor a moment longer")
+  case "enroll-finger-not-centered": return t("hint.wholeFinger", "Press your whole finger on the sensor")
+  case "enroll-remove-and-retry": return t("hint.lift", "Lift your finger, then try again")
   default: return ""
   }
 }
 
 // The stage's own title and subtitle, after Android's enrollment screens.
-function enrollText(started, progress) {
-  if (!started) return { title: "Touch the sensor", body: "Put your finger on the circle and hold it there until the circle lights up" }
+function enrollText(started, progress, tr) {
+  var t = tr || english
+  if (!started) return { title: t("enroll.touch", "Touch the sensor"), body: t("enroll.touchBody", "Put your finger on the circle and hold it there until the circle lights up") }
   if (enrollStage(progress) === "edges")
-    return { title: "Now place the edges of your finger", body: "Lift, then touch again with the left or right side of your finger" }
-  return { title: "Lift, then touch again", body: "Keep lifting your finger to add the different parts of your fingerprint" }
+    return { title: t("enroll.edges", "Now place the edges of your finger"), body: t("enroll.edgesBody", "Lift, then touch again with the left or right side of your finger") }
+  return { title: t("enroll.lift", "Lift, then touch again"), body: t("enroll.liftBody", "Keep lifting your finger to add the different parts of your fingerprint") }
 }
 
 // android.hardware.biometrics.fingerprint.Error -> words.
-function errorText(code) {
+function errorText(code, tr) {
+  var t = tr || english
   switch (Number(code)) {
-  case 1: return "The fingerprint sensor isn't available right now"
-  case 2: return "Couldn't process the fingerprint. Try again"
-  case 3: return "Time's up. Try again"
-  case 4: return "There's no room for more fingerprints"
-  case 5: return "Fingerprint setup was canceled"
-  case 7: return "The sensor reported a problem. Try again"
-  case 8: return "The sensor needs calibration"
-  default: return "Fingerprint setup didn't work. Try again"
+  case 1: return t("error.unavailable", "The fingerprint sensor isn't available right now")
+  case 2: return t("error.process", "Couldn't process the fingerprint. Try again")
+  case 3: return t("error.timeout", "Time's up. Try again")
+  case 4: return t("error.full", "There's no room for more fingerprints")
+  case 5: return t("error.canceled", "Fingerprint setup was canceled")
+  case 7: return t("error.vendor", "The sensor reported a problem. Try again")
+  case 8: return t("error.calibration", "The sensor needs calibration")
+  default: return t("error.other", "Fingerprint setup didn't work. Try again")
   }
 }
 
 // A failed enrollment, from the helper's result (fprintd) and the bridge's
 // state, which knows the HAL's own reason. BASESEQ is the bridge's seq when
 // this enrollment started, so an older error is not taken for this one.
-function failureText(result, kind, state, baseSeq) {
+function failureText(result, kind, state, baseSeq, tr) {
+  var t = tr || english
   if (state && state.seq > baseSeq && state.last === "error" && state.error > 0)
-    return errorText(state.error)
+    return errorText(state.error, tr)
   if (state && state.seq > baseSeq && state.last === "lockout")
-    return "Too many attempts. Try again later"
+    return t("error.lockout", "Too many attempts. Try again later")
   switch (String(kind || "")) {
-  case "busy": return "The fingerprint sensor is busy. Try again in a moment"
-  case "denied": return "Fingerprint setup needs your permission"
-  case "no-device": return "No fingerprint sensor found. Is omamobile-fp running?"
-  case "no-space": return "Every finger is already added"
+  case "busy": return t("error.busy", "The fingerprint sensor is busy. Try again in a moment")
+  case "denied": return t("error.denied", "Fingerprint setup needs your permission")
+  case "no-device": return t("error.noDevice", "No fingerprint sensor found. Is omamobile-fp running?")
+  case "no-space": return t("error.noSpace", "Every finger is already added")
   }
   switch (String(result || "")) {
-  case "enroll-data-full": return "There's no room for more fingerprints"
-  case "enroll-duplicate": return "This fingerprint is already added"
-  case "enroll-disconnected": return "The fingerprint sensor stopped responding"
-  case "canceled": return errorText(5)
+  case "enroll-data-full": return t("error.full", "There's no room for more fingerprints")
+  case "enroll-duplicate": return t("error.duplicate", "This fingerprint is already added")
+  case "enroll-disconnected": return t("error.disconnected", "The fingerprint sensor stopped responding")
+  case "canceled": return errorText(5, tr)
   }
-  return errorText(0)
+  return errorText(0, tr)
 }
 
 // fprintd's finger names ("right-index-finger", "left-thumb") -> words.
-function fingerLabel(name) {
+// fprintd's ten names, which the catalog words; another name is spelled out.
+var FINGERS = ["left-thumb", "left-index-finger", "left-middle-finger", "left-ring-finger", "left-little-finger",
+               "right-thumb", "right-index-finger", "right-middle-finger", "right-ring-finger", "right-little-finger"]
+
+function fingerLabel(name, tr) {
+  var t = tr || english
   var text = String(name || "").split("-").filter(function(w) { return w.length > 0 }).join(" ")
-  return text.length > 0 ? text : "finger"
+  if (FINGERS.indexOf(String(name)) >= 0) return t("finger." + name, text)
+  return text.length > 0 ? text : t("finger", "finger")
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { parse: parse, active: active, place: place,
+  module.exports = { english: english, FINGERS: FINGERS, parse: parse, active: active, place: place,
                      enrollProgress: enrollProgress, enrollStage: enrollStage,
                      acquiredHint: acquiredHint, retryHint: retryHint, enrollText: enrollText,
                      errorText: errorText, failureText: failureText, fingerLabel: fingerLabel }

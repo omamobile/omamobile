@@ -1,0 +1,73 @@
+{
+  "auth.password": "비밀번호",
+  "auth.passwordPrompt": "업데이트하려면 비밀번호를 입력하세요",
+  "auth.pin": "PIN",
+  "auth.pinPrompt": "업데이트하려면 PIN을 입력하세요",
+  "auth.wrongPassword": "비밀번호가 틀렸습니다. 다시 시도하세요.",
+  "auth.wrongPin": "PIN이 틀렸습니다. 다시 시도하세요.",
+  "battery.charging": "%1%, 충전 중",
+  "battery.none": "배터리 없음",
+  "battery.percent": "%1%",
+  "battery.row": "배터리: %1",
+  "battery.rowNeeds": "배터리: %1(업데이트하려면 %2% 이상 또는 충전기가 필요합니다)",
+  "cancel": "취소",
+  "checkAgain": "다시 확인",
+  "checking": "업데이트 확인 중",
+  "checkingBody": "저장소에 문의하는 중입니다(몇 초 걸립니다).",
+  "checkingDots": "업데이트 확인 중…",
+  "checkingShort": "확인 중…",
+  "details.hide": {
+    "other": "세부정보 숨기기(%1줄)"
+  },
+  "details.show": {
+    "other": "세부정보(%1줄)"
+  },
+  "done": "완료",
+  "overview.kernelKeep": "커널 패키지(%1)가 포함되어 있습니다. 이 휴대전화는 자체 커널을 유지합니다.",
+  "overview.kernelWrite": "커널(%1)이 포함되어 있습니다. 휴대전화에 기록되며 다시 시작하면 적용됩니다.",
+  "overview.packageUpdates": {
+    "other": "패키지 업데이트 %1개"
+  },
+  "overview.packages": {
+    "other": "패키지 %1개"
+  },
+  "overview.packagesBody": "Omarchy %1은(는) 그대로이며 시스템 패키지가 업데이트됩니다.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "%1부터, 총 %2.",
+  "overview.upToDate": "최신 상태",
+  "overview.upToDateBody": "Omarchy %1 및 패키지가 최신 상태입니다.",
+  "patches.applied": {
+    "other": "패치 %1개"
+  },
+  "patches.failed": "휴대전화 패치를 적용할 수 없습니다. 잠금 화면의 PIN 키패드가 없을 수 있습니다. Omarchy 자체 파일은 그대로입니다. 로그: %1",
+  "patches.failedNamed": "휴대전화 패치를 적용할 수 없습니다(%1). 잠금 화면의 PIN 키패드가 없을 수 있습니다. Omarchy 자체 파일은 그대로입니다. 로그: %2",
+  "patches.never": "휴대전화 패치: 아직 적용되지 않음",
+  "patches.ok": "휴대전화 패치 적용됨: %1",
+  "patches.okUpstream": "휴대전화 패치 적용됨: %1, %2",
+  "patches.other": "휴대전화 패치: %1",
+  "patches.upstream": {
+    "other": "%1개가 이제 Omarchy에 포함됨"
+  },
+  "progress.closeNote": "닫아도 됩니다. 업데이트는 계속되며 이 창이 결과와 함께 다시 나타납니다.",
+  "releaseNotes": "Omarchy의 새로운 기능",
+  "restartNow": "지금 다시 시작",
+  "result.authFailed": "PIN 또는 비밀번호가 틀렸습니다",
+  "result.current": "모두 최신 상태입니다.",
+  "result.held": "검토를 위해 보류됨(컴퓨터 부팅 관련): 마이그레이션 %1",
+  "result.log": "로그: %1",
+  "result.nothingChanged": "변경된 사항이 없습니다.",
+  "result.ok": "업데이트됨",
+  "result.omarchy": "Omarchy %1 → %2. %3",
+  "result.patchesFailed": "업데이트되었지만 휴대전화 패치에 실패함",
+  "result.refused": "업데이트되지 않음",
+  "result.restart": "업데이트됨: 완료하려면 다시 시작하세요",
+  "result.stopped": "업데이트가 중지됨",
+  "starting": "시작 중",
+  "title": "Omarchy 업데이트",
+  "update": "업데이트",
+  "warning": "업데이트는 시작되면 중지할 수 없습니다. 휴대전화를 켜 두세요. 마지막에 셸이 다시 시작됩니다.",
+  "overview.notChecked": "업데이트를 확인할 수 없습니다",
+  "overview.installed": "Omarchy %1이(가) 설치되어 있습니다.",
+  "overview.unfinished": "마지막 업데이트가 완료되지 않았습니다",
+  "overview.unfinishedBody": "업데이트할 패키지는 없지만 이후 단계가 실행되지 않았을 수 있습니다. 다시 업데이트하면 실행됩니다."
+}

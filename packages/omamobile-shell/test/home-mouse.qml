@@ -25,6 +25,7 @@ Item {
     property int editRequests: 0
     function entryFor(app) { return app === "gone" ? null : { id: app + ".desktop", name: app, icon: "" } }
     function launch(app) { launched = launched.concat([app]); return true }
+    function tr(key, english) { return english }
     function flash(text) { notices = notices.concat([text]) }
     function requestEdit() {
       editRequests++

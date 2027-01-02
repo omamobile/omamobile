@@ -22,6 +22,8 @@ Panel {
   property bool dataOn: false
   property bool dataBusy: false
 
+  function tr(key, english) { return root.bar && root.bar.tr ? root.bar.tr(key, english) : english }
+
   readonly property bool present: !!modem && modem.present === true
   readonly property bool radioOff: present && modem.radio === "off"
   readonly property bool registered: present && (modem.registration === "home" || modem.registration === "roaming")
@@ -35,10 +37,10 @@ Panel {
   readonly property string carrierScript: String(Qt.resolvedUrl("carrier-name.py")).replace(/^file:\/\//, "")
 
   function title() {
-    if (!present) return "Mobile network"
+    if (!present) return root.tr("cell.title", "Mobile network")
     if (modem.operator_name) return modem.operator_name
     if (lookedUpName && lookedUpCode === modem.plmn) return lookedUpName
-    return "Mobile network"
+    return root.tr("cell.title", "Mobile network")
   }
 
   onModemChanged: {
@@ -60,18 +62,18 @@ Panel {
   }
 
   function status() {
-    if (!present) return "No modem"
+    if (!present) return root.tr("cell.noModem", "No modem")
     var sim = modem.sim || {}
-    if (sim.state === "absent") return "No SIM"
-    if (sim.state === "locked" || sim.state === "pin") return "SIM locked"
-    if (radioOff) return "Airplane mode"
-    if (!registered) return "Searching"
+    if (sim.state === "absent") return root.tr("cell.noSim", "No SIM")
+    if (sim.state === "locked" || sim.state === "pin") return root.tr("cell.simLocked", "SIM locked")
+    if (radioOff) return root.tr("cell.airplane", "Airplane mode")
+    if (!registered) return root.tr("cell.searching", "Searching")
     // As Omarchy's Wi-Fi card says "Not connected" with its switch off.
-    if (!dataOn) return modem.registration === "roaming" ? "Roaming · mobile data off" : "Mobile data off"
-    return modem.registration === "roaming" ? "Roaming" : "Connected"
+    if (!dataOn) return modem.registration === "roaming" ? root.tr("cell.roamingDataOff", "Roaming · mobile data off") : root.tr("cell.dataOff", "Mobile data off")
+    return modem.registration === "roaming" ? root.tr("cell.roaming", "Roaming") : root.tr("cell.connected", "Connected")
   }
 
-  function yesNo(value) { return value === true ? "Yes" : (value === false ? "No" : "—") }
+  function yesNo(value) { return value === true ? root.tr("cell.yes", "Yes") : (value === false ? root.tr("cell.no", "No") : "—") }
 
   function refresh() {
     if (!stateFile.running) stateFile.running = true
@@ -234,11 +236,11 @@ Panel {
           width: parent.width
           spacing: Style.spacing.labelGap
 
-          InfoPair { label: "Network"; value: root.registered ? (modem.tech || "—") : "—" }
-          InfoPair { label: "Signal"; value: root.registered ? root.signal + "%" : "—" }
-          InfoPair { label: "Calls"; value: root.yesNo(modem.voice) }
-          InfoPair { label: "Texts"; value: root.yesNo(modem.sms) }
-          InfoPair { label: "Mobile data"; value: root.dataOn ? (modem.data ? "On" : "Connecting") : "Off" }
+          InfoPair { label: root.tr("cell.network", "Network"); value: root.registered ? (modem.tech || "—") : "—" }
+          InfoPair { label: root.tr("cell.signal", "Signal"); value: root.registered ? root.tr("cell.percent", "%1%").replace("%1", function() { return root.signal }) : "—" }
+          InfoPair { label: root.tr("cell.calls", "Calls"); value: root.yesNo(modem.voice) }
+          InfoPair { label: root.tr("cell.texts", "Texts"); value: root.yesNo(modem.sms) }
+          InfoPair { label: root.tr("cell.data", "Mobile data"); value: root.dataOn ? (modem.data ? root.tr("cell.on", "On") : root.tr("cell.connecting", "Connecting")) : root.tr("cell.off", "Off") }
         }
       }
     }

@@ -26,6 +26,7 @@ Item {
     property int touches: 0
     function entryFor(app) { return { id: app + ".desktop", name: app, icon: "" } }
     function launch(app) { launched = launched.concat([app]); return true }
+    function tr(key, english) { return english }
     function flash(text) { }
     function sawTouch() { touches++ }
     function requestEdit() { editRequests++; editing = true; return "editing" }

@@ -1,0 +1,22 @@
+{
+  "answer": "接听",
+  "caller.unknown": "未知来电",
+  "close": "关闭",
+  "decline": "拒接",
+  "declineAndSend": "拒接并发送",
+  "emergency.body": "此手机暂时无法拨打紧急电话（911、112）。请准备另一部手机以备紧急情况。",
+  "emergency.title": "紧急电话暂不可用",
+  "mute": "静音",
+  "muted": "已静音",
+  "reply": "短信回复",
+  "speaker": "扬声器",
+  "state.connected": "已接通",
+  "state.dialing": "正在呼叫…",
+  "state.ended": "通话已结束",
+  "state.held": "保持中",
+  "state.incoming": "来电",
+  "state.ringing": "正在响铃…",
+  "state.waiting": "呼叫等待",
+  "swipeHint": "向上滑动接听 · 向下滑动拒接",
+  "unlockToOpen": "解锁以打开“Phone”"
+}

@@ -1,0 +1,14 @@
+{
+  "apps": "Aplicații",
+  "ask": "Întreabă %1",
+  "chooseAgent": "Alege agentul",
+  "count": {
+    "one": "%1 aplicație",
+    "few": "%1 aplicații",
+    "other": "%1 de aplicații"
+  },
+  "noMatch": "Nicio aplicație potrivită",
+  "pillHint": "Ține apăsată pastila pentru a vorbi · atinge de două ori pentru tastatură",
+  "search": "Caută aplicații…",
+  "search.agent": "Caută aplicații sau întreabă %1…"
+}

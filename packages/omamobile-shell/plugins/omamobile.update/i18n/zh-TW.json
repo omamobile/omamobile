@@ -1,0 +1,73 @@
+{
+  "auth.password": "密碼",
+  "auth.passwordPrompt": "輸入密碼以更新",
+  "auth.pin": "PIN 碼",
+  "auth.pinPrompt": "輸入 PIN 碼以更新",
+  "auth.wrongPassword": "密碼錯誤。請再試一次。",
+  "auth.wrongPin": "PIN 碼錯誤。請再試一次。",
+  "battery.charging": "%1%，充電中",
+  "battery.none": "沒有電池",
+  "battery.percent": "%1%",
+  "battery.row": "電池：%1",
+  "battery.rowNeeds": "電池：%1（更新需要 %2% 以上電量或接上充電器）",
+  "cancel": "取消",
+  "checkAgain": "再次檢查",
+  "checking": "正在檢查更新",
+  "checkingBody": "正在查詢套件庫（需要幾秒鐘）。",
+  "checkingDots": "正在檢查更新…",
+  "checkingShort": "檢查中…",
+  "details.hide": {
+    "other": "隱藏詳細資料（%1 行）"
+  },
+  "details.show": {
+    "other": "詳細資料（%1 行）"
+  },
+  "done": "完成",
+  "overview.kernelKeep": "包含核心套件（%1）；這支手機會保留自己的核心。",
+  "overview.kernelWrite": "包含核心（%1）：它會寫入手機，重新啟動後生效。",
+  "overview.packageUpdates": {
+    "other": "%1 個套件更新"
+  },
+  "overview.packages": {
+    "other": "%1 個套件"
+  },
+  "overview.packagesBody": "Omarchy %1 維持不變；系統套件會更新。",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "從 %1 起，共 %2。",
+  "overview.upToDate": "已是最新版本",
+  "overview.upToDateBody": "Omarchy %1 及其套件已是最新版本。",
+  "patches.applied": {
+    "other": "%1 個修補程式"
+  },
+  "patches.failed": "無法套用手機修補程式：鎖定畫面的 PIN 鍵盤可能會消失。Omarchy 本身的檔案維持原狀。記錄：%1",
+  "patches.failedNamed": "無法套用手機修補程式（%1）：鎖定畫面的 PIN 鍵盤可能會消失。Omarchy 本身的檔案維持原狀。記錄：%2",
+  "patches.never": "手機修補程式：尚未套用",
+  "patches.ok": "已套用手機修補程式：%1",
+  "patches.okUpstream": "已套用手機修補程式：%1、%2",
+  "patches.other": "手機修補程式：%1",
+  "patches.upstream": {
+    "other": "%1 個現已併入 Omarchy"
+  },
+  "progress.closeNote": "你可以關閉這個視窗；更新會繼續進行，完成後這個視窗會顯示結果。",
+  "releaseNotes": "Omarchy 新功能",
+  "restartNow": "立即重新啟動",
+  "result.authFailed": "PIN 碼或密碼錯誤",
+  "result.current": "一切都是最新版本。",
+  "result.held": "暫緩以待審查（涉及電腦開機）：移轉 %1",
+  "result.log": "記錄：%1",
+  "result.nothingChanged": "沒有任何變更。",
+  "result.ok": "已更新",
+  "result.omarchy": "Omarchy %1 → %2。%3",
+  "result.patchesFailed": "已更新，但手機修補程式失敗",
+  "result.refused": "未更新",
+  "result.restart": "已更新：重新啟動以完成",
+  "result.stopped": "更新已停止",
+  "starting": "啟動中",
+  "title": "Omarchy 更新",
+  "update": "更新",
+  "warning": "更新一旦開始就無法停止。請保持手機開機；結束時介面會重新啟動。",
+  "overview.notChecked": "無法檢查更新",
+  "overview.installed": "已安裝 Omarchy %1。",
+  "overview.unfinished": "上次更新未完成",
+  "overview.unfinishedBody": "沒有需要更新的套件了，但後續步驟可能沒有執行。請再次更新以執行這些步驟。"
+}

@@ -1,0 +1,79 @@
+{
+  "auth.password": "Passord",
+  "auth.passwordPrompt": "Skriv inn passordet ditt for å oppdatere",
+  "auth.pin": "PIN-kode",
+  "auth.pinPrompt": "Skriv inn PIN-koden din for å oppdatere",
+  "auth.wrongPassword": "Feil passord. Prøv igjen.",
+  "auth.wrongPin": "Feil PIN-kode. Prøv igjen.",
+  "battery.charging": "%1 %, lader",
+  "battery.none": "Ingen batteri",
+  "battery.percent": "%1 %",
+  "battery.row": "Batteri: %1",
+  "battery.rowNeeds": "Batteri: %1 (oppdateringer krever %2 % eller laderen)",
+  "cancel": "Avbryt",
+  "checkAgain": "Sjekk igjen",
+  "checking": "Ser etter oppdateringer",
+  "checkingBody": "Spør pakkearkivene (det tar noen sekunder).",
+  "checkingDots": "Ser etter oppdateringer…",
+  "checkingShort": "Sjekker…",
+  "details.hide": {
+    "one": "Skjul detaljer (%1 linje)",
+    "other": "Skjul detaljer (%1 linjer)"
+  },
+  "details.show": {
+    "one": "Detaljer (%1 linje)",
+    "other": "Detaljer (%1 linjer)"
+  },
+  "done": "Ferdig",
+  "overview.kernelKeep": "Inneholder kjernepakken (%1); denne telefonen beholder kjernen sin.",
+  "overview.kernelWrite": "Inneholder kjernen (%1): den skrives til telefonen, og en omstart starter den.",
+  "overview.packageUpdates": {
+    "one": "%1 pakkeoppdatering",
+    "other": "%1 pakkeoppdateringer"
+  },
+  "overview.packages": {
+    "one": "%1 pakke",
+    "other": "%1 pakker"
+  },
+  "overview.packagesBody": "Omarchy %1 blir; systempakkene oppdateres.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "Fra %1, med totalt %2.",
+  "overview.upToDate": "Oppdatert",
+  "overview.upToDateBody": "Omarchy %1 og pakkene er oppdaterte.",
+  "patches.applied": {
+    "one": "%1 oppdateringsfil",
+    "other": "%1 oppdateringsfiler"
+  },
+  "patches.failed": "Telefonens oppdateringsfiler kunne ikke tas i bruk: låseskjermens PIN-tastatur kan mangle. Omarchys egne filer er på plass. Logg: %1",
+  "patches.failedNamed": "Telefonens oppdateringsfiler kunne ikke tas i bruk (%1): låseskjermens PIN-tastatur kan mangle. Omarchys egne filer er på plass. Logg: %2",
+  "patches.never": "Telefonens oppdateringsfiler: ikke tatt i bruk ennå",
+  "patches.ok": "Telefonens oppdateringsfiler tatt i bruk: %1",
+  "patches.okUpstream": "Telefonens oppdateringsfiler tatt i bruk: %1, %2",
+  "patches.other": "Telefonens oppdateringsfiler: %1",
+  "patches.upstream": {
+    "one": "%1 nå en del av Omarchy",
+    "other": "%1 nå en del av Omarchy"
+  },
+  "progress.closeNote": "Du kan lukke dette; oppdateringen fortsetter, og dette vinduet kommer tilbake med resultatet.",
+  "releaseNotes": "Nytt i Omarchy",
+  "restartNow": "Start på nytt nå",
+  "result.authFailed": "Feil PIN-kode eller passord",
+  "result.current": "Alt er oppdatert.",
+  "result.held": "Holdt tilbake for gjennomgang (gjelder oppstart på en datamaskin): migrering %1",
+  "result.log": "Logg: %1",
+  "result.nothingChanged": "Ingenting ble endret.",
+  "result.ok": "Oppdatert",
+  "result.omarchy": "Omarchy %1 til %2. %3",
+  "result.patchesFailed": "Oppdatert, men telefonens oppdateringsfiler mislyktes",
+  "result.refused": "Ikke oppdatert",
+  "result.restart": "Oppdatert: start på nytt for å fullføre",
+  "result.stopped": "Oppdateringen stoppet",
+  "starting": "Starter",
+  "title": "Omarchy-oppdatering",
+  "update": "Oppdater",
+  "warning": "Oppdateringen kan ikke stoppes når den har startet. Hold telefonen på; grensesnittet starter på nytt til slutt.",
+  "overview.notChecked": "Kunne ikke se etter oppdateringer",
+  "overview.installed": "Omarchy %1 er installert.",
+  "overview.unfinished": "Den siste oppdateringen ble ikke fullført",
+  "overview.unfinishedBody": "Det er ingen flere pakker å oppdatere, men trinnene etter dem ble kanskje ikke kjørt. Oppdater på nytt for å kjøre dem."
+}

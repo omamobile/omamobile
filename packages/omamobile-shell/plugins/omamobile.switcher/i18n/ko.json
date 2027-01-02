@@ -1,0 +1,16 @@
+{
+  "app": "앱",
+  "back": "뒤로",
+  "cancel": "취소",
+  "clearAll": "모두 닫기",
+  "closeApps": {
+    "other": "앱 %1개를 닫을까요?"
+  },
+  "empty": "최근 앱 없음",
+  "home": "홈",
+  "ownScreen": "별도 화면으로 이동",
+  "ownScreen.hint": "화면 분할 중지",
+  "showWith": "함께 표시…",
+  "showWith.hint": "열려 있는 다른 앱과 화면 분할",
+  "showWith.none": "열려 있는 다른 앱 없음"
+}

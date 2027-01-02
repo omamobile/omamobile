@@ -1,0 +1,18 @@
+{
+  "app": "Aplicație",
+  "back": "Înapoi",
+  "cancel": "Anulează",
+  "clearAll": "Închide tot",
+  "closeApps": {
+    "one": "Închizi %1 aplicație?",
+    "few": "Închizi %1 aplicații?",
+    "other": "Închizi %1 de aplicații?"
+  },
+  "empty": "Nicio aplicație recentă",
+  "home": "Acasă",
+  "ownScreen": "Mută pe propriul ecran",
+  "ownScreen.hint": "Nu mai împărți ecranul",
+  "showWith": "Afișează cu…",
+  "showWith.hint": "Împarte ecranul cu altă aplicație deschisă",
+  "showWith.none": "Nicio altă aplicație nu este deschisă"
+}

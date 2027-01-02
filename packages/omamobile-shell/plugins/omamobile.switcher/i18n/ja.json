@@ -1,0 +1,16 @@
+{
+  "app": "アプリ",
+  "back": "戻る",
+  "cancel": "キャンセル",
+  "clearAll": "すべて閉じる",
+  "closeApps": {
+    "other": "%1個のアプリを閉じますか？"
+  },
+  "empty": "最近使ったアプリはありません",
+  "home": "ホーム",
+  "ownScreen": "専用の画面に移動",
+  "ownScreen.hint": "画面の分割を終了",
+  "showWith": "一緒に表示…",
+  "showWith.hint": "開いている別のアプリと画面を分割",
+  "showWith.none": "他に開いているアプリはありません"
+}

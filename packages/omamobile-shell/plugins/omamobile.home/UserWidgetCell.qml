@@ -18,6 +18,7 @@ Item {
 
   // Set by Home.qml's cell, like every widget.
   property var home: null
+  function tr(key, english) { return home ? home.tr(key, english) : english }
   property var entry: null
   property bool editing: false
   // Someone can see it (set by Home.qml); the widget gets it as `shown`
@@ -160,7 +161,7 @@ Item {
       width: parent.width
       visible: frame.card.state === "error" || frame.card.state === "missing"
       textFormat: Text.PlainText
-      text: frame.card.state === "error" ? "Tap to fix with AI" : "Tap for settings"
+      text: frame.card.state === "error" ? frame.tr("card.fix", "Tap to fix with AI") : frame.tr("card.settings", "Tap for settings")
       color: Commons.Color.accent
       font.family: Style.font.family
       font.pixelSize: Readable.px(Style.font.caption)

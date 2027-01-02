@@ -42,6 +42,11 @@ import "Readable.js" as Readable
 Item {
   id: root
 
+  // Text in the language picked under Setup > Language (i18n/<code>.json,
+  // English as the fallback). The sheets and widgets reach it as home.tr.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+
   // Injected by the host.
   property var shell: null
   property var manifest: null
@@ -417,7 +422,7 @@ Item {
       var runtime = runtimeErrors[widgetId]
       if (runtime && runtime.hash === r.hash) return { state: "error", message: runtime.message, url: "", record: r }
       if (guardCrashed[widgetId] === r.hash)
-        return { state: "error", message: "This widget crashed the shell, so it's off. Edit it to try again.", url: "", record: r }
+        return { state: "error", message: root.tr("home.widgetCrashed", "This widget crashed the shell, so it's off. Edit it to try again."), url: "", record: r }
       card.url = "file://" + r.dir + "/" + r.manifest.entry + "?v=" + r.hash
     }
     return card
@@ -426,7 +431,7 @@ Item {
   function noteRuntimeError(widgetId, message) {
     var r = UserWidgets.findRecord(userScan, widgetId)
     var next = Object.assign({}, runtimeErrors)
-    next[widgetId] = { hash: r ? r.hash : "", message: String(message || "It failed to load") }
+    next[widgetId] = { hash: r ? r.hash : "", message: String(message || root.tr("home.failedToLoad", "It failed to load")) }
     runtimeErrors = next
     console.warn("omamobile.home: widget " + widgetId + ": " + message)
   }
@@ -558,7 +563,7 @@ Item {
     const text = view.text()
     view.destroy()
     const info = text ? OwlCatalog.describe(type, text, layout.grid, owlCellHeight, owlDp)
-      : { ok: false, error: "The widget store package (omamobile-owl-widgets) doesn't have " + storeId, program: null, caps: null, refusals: [], name: storeId }
+      : { ok: false, error: root.tr("home.storeMissing", "The widget store package (omamobile-owl-widgets) doesn't have %1").replace("%1", function() { return storeId }), program: null, caps: null, refusals: [], name: storeId }
     // Named and sized as the built-in always was.
     const spec = HomeModel.widgetSpec(type, null)
     if (spec) info.name = spec.name
@@ -597,7 +602,7 @@ Item {
       // Built-ins are always on: they are the home screen's own widgets.
       const bc = OwlCatalog.cardState(true, true, record, bi, ba, guardCrashed[widgetId])
       // Nothing of the user's to edit, so a tap runs it again.
-      if (bc.crashed) bc.message = "This widget was starting when the shell stopped, so it's off."
+      if (bc.crashed) bc.message = root.tr("card.startCrash", "This widget was starting when the shell stopped, so it's off.")
       bc.record = record
       bc.info = bi
       bc.approval = ba
@@ -808,7 +813,7 @@ Item {
     const id = String(storeId).replace("/", ".")
     if (UserWidgets.findRecord(userScan, id)) { openOwlApproval(id); return id }
     runHelper(UserWidgets.storeCopyArgv(storeId), function(code, out, err) {
-      if (code !== 0) { root.flash(err.trim() || "Couldn't copy it"); return }
+      if (code !== 0) { root.flash(err.trim() || root.tr("home.couldNotCopy", "Couldn't copy it")); return }
       root.pendingApprove = id
       root.scanWidgets()
     })
@@ -816,16 +821,16 @@ Item {
   }
   function updateFromStore(widgetId) {
     runHelper(UserWidgets.storeUpdateArgv(widgetId), function(code, out, err) {
-      root.flash(code === 0 ? "Updated; if it runs anything new, it asks again" : (err.trim() || "Couldn't update it"))
+      root.flash(code === 0 ? root.tr("home.updated", "Updated; if it runs anything new, it asks again") : (err.trim() || root.tr("home.couldNotUpdate", "Couldn't update it")))
       root.scanWidgets()
     })
   }
   // Only when the user taps "Check the store now": the one network fetch of
   // widget code, every file checked against the store's index.
   function fetchStore() {
-    owlStoreMessage = "Checking the store\u2026"
+    owlStoreMessage = root.tr("home.checkingStore", "Checking the store\u2026")
     runHelper(UserWidgets.STORE_FETCH_ARGV, function(code, out, err) {
-      root.owlStoreMessage = code === 0 ? "Checked: " + out.trim() : (err.trim().split("\n").slice(-1)[0] || "Couldn't reach the store")
+      root.owlStoreMessage = code === 0 ? root.tr("home.checked", "Checked: %1").replace("%1", function() { return out.trim() }) : (err.trim().split("\n").slice(-1)[0] || root.tr("home.couldNotReachStore", "Couldn't reach the store"))
       fetchedIndex.reload()
     })
   }
@@ -855,7 +860,7 @@ Item {
   }
 
   function runHelper(argv, done) {
-    if (helperBusy) { flash("Still busy with the last one"); return false }
+    if (helperBusy) { flash(root.tr("home.stillBusy", "Still busy with the last one")); return false }
     helperBusy = true
     helperDone = done
     helper.command = argv
@@ -885,7 +890,7 @@ Item {
   // and the agent started in it with the description.
   function createWidgetNow(description) {
     var text = String(description || "").trim()
-    if (!text) { createError = "Describe the widget first"; return "empty" }
+    if (!text) { createError = root.tr("home.describeFirst", "Describe the widget first"); return "empty" }
     // A second try (say, after choosing an agent) reuses the folder made by
     // the first.
     if (createTarget && UserWidgets.findRecord(userScan, createTarget)) {
@@ -895,7 +900,7 @@ Item {
     var id = UserWidgets.newId(text, Quickshell.env("USER"), userIds())
     createError = ""
     runHelper(UserWidgets.newArgv(id, UserWidgets.nameFrom(text)), function(code, out, err) {
-      if (code !== 0) { root.createError = err.trim() || "Couldn't create the widget folder"; return }
+      if (code !== 0) { root.createError = err.trim() || root.tr("home.couldNotCreateFolder", "Couldn't create the widget folder"); return }
       root.createTarget = id
       root.pendingAdd = id
       root.scanWidgets()
@@ -906,7 +911,7 @@ Item {
 
   function editWidget(widgetId, description) {
     var r = UserWidgets.findRecord(userScan, widgetId)
-    if (!r) { createError = "No widget called " + widgetId; return "unknown" }
+    if (!r) { createError = root.tr("home.noWidgetCalled", "No widget called %1").replace("%1", function() { return widgetId }); return "unknown" }
     var name = r.manifest ? r.manifest.name : widgetId
     var errors = r.errors.slice()
     var runtime = runtimeErrors[widgetId]
@@ -923,7 +928,7 @@ Item {
         root.createText = ""
         root.createError = ""
         root.setEditing(false)
-        root.flash("Opening " + (root.agentId || "the agent") + "…")
+        root.flash(root.agentId ? root.tr("home.opening", "Opening %1…").replace("%1", function() { return root.agentId }) : root.tr("home.openingAgent", "Opening the agent…"))
       } else {
         root.createError = outcome.message
         if (root.sheet !== "create") root.flash(outcome.message.split("\n")[0])
@@ -934,9 +939,9 @@ Item {
 
   function removeUserWidget(widgetId) {
     runHelper(UserWidgets.removeArgv(widgetId), function(code, out, err) {
-      if (code !== 0) { root.flash(err.trim() || "Couldn't remove it"); return }
+      if (code !== 0) { root.flash(err.trim() || root.tr("home.couldNotRemove", "Couldn't remove it")); return }
       root.commit(HomeModel.removeWidgetType(root.layout, UserWidgets.typeFor(widgetId)))
-      root.flash("Removed; the folder is in ~/.local/share/omamobile/removed-widgets")
+      root.flash(root.tr("home.removedWidget", "Removed; the folder is in ~/.local/share/omamobile/removed-widgets"))
       root.scanWidgets()
     })
   }
@@ -945,7 +950,7 @@ Item {
   function copyExample(widgetId) {
     if (UserWidgets.findRecord(userScan, widgetId)) return addWidgetHere(UserWidgets.typeFor(widgetId))
     runHelper(UserWidgets.copyArgv(widgetId), function(code, out, err) {
-      if (code !== 0) { root.flash(err.trim() || "Couldn't copy it"); return }
+      if (code !== 0) { root.flash(err.trim() || root.tr("home.couldNotCopy", "Couldn't copy it")); return }
       root.pendingAdd = widgetId
       root.scanWidgets()
     })
@@ -1030,7 +1035,7 @@ Item {
 
   function requestEdit() {
     if (!longPressAllowed()) return "busy"
-    if (landscape) { flash("Turn the phone upright to edit"); return "landscape" }
+    if (landscape) { flash(root.tr("home.turnUpright", "Turn the phone upright to edit")); return "landscape" }
     sawTouch()
     setEditing(true)
     return "editing"
@@ -1051,7 +1056,7 @@ Item {
   function addWidgetHere(type, keepSheet) {
     var next = HomeModel.addWidget(layout, currentPage, type, userCatalog)
     if (!next) return "unknown"
-    if (!next.placed) { flash("No room for that"); return "full" }
+    if (!next.placed) { flash(root.tr("home.noRoom", "No room for that")); return "full" }
     commit(next)
     goToPage(next.placed.page, true)
     if (keepSheet !== true) sheet = ""
@@ -1065,7 +1070,7 @@ Item {
 
   function addAppHere(appId, page) {
     var next = HomeModel.addApp(layout, page === undefined ? currentPage : page, appId)
-    if (!next || !next.placed) { flash("No room for that"); return "full" }
+    if (!next || !next.placed) { flash(root.tr("home.noRoom", "No room for that")); return "full" }
     commit(next)
     goToPage(next.placed.page, true)
     sheet = ""
@@ -1082,7 +1087,7 @@ Item {
     commit(HomeModel.removeItem(layout, id))
     if (settingsId === id) { sheet = ""; settingsId = "" }
     undoRemoved = found
-    notice = found.item.kind === "app" ? "App removed" : "Widget removed"
+    notice = found.item.kind === "app" ? root.tr("home.appRemoved", "App removed") : root.tr("home.widgetRemoved", "Widget removed")
     noticeTimer.interval = 5000
     noticeTimer.restart()
   }
@@ -1094,7 +1099,7 @@ Item {
     noticeTimer.stop()
     if (!removed) return "none"
     var next = HomeModel.restoreItem(layout, removed)
-    if (!next) { flash("No room to put it back"); return "full" }
+    if (!next) { flash(root.tr("home.noRoomBack", "No room to put it back")); return "full" }
     commit(next)
     goToPage(next.placed.page, true)
     return removed.item.id
@@ -1103,7 +1108,7 @@ Item {
   function moveItem(id, page, x, y) {
     if (page >= layout.pages.length) commit(HomeModel.addPage(layout))
     var next = HomeModel.moveItem(layout, id, page, x, y)
-    if (next.moved === false) { flash("No room on that page"); return }
+    if (next.moved === false) { flash(root.tr("home.noRoomPage", "No room on that page")); return }
     commit(next)
     var found = HomeModel.findItem(next, id)
     if (found && found.page !== currentPage) goToPage(found.page, true)
@@ -1348,11 +1353,11 @@ Item {
 
         Repeater {
           model: [
-            { label: "Widgets", glyph: "󰕰", act: "widgets" },
-            { label: "Apps", glyph: "󰀻", act: "apps" },
-            { label: "Style", glyph: "", act: "style" },
-            { label: "Pages", glyph: "󰓩", act: "pages" },
-            { label: "Done", glyph: "󰄬", act: "done" }
+            { label: root.tr("edit.widgets", "Widgets"), glyph: "󰕰", act: "widgets" },
+            { label: root.tr("edit.apps", "Apps"), glyph: "󰀻", act: "apps" },
+            { label: root.tr("edit.style", "Style"), glyph: "", act: "style" },
+            { label: root.tr("edit.pages", "Pages"), glyph: "󰓩", act: "pages" },
+            { label: root.tr("edit.done", "Done"), glyph: "󰄬", act: "done" }
           ]
           delegate: BorderSurface {
             required property var modelData
@@ -1464,7 +1469,7 @@ Item {
             id: undoText
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: "Undo"
+            text: root.tr("home.undo", "Undo")
             color: Commons.Color.accent
             font.family: Style.font.family
             font.pixelSize: Style.font.body

@@ -1,0 +1,17 @@
+{
+  "app": "App",
+  "back": "Back",
+  "cancel": "Cancel",
+  "clearAll": "Clear all",
+  "closeApps": {
+    "one": "Close %1 app?",
+    "other": "Close %1 apps?"
+  },
+  "empty": "No recent apps",
+  "home": "Home",
+  "ownScreen": "Move to its own screen",
+  "ownScreen.hint": "Stop sharing the screen",
+  "showWith": "Show with…",
+  "showWith.hint": "Share the screen with another open app",
+  "showWith.none": "No other app is open"
+}

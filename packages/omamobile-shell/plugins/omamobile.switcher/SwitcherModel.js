@@ -117,16 +117,21 @@ function programOf(entry) {
   return WRAPPERS.indexOf(program) >= 0 ? "" : program
 }
 
-function appName(appId, title, entries) {
+// tr(key, English) looks a string up in the switcher's catalog (i18n/);
+// the node tests pass none and get the English.
+function english(key, text) { return text }
+
+function appName(appId, title, entries, tr) {
   var entry = entryFor(appId, entries)
   var name = entry ? String(entry.name || "").trim() : ""
   if (name) return name
-  var t = String(title || "").trim()
-  if (t) return t
+  var shown = String(title || "").trim()
+  if (shown) return shown
   var c = String(appId || "").trim()
-  return c || "App"
+  var t = tr || english
+  return c || t("app", "App")
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { entryFor: entryFor, appName: appName, webAppKey: webAppKey, webAppUrl: webAppUrl }
+  module.exports = { english: english, entryFor: entryFor, appName: appName, webAppKey: webAppKey, webAppUrl: webAppUrl }
 }

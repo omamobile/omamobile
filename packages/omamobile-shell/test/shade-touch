@@ -16,7 +16,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/quicksettings"
 cp "$plugin/NotificationRow.qml" "$plugin/NotificationsModel.js" "$plugin/Readable.js" "$work/quicksettings/"
+# Its strings (i18n/en.json), read by the Translations stand-in.
+cp -r "$plugin/i18n" "$work/quicksettings/"
 cp "$here/shade-touch.qml" "$work/tst_shade_touch.qml"
 
-export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QML_DISABLE_DISK_CACHE=1 QML_XHR_ALLOW_FILE_READ=1
 exec "$runner" -import "$here/qml-stubs" -input "$work/tst_shade_touch.qml"

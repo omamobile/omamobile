@@ -1,0 +1,13 @@
+{
+  "apps": "Apps",
+  "ask": "%1 fragen",
+  "chooseAgent": "Wähle deinen Agenten",
+  "count": {
+    "one": "%1 App",
+    "other": "%1 Apps"
+  },
+  "noMatch": "Keine passenden Apps",
+  "pillHint": "Halte die Pille zum Sprechen · zweimal tippen für die Tastatur",
+  "search": "Apps suchen…",
+  "search.agent": "Apps suchen oder %1 fragen…"
+}

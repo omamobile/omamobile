@@ -1,0 +1,22 @@
+{
+  "answer": "Annehmen",
+  "caller.unknown": "Unbekannter Anrufer",
+  "close": "Schließen",
+  "decline": "Ablehnen",
+  "declineAndSend": "Ablehnen und senden",
+  "emergency.body": "Notrufe (911, 112) funktionieren auf diesem Telefon noch nicht. Halte für Notfälle ein anderes Telefon bereit.",
+  "emergency.title": "Notrufe funktionieren noch nicht",
+  "mute": "Stumm",
+  "muted": "Stumm geschaltet",
+  "reply": "Antworten",
+  "speaker": "Lautsprecher",
+  "state.connected": "Verbunden",
+  "state.dialing": "Rufe an…",
+  "state.ended": "Anruf beendet",
+  "state.held": "Gehalten",
+  "state.incoming": "Eingehender Anruf",
+  "state.ringing": "Klingelt…",
+  "state.waiting": "Anklopfen",
+  "swipeHint": "Nach oben wischen zum Annehmen · nach unten zum Ablehnen",
+  "unlockToOpen": "Entsperren, um „Phone“ zu öffnen"
+}

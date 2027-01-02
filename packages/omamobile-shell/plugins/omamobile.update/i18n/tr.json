@@ -1,0 +1,79 @@
+{
+  "auth.password": "Şifre",
+  "auth.passwordPrompt": "Güncellemek için şifrenizi girin",
+  "auth.pin": "PIN",
+  "auth.pinPrompt": "Güncellemek için PIN'inizi girin",
+  "auth.wrongPassword": "Yanlış şifre. Tekrar deneyin.",
+  "auth.wrongPin": "Yanlış PIN. Tekrar deneyin.",
+  "battery.charging": "%%1, şarj oluyor",
+  "battery.none": "Pil yok",
+  "battery.percent": "%%1",
+  "battery.row": "Pil: %1",
+  "battery.rowNeeds": "Pil: %1 (güncellemeler için %%2 veya şarj cihazı gerekir)",
+  "cancel": "İptal",
+  "checkAgain": "Tekrar kontrol et",
+  "checking": "Güncellemeler denetleniyor",
+  "checkingBody": "Depolar sorgulanıyor (birkaç saniye sürer).",
+  "checkingDots": "Güncellemeler denetleniyor…",
+  "checkingShort": "Denetleniyor…",
+  "details.hide": {
+    "one": "Ayrıntıları gizle (%1 satır)",
+    "other": "Ayrıntıları gizle (%1 satır)"
+  },
+  "details.show": {
+    "one": "Ayrıntılar (%1 satır)",
+    "other": "Ayrıntılar (%1 satır)"
+  },
+  "done": "Bitti",
+  "overview.kernelKeep": "Çekirdek paketini (%1) içerir; bu telefon kendi çekirdeğini korur.",
+  "overview.kernelWrite": "Çekirdeği (%1) içerir: telefona yazılır ve yeniden başlatma onu başlatır.",
+  "overview.packageUpdates": {
+    "one": "%1 paket güncellemesi",
+    "other": "%1 paket güncellemesi"
+  },
+  "overview.packages": {
+    "one": "%1 paket",
+    "other": "%1 paket"
+  },
+  "overview.packagesBody": "Omarchy %1 kalır; sistem paketleri güncellenir.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "%1 sürümünden, toplam %2.",
+  "overview.upToDate": "Güncel",
+  "overview.upToDateBody": "Omarchy %1 ve paketleri güncel.",
+  "patches.applied": {
+    "one": "%1 yama",
+    "other": "%1 yama"
+  },
+  "patches.failed": "Telefon yamaları uygulanamadı: kilit ekranındaki PIN tuş takımı eksik olabilir. Omarchy'nin kendi dosyaları yerinde. Günlük: %1",
+  "patches.failedNamed": "Telefon yamaları uygulanamadı (%1): kilit ekranındaki PIN tuş takımı eksik olabilir. Omarchy'nin kendi dosyaları yerinde. Günlük: %2",
+  "patches.never": "Telefon yamaları: henüz uygulanmadı",
+  "patches.ok": "Telefon yamaları uygulandı: %1",
+  "patches.okUpstream": "Telefon yamaları uygulandı: %1, %2",
+  "patches.other": "Telefon yamaları: %1",
+  "patches.upstream": {
+    "one": "%1 artık Omarchy'de",
+    "other": "%1 artık Omarchy'de"
+  },
+  "progress.closeNote": "Bunu kapatabilirsiniz; güncelleme devam eder ve bu pencere sonuçla geri gelir.",
+  "releaseNotes": "Omarchy'deki yenilikler",
+  "restartNow": "Şimdi yeniden başlat",
+  "result.authFailed": "Yanlış PIN veya şifre",
+  "result.current": "Her şey güncel.",
+  "result.held": "İnceleme için bekletiliyor (bilgisayarda açılışı etkiler): %1 geçişi",
+  "result.log": "Günlük: %1",
+  "result.nothingChanged": "Hiçbir şey değişmedi.",
+  "result.ok": "Güncellendi",
+  "result.omarchy": "Omarchy %1 → %2. %3",
+  "result.patchesFailed": "Güncellendi, ancak telefon yamaları başarısız oldu",
+  "result.refused": "Güncellenmedi",
+  "result.restart": "Güncellendi: bitirmek için yeniden başlatın",
+  "result.stopped": "Güncelleme durdu",
+  "starting": "Başlatılıyor",
+  "title": "Omarchy güncellemesi",
+  "update": "Güncelle",
+  "warning": "Güncelleme başladıktan sonra durdurulamaz. Telefonu açık tutun; sonunda arayüz yeniden başlar.",
+  "overview.notChecked": "Güncellemeler denetlenemedi",
+  "overview.installed": "Omarchy %1 yüklü.",
+  "overview.unfinished": "Son güncelleme tamamlanmadı",
+  "overview.unfinishedBody": "Güncellenecek paket kalmadı, ancak sonraki adımlar çalışmamış olabilir. Çalıştırmak için yeniden güncelleyin."
+}

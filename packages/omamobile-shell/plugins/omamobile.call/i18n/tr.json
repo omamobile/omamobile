@@ -1,0 +1,22 @@
+{
+  "answer": "Yanıtla",
+  "caller.unknown": "Bilinmeyen arayan",
+  "close": "Kapat",
+  "decline": "Reddet",
+  "declineAndSend": "Reddet ve gönder",
+  "emergency.body": "Acil aramalar (911, 112) bu telefonda henüz çalışmıyor. Acil durumlar için başka bir telefon bulundurun.",
+  "emergency.title": "Acil aramalar henüz çalışmıyor",
+  "mute": "Sesi kapat",
+  "muted": "Ses kapalı",
+  "reply": "SMS ile yanıtla",
+  "speaker": "Hoparlör",
+  "state.connected": "Bağlandı",
+  "state.dialing": "Aranıyor…",
+  "state.ended": "Arama sona erdi",
+  "state.held": "Beklemede",
+  "state.incoming": "Gelen arama",
+  "state.ringing": "Çalıyor…",
+  "state.waiting": "Bekleyen arama",
+  "swipeHint": "Yanıtlamak için yukarı · reddetmek için aşağı kaydırın",
+  "unlockToOpen": "\"Phone\" uygulamasını açmak için kilidi açın"
+}

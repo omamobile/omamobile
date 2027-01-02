@@ -248,10 +248,23 @@ function specFor(type, catalog) {
   return widgetSpec(type, catalog) || (isUserType(type) ? MISSING_SPEC : null)
 }
 
-function widgetTypes() {
+// Text in the language picked under Setup > Language: the QML passes its
+// catalog's lookup (Commons.Translations' t, key then English) as tr; the
+// node tests pass none and get the English here.
+function english(key, text) { return text }
+
+// A widget's name to show. The home screen's own widgets (BASE_TYPES) are
+// in the plugin's catalog; the OWL built-ins and user widgets keep the name
+// their author gave them.
+var BASE_TYPES = ["clock", "weather", "battery", "media", "agenda", "notes", "toggles", "command"]
+function widgetName(type, name, tr) {
+  return BASE_TYPES.indexOf(type) >= 0 ? (tr || english)("widget." + type, name) : name
+}
+
+function widgetTypes(tr) {
   return WIDGET_ORDER.map(function(type) {
     var spec = REGISTRY[type]
-    return { type: type, name: spec.name, icon: spec.icon, network: spec.network, w: spec.size[0], h: spec.size[1] }
+    return { type: type, name: widgetName(type, spec.name, tr), icon: spec.icon, network: spec.network, w: spec.size[0], h: spec.size[1] }
   })
 }
 
@@ -790,16 +803,17 @@ function cellKeys(items) {
 // ---------------------------------------------------------------- widgets' pure parts
 
 // Open-Meteo's WMO weather codes -> a glyph and words.
-function weatherText(code) {
+function weatherText(code, tr) {
+  var t = tr || english
   var c = Number(code)
-  if (c === 0) return { icon: "󰖙", text: "Clear" }
-  if (c === 1 || c === 2) return { icon: "󰖕", text: c === 1 ? "Mostly clear" : "Partly cloudy" }
-  if (c === 3) return { icon: "󰖐", text: "Overcast" }
-  if (c === 45 || c === 48) return { icon: "󰖑", text: "Fog" }
-  if (c >= 51 && c <= 57) return { icon: "󰖗", text: "Drizzle" }
-  if ((c >= 61 && c <= 67) || (c >= 80 && c <= 82)) return { icon: "󰖖", text: "Rain" }
-  if ((c >= 71 && c <= 77) || c === 85 || c === 86) return { icon: "󰖘", text: "Snow" }
-  if (c >= 95 && c <= 99) return { icon: "󰖓", text: "Thunderstorm" }
+  if (c === 0) return { icon: "󰖙", text: t("weather.clear", "Clear") }
+  if (c === 1 || c === 2) return { icon: "󰖕", text: c === 1 ? t("weather.mostlyClear", "Mostly clear") : t("weather.partlyCloudy", "Partly cloudy") }
+  if (c === 3) return { icon: "󰖐", text: t("weather.overcast", "Overcast") }
+  if (c === 45 || c === 48) return { icon: "󰖑", text: t("weather.fog", "Fog") }
+  if (c >= 51 && c <= 57) return { icon: "󰖗", text: t("weather.drizzle", "Drizzle") }
+  if ((c >= 61 && c <= 67) || (c >= 80 && c <= 82)) return { icon: "󰖖", text: t("weather.rain", "Rain") }
+  if ((c >= 71 && c <= 77) || c === 85 || c === 86) return { icon: "󰖘", text: t("weather.snow", "Snow") }
+  if (c >= 95 && c <= 99) return { icon: "󰖓", text: t("weather.thunderstorm", "Thunderstorm") }
   return { icon: "󰖐", text: "" }
 }
 
@@ -1150,6 +1164,7 @@ if (typeof module !== "undefined") {
     addSample: addSample, speedOf: speedOf, drawerSwipeAllowed: drawerSwipeAllowed, drawerFallbackOpens: drawerFallbackOpens,
     LAUNCH: LAUNCH, appLaunchArgv: appLaunchArgv, commandLaunchArgv: commandLaunchArgv, urlLaunchArgv: urlLaunchArgv,
     VERSION: VERSION, GRID: GRID, LIMITS: LIMITS, REGISTRY: REGISTRY, DEFAULT_APPS: DEFAULT_APPS,
+    english: english, BASE_TYPES: BASE_TYPES, widgetName: widgetName,
     WIDGET_ORDER: WIDGET_ORDER, PORTED: PORTED, PORTED_ORDER: PORTED_ORDER,
     OWL_BUILTINS: OWL_BUILTINS, OWL_ORDER: OWL_ORDER, PORT_COMMANDS: PORT_COMMANDS, PORT_LOCATION: PORT_LOCATION, PORT_STATE: PORT_STATE,
     owlTypeFor: owlTypeFor, isOwlType: isOwlType, owlStoreId: owlStoreId, portCapabilities: portCapabilities,

@@ -1,0 +1,22 @@
+{
+  "answer": "応答",
+  "caller.unknown": "不明な発信者",
+  "close": "閉じる",
+  "decline": "拒否",
+  "declineAndSend": "拒否して送信",
+  "emergency.body": "このスマートフォンではまだ緊急通報（911、112）ができません。緊急時用に別のスマートフォンを用意してください。",
+  "emergency.title": "緊急通報はまだ使えません",
+  "mute": "ミュート",
+  "muted": "ミュート中",
+  "reply": "SMSで返信",
+  "speaker": "スピーカー",
+  "state.connected": "通話中",
+  "state.dialing": "発信中…",
+  "state.ended": "通話終了",
+  "state.held": "保留中",
+  "state.incoming": "着信",
+  "state.ringing": "呼び出し中…",
+  "state.waiting": "キャッチホン",
+  "swipeHint": "上にスワイプで応答 · 下にスワイプで拒否",
+  "unlockToOpen": "ロックを解除して「Phone」を開く"
+}

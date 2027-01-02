@@ -18,6 +18,8 @@ import "Readable.js" as Readable
 // Home.qml's root, which owns the layout and every edit.
 Item {
   id: sheets
+  // The home screen's catalog (Home.qml's tr), English without a home.
+  function tr(key, english) { return home ? home.tr(key, english) : english }
 
   property var home: null
   readonly property string which: home ? home.sheet : ""
@@ -43,7 +45,7 @@ Item {
   // changes beside Save, and nothing is dropped until that is tapped.
   function askDiscard() {
     confirmDiscard = true
-    if (home && typeof home.flash === "function") home.flash("Unsaved changes: save or discard them")
+    if (home && typeof home.flash === "function") home.flash(sheets.tr("sheets.unsaved", "Unsaved changes: save or discard them"))
   }
   function requestClose() {
     if (which === "settings" && settingsUnsaved) askDiscard()
@@ -121,9 +123,9 @@ Item {
         anchors.left: parent.left
         anchors.verticalCenter: parent.verticalCenter
         textFormat: Text.PlainText
-        text: sheets.which === "widgets" ? "Add a widget"
-          : sheets.which === "apps" ? "Add an app"
-          : sheets.which === "pages" ? "Pages"
+        text: sheets.which === "widgets" ? sheets.tr("sheets.addWidget", "Add a widget")
+          : sheets.which === "apps" ? sheets.tr("sheets.addApp", "Add an app")
+          : sheets.which === "pages" ? sheets.tr("sheets.pages", "Pages")
           : sheets.which === "settings" ? sheets.settingsTitle
           : sheets.which === "create" ? sheets.createTitle
           : sheets.which === "owl-approve" ? sheets.approveTitle
@@ -385,7 +387,7 @@ Item {
           spacing: Style.spacing.sm
           bottomPadding: Style.spacing.md
           Repeater {
-            model: [{ tab: "", label: "Widgets" }, { tab: "store", label: "Store" }]
+            model: [{ tab: "", label: sheets.tr("widgets.tab", "Widgets") }, { tab: "store", label: sheets.tr("store.tab", "Store") }]
             delegate: SheetButton {
               required property var modelData
               width: (widgetsColumn.width - Style.spacing.sm) / 2
@@ -402,7 +404,7 @@ Item {
           spacing: Style.spacing.xs
           Label {
             width: parent.width
-            text: "Widgets from the OWL widget store, the ones that run on this phone. Each asks before it runs anything."
+            text: sheets.tr("store.intro", "Widgets from the OWL widget store, the ones that run on this phone. Each asks before it runs anything.")
           }
           Flow {
             width: parent.width
@@ -432,7 +434,7 @@ Item {
           }
           SheetButton {
             width: parent.width
-            label: "Check the store now"
+            label: sheets.tr("store.checkNow", "Check the store now")
             enabled: !sheets.home.helperBusy
             onClicked: sheets.home.fetchStore()
           }
@@ -446,7 +448,7 @@ Item {
         SheetButton {
           visible: sheets.widgetsTab === "" || !sheets.home.owlEnabled
           width: parent.width
-          label: "󰚩  Create a widget with AI"
+          label: "󰚩  " + sheets.tr("create.withAI", "Create a widget with AI")
           primary: true
           onClicked: sheets.home.openCreate("create", "")
         }
@@ -478,15 +480,15 @@ Item {
           }
         }
 
-        SectionLabel { visible: widgetsColumn.mine; text: "BUILT IN" }
+        SectionLabel { visible: widgetsColumn.mine; text: sheets.tr("sheets.builtIn", "BUILT IN") }
         Repeater {
-          model: widgetsColumn.mine ? HomeModel.widgetTypes() : []
+          model: widgetsColumn.mine ? HomeModel.widgetTypes(sheets.tr) : []
           delegate: Row2 {
             required property var modelData
             width: widgetsColumn.width
             glyph: modelData.icon
             title: modelData.name
-            subtitle: modelData.w + "×" + modelData.h + (modelData.network ? "  ·  uses the internet once you allow it" : "")
+            subtitle: modelData.w + "×" + modelData.h + (modelData.network ? "  ·  " + sheets.tr("sheets.usesInternet", "uses the internet once you allow it") : "")
             onClicked: {
               if (HomeModel.isOwlType(modelData.type) && sheets.home.owlCard(modelData.type).state === "approve") sheets.home.openOwlApproval(modelData.type)
               else sheets.home.addWidgetHere(modelData.type)
@@ -503,7 +505,7 @@ Item {
             readonly property bool copied: !!UserWidgets.findRecord(scan, modelData.id)
             glyph: modelData.manifest ? modelData.manifest.icon : "󰕰"
             title: modelData.manifest ? modelData.manifest.name : modelData.id
-            subtitle: copied ? "Already in your widgets" : (modelData.manifest ? modelData.manifest.description : "")
+            subtitle: copied ? sheets.tr("store.alreadyAdded", "Already in your widgets") : (modelData.manifest ? modelData.manifest.description : "")
             onClicked: sheets.home.copyExample(modelData.id)
           }
         }
@@ -519,7 +521,7 @@ Item {
 
   readonly property var storeRow: home && which === "owl-store"
     ? home.owlStoreRows.filter(function(r) { return r.id === home.owlStoreDetail })[0] || null : null
-  readonly property string storeTitle: storeRow ? storeRow.name : "Store"
+  readonly property string storeTitle: storeRow ? storeRow.name : sheets.tr("store.tab", "Store")
 
   Component {
     id: storeSheet
@@ -553,7 +555,7 @@ Item {
         Label {
           visible: !!storeFlick.info && storeFlick.info.ok && storeFlick.row.status !== "unsupported"
           width: parent.width
-          text: "Preview, in your theme, with no data yet: nothing runs until you add and allow it."
+          text: sheets.tr("store.preview", "Preview, in your theme, with no data yet: nothing runs until you add and allow it.")
         }
         // A preview drawn here, in your theme, with no data: nothing runs.
         Rectangle {
@@ -587,7 +589,7 @@ Item {
 
         Section {
           visible: !!storeFlick.row
-          title: storeFlick.row && storeFlick.row.status === "unsupported" ? "Not on this phone yet" : "What it does"
+          title: storeFlick.row && storeFlick.row.status === "unsupported" ? sheets.tr("store.unsupported", "Not on this phone yet") : sheets.tr("store.whatItDoes", "What it does")
           Label {
             width: parent.width
             text: storeFlick.row ? storeFlick.row.summary + (storeFlick.row.note && storeFlick.row.status === "partial" ? ". Partly: " + storeFlick.row.note : "") : ""
@@ -598,24 +600,44 @@ Item {
           spacing: Style.spacing.lg
           SheetButton {
             visible: !!storeFlick.row && storeFlick.row.status !== "unsupported" && !storeFlick.row.owned
-            label: "Add"
+            label: sheets.tr("store.add", "Add")
             primary: true
             enabled: !sheets.home.helperBusy
             onClicked: sheets.home.addFromStore(storeFlick.row.id)
           }
           SheetButton {
             visible: !!storeFlick.row && storeFlick.row.update
-            label: "Update to " + (storeFlick.row ? storeFlick.row.version : "")
+            label: sheets.tr("store.updateTo", "Update to %1").replace("%1", function() { return storeFlick.row ? storeFlick.row.version : "" })
             primary: true
             onClicked: sheets.home.updateFromStore(storeFlick.row.widgetId)
           }
           SheetButton {
-            label: "Back"
+            label: sheets.tr("sheets.back", "Back")
             onClicked: sheets.home.sheet = "widgets"
           }
         }
       }
     }
+  }
+
+  // What a risk found by owl/phone.js says on the allow sheet. One this
+  // table doesn't know yet still shows, in English (test/i18n-catalogs.py
+  // checks that it knows them all).
+  function riskText(says) {
+    const known = {
+      "downloads something and runs it as a script": tr("risk.script", "It downloads something and runs it as a script"),
+      "deletes files recursively (rm -rf)": tr("risk.delete", "It deletes files recursively (rm -rf)"),
+      "decodes hidden text (base64 -d)": tr("risk.hidden", "It decodes hidden text (base64 -d)"),
+      "runs text as code (eval)": tr("risk.eval", "It runs text as code (eval)"),
+      "writes to disks (dd, mkfs, shred)": tr("risk.disk", "It writes to disks (dd, mkfs, shred)"),
+      "installs software (pacman, yay, paru and the like)": tr("risk.install", "It installs software (pacman, yay, paru and the like)"),
+      "reads keys, tokens or passwords": tr("risk.secrets", "It reads keys, tokens or passwords"),
+      "reaches a web address built while it runs": tr("risk.address", "It reaches a web address built while it runs"),
+      "reads a file whose path is built while it runs": tr("risk.path", "It reads a file whose path is built while it runs"),
+      "reads your notifications": tr("risk.notifications", "It reads your notifications"),
+      "runs a command built while it runs": tr("risk.built", "It runs a command built while it runs")
+    }
+    return known[says] || "It " + says
   }
 
   // The line under an OWL widget in the Widgets sheet.
@@ -633,7 +655,7 @@ Item {
 
   readonly property var approveCard: home && which === "owl-approve" ? home.owlCard(home.owlApproveId) : null
   readonly property string approveTitle: approveCard && approveCard.info && approveCard.info.name
-    ? "Allow \u201c" + approveCard.info.name + "\u201d?" : "Allow this widget?"
+    ? sheets.tr("approve.allowNamed", "Allow \u201c%1\u201d?").replace("%1", function() { return approveCard.info.name }) : sheets.tr("approve.allowThis", "Allow this widget?")
 
   component Section: Column {
     id: section
@@ -706,12 +728,13 @@ Item {
 
         Label {
           width: parent.width
-          text: "This OWL widget runs inside the home screen, as you. Omamobile read its file and lists everything it can do below. Nothing runs until you allow it, and if the widget changes what it runs, it asks again."
+          text: sheets.tr("approve.intro", "This OWL widget runs inside the home screen, as you. Omamobile read its file and lists everything it can do below. Nothing runs until you allow it, and if the widget changes what it runs, it asks again.")
         }
 
         Section {
           visible: !!approveFlick.caps && approveFlick.caps.commands.length > 0
-          title: approveFlick.caps ? "Runs " + (approveFlick.caps.commands.length === 1 ? "this command" : "these " + approveFlick.caps.commands.length + " commands") : ""
+          title: approveFlick.caps ? (approveFlick.caps.commands.length === 1 ? sheets.tr("approve.runsOne", "Runs this command")
+            : sheets.tr("approve.runsMany", "Runs these %1 commands").replace("%1", function() { return approveFlick.caps.commands.length })) : ""
           Repeater {
             model: approveFlick.caps ? approveFlick.caps.commands : []
             delegate: CodeLine { required property var modelData; code: modelData }
@@ -720,12 +743,12 @@ Item {
 
         Section {
           visible: !!approveFlick.caps && approveFlick.caps.network
-          title: "Uses the internet"
+          title: sheets.tr("approve.usesInternet", "Uses the internet")
           Label {
             width: parent.width
             text: approveFlick.caps && approveFlick.caps.hosts.length
-              ? "It talks to " + approveFlick.caps.hosts.join(", ") + "."
-              : "Its commands reach the network."
+              ? sheets.tr("approve.talksTo", "It talks to %1.").replace("%1", function() { return approveFlick.caps.hosts.join(", ") })
+              : sheets.tr("approve.commandsReachNetwork", "Its commands reach the network.")
           }
           Item {
             width: parent.width
@@ -734,7 +757,7 @@ Item {
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
-              text: "Use the internet"
+              text: sheets.tr("approve.useInternet", "Use the internet")
               color: sheets.fg
               font.family: Style.font.family
               font.pixelSize: Style.font.title
@@ -748,13 +771,13 @@ Item {
           }
           Label {
             width: parent.width
-            text: "Off: whatever uses the internet waits until you turn it on, as for the built-in widgets."
+            text: sheets.tr("approve.internetOff", "Off: whatever uses the internet waits until you turn it on, as for the built-in widgets.")
           }
         }
 
         Section {
           visible: !!approveFlick.caps && approveFlick.caps.files.length > 0
-          title: "Reads these files"
+          title: sheets.tr("approve.readsFiles", "Reads these files")
           Repeater {
             model: approveFlick.caps ? approveFlick.caps.files : []
             delegate: CodeLine { required property var modelData; code: modelData }
@@ -763,63 +786,64 @@ Item {
 
         Section {
           visible: !!approveFlick.caps && (approveFlick.caps.devices.length > 0 || approveFlick.caps.terminal)
-          title: "Uses the phone"
+          title: sheets.tr("approve.usesPhone", "Uses the phone")
           Repeater {
             model: approveFlick.caps ? approveFlick.caps.devices : []
             delegate: Label {
               required property var modelData
               width: parent.width
-              text: modelData === "haptic" ? "It vibrates (a short tap, as your feedback setting allows)." : "It switches the torch on and off."
+              text: modelData === "haptic" ? sheets.tr("approve.vibrates", "It vibrates (a short tap, as your feedback setting allows).") : sheets.tr("approve.torch", "It switches the torch on and off.")
             }
           }
           Label {
             visible: !!approveFlick.caps && approveFlick.caps.terminal
             width: parent.width
-            text: "It has a terminal in its tile: what you type there runs as you. Its command is listed above."
+            text: sheets.tr("approve.terminal", "It has a terminal in its tile: what you type there runs as you. Its command is listed above.")
           }
         }
 
         Section {
           visible: approveFlick.packages.length > 0
-          title: "Needs " + approveFlick.packages.join(", ")
+          title: sheets.tr("approve.needs", "Needs %1").replace("%1", function() { return approveFlick.packages.join(", ") })
           Label {
             width: parent.width
-            text: "It never installs anything. If a package is missing, install it yourself (Omarchy's Install package)."
+            text: sheets.tr("approve.neverInstalls", "It never installs anything. If a package is missing, install it yourself (Omarchy's Install package).")
           }
         }
 
         Section {
           visible: !!approveFlick.caps && approveFlick.caps.risks.length > 0
           warn: true
-          title: "\u26a0 Look twice"
+          title: "\u26a0 " + sheets.tr("approve.lookTwice", "Look twice")
           Repeater {
             model: approveFlick.caps ? approveFlick.caps.risks : []
             delegate: Label {
               required property var modelData
               width: parent.width
               color: Commons.Color.urgent
-              text: "It " + modelData.says + ": " + OwlCatalog.shortCommand(modelData.line, 60)
+              text: sheets.tr("risk.line", "%1: %2").replace("%1", function() { return sheets.riskText(modelData.says) })
+                .replace("%2", function() { return OwlCatalog.shortCommand(modelData.line, 60) })
             }
           }
         }
 
         Section {
           visible: !!approveFlick.caps && approveFlick.caps.commands.length === 0 && !approveFlick.caps.network && approveFlick.caps.files.length === 0
-          title: "Runs no commands and reaches nothing outside itself"
+          title: sheets.tr("approve.selfContained", "Runs no commands and reaches nothing outside itself")
         }
 
         Label {
           width: parent.width
           text: (approveFlick.builtin
-            ? "A built-in widget: " + HomeModel.owlStoreId(sheets.home.owlApproveId) + " from the OWL widget store, reviewed there and shipped with Omamobile."
-            : "From your widgets folder (" + UserWidgets.tildePath(sheets.home.widgetsDir, sheets.home.homeDir) + "/" + sheets.home.owlApproveId + "). Nobody reviewed it.")
-            + " This is a guard rail, not a sandbox: an allowed command runs with your rights."
+            ? sheets.tr("approve.builtin", "A built-in widget: %1 from the OWL widget store, reviewed there and shipped with Omamobile.").replace("%1", function() { return HomeModel.owlStoreId(sheets.home.owlApproveId) })
+            : sheets.tr("approve.fromFolder", "From your widgets folder (%1). Nobody reviewed it.").replace("%1", function() { return UserWidgets.tildePath(sheets.home.widgetsDir, sheets.home.homeDir) + "/" + sheets.home.owlApproveId }))
+            + " " + sheets.tr("approve.guardRail", "This is a guard rail, not a sandbox: an allowed command runs with your rights.")
         }
 
         Row {
           spacing: Style.spacing.lg
           SheetButton {
-            label: approveFlick.placed ? "Allow" : "Allow and add"
+            label: approveFlick.placed ? sheets.tr("approve.allow", "Allow") : sheets.tr("approve.allowAdd", "Allow and add")
             primary: true
             enabled: !!approveFlick.info && approveFlick.info.ok
             onClicked: {
@@ -830,7 +854,7 @@ Item {
             }
           }
           SheetButton {
-            label: "Not now"
+            label: sheets.tr("approve.notNow", "Not now")
             onClicked: sheets.home.sheet = approveFlick.placed ? "" : "widgets"
           }
         }
@@ -842,8 +866,8 @@ Item {
 
   readonly property var createRecord: home && home.createMode === "edit" ? UserWidgets.findRecord(home.userScan, home.createTarget) : null
   readonly property string createTitle: !home ? ""
-    : home.createMode === "edit" ? "Change " + (createRecord && createRecord.manifest ? createRecord.manifest.name : home.createTarget)
-    : "Create a widget"
+    : home.createMode === "edit" ? sheets.tr("create.change", "Change %1").replace("%1", function() { return createRecord && createRecord.manifest ? createRecord.manifest.name : home.createTarget })
+    : sheets.tr("create.title", "Create a widget")
 
   Component {
     id: createSheet
@@ -881,7 +905,7 @@ Item {
 
           Label {
             width: parent.width
-            text: createFlick.editMode ? "Describe what to change." : "Describe the widget you want."
+            text: createFlick.editMode ? sheets.tr("create.describeChange", "Describe what to change.") : sheets.tr("create.describeNew", "Describe the widget you want.")
           }
           TextField {
             id: describe
@@ -889,7 +913,7 @@ Item {
             height: sheets.touch
             font.pixelSize: Style.font.title
             foreground: sheets.fg
-            placeholderText: createFlick.editMode ? "What should change?" : "What should it show or do?"
+            placeholderText: createFlick.editMode ? sheets.tr("create.whatChange", "What should change?") : sheets.tr("create.whatShow", "What should it show or do?")
             text: sheets.home.createText
             onTextEdited: sheets.home.createText = text
             Keys.onReturnPressed: createFlick.go()
@@ -916,13 +940,13 @@ Item {
         height: sheets.touch
         spacing: Style.spacing.lg
         SheetButton {
-          label: sheets.home.helperBusy ? "Starting…" : (createFlick.editMode ? "Edit with AI" : "Create")
+          label: sheets.home.helperBusy ? sheets.tr("create.starting", "Starting…") : (createFlick.editMode ? sheets.tr("create.editAI", "Edit with AI") : sheets.tr("create.create", "Create"))
           primary: true
           enabled: !sheets.home.helperBusy && (createFlick.editMode || sheets.home.createText.trim() !== "")
           onClicked: createFlick.go()
         }
         SheetButton {
-          label: "Back"
+          label: sheets.tr("sheets.back", "Back")
           onClicked: sheets.home.sheet = "widgets"
         }
       }
@@ -944,7 +968,7 @@ Item {
         anchors.right: parent.right
         height: sheets.touch
         font.pixelSize: Style.font.title
-        placeholderText: "Search apps"
+        placeholderText: sheets.tr("apps.search", "Search apps")
         foreground: sheets.fg
         onTextEdited: parent.query = text
         Component.onCompleted: Qt.callLater(function() { search.forceActiveFocus() })
@@ -1013,7 +1037,7 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
               Text {
                 textFormat: Text.PlainText
-                text: "Page " + (index + 1) + (index === layout.home ? "  󰋜" : "")
+                text: sheets.tr("pages.page", "Page %1").replace("%1", function() { return index + 1 }) + (index === layout.home ? "  󰋜" : "")
                 color: sheets.fg
                 font.family: Style.font.family
                 font.pixelSize: Style.font.title
@@ -1070,7 +1094,7 @@ Item {
 
         SheetButton {
           width: pagesColumn.width
-          label: "Add a page"
+          label: sheets.tr("pages.add", "Add a page")
           enabled: sheets.home.layout.pages.length < HomeModel.LIMITS.maxPages
           onClicked: {
             sheets.home.commit(HomeModel.addPage(sheets.home.layout))
@@ -1083,8 +1107,8 @@ Item {
         // Grid size. Shrinking re-places what no longer fits.
         Repeater {
           model: [
-            { label: "Columns", key: "columns", min: HomeModel.LIMITS.minColumns, max: HomeModel.LIMITS.maxColumns },
-            { label: "Rows", key: "rows", min: HomeModel.LIMITS.minRows, max: HomeModel.LIMITS.maxRows }
+            { label: sheets.tr("pages.columns", "Columns"), key: "columns", min: HomeModel.LIMITS.minColumns, max: HomeModel.LIMITS.maxColumns },
+            { label: sheets.tr("pages.rows", "Rows"), key: "rows", min: HomeModel.LIMITS.minRows, max: HomeModel.LIMITS.maxRows }
           ]
           delegate: Item {
             required property var modelData
@@ -1145,7 +1169,7 @@ Item {
     return found ? found.item : null
   }
   readonly property var settingsSpec: settingsItem && home ? HomeModel.specFor(settingsItem.type, home.userCatalog) : null
-  readonly property string settingsTitle: settingsSpec ? settingsSpec.name : ""
+  readonly property string settingsTitle: settingsSpec ? HomeModel.widgetName(settingsItem.type, settingsSpec.name, sheets.tr) : ""
   // A user widget's id and scan record, when the settings are a user widget's.
   readonly property string settingsUserId: settingsItem ? UserWidgets.idOf(settingsItem.type) : ""
   readonly property var settingsRecord: settingsUserId && home ? UserWidgets.findRecord(home.userScan, settingsUserId) : null
@@ -1227,7 +1251,7 @@ Item {
               sheets.close()
               return
             }
-            if (!place) { failure = "Name a place, or use your location"; return }
+            if (!place) { failure = sheets.tr("settings.namePlace", "Name a place, or use your location"); return }
             busy = true
             var xhr = new XMLHttpRequest()
             var id = item.id
@@ -1235,7 +1259,7 @@ Item {
               if (xhr.readyState !== XMLHttpRequest.DONE) return
               settingsFlick.busy = false
               var found = xhr.status === 200 ? HomeModel.parseGeocode(xhr.responseText) : null
-              if (!found) { settingsFlick.failure = xhr.status === 200 ? "Place not found" : "No connection to open-meteo.com"; return }
+              if (!found) { settingsFlick.failure = xhr.status === 200 ? sheets.tr("settings.placeNotFound", "Place not found") : sheets.tr("settings.noConnection", "No connection to open-meteo.com"); return }
               p.place = found.name; p.latitude = found.latitude; p.longitude = found.longitude
               sheets.home.setConfig(id, p)
               sheets.close()
@@ -1255,18 +1279,18 @@ Item {
 
           // -- clock
           Label { visible: settingsFlick.item && settingsFlick.item.type === "clock"; width: parent.width
-                  text: "Time and date formats use Qt's patterns: HH:mm, h:mm AP, dddd d MMMM, yyyy-MM-dd." }
+                  text: sheets.tr("settings.formatsHelp", "Time and date formats use Qt's patterns: HH:mm, h:mm AP, dddd d MMMM, yyyy-MM-dd.") }
           TextField {
             visible: settingsFlick.item && settingsFlick.item.type === "clock"
             width: parent.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
-            placeholderText: "Time format (empty: follow the system)"
+            placeholderText: sheets.tr("settings.timeFormat", "Time format (empty: follow the system)")
             text: settingsFlick.value("timeFormat") || ""
             onTextEdited: settingsFlick.put("timeFormat", text)
           }
           TextField {
             visible: settingsFlick.item && settingsFlick.item.type === "clock"
             width: parent.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
-            placeholderText: "Date format"
+            placeholderText: sheets.tr("settings.dateFormat", "Date format")
             text: settingsFlick.value("dateFormat") || ""
             onTextEdited: settingsFlick.put("dateFormat", text)
           }
@@ -1277,7 +1301,7 @@ Item {
             width: parent.width; height: sheets.touch
             Text {
               anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText; text: "Show the weather"
+              textFormat: Text.PlainText; text: sheets.tr("settings.showWeather", "Show the weather")
               color: sheets.fg; font.family: Style.font.family; font.pixelSize: Style.font.title
             }
             ToggleSwitch {
@@ -1291,7 +1315,7 @@ Item {
             width: parent.width; height: sheets.touch
             Text {
               anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText; text: "Use my location"
+              textFormat: Text.PlainText; text: sheets.tr("settings.useLocation", "Use my location")
               color: sheets.fg; font.family: Style.font.family; font.pixelSize: Style.font.title
             }
             ToggleSwitch {
@@ -1302,12 +1326,12 @@ Item {
           }
           Label {
             visible: settingsFlick.item && settingsFlick.item.type === "weather"; width: parent.width
-            text: "Turned on, the phone asks open-meteo.com for the forecast every 30 minutes, sending only coordinates rounded to about 1 km: the phone's position (from Location, at city accuracy) when \"Use my location\" is on and one is known, otherwise the place below, which open-meteo.com looks up once. No account, no key, nothing else is sent."
+            text: sheets.tr("settings.weatherPrivacy", "Turned on, the phone asks open-meteo.com for the forecast every 30 minutes, sending only coordinates rounded to about 1 km: the phone's position (from Location, at city accuracy) when \"Use my location\" is on and one is known, otherwise the place below, which open-meteo.com looks up once. No account, no key, nothing else is sent.")
           }
           TextField {
             visible: settingsFlick.item && settingsFlick.item.type === "weather"
             width: parent.width; height: sheets.touch; font.pixelSize: Style.font.title; foreground: sheets.fg
-            placeholderText: settingsFlick.value("useLocation") !== false ? "Place when there is no location" : "City or place"
+            placeholderText: settingsFlick.value("useLocation") !== false ? sheets.tr("settings.placeFallback", "Place when there is no location") : sheets.tr("settings.cityOrPlace", "City or place")
             text: settingsFlick.value("place") || ""
             onTextEdited: settingsFlick.put("place", text)
           }
@@ -1352,11 +1376,11 @@ Item {
           // -- text or command
           Repeater {
             model: settingsFlick.item && settingsFlick.item.type === "command" ? [
-              { key: "title", hint: "Title (optional)" },
-              { key: "text", hint: "Text to show (when there's no command)" },
-              { key: "command", hint: "Command (sh -c), e.g. uptime -p" },
-              { key: "interval", hint: "Run every N seconds (0: once)" },
-              { key: "tap", hint: "Command on tap (optional)" }
+              { key: "title", hint: sheets.tr("settings.cmdTitle", "Title (optional)") },
+              { key: "text", hint: sheets.tr("settings.cmdText", "Text to show (when there's no command)") },
+              { key: "command", hint: sheets.tr("settings.cmdCommand", "Command (sh -c), e.g. uptime -p") },
+              { key: "interval", hint: sheets.tr("settings.cmdInterval", "Run every N seconds (0: once)") },
+              { key: "tap", hint: sheets.tr("settings.cmdTap", "Command on tap (optional)") }
             ] : []
             delegate: TextField {
               required property var modelData
@@ -1372,7 +1396,7 @@ Item {
           }
           Label {
             visible: settingsFlick.item && settingsFlick.item.type === "command"; width: parent.width
-            text: "The command runs as you, through sh, with a 10 second limit; its first lines are shown."
+            text: sheets.tr("settings.cmdHelp", "The command runs as you, through sh, with a 10 second limit; its first lines are shown.")
           }
 
           // -- a user widget: what's wrong, its manifest's settings, where it lives
@@ -1464,8 +1488,8 @@ Item {
             visible: !sheets.settingsUserId && !!sheets.settingsSpec && !!sheets.settingsSpec.credit
             width: parent.width
             text: !sheets.settingsSpec || !sheets.settingsSpec.credit ? ""
-              : (sheets.settingsSpec.network ? "Uses the internet once turned on: " + (sheets.settingsSpec.source || "") + ".\n" : "")
-                + "Ported from " + sheets.settingsSpec.credit + " in Simon Schubert's omarchy-widgets (MIT)."
+              : (sheets.settingsSpec.network ? sheets.tr("settings.usesInternet", "Uses the internet once turned on: %1.").replace("%1", function() { return sheets.settingsSpec.source || "" }) + "\n" : "")
+                + sheets.tr("settings.portedFrom", "Ported from %1 in Simon Schubert's omarchy-widgets (MIT).").replace("%1", function() { return sheets.settingsSpec.credit })
           }
 
           // -- the rest
@@ -1473,8 +1497,8 @@ Item {
             visible: settingsFlick.item && ["battery", "media", "agenda", "toggles"].indexOf(settingsFlick.item.type) >= 0
             width: parent.width
             text: !settingsFlick.item ? "" : settingsFlick.item.type === "agenda"
-              ? "Events come from khal (the local calendar vdirsyncer syncs), when it's installed. Without it, the month is shown."
-              : "Nothing to set. Drag the corner handle to resize."
+              ? sheets.tr("settings.agendaHelp", "Events come from khal (the local calendar vdirsyncer syncs), when it's installed. Without it, the month is shown.")
+              : sheets.tr("settings.nothingToSet", "Nothing to set. Drag the corner handle to resize.")
           }
 
           Text {
@@ -1503,14 +1527,14 @@ Item {
         Row {
           spacing: Style.spacing.lg
           SheetButton {
-            label: settingsFlick.busy ? "Looking up…" : "Save"
+            label: settingsFlick.busy ? sheets.tr("settings.lookingUp", "Looking up…") : sheets.tr("settings.save", "Save")
             primary: true
             enabled: !settingsFlick.busy
             onClicked: settingsFlick.save()
           }
           SheetButton {
             visible: !!sheets.settingsUserId && !sheets.confirmDiscard
-            label: "Edit with AI"
+            label: sheets.tr("create.editAI", "Edit with AI")
             onClicked: sheets.home.openCreate("edit", sheets.settingsUserId)
           }
         }
@@ -1519,7 +1543,7 @@ Item {
         SheetButton {
           anchors.right: parent.right
           visible: sheets.confirmDiscard
-          label: "Discard changes"
+          label: sheets.tr("settings.discard", "Discard changes")
           danger: true
           armed: true
           onClicked: sheets.close()
@@ -1527,7 +1551,7 @@ Item {
         SheetButton {
           anchors.right: parent.right
           visible: !sheets.confirmDiscard
-          label: settingsFlick.confirmRemove ? "Remove?" : "Remove"
+          label: settingsFlick.confirmRemove ? sheets.tr("settings.removeConfirm", "Remove?") : sheets.tr("settings.remove", "Remove")
           danger: true
           armed: settingsFlick.confirmRemove
           onClicked: {

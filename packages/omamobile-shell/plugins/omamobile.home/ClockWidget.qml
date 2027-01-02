@@ -11,6 +11,8 @@ import "HomeModel.js" as HomeModel
 // choice, the bar's clockFormat in shell.json.
 Item {
   id: widget
+  // The home screen's catalog (Home.qml's tr), English without a home.
+  function tr(key, english) { return home ? home.tr(key, english) : english }
 
   property var home: null
   property var entry: null
@@ -69,7 +71,7 @@ Item {
       visible: widget.height >= 80
       horizontalAlignment: Text.AlignHCenter
       textFormat: Text.PlainText
-      text: Qt.formatDateTime(clock.date, widget.config.dateFormat || "dddd d MMMM")
+      text: Qt.locale(Commons.I18n.formatLocale).toString(clock.date, widget.config.dateFormat || "dddd d MMMM")
       color: widget.home ? widget.home.dimForeground : "white"
       font.family: Style.font.family
       font.pixelSize: Style.font.heading

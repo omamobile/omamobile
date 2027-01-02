@@ -1,0 +1,22 @@
+{
+  "answer": "Répondre",
+  "caller.unknown": "Appelant inconnu",
+  "close": "Fermer",
+  "decline": "Refuser",
+  "declineAndSend": "Refuser et envoyer",
+  "emergency.body": "Les appels d'urgence (911, 112) ne fonctionnent pas encore sur ce téléphone. Gardez un autre téléphone pour les urgences.",
+  "emergency.title": "Les appels d'urgence ne fonctionnent pas encore",
+  "mute": "Couper le micro",
+  "muted": "Micro coupé",
+  "reply": "Répondre par SMS",
+  "speaker": "Haut-parleur",
+  "state.connected": "Connecté",
+  "state.dialing": "Appel en cours…",
+  "state.ended": "Appel terminé",
+  "state.held": "En attente",
+  "state.incoming": "Appel entrant",
+  "state.ringing": "Sonnerie…",
+  "state.waiting": "Double appel",
+  "swipeHint": "Glissez vers le haut pour répondre · vers le bas pour refuser",
+  "unlockToOpen": "Déverrouillez pour ouvrir « Phone »"
+}

@@ -1,0 +1,22 @@
+{
+  "answer": "Answer",
+  "caller.unknown": "Unknown caller",
+  "close": "Close",
+  "decline": "Decline",
+  "declineAndSend": "Decline and send",
+  "emergency.body": "Emergency calls (911, 112) don't work on this phone yet. Keep another phone for emergencies.",
+  "emergency.title": "Emergency calls don't work yet",
+  "mute": "Mute",
+  "muted": "Muted",
+  "reply": "Reply",
+  "speaker": "Speaker",
+  "state.connected": "Connected",
+  "state.dialing": "Calling…",
+  "state.ended": "Call ended",
+  "state.held": "On hold",
+  "state.incoming": "Incoming call",
+  "state.ringing": "Ringing…",
+  "state.waiting": "Call waiting",
+  "swipeHint": "Swipe up to answer · down to decline",
+  "unlockToOpen": "Unlock to open Phone"
+}

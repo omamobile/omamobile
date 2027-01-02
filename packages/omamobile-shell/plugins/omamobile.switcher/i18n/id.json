@@ -1,0 +1,16 @@
+{
+  "app": "Aplikasi",
+  "back": "Kembali",
+  "cancel": "Batal",
+  "clearAll": "Tutup semua",
+  "closeApps": {
+    "other": "Tutup %1 aplikasi?"
+  },
+  "empty": "Tidak ada aplikasi terbaru",
+  "home": "Beranda",
+  "ownScreen": "Pindahkan ke layar sendiri",
+  "ownScreen.hint": "Berhenti berbagi layar",
+  "showWith": "Tampilkan bersama…",
+  "showWith.hint": "Bagi layar dengan aplikasi lain yang terbuka",
+  "showWith.none": "Tidak ada aplikasi lain yang terbuka"
+}

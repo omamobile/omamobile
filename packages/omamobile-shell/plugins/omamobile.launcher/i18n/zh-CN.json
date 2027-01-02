@@ -1,0 +1,12 @@
+{
+  "apps": "应用",
+  "ask": "询问 %1",
+  "chooseAgent": "选择你的智能体",
+  "count": {
+    "other": "%1 个应用"
+  },
+  "noMatch": "没有匹配的应用",
+  "pillHint": "长按胶囊说话 · 点按两次打开键盘",
+  "search": "搜索应用…",
+  "search.agent": "搜索应用或询问 %1…"
+}

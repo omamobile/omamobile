@@ -1,0 +1,73 @@
+{
+  "auth.password": "密码",
+  "auth.passwordPrompt": "输入密码以更新",
+  "auth.pin": "PIN 码",
+  "auth.pinPrompt": "输入 PIN 码以更新",
+  "auth.wrongPassword": "密码错误。请重试。",
+  "auth.wrongPin": "PIN 码错误。请重试。",
+  "battery.charging": "%1%，正在充电",
+  "battery.none": "无电池",
+  "battery.percent": "%1%",
+  "battery.row": "电池：%1",
+  "battery.rowNeeds": "电池：%1（更新需要 %2% 以上电量或连接充电器）",
+  "cancel": "取消",
+  "checkAgain": "再次检查",
+  "checking": "正在检查更新",
+  "checkingBody": "正在查询软件源（需要几秒钟）。",
+  "checkingDots": "正在检查更新…",
+  "checkingShort": "正在检查…",
+  "details.hide": {
+    "other": "隐藏详细信息（%1 行）"
+  },
+  "details.show": {
+    "other": "详细信息（%1 行）"
+  },
+  "done": "完成",
+  "overview.kernelKeep": "包含内核软件包（%1）；此手机保留自己的内核。",
+  "overview.kernelWrite": "包含内核（%1）：它会写入手机，重启后生效。",
+  "overview.packageUpdates": {
+    "other": "%1 个软件包更新"
+  },
+  "overview.packages": {
+    "other": "%1 个软件包"
+  },
+  "overview.packagesBody": "Omarchy %1 保持不变；系统软件包将会更新。",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "从 %1 起，共 %2。",
+  "overview.upToDate": "已是最新",
+  "overview.upToDateBody": "Omarchy %1 及其软件包已是最新版本。",
+  "patches.applied": {
+    "other": "%1 个补丁"
+  },
+  "patches.failed": "无法应用手机补丁：锁屏的 PIN 键盘可能会缺失。Omarchy 自身的文件保持不变。日志：%1",
+  "patches.failedNamed": "无法应用手机补丁（%1）：锁屏的 PIN 键盘可能会缺失。Omarchy 自身的文件保持不变。日志：%2",
+  "patches.never": "手机补丁：尚未应用",
+  "patches.ok": "已应用手机补丁：%1",
+  "patches.okUpstream": "已应用手机补丁：%1、%2",
+  "patches.other": "手机补丁：%1",
+  "patches.upstream": {
+    "other": "%1 个现已并入 Omarchy"
+  },
+  "progress.closeNote": "你可以关闭此窗口；更新会继续进行，完成后此窗口会显示结果。",
+  "releaseNotes": "Omarchy 新功能",
+  "restartNow": "立即重启",
+  "result.authFailed": "PIN 码或密码错误",
+  "result.current": "一切都是最新的。",
+  "result.held": "暂缓以待审核（涉及电脑启动）：迁移 %1",
+  "result.log": "日志：%1",
+  "result.nothingChanged": "没有任何更改。",
+  "result.ok": "已更新",
+  "result.omarchy": "Omarchy %1 → %2。%3",
+  "result.patchesFailed": "已更新，但手机补丁失败",
+  "result.refused": "未更新",
+  "result.restart": "已更新：重启以完成",
+  "result.stopped": "更新已停止",
+  "starting": "正在启动",
+  "title": "Omarchy 更新",
+  "update": "更新",
+  "warning": "更新一旦开始就无法停止。请保持手机开机；结束时界面会重新启动。",
+  "overview.notChecked": "无法检查更新",
+  "overview.installed": "已安装 Omarchy %1。",
+  "overview.unfinished": "上次更新未完成",
+  "overview.unfinishedBody": "没有需要更新的软件包了，但后续步骤可能没有运行。请再次更新以运行这些步骤。"
+}

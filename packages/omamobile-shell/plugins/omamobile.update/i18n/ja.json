@@ -1,0 +1,73 @@
+{
+  "auth.password": "パスワード",
+  "auth.passwordPrompt": "更新するにはパスワードを入力してください",
+  "auth.pin": "PIN",
+  "auth.pinPrompt": "更新するにはPINを入力してください",
+  "auth.wrongPassword": "パスワードが違います。もう一度お試しください。",
+  "auth.wrongPin": "PINが違います。もう一度お試しください。",
+  "battery.charging": "%1%、充電中",
+  "battery.none": "バッテリーなし",
+  "battery.percent": "%1%",
+  "battery.row": "バッテリー：%1",
+  "battery.rowNeeds": "バッテリー：%1（更新には%2%以上または充電器が必要です）",
+  "cancel": "キャンセル",
+  "checkAgain": "再確認",
+  "checking": "アップデートを確認中",
+  "checkingBody": "リポジトリに問い合わせ中です（数秒かかります）。",
+  "checkingDots": "アップデートを確認中…",
+  "checkingShort": "確認中…",
+  "details.hide": {
+    "other": "詳細を隠す（%1行）"
+  },
+  "details.show": {
+    "other": "詳細（%1行）"
+  },
+  "done": "完了",
+  "overview.kernelKeep": "カーネルパッケージ（%1）を含みます。このスマートフォンは自身のカーネルを維持します。",
+  "overview.kernelWrite": "カーネル（%1）を含みます。スマートフォンに書き込まれ、再起動すると起動します。",
+  "overview.packageUpdates": {
+    "other": "%1件のパッケージ更新"
+  },
+  "overview.packages": {
+    "other": "%1個のパッケージ"
+  },
+  "overview.packagesBody": "Omarchy %1のまま、システムパッケージを更新します。",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "%1から、合計%2。",
+  "overview.upToDate": "最新です",
+  "overview.upToDateBody": "Omarchy %1とそのパッケージは最新です。",
+  "patches.applied": {
+    "other": "%1件のパッチ"
+  },
+  "patches.failed": "スマートフォン用パッチを適用できませんでした。ロック画面のPINキーパッドが表示されない可能性があります。Omarchy自身のファイルはそのままです。ログ：%1",
+  "patches.failedNamed": "スマートフォン用パッチを適用できませんでした（%1）。ロック画面のPINキーパッドが表示されない可能性があります。Omarchy自身のファイルはそのままです。ログ：%2",
+  "patches.never": "スマートフォン用パッチ：未適用",
+  "patches.ok": "スマートフォン用パッチを適用済み：%1",
+  "patches.okUpstream": "スマートフォン用パッチを適用済み：%1、%2",
+  "patches.other": "スマートフォン用パッチ：%1",
+  "patches.upstream": {
+    "other": "%1件がOmarchyに取り込まれました"
+  },
+  "progress.closeNote": "閉じても大丈夫です。更新は続行され、終わるとこのウィンドウが結果とともに戻ります。",
+  "releaseNotes": "Omarchyの新機能",
+  "restartNow": "今すぐ再起動",
+  "result.authFailed": "PINまたはパスワードが違います",
+  "result.current": "すべて最新です。",
+  "result.held": "確認のため保留（パソコンでの起動に関わります）：移行 %1",
+  "result.log": "ログ：%1",
+  "result.nothingChanged": "何も変更されていません。",
+  "result.ok": "更新しました",
+  "result.omarchy": "Omarchy %1 → %2。%3",
+  "result.patchesFailed": "更新しましたが、スマートフォン用パッチが失敗しました",
+  "result.refused": "更新されていません",
+  "result.restart": "更新しました：再起動して完了してください",
+  "result.stopped": "更新が停止しました",
+  "starting": "起動中",
+  "title": "Omarchyの更新",
+  "update": "更新",
+  "warning": "更新は開始すると中止できません。スマートフォンの電源を入れたままにしてください。最後にシェルが再起動します。",
+  "overview.notChecked": "アップデートを確認できませんでした",
+  "overview.installed": "Omarchy %1がインストールされています。",
+  "overview.unfinished": "前回のアップデートは完了していません",
+  "overview.unfinishedBody": "更新するパッケージは残っていませんが、その後の処理が実行されていない可能性があります。もう一度アップデートすると実行されます。"
+}

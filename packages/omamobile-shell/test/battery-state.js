@@ -36,7 +36,8 @@ const quickText = capture(quick, /text: (root\.hasBattery\s*\n\s*\?[^\n]+\n\s*: 
 function state(state, present = true, seconds = null) {
   const battery = present ? { state, percentage: .5, timeToFull: seconds ?? 3600, timeToEmpty: seconds ?? 7200 } : null
   // External power can be present even when the device does not report charging.
-  const ctx = { battery, present, hasBattery: present, UPowerDeviceState: S, UPower: { onBattery: false } }
+  const ctx = { battery, present, hasBattery: present, UPowerDeviceState: S, UPower: { onBattery: false },
+    widget: { tr: (key, english) => english } }
   ctx.charging = evaluate(homeCharging, ctx)
   ctx.discharging = evaluate(homeDischarging, ctx)
   ctx.full = present && state === S.FullyCharged

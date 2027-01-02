@@ -1,0 +1,15 @@
+{
+  "apps": "Aplikace",
+  "ask": "Zeptat se: %1",
+  "chooseAgent": "Zvolte svého agenta",
+  "count": {
+    "one": "%1 aplikace",
+    "few": "%1 aplikace",
+    "many": "%1 aplikace",
+    "other": "%1 aplikací"
+  },
+  "noMatch": "Žádné odpovídající aplikace",
+  "pillHint": "Podržením pilulky mluvte · dvojím klepnutím otevřete klávesnici",
+  "search": "Hledat aplikace…",
+  "search.agent": "Hledat aplikace nebo se zeptat: %1…"
+}

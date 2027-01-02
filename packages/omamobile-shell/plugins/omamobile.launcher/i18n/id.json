@@ -1,0 +1,12 @@
+{
+  "apps": "Aplikasi",
+  "ask": "Tanya %1",
+  "chooseAgent": "Pilih agen Anda",
+  "count": {
+    "other": "%1 aplikasi"
+  },
+  "noMatch": "Tidak ada aplikasi yang cocok",
+  "pillHint": "Tahan pil untuk bicara · ketuk dua kali untuk keyboard",
+  "search": "Cari aplikasi…",
+  "search.agent": "Cari aplikasi atau tanya %1…"
+}

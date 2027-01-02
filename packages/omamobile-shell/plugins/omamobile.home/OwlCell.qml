@@ -20,6 +20,7 @@ Item {
 
   // Set by Home.qml's cell, like every widget.
   property var home: null
+  function tr(key, english) { return home ? home.tr(key, english) : english }
   property var entry: null
   property bool editing: false
   // Its page shows and nothing covers the home screen (Home.qml's
@@ -250,7 +251,7 @@ Item {
       width: parent.width
       visible: owlCell.cardState === "approve" || owlCell.retries || (owlCell.cardState === "error" && !owlCell.builtin)
       textFormat: Text.PlainText
-      text: owlCell.cardState === "approve" ? "Tap to review" : owlCell.retries ? "Tap to try again" : "Tap to fix with AI"
+      text: owlCell.cardState === "approve" ? owlCell.tr("card.review", "Tap to review") : owlCell.retries ? owlCell.tr("card.retry", "Tap to try again") : owlCell.tr("card.fix", "Tap to fix with AI")
       color: Commons.Color.accent
       font.family: Style.font.family
       font.pixelSize: Readable.px(Style.font.caption)

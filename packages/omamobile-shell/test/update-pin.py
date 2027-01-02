@@ -38,6 +38,7 @@ TestCase {
     property bool digits: true
     property string authError: ""
     Item { id: pinField; property string text: "" }
+    function tr(key, english) { return english; }
     function refreshStatus() {}
     function recheck() {}
     PIN

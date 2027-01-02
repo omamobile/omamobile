@@ -1,0 +1,17 @@
+{
+  "app": "App",
+  "back": "Tillbaka",
+  "cancel": "Avbryt",
+  "clearAll": "Stäng alla",
+  "closeApps": {
+    "one": "Stäng %1 app?",
+    "other": "Stäng %1 appar?"
+  },
+  "empty": "Inga senaste appar",
+  "home": "Hem",
+  "ownScreen": "Flytta till en egen skärm",
+  "ownScreen.hint": "Sluta dela skärmen",
+  "showWith": "Visa med…",
+  "showWith.hint": "Dela skärmen med en annan öppen app",
+  "showWith.none": "Ingen annan app är öppen"
+}

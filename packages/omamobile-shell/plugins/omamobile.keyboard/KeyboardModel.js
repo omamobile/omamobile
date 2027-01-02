@@ -76,14 +76,20 @@ function parseListing(text) {
 // a language" when the keyboard has a layout that isn't on the list. A
 // single language still gets its row (the globe always opens the sheet, so
 // people find it).
-function languageRows(listing) {
+// tr(key, English) looks a string up in the keyboard's catalog (i18n/);
+// the node tests pass none and get the English. The languages' own names
+// come from the keyboard.
+function english(key, text) { return text }
+
+function languageRows(listing, tr) {
+  var t = tr || english
   if (!listing) return []
   var rows = listing.sources.map(function(s) {
     var current = s.name === listing.current
     return { kind: "language", name: s.name, label: s.label, current: current,
              removable: !current && listing.configured > 1 }
   })
-  if (listing.available.length > 0) rows.push({ kind: "add", name: "", label: "Add a language", current: false, removable: false })
+  if (listing.available.length > 0) rows.push({ kind: "add", name: "", label: t("add", "Add a language"), current: false, removable: false })
   return rows
 }
 
@@ -96,7 +102,7 @@ function addRows(listing) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { shownByHandAfter: shownByHandAfter, homeOnScreen: homeOnScreen, shouldHide: shouldHide,
+  module.exports = { english: english, shownByHandAfter: shownByHandAfter, homeOnScreen: homeOnScreen, shouldHide: shouldHide,
                      TOGGLE_SETTLE_MS: TOGGLE_SETTLE_MS, toggleTarget: toggleTarget,
                      parseListing: parseListing, languageRows: languageRows, addRows: addRows }
 }

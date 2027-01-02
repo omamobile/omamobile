@@ -1,0 +1,13 @@
+{
+  "apps": "Applis",
+  "ask": "Demander à %1",
+  "chooseAgent": "Choisissez votre agent",
+  "count": {
+    "one": "%1 appli",
+    "other": "%1 applis"
+  },
+  "noMatch": "Aucune appli ne correspond",
+  "pillHint": "Maintenez la pilule pour parler · touchez deux fois pour le clavier",
+  "search": "Rechercher des applis…",
+  "search.agent": "Rechercher des applis ou demander à %1…"
+}

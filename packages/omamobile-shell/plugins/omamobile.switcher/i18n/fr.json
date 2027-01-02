@@ -1,0 +1,17 @@
+{
+  "app": "Appli",
+  "back": "Retour",
+  "cancel": "Annuler",
+  "clearAll": "Tout fermer",
+  "closeApps": {
+    "one": "Fermer %1 appli ?",
+    "other": "Fermer %1 applis ?"
+  },
+  "empty": "Aucune appli récente",
+  "home": "Accueil",
+  "ownScreen": "Placer sur son propre écran",
+  "ownScreen.hint": "Arrêter de partager l'écran",
+  "showWith": "Afficher avec…",
+  "showWith.hint": "Partager l'écran avec une autre appli ouverte",
+  "showWith.none": "Aucune autre appli n'est ouverte"
+}

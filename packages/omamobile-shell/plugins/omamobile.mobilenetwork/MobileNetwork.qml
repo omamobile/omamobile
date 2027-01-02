@@ -46,11 +46,15 @@ Item {
   // Switches flip at once and settle on the next status read.
   property var optimistic: ({})
 
-  readonly property var page: Model.view(status)
+  readonly property var page: Model.view(status, root.tr)
   readonly property int touchSize: Math.max(44, Style.space(48))
   readonly property int pad: Style.spacing.panelPadding
   readonly property color foreground: Commons.Color.popups.text
   readonly property string pluginId: (manifest && manifest.id) || "omamobile.mobilenetwork"
+
+  // The page's strings (i18n/<code>.json), in the language Omarchy is set to.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
 
   // ---------------------------------------------------------------- host API
 
@@ -136,12 +140,12 @@ Item {
     var v = Model.apnValue(text)
     if (v === null) {
       apnError = true
-      apnMessage = "That isn't an APN: letters, digits, dots and dashes only."
+      apnMessage = root.tr("apn.invalid", "That isn't an APN: letters, digits, dots and dashes only.")
       return
     }
     if (actionProc.running) return
     apnError = false
-    apnMessage = "Saving..."
+    apnMessage = root.tr("apn.saving", "Saving...")
     apnField.focus = false
     attachField.focus = false
     actionProc.apn = v
@@ -170,7 +174,7 @@ Item {
       if (actionProc.apn !== "") {
         root.apnError = exitCode !== 0
         root.apnSaved = exitCode === 0
-        root.apnMessage = exitCode === 0 ? Model.apnSavedText(actionProc.apn, actionProc.attach) : "Not saved (permission refused or the value was rejected)."
+        root.apnMessage = exitCode === 0 ? Model.apnSavedText(actionProc.apn, actionProc.attach, root.tr) : root.tr("apn.notSaved", "Not saved (permission refused or the value was rejected).")
         if (exitCode === 0) { apnField.text = ""; attachField.text = "" }
         actionProc.apn = ""
       }
@@ -261,7 +265,7 @@ Item {
             anchors.right: closeButton.left
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: "Mobile network"
+            text: root.tr("title", "Mobile network")
             color: root.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.title
@@ -344,7 +348,7 @@ Item {
               width: parent.width
               visible: root.page.state === "ready"
               glyph: "󰣺"
-              text: "Signal: " + (root.page.signal || "")
+              text: root.tr("signal.row", "Signal: %1").replace("%1", function() { return root.page.signal || "" })
             }
 
             // ---------- Switches
@@ -352,7 +356,7 @@ Item {
               objectName: "setting-modem"
               visible: (root.page.state === "ready" || root.page.state === "off")
                        && !!root.page.modem && root.page.modem.shown === true
-              title: "Modem"
+              title: root.tr("modem.title", "Modem")
               note: root.page.modem ? (root.page.modem.note || "") : ""
               checked: root.value("modem", !!root.page.modem && root.page.modem.on === true)
               onToggled: root.setModem(!checked)
@@ -361,7 +365,7 @@ Item {
             SheetAction {
               width: parent.width
               visible: !!root.page.modem && root.page.modem.restart === true
-              label: "Restart now"
+              label: root.tr("restartNow", "Restart now")
               onTapped: Quickshell.execDetached(Model.REBOOT_ARGV)
             }
 
@@ -369,7 +373,7 @@ Item {
               objectName: "setting-mobileData"
               visible: root.page.state === "ready"
               enabled: root.page.dataAvailable === true
-              title: "Mobile data"
+              title: root.tr("data.title", "Mobile data")
               note: root.page.dataText || ""
               checked: root.value("data", root.page.dataOn === true)
               onToggled: root.setData(!checked)
@@ -378,7 +382,7 @@ Item {
             SettingRow {
               objectName: "setting-roaming"
               visible: root.page.state === "ready"
-              title: "Data roaming"
+              title: root.tr("roaming.title", "Data roaming")
               note: root.page.roamingText || ""
               checked: root.value("roaming", root.page.roamingAllowed === true)
               onToggled: root.setRoaming(!checked)
@@ -387,7 +391,7 @@ Item {
             // ---------- APN
             SectionLabel {
               visible: root.page.state === "ready"
-              text: "Access point (APN)"
+              text: root.tr("apn.section", "Access point (APN)")
             }
 
             Text {
@@ -396,7 +400,7 @@ Item {
               textFormat: Text.PlainText
               text: root.page.apnInUse
                 ? root.page.apnInUse + (root.page.apnSource ? "  ·  " + root.page.apnSource : "")
-                : (root.page.apnSource || "Not chosen yet")
+                : (root.page.apnSource || root.tr("apn.notChosen", "Not chosen yet"))
               color: root.foreground
               font.family: Style.font.family
               font.pixelSize: Style.font.body
@@ -418,7 +422,7 @@ Item {
                 verticalAlignment: TextInput.AlignVCenter
                 font.pixelSize: Style.font.body
                 foreground: root.foreground
-                placeholderText: root.page.apnConfigured ? "Typed: " + root.page.apnConfigured : "Automatic (from the SIM)"
+                placeholderText: root.page.apnConfigured ? root.tr("apn.typed", "Typed: %1").replace("%1", function() { return root.page.apnConfigured }) : root.tr("apn.automatic", "Automatic (from the SIM)")
                 inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhPreferLowercase | Qt.ImhUrlCharactersOnly
                 onAccepted: root.saveApn(text)
                 onTextEdited: { root.apnMessage = ""; root.apnError = false }
@@ -429,7 +433,7 @@ Item {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: Style.space(96)
-                label: "Save"
+                label: root.tr("save", "Save")
                 primary: true
                 enabled: apnField.text.trim().length > 0
                 onTapped: root.saveApn(apnField.text)
@@ -439,7 +443,7 @@ Item {
             SheetAction {
               width: parent.width
               visible: root.page.state === "ready" && root.page.apnConfigured !== ""
-              label: "Use the APN from the SIM"
+              label: root.tr("apn.useSim", "Use the APN from the SIM")
               onTapped: root.saveApn("auto")
             }
 
@@ -457,7 +461,7 @@ Item {
             SheetAction {
               width: parent.width
               visible: root.apnSaved
-              label: "Restart now"
+              label: root.tr("restartNow", "Restart now")
               onTapped: Quickshell.execDetached(Model.REBOOT_ARGV)
             }
 
@@ -465,8 +469,8 @@ Item {
             SettingRow {
               objectName: "setting-advanced"
               visible: root.page.state === "ready"
-              title: "Advanced"
-              note: "The APN the modem registers with"
+              title: root.tr("advanced.title", "Advanced")
+              note: root.tr("advanced.note", "The APN the modem registers with")
               checked: root.advancedOpen
               onToggled: root.advancedOpen = !root.advancedOpen
             }
@@ -475,7 +479,7 @@ Item {
               width: parent.width
               visible: root.page.state === "ready" && root.advancedOpen
               textFormat: Text.PlainText
-              text: "Attach APN: " + (root.page.attachText || "")
+              text: root.tr("attach.row", "Attach APN: %1").replace("%1", function() { return root.page.attachText || "" })
               color: root.foreground
               font.family: Style.font.family
               font.pixelSize: Style.font.body
@@ -497,7 +501,7 @@ Item {
                 verticalAlignment: TextInput.AlignVCenter
                 font.pixelSize: Style.font.body
                 foreground: root.foreground
-                placeholderText: root.page.attachConfigured ? "Typed: " + root.page.attachConfigured : "Automatic (from the SIM)"
+                placeholderText: root.page.attachConfigured ? root.tr("apn.typed", "Typed: %1").replace("%1", function() { return root.page.attachConfigured }) : root.tr("apn.automatic", "Automatic (from the SIM)")
                 inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhPreferLowercase | Qt.ImhUrlCharactersOnly
                 onAccepted: root.saveApn(text, true)
                 onTextEdited: { root.apnMessage = ""; root.apnError = false }
@@ -508,7 +512,7 @@ Item {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 width: Style.space(96)
-                label: "Save"
+                label: root.tr("save", "Save")
                 primary: true
                 enabled: attachField.text.trim().length > 0
                 onTapped: root.saveApn(attachField.text, true)
@@ -518,7 +522,7 @@ Item {
             SheetAction {
               width: parent.width
               visible: root.page.state === "ready" && root.advancedOpen && root.page.attachConfigured !== ""
-              label: "Use the attach APN from the SIM"
+              label: root.tr("attach.useSim", "Use the attach APN from the SIM")
               onTapped: root.saveApn("auto", true)
             }
 
@@ -527,7 +531,7 @@ Item {
               width: parent.width
               visible: root.page.state === "ready"
               glyph: "󰌾"
-              text: "SIM PIN lock: " + (root.page.pinText || "")
+              text: root.tr("pin.row", "SIM PIN lock: %1").replace("%1", function() { return root.page.pinText || "" })
             }
           }
         }

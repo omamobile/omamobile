@@ -1,0 +1,79 @@
+{
+  "auth.password": "Passwort",
+  "auth.passwordPrompt": "Gib dein Passwort ein, um zu aktualisieren",
+  "auth.pin": "PIN",
+  "auth.pinPrompt": "Gib deine PIN ein, um zu aktualisieren",
+  "auth.wrongPassword": "Falsches Passwort. Versuch es noch einmal.",
+  "auth.wrongPin": "Falsche PIN. Versuch es noch einmal.",
+  "battery.charging": "%1 %, lädt",
+  "battery.none": "Kein Akku",
+  "battery.percent": "%1 %",
+  "battery.row": "Akku: %1",
+  "battery.rowNeeds": "Akku: %1 (Updates brauchen %2 % oder das Ladegerät)",
+  "cancel": "Abbrechen",
+  "checkAgain": "Erneut prüfen",
+  "checking": "Suche nach Updates",
+  "checkingBody": "Frage die Paketquellen (das dauert ein paar Sekunden).",
+  "checkingDots": "Suche nach Updates…",
+  "checkingShort": "Prüfe…",
+  "details.hide": {
+    "one": "Details ausblenden (%1 Zeile)",
+    "other": "Details ausblenden (%1 Zeilen)"
+  },
+  "details.show": {
+    "one": "Details (%1 Zeile)",
+    "other": "Details (%1 Zeilen)"
+  },
+  "done": "Fertig",
+  "overview.kernelKeep": "Enthält das Kernel-Paket (%1); dieses Telefon behält seinen Kernel.",
+  "overview.kernelWrite": "Enthält den Kernel (%1): Er wird aufs Telefon geschrieben, und ein Neustart bootet ihn.",
+  "overview.packageUpdates": {
+    "one": "%1 Paketupdate",
+    "other": "%1 Paketupdates"
+  },
+  "overview.packages": {
+    "one": "%1 Paket",
+    "other": "%1 Pakete"
+  },
+  "overview.packagesBody": "Omarchy %1 bleibt; die Systempakete werden aktualisiert.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "Von %1, mit insgesamt %2.",
+  "overview.upToDate": "Aktuell",
+  "overview.upToDateBody": "Omarchy %1 und seine Pakete sind aktuell.",
+  "patches.applied": {
+    "one": "%1 Patch",
+    "other": "%1 Patches"
+  },
+  "patches.failed": "Die Telefon-Patches konnten nicht angewendet werden: Das PIN-Feld des Sperrbildschirms fehlt eventuell. Omarchys eigene Dateien sind vorhanden. Log: %1",
+  "patches.failedNamed": "Die Telefon-Patches konnten nicht angewendet werden (%1): Das PIN-Feld des Sperrbildschirms fehlt eventuell. Omarchys eigene Dateien sind vorhanden. Log: %2",
+  "patches.never": "Telefon-Patches: noch nicht angewendet",
+  "patches.ok": "Telefon-Patches aktiv: %1",
+  "patches.okUpstream": "Telefon-Patches aktiv: %1, %2",
+  "patches.other": "Telefon-Patches: %1",
+  "patches.upstream": {
+    "one": "%1 jetzt Teil von Omarchy",
+    "other": "%1 jetzt Teil von Omarchy"
+  },
+  "progress.closeNote": "Du kannst das schließen; das Update läuft weiter, und dieses Fenster kommt mit dem Ergebnis zurück.",
+  "releaseNotes": "Neu in Omarchy",
+  "restartNow": "Jetzt neu starten",
+  "result.authFailed": "Falsche PIN oder falsches Passwort",
+  "result.current": "Alles ist aktuell.",
+  "result.held": "Zur Prüfung zurückgehalten (betrifft den Start auf einem Desktop): Migration %1",
+  "result.log": "Log: %1",
+  "result.nothingChanged": "Nichts wurde geändert.",
+  "result.ok": "Aktualisiert",
+  "result.omarchy": "Omarchy %1 auf %2. %3",
+  "result.patchesFailed": "Aktualisiert, aber die Telefon-Patches sind fehlgeschlagen",
+  "result.refused": "Nicht aktualisiert",
+  "result.restart": "Aktualisiert: Zum Abschließen neu starten",
+  "result.stopped": "Das Update wurde abgebrochen",
+  "starting": "Startet",
+  "title": "Omarchy-Update",
+  "update": "Aktualisieren",
+  "warning": "Das Update lässt sich nach dem Start nicht anhalten. Lass das Telefon an; die Oberfläche startet am Ende neu.",
+  "overview.notChecked": "Suche nach Updates fehlgeschlagen",
+  "overview.installed": "Omarchy %1 ist installiert.",
+  "overview.unfinished": "Das letzte Update wurde nicht abgeschlossen",
+  "overview.unfinishedBody": "Es sind keine Pakete mehr zu aktualisieren, aber die Schritte danach wurden vielleicht nicht ausgeführt. Starte das Update noch einmal, um sie auszuführen."
+}

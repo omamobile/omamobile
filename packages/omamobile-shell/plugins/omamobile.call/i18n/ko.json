@@ -1,0 +1,22 @@
+{
+  "answer": "받기",
+  "caller.unknown": "알 수 없는 발신자",
+  "close": "닫기",
+  "decline": "거절",
+  "declineAndSend": "거절하고 보내기",
+  "emergency.body": "이 휴대전화에서는 아직 긴급 전화(911, 112)를 걸 수 없습니다. 긴급 상황에 대비해 다른 휴대전화를 준비하세요.",
+  "emergency.title": "긴급 전화를 아직 사용할 수 없음",
+  "mute": "음소거",
+  "muted": "음소거됨",
+  "reply": "문자로 답장",
+  "speaker": "스피커",
+  "state.connected": "연결됨",
+  "state.dialing": "발신 중…",
+  "state.ended": "통화 종료",
+  "state.held": "대기 중",
+  "state.incoming": "수신 전화",
+  "state.ringing": "벨 울리는 중…",
+  "state.waiting": "통화 대기",
+  "swipeHint": "위로 스와이프하여 받기 · 아래로 스와이프하여 거절",
+  "unlockToOpen": "잠금 해제하여 \"Phone\" 열기"
+}

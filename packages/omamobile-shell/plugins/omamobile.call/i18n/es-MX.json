@@ -1,0 +1,22 @@
+{
+  "answer": "Contestar",
+  "caller.unknown": "Llamada desconocida",
+  "close": "Cerrar",
+  "decline": "Rechazar",
+  "declineAndSend": "Rechazar y enviar",
+  "emergency.body": "Las llamadas de emergencia (911, 112) aún no funcionan en este teléfono. Ten otro teléfono para emergencias.",
+  "emergency.title": "Las llamadas de emergencia aún no funcionan",
+  "mute": "Silenciar",
+  "muted": "Silenciado",
+  "reply": "Responder",
+  "speaker": "Altavoz",
+  "state.connected": "Conectado",
+  "state.dialing": "Llamando…",
+  "state.ended": "Llamada finalizada",
+  "state.held": "En espera",
+  "state.incoming": "Llamada entrante",
+  "state.ringing": "Sonando…",
+  "state.waiting": "Llamada en espera",
+  "swipeHint": "Desliza hacia arriba para contestar · hacia abajo para rechazar",
+  "unlockToOpen": "Desbloquea para abrir \"Phone\""
+}

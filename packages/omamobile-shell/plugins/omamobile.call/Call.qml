@@ -26,6 +26,11 @@ Item {
   property var shell: null
   property var manifest: null
 
+  // The strings (i18n/<code>.json), in the language Omarchy is set to; the
+  // card, the heads-up and the emergency note look theirs up here.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, english) { return strings.t(key, english) }
+
   property var callState: CallModel.emptyState()
   property bool locked: false
   // The in-call card folded to the top strip, for this call.
@@ -159,6 +164,7 @@ Item {
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
     EmergencyInfo {
+      translator: root
       anchors.fill: parent
       visible: root.showEmergency && root.mode !== "incoming" && root.mode !== "in-call"
       onClosed: root.showEmergency = false
@@ -166,6 +172,7 @@ Item {
 
     CallCard {
       id: callCard
+      translator: root
       anchors.fill: parent
       visible: root.mode === "incoming" || root.mode === "in-call"
       call: root.shownCall
@@ -197,6 +204,7 @@ Item {
 
     HeadsUp {
       id: headsUp
+      translator: root
       anchors.left: parent.left
       anchors.right: parent.right
       call: root.mode === "in-call-mini" ? root.currentCall : root.ringingCall

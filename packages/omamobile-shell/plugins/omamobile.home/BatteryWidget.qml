@@ -8,6 +8,8 @@ import qs.Commons as Commons
 // Battery level, charging state and time left, from UPower's display device.
 Item {
   id: widget
+  // The home screen's catalog (Home.qml's tr), English without a home.
+  function tr(key, english) { return home ? home.tr(key, english) : english }
 
   property var home: null
   property var entry: null
@@ -28,17 +30,18 @@ Item {
     if (!s || s <= 0) return ""
     var minutes = Math.round(s / 60), h = Math.floor(minutes / 60), m = minutes % 60
     if (h >= 100) return ""
-    return h > 0 ? h + " h " + m + " min" : m + " min"
+    return h > 0 ? widget.tr("battery.hoursMinutes", "%1 h %2 min").replace("%1", function() { return h }).replace("%2", function() { return m })
+      : widget.tr("battery.minutes", "%1 min").replace("%1", function() { return m })
   }
 
-  readonly property string detail: !present ? "No battery"
-    : full ? "Full"
-    : charging ? (duration(seconds) ? "Full in " + duration(seconds) : "Charging")
-    : discharging ? (duration(seconds) ? duration(seconds) + " left" : "On battery")
-    : battery.state === UPowerDeviceState.PendingCharge ? "Waiting to charge"
-    : battery.state === UPowerDeviceState.PendingDischarge ? "Waiting to discharge"
-    : battery.state === UPowerDeviceState.Empty ? "Empty"
-    : "Charging status unknown"
+  readonly property string detail: !present ? widget.tr("battery.none", "No battery")
+    : full ? widget.tr("battery.full", "Full")
+    : charging ? (duration(seconds) ? widget.tr("battery.fullIn", "Full in %1").replace("%1", function() { return duration(seconds) }) : widget.tr("battery.charging", "Charging"))
+    : discharging ? (duration(seconds) ? widget.tr("battery.left", "%1 left").replace("%1", function() { return duration(seconds) }) : widget.tr("battery.onBattery", "On battery"))
+    : battery.state === UPowerDeviceState.PendingCharge ? widget.tr("battery.waitingCharge", "Waiting to charge")
+    : battery.state === UPowerDeviceState.PendingDischarge ? widget.tr("battery.waitingDischarge", "Waiting to discharge")
+    : battery.state === UPowerDeviceState.Empty ? widget.tr("battery.empty", "Empty")
+    : widget.tr("battery.unknown", "Charging status unknown")
 
   readonly property color levelColor: percent >= 0 && percent <= 15 && !charging ? Commons.Color.urgent : Commons.Color.accent
   readonly property bool compact: width < 100

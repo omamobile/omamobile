@@ -1,0 +1,22 @@
+{
+  "answer": "Svara",
+  "caller.unknown": "Okänd uppringare",
+  "close": "Stäng",
+  "decline": "Avvisa",
+  "declineAndSend": "Avvisa och skicka",
+  "emergency.body": "Nödsamtal (911, 112) fungerar inte på den här telefonen än. Ha en annan telefon för nödsituationer.",
+  "emergency.title": "Nödsamtal fungerar inte än",
+  "mute": "Ljud av",
+  "muted": "Ljudet av",
+  "reply": "Svara med sms",
+  "speaker": "Högtalare",
+  "state.connected": "Ansluten",
+  "state.dialing": "Ringer…",
+  "state.ended": "Samtalet avslutat",
+  "state.held": "Parkerat",
+  "state.incoming": "Inkommande samtal",
+  "state.ringing": "Ringer…",
+  "state.waiting": "Samtal väntar",
+  "swipeHint": "Svep uppåt för att svara · nedåt för att avvisa",
+  "unlockToOpen": "Lås upp för att öppna ”Phone”"
+}

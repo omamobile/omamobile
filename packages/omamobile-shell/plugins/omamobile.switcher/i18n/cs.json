@@ -1,0 +1,19 @@
+{
+  "app": "Aplikace",
+  "back": "Zpět",
+  "cancel": "Zrušit",
+  "clearAll": "Zavřít vše",
+  "closeApps": {
+    "one": "Zavřít %1 aplikaci?",
+    "few": "Zavřít %1 aplikace?",
+    "many": "Zavřít %1 aplikace?",
+    "other": "Zavřít %1 aplikací?"
+  },
+  "empty": "Žádné nedávné aplikace",
+  "home": "Domů",
+  "ownScreen": "Přesunout na vlastní obrazovku",
+  "ownScreen.hint": "Přestat sdílet obrazovku",
+  "showWith": "Zobrazit s…",
+  "showWith.hint": "Sdílet obrazovku s jinou otevřenou aplikací",
+  "showWith.none": "Žádná jiná aplikace není otevřená"
+}

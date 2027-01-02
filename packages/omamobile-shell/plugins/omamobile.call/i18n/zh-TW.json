@@ -1,0 +1,22 @@
+{
+  "answer": "接聽",
+  "caller.unknown": "未知來電者",
+  "close": "關閉",
+  "decline": "拒接",
+  "declineAndSend": "拒接並傳送",
+  "emergency.body": "這支手機目前無法撥打緊急電話（911、112）。請準備另一支手機以備緊急狀況。",
+  "emergency.title": "緊急電話尚無法使用",
+  "mute": "靜音",
+  "muted": "已靜音",
+  "reply": "以簡訊回覆",
+  "speaker": "擴音",
+  "state.connected": "已接通",
+  "state.dialing": "撥號中…",
+  "state.ended": "通話已結束",
+  "state.held": "保留中",
+  "state.incoming": "來電",
+  "state.ringing": "響鈴中…",
+  "state.waiting": "插撥",
+  "swipeHint": "向上滑動接聽 · 向下滑動拒接",
+  "unlockToOpen": "解鎖以開啟「Phone」"
+}

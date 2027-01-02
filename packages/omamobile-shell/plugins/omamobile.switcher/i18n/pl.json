@@ -1,0 +1,19 @@
+{
+  "app": "Aplikacja",
+  "back": "Wstecz",
+  "cancel": "Anuluj",
+  "clearAll": "Zamknij wszystko",
+  "closeApps": {
+    "one": "Zamknąć %1 aplikację?",
+    "few": "Zamknąć %1 aplikacje?",
+    "many": "Zamknąć %1 aplikacji?",
+    "other": "Zamknąć %1 aplikacji?"
+  },
+  "empty": "Brak ostatnich aplikacji",
+  "home": "Ekran główny",
+  "ownScreen": "Przenieś na osobny ekran",
+  "ownScreen.hint": "Przestań udostępniać ekran",
+  "showWith": "Pokaż z…",
+  "showWith.hint": "Podziel ekran z inną otwartą aplikacją",
+  "showWith.none": "Żadna inna aplikacja nie jest otwarta"
+}

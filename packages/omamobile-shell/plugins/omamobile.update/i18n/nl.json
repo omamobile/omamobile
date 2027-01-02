@@ -1,0 +1,79 @@
+{
+  "auth.password": "Wachtwoord",
+  "auth.passwordPrompt": "Voer je wachtwoord in om bij te werken",
+  "auth.pin": "Pincode",
+  "auth.pinPrompt": "Voer je pincode in om bij te werken",
+  "auth.wrongPassword": "Verkeerd wachtwoord. Probeer het opnieuw.",
+  "auth.wrongPin": "Verkeerde pincode. Probeer het opnieuw.",
+  "battery.charging": "%1%, wordt opgeladen",
+  "battery.none": "Geen batterij",
+  "battery.percent": "%1%",
+  "battery.row": "Batterij: %1",
+  "battery.rowNeeds": "Batterij: %1 (updates hebben %2% of de oplader nodig)",
+  "cancel": "Annuleren",
+  "checkAgain": "Opnieuw controleren",
+  "checking": "Zoeken naar updates",
+  "checkingBody": "De repository's raadplegen (dit duurt een paar seconden).",
+  "checkingDots": "Zoeken naar updates…",
+  "checkingShort": "Controleren…",
+  "details.hide": {
+    "one": "Details verbergen (%1 regel)",
+    "other": "Details verbergen (%1 regels)"
+  },
+  "details.show": {
+    "one": "Details (%1 regel)",
+    "other": "Details (%1 regels)"
+  },
+  "done": "Klaar",
+  "overview.kernelKeep": "Bevat het kernelpakket (%1); deze telefoon houdt zijn huidige kernel.",
+  "overview.kernelWrite": "Bevat de kernel (%1): die wordt naar de telefoon geschreven en een herstart start hem op.",
+  "overview.packageUpdates": {
+    "one": "%1 pakketupdate",
+    "other": "%1 pakketupdates"
+  },
+  "overview.packages": {
+    "one": "%1 pakket",
+    "other": "%1 pakketten"
+  },
+  "overview.packagesBody": "Omarchy %1 blijft; de systeempakketten worden bijgewerkt.",
+  "overview.release": "Omarchy %1",
+  "overview.releaseBody": "Van %1, met in totaal %2.",
+  "overview.upToDate": "Up-to-date",
+  "overview.upToDateBody": "Omarchy %1 en de pakketten zijn up-to-date.",
+  "patches.applied": {
+    "one": "%1 patch",
+    "other": "%1 patches"
+  },
+  "patches.failed": "De telefoonpatches konden niet worden toegepast: het pincodeveld van het vergrendelscherm ontbreekt mogelijk. De eigen bestanden van Omarchy staan op hun plaats. Log: %1",
+  "patches.failedNamed": "De telefoonpatches konden niet worden toegepast (%1): het pincodeveld van het vergrendelscherm ontbreekt mogelijk. De eigen bestanden van Omarchy staan op hun plaats. Log: %2",
+  "patches.never": "Telefoonpatches: nog niet toegepast",
+  "patches.ok": "Telefoonpatches actief: %1",
+  "patches.okUpstream": "Telefoonpatches actief: %1, %2",
+  "patches.other": "Telefoonpatches: %1",
+  "patches.upstream": {
+    "one": "%1 nu onderdeel van Omarchy",
+    "other": "%1 nu onderdeel van Omarchy"
+  },
+  "progress.closeNote": "Je kunt dit sluiten; de update gaat door en dit venster komt terug met het resultaat.",
+  "releaseNotes": "Nieuw in Omarchy",
+  "restartNow": "Nu herstarten",
+  "result.authFailed": "Verkeerde pincode of verkeerd wachtwoord",
+  "result.current": "Alles is up-to-date.",
+  "result.held": "Tegengehouden voor controle (heeft met opstarten op een desktop te maken): migratie %1",
+  "result.log": "Log: %1",
+  "result.nothingChanged": "Er is niets gewijzigd.",
+  "result.ok": "Bijgewerkt",
+  "result.omarchy": "Omarchy %1 naar %2. %3",
+  "result.patchesFailed": "Bijgewerkt, maar de telefoonpatches zijn mislukt",
+  "result.refused": "Niet bijgewerkt",
+  "result.restart": "Bijgewerkt: herstart om af te ronden",
+  "result.stopped": "De update is gestopt",
+  "starting": "Starten",
+  "title": "Omarchy-update",
+  "update": "Bijwerken",
+  "warning": "De update kan niet worden gestopt als hij eenmaal loopt. Houd de telefoon aan; de interface herstart aan het eind.",
+  "overview.notChecked": "Kon niet controleren op updates",
+  "overview.installed": "Omarchy %1 is geïnstalleerd.",
+  "overview.unfinished": "De laatste update is niet voltooid",
+  "overview.unfinishedBody": "Er zijn geen pakketten meer om bij te werken, maar de stappen daarna zijn misschien niet uitgevoerd. Werk opnieuw bij om ze uit te voeren."
+}

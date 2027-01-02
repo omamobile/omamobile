@@ -1,0 +1,22 @@
+{
+  "answer": "Respon",
+  "caller.unknown": "Trucada desconeguda",
+  "close": "Tanca",
+  "decline": "Rebutja",
+  "declineAndSend": "Rebutja i envia",
+  "emergency.body": "Les trucades d'emergència (911, 112) encara no funcionen en aquest telèfon. Tingues un altre telèfon per a les emergències.",
+  "emergency.title": "Les trucades d'emergència encara no funcionen",
+  "mute": "Silencia",
+  "muted": "Silenciat",
+  "reply": "Respon per SMS",
+  "speaker": "Altaveu",
+  "state.connected": "Connectat",
+  "state.dialing": "S'està trucant…",
+  "state.ended": "Trucada finalitzada",
+  "state.held": "En espera",
+  "state.incoming": "Trucada entrant",
+  "state.ringing": "Està sonant…",
+  "state.waiting": "Trucada en espera",
+  "swipeHint": "Llisca cap amunt per respondre · cap avall per rebutjar",
+  "unlockToOpen": "Desbloqueja per obrir «Phone»"
+}

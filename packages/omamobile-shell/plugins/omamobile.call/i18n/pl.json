@@ -1,0 +1,22 @@
+{
+  "answer": "Odbierz",
+  "caller.unknown": "Nieznany rozmówca",
+  "close": "Zamknij",
+  "decline": "Odrzuć",
+  "declineAndSend": "Odrzuć i wyślij",
+  "emergency.body": "Połączenia alarmowe (911, 112) jeszcze nie działają na tym telefonie. Miej inny telefon na wypadek nagłych sytuacji.",
+  "emergency.title": "Połączenia alarmowe jeszcze nie działają",
+  "mute": "Wycisz",
+  "muted": "Wyciszono",
+  "reply": "Odpowiedz",
+  "speaker": "Głośnik",
+  "state.connected": "Połączono",
+  "state.dialing": "Dzwonienie…",
+  "state.ended": "Połączenie zakończone",
+  "state.held": "Wstrzymane",
+  "state.incoming": "Połączenie przychodzące",
+  "state.ringing": "Dzwoni…",
+  "state.waiting": "Połączenie oczekujące",
+  "swipeHint": "Przesuń w górę, aby odebrać · w dół, aby odrzucić",
+  "unlockToOpen": "Odblokuj, aby otworzyć „Phone”"
+}

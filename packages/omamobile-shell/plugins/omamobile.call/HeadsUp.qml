@@ -14,6 +14,11 @@ Item {
   id: headsUp
 
   property var call: null
+
+  // The strings, from the call plugin's catalog through Call.qml (English
+  // without it, as in test/call-render.qml).
+  property var translator: null
+  function tr(key, english) { return translator ? translator.tr(key, english) : english }
   property double nowMs: Date.now()
   // "heads-up" or "mini"
   property string mode: "heads-up"
@@ -73,7 +78,7 @@ Item {
       Text {
         width: parent.width
         textFormat: Text.PlainText
-        text: CallModel.title(headsUp.call)
+        text: CallModel.title(headsUp.call, headsUp.tr)
         color: headsUp.foreground
         font.family: Style.font.family
         font.pixelSize: 19
@@ -83,7 +88,7 @@ Item {
       Text {
         width: parent.width
         textFormat: Text.PlainText
-        text: CallModel.stateLabel(headsUp.call, headsUp.nowMs)
+        text: CallModel.stateLabel(headsUp.call, headsUp.nowMs, headsUp.tr)
         color: headsUp.foreground
         opacity: 0.7
         font.family: Style.font.family
@@ -121,7 +126,7 @@ Item {
         width: (parent.width - parent.spacing) / 2
         fill: headsUp.endColor
         glyph: 0xF03F5
-        label: "Decline"
+        label: headsUp.tr("decline", "Decline")
         onTapped: headsUp.decline()
       }
       Action {
@@ -129,7 +134,7 @@ Item {
         width: (parent.width - parent.spacing) / 2
         fill: headsUp.answerColor
         glyph: 0xF03F2
-        label: "Answer"
+        label: headsUp.tr("answer", "Answer")
         onTapped: headsUp.answer()
       }
     }
