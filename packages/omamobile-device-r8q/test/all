@@ -136,6 +136,10 @@ grep -q 'ensure_r8q_touch_driver' r8q-liveness-monitor
 grep -q 'ensure_r8q_bt_uart' r8q-liveness-monitor
 grep -q 'ensure_r8q_desktop' r8q-liveness-monitor
 grep -q 'ensure_r8q_remoteprocs' r8q-liveness-monitor
+# The monitor only starts the display manager once the DSI connector exists,
+# and waits (polls) for it: the liveness unit starts before the msm panel
+# probe, so a single check races the probe on every cold boot.
+grep -q 'until compgen -G "$SYS/class/drm/card\*-DSI-\*"' r8q-liveness-monitor
 grep -q 'ensure_r8q_audio' r8q-liveness-monitor
 grep -q 'ac0000.geniqup/a8c000.i2c' r8q-liveness-monitor
 grep -q 'a00000.dma-controller' r8q-liveness-monitor
