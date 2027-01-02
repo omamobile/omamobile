@@ -264,9 +264,18 @@ case $cmd in
     state=$(sed -n "${n}p" "$P/script"); [[ -n $state ]] || state=$(tail -n 1 "$P/script")
     case $state in old) echo old-boot ;; new) echo new-boot ;; *) exit 255 ;; esac ;;
   *.omamobile-tarball*) cat "$P/modules-sum" ;;
-  # Each partition sits on $FAKE_LUN (default sda) and is found only when
-  # push looks there; FAKE_DUP adds a second partition of the same name.
-  *PARTNAME=*) L=${FAKE_LUN:-sda}
+  # push discovers the main GPT LUN by PARTNAME=userdata first.
+  # FAKE_MAIN overrides the disk name (sda default); a line-broken value
+  # emulates multiple userdata partitions; none emulates no main LUN.
+  *PARTNAME=userdata*)
+    case ${FAKE_MAIN-sda} in
+      none) ;;
+      *) printf '%s\n' "${FAKE_MAIN-sda}" ;;
+    esac ;;
+  # Each partition sits on $FAKE_LUN (default the main disk) and is found
+  # only when push looks there; FAKE_DUP adds a second partition of the same
+  # name.
+  *PARTNAME=*) L=${FAKE_LUN:-${FAKE_MAIN:-sda}}
     [[ $cmd == *" /sys/block/$L/$L*"* && $cmd =~ PARTNAME=([a-z_]+) ]] || exit 0
     echo "/sys/block/$L/$L$(( $(printf %s "${BASH_REMATCH[1]}" | cksum | cut -d' ' -f1) % 90 + 1 ))"
     [[ -z ${FAKE_DUP:-} ]] || echo "/sys/block/$L/${L}99" ;;
@@ -350,6 +359,21 @@ grep -q 'boot_b is on more than one partition' "$t/log" || { cat "$t/log"; fail 
 [[ $(find "$P" -name 'sd[a-z][0-9]*' | wc -l) == 0 ]] || fail "push writes nothing when a name is on two partitions"
 cp "$t/six.conf" "$R/device/six/device.conf"
 pass "push finds slot B's images on the descriptor's UFS_RW_LUNS, only there and sda, and refuses a duplicate name"
+
+# The main LUN is discovered by PARTNAME=userdata, not assumed sda: a phone
+# whose GPT LUN is sdc (oulu LU2 can be any sdX) works, and a missing or
+# ambiguous main LUN refuses before any partition lookup or write.
+FAKE_MAIN=sdc FAKE_LUN=sdc push old new || { cat "$t/log"; fail "push finds the main LUN on sdc by PARTNAME=userdata"; }
+[[ $(find "$P" -name 'sdc[0-9]*' | wc -l) == 3 ]] || fail "push writes the three images on the discovered sdc"
+grep -q 'boot_b (/dev/sdc24) written and verified' "$t/log" || { cat "$t/log"; fail "push names the sdc partition it wrote"; }
+pass "push discovers a non-sda main LUN (sdc) by PARTNAME=userdata and writes there"
+if FAKE_MAIN=none push old new; then fail "push refuses a phone with no userdata partition"; fi
+grep -q 'no main LUN found by PARTNAME=userdata' "$t/log" || { cat "$t/log"; fail "push says the main LUN is missing"; }
+[[ $(find "$P" -name 'sd[a-z][0-9]*' | wc -l) == 0 && ! -s $P/log ]] || fail "push writes nothing when the main LUN is missing"
+if FAKE_MAIN=$'sda\nsdb' push old new; then fail "push refuses an ambiguous main LUN"; fi
+grep -q 'ambiguous main LUN' "$t/log" || { cat "$t/log"; fail "push says the main LUN is ambiguous"; }
+[[ $(find "$P" -name 'sd[a-z][0-9]*' | wc -l) == 0 && ! -s $P/log ]] || fail "push writes nothing when the main LUN is ambiguous"
+pass "push refuses a missing or ambiguous main LUN before any write"
 
 # Building the images needs AOSP's mkbootimg and mkdtboimg, lz4 and a dtc;
 # without them only this part skips.

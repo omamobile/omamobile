@@ -158,8 +158,9 @@ load_device() {
     seen_rw+="$p "
   done
   [[ $seen_rw == *" userdata "* ]] || die "$file: UFS_RW must include userdata"
-  # Optional: LUNs besides sda that hold UFS_RW partitions; the init guards
-  # each as it guards sda (whole-disk node removed, partitions one by one)
+  # Optional: extra LUNs besides the discovered main LUN that hold UFS_RW
+  # partitions; the init guards each as it guards the main LUN (whole-disk
+  # node removed, partitions one by one). Never name the main LUN here.
   if [[ -n ${DEV_UFS_RW_LUNS:-} && ! $DEV_UFS_RW_LUNS =~ ^sd[b-z]( sd[b-z])*$ ]]; then
     die "$file: UFS_RW_LUNS may hold only disk names sdb to sdz separated by spaces"
   fi
@@ -1516,10 +1517,19 @@ cmd_push() {
   # AVB_FOOTERS image is padded to the descriptor's partition size, with its
   # footer at the end, so that size must be the partition's exactly.
   local -A devs=()
-  local sectors bytes avb e sys globs="" l
-  # The LUNs the init guards: sda, plus the descriptor's UFS_RW_LUNS
-  # (load_device checked those are sdb..sdz)
-  for l in sda ${DEV_UFS_RW_LUNS:-}; do globs+=" /sys/block/$l/$l*"; done
+  local sectors bytes avb e sys globs="" l main_list main_disk
+  # Discover the main GPT LUN by PARTNAME=userdata, as the init guard does:
+  # never assume sda (oulu's main GPT is LU2 and can enumerate as any sdX).
+  # A missing, duplicate or ambiguous userdata refuses before any write.
+  main_list=$("$ssh" "for s in /sys/block/sd*/sd*/uevent; do grep -qx PARTNAME=userdata \$s 2>/dev/null || continue; s=\${s#/sys/block/}; echo \${s%%/*}; done; true") \
+    || die "cannot read the phone's main LUN; refusing to write"
+  [[ -n $main_list ]] || die "no main LUN found by PARTNAME=userdata (looked in /sys/block/sd*/sd*/uevent); refusing to write"
+  [[ $main_list != *$'\n'* ]] || die "ambiguous main LUN (userdata on multiple partitions: ${main_list//$'\n'/, }); refusing to write"
+  main_disk=$main_list
+  [[ $main_disk =~ ^sd[a-z]+$ ]] || die "unexpected main LUN '$main_disk' from the phone; refusing to write"
+  # The LUNs the init guards: the discovered main LUN, plus the descriptor's
+  # UFS_RW_LUNS (load_device checked those are sdb..sdz)
+  for l in "$main_disk" ${DEV_UFS_RW_LUNS:-}; do globs+=" /sys/block/$l/$l*"; done
   for p in $DEV_BOOT_IMAGES; do
     slot_b_allowed "$p" || die "${p}_b is not on device/$DEVICE's storage-guard allowlist; refusing"
     [[ -f "$img/$p.img" ]] || die "missing $img/$p.img (run: omamobile images)"
@@ -1527,7 +1537,7 @@ cmd_push() {
     sys=$("$ssh" "for s in$globs; do grep -qx 'PARTNAME=${p}_b' \$s/uevent && echo \$s; done; true")
     [[ -n "$sys" ]] || die "${p}_b not found on the phone (looked on:$globs)"
     [[ $sys != *$'\n'* ]] || die "${p}_b is on more than one partition (${sys//$'\n'/, }); refusing"
-    [[ $sys =~ ^/sys/block/(sd[a-z])/(sd[a-z])[0-9]+$ && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] || die "unexpected partition path for ${p}_b: $sys"
+    [[ $sys =~ ^/sys/block/(sd[a-z]+)/(sd[a-z]+)[0-9]+$ && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] || die "unexpected partition path for ${p}_b: $sys"
     dev=/dev/${sys##*/}
     [[ "$("$ssh" "cat $sys/ro")" == 0 ]] || die "$dev (${p}_b) is read-only; refusing"
     # sysfs counts 512-byte sectors, whatever the device's block size
