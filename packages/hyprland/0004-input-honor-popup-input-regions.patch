@@ -1,0 +1,116 @@
+From e537b2fce29e4bac191e73fd3c77ec3de80b7ffe Mon Sep 17 00:00:00 2001
+From: "Jason A. Donenfeld" <Jason@zx2c4.com>
+Date: Mon, 23 Nov 2026 17:15:36 +0100
+Subject: [PATCH] input: honor popup input regions and refocus the pointer on
+ unmap
+
+A tooltip with an empty input region can cover a button without taking
+input, causing weird issues with clicks being lost. Fix this by checking
+the popup's input region when picking the surface under the pointer. We
+keep a reference to the result before clearing the popup list. And then
+when a popup with pointer focus goes away, we can refocus the pointer so
+the next click reaches the surface underneath it even if the mouse
+hasn't moved.
+
+[Omamobile: upstream commit e537b2f, unchanged, for Hyprland v0.57.0
+(src/desktop/state/ViewHitTester.cpp, src/desktop/view/Popup.cpp,
+src/desktop/view/surfaceTree/PopupOwner.cpp). Merged on 2026-11-26 as
+https://github.com/hyprwm/Hyprland/pull/17083, after v0.57.2.
+
+On a phone the popup is GTK 4's text cursor handle: a surface of its own
+with an empty input region, since GTK takes the drag on the window under
+it (gtktexthandle.c). Hyprland gave the touch to the handle's surface,
+where GTK has nothing listening, so the cursor could not be dragged with
+a finger in any GTK 4 app.]
+
+diff --git a/src/desktop/state/ViewHitTester.cpp b/src/desktop/state/ViewHitTester.cpp
+index 72ae49b579e..03b7d34a1d1 100644
+--- a/src/desktop/state/ViewHitTester.cpp
++++ b/src/desktop/state/ViewHitTester.cpp
+@@ -273,7 +273,7 @@ SP<CWLSurfaceResource> CViewHitTester::windowSurfaceAt(const Vector2D& pos, PHLW
+     RASSERT(!window->backend().isX11(), "Cannot call windowSurfaceAt on an X11 window!");
+ 
+     // try popups first
+-    const auto PPOPUP = window->popupHead()->at(pos);
++    const auto PPOPUP = window->popupHead()->at(pos, true);
+ 
+     if (PPOPUP) {
+         const auto OFF = PPOPUP->coordsRelativeToParent();
+@@ -297,8 +297,8 @@ Vector2D CViewHitTester::surfaceLocalAt(const Vector2D& pos, PHLWINDOW window, S
+     if (window->backend().isX11())
+         return pos - window->position(Desktop::View::IGeometric::GEOMETRIC_GOAL);
+ 
+-    const auto PPOPUP = window->popupHead()->at(pos);
+-    if (PPOPUP)
++    const auto PPOPUP = window->popupHead()->at(pos, true);
++    if (PPOPUP && PPOPUP->wlSurface()->resource() == surface)
+         return pos - PPOPUP->coordsGlobal();
+ 
+     std::tuple<SP<CWLSurfaceResource>, Vector2D> iterData = {surface, {-1337, -1337}};
+diff --git a/src/desktop/view/Popup.cpp b/src/desktop/view/Popup.cpp
+index 85d38dd76b4..8a2ef45dd5c 100644
+--- a/src/desktop/view/Popup.cpp
++++ b/src/desktop/view/Popup.cpp
+@@ -297,11 +297,8 @@ void CPopup::onUnmap() {
+         },
+         nullptr);
+ 
+-    // TODO: probably refocus, but without a motion event?
+-    // const bool WASLASTFOCUS = g_pSeatManager->state.keyboardFocus == m_pWLSurface->resource() || g_pSeatManager->state.pointerFocus == m_pWLSurface->resource();
+-
+-    // if (WASLASTFOCUS)
+-    //     g_pInputManager->simulateMouseMovement();
++    if (g_pSeatManager->m_state.pointerFocus == m_wlSurface->resource())
++        g_pInputManager->refocusPointer();
+ }
+ 
+ void CPopup::onCommit(bool ignoreSiblings) {
+@@ -667,7 +664,8 @@ SP<CPopup> CPopup::at(const Vector2D& globalCoords, bool allowsInput) {
+         }
+     }
+ 
+-    for (auto const& p : popups | std::views::reverse) {
++    SP<CPopup> found;
++    for (const auto& p : popups | std::views::reverse) {
+         if (!p)
+             continue;
+ 
+@@ -685,20 +683,20 @@ SP<CPopup> CPopup::at(const Vector2D& globalCoords, bool allowsInput) {
+ 
+             const auto BOX = CBox{p->coordsGlobal() + offset, size};
+             if (BOX.containsPoint(globalCoords)) {
+-                popups.clear();
+-                return p;
++                found = p;
++                break;
+             }
+         } else {
+             const auto REGION = p->wlSurface()->resource()->m_current.effectiveInputRegion().translate(p->coordsGlobal());
+             if (REGION.containsPoint(globalCoords)) {
+-                popups.clear();
+-                return p;
++                found = p;
++                break;
+             }
+         }
+     }
+ 
+     popups.clear();
+-    return {};
++    return found;
+ }
+ 
+ bool CPopup::inert() const {
+diff --git a/src/desktop/view/surfaceTree/PopupOwner.cpp b/src/desktop/view/surfaceTree/PopupOwner.cpp
+index 1202bfa4324..4fd8d1a42c0 100644
+--- a/src/desktop/view/surfaceTree/PopupOwner.cpp
++++ b/src/desktop/view/surfaceTree/PopupOwner.cpp
+@@ -36,7 +36,7 @@ bool CPopupOwner::hasPopupAt(const Vector2D& vec) const {
+     if (popupMappedTreeSize() == 0)
+         return false;
+ 
+-    auto popup = popupHead()->at(vec);
++    auto popup = popupHead()->at(vec, true);
+ 
+     return popup && popup->wlSurface() && popup->wlSurface()->resource();
+ }
