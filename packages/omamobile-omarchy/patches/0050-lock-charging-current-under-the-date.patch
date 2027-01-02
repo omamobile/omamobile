@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: MIT
+# Lock: the charging current under the glance view's date while the battery
+# takes current, as AOSP shows it: "Charging · 1,234 mA".
+#
+# 0026's battery reading (LockBattery.js) also reads current_now for the
+# battery supply, in the same bash process every 15 s while the display is
+# lit and at each wake, nothing more while it is dark. The line shows only
+# while the phone's battery (the one 0026 picks, never a peripheral's) says
+# Charging, and shows the magnitude: gauges differ in sign (max170xx is
+# positive while charging, others negative), so the status decides. Nothing
+# with the gauge discharging, as when a charge limit holds with the charger
+# online, nothing below 1 mA or without current_now, and it is cleared when
+# the display goes dark so a wake never paints a stale current. The digits
+# are grouped by hand: the shell runs under the C locale.
+#
+# Against Omarchy 4.5.0-3, after 0023 and 0026.
+
+diff --git i/shell/plugins/lock/LockBattery.js w/shell/plugins/lock/LockBattery.js
+index 325ef28..22d36f0 100644
+--- i/shell/plugins/lock/LockBattery.js
++++ w/shell/plugins/lock/LockBattery.js
+@@ -13,26 +13,29 @@
+ // (online on a kernel with no charger driver while the battery drains);
+ // where a charger driver runs, its own supply is online beside it.
+ 
+-// One line per supply: type, present, capacity, status, online, scope,
+-// tab-separated. Type and scope are read first, and a Device-scope battery
+-// is skipped before its capacity is read (a read that can wake a HID device).
+-var COMMAND = "shopt -s nullglob; for d in \"$1\"/*/; do t= sc= p= c= s= o=; " +
++// One line per supply: type, present, capacity, status, online, scope and,
++// for a battery, current_now (µA), tab-separated. Type and scope are read
++// first, and a Device-scope battery is skipped before its capacity is read
++// (a read that can wake a HID device).
++var COMMAND = "shopt -s nullglob; for d in \"$1\"/*/; do t= sc= p= c= s= o= i=; " +
+   "case $d in */tcpm-source-psy-*/) continue ;; esac; " +
+   "read -r t 2>/dev/null < \"$d/type\"; read -r sc 2>/dev/null < \"$d/scope\"; " +
+   "[ \"$t\" = Battery ] && [ \"$sc\" = Device ] && continue; " +
+   "read -r p 2>/dev/null < \"$d/present\"; read -r c 2>/dev/null < \"$d/capacity\"; " +
+   "read -r s 2>/dev/null < \"$d/status\"; read -r o 2>/dev/null < \"$d/online\"; " +
+-  "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$t\" \"$p\" \"$c\" \"$s\" \"$o\" \"$sc\"; done"
++  "[ \"$t\" = Battery ] && read -r i 2>/dev/null < \"$d/current_now\"; " +
++  "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$t\" \"$p\" \"$c\" \"$s\" \"$o\" \"$sc\" \"$i\"; done"
+ 
+ var CHARGERS = ["Mains", "USB", "USB_C", "USB_PD", "Wireless"]
+ 
+ function parse(text) {
+-  var out = { present: false, percent: -1, charging: false, full: false }
++  var out = { present: false, percent: -1, charging: false, full: false, currentMa: -1 }
+   var lines = String(text || "").split("\n")
+   for (var i = 0; i < lines.length; i++) {
+     var f = lines[i].split("\t")
+     if (f.length < 5) continue
+     var type = f[0], present = f[1], capacity = f[2], status = f[3], online = f[4], scope = f[5] || ""
++    var current = f[6] || ""
+     if (type === "Battery" && present !== "0" && scope !== "Device") {
+       // The first such battery is the one; its status alone says Charging or
+       // Full, a peripheral's never does.
+@@ -41,6 +44,11 @@ function parse(text) {
+         out.percent = Math.max(0, Math.min(100, parseInt(capacity, 10)))
+         if (status === "Charging" || status === "Full") out.charging = true
+         if (status === "Full") out.full = true
++        // The current into the battery, only while it says Charging: gauges
++        // differ in sign (max170xx is positive charging, some negative), so
++        // the status decides and the magnitude is shown.
++        if (status === "Charging" && /^-?[0-9]+$/.test(current))
++          out.currentMa = Math.round(Math.abs(parseInt(current, 10)) / 1000)
+       }
+     } else if (CHARGERS.indexOf(type) >= 0 && online === "1") {
+       out.charging = true
+@@ -49,6 +57,20 @@ function parse(text) {
+   return out
+ }
+ 
++// The line under the lock's date while the battery takes current, as AOSP
++// shows it: "Charging · 1,234 mA". Empty otherwise, and below 1 mA (a
++// charger online with a charge limit holding, or a gauge without
++// current_now).
++function chargeText(currentMa) {
++  if (!(currentMa >= 1)) return ""
++  var digits = String(currentMa), grouped = ""
++  while (digits.length > 3) {
++    grouped = "," + digits.slice(-3) + grouped
++    digits = digits.slice(0, -3)
++  }
++  return "Charging \u00b7 " + digits + grouped + " mA"
++}
++
+ // The status bar's glyphs (omamobile.bar StatusModel.batteryIcon): a battery
+ // at the level, with a bolt while charging, a plug when full.
+ function icon(percent, charging, full) {
+@@ -61,5 +83,5 @@ function icon(percent, charging, full) {
+ }
+ 
+ if (typeof module !== "undefined") {
+-  module.exports = { COMMAND: COMMAND, parse: parse, icon: icon }
++  module.exports = { COMMAND: COMMAND, parse: parse, icon: icon, chargeText: chargeText }
+ }
+diff --git i/shell/plugins/lock/LockBattery.qml w/shell/plugins/lock/LockBattery.qml
+index f119410..3314f09 100644
+--- i/shell/plugins/lock/LockBattery.qml
++++ w/shell/plugins/lock/LockBattery.qml
+@@ -20,6 +20,8 @@ Item {
+   property int percent: -1
+   property bool charging: false
+   property bool full: false
++  property int currentMa: -1
++  readonly property string chargeText: Battery.chargeText(currentMa)
+   readonly property bool low: present && percent <= 10 && !charging
+ 
+   visible: present
+@@ -37,6 +39,7 @@ Item {
+     percent = -1
+     charging = false
+     full = false
++    currentMa = -1
+   }
+ 
+   onLitChanged: {
+@@ -48,6 +51,7 @@ Item {
+       // reading puts it back if the charger is still there.
+       charging = false
+       full = false
++      currentMa = -1
+     }
+   }
+   onWakeSerialChanged: refresh()
+@@ -87,6 +91,7 @@ Item {
+         battery.percent = s.percent
+         battery.charging = s.charging
+         battery.full = s.full
++        battery.currentMa = s.currentMa
+       }
+     }
+     onExited: function(exitCode, exitStatus) {
+diff --git i/shell/plugins/lock/LockGlance.qml w/shell/plugins/lock/LockGlance.qml
+index 6f8eb5a..c81c3b0 100644
+--- i/shell/plugins/lock/LockGlance.qml
++++ w/shell/plugins/lock/LockGlance.qml
+@@ -52,6 +52,8 @@ Item {
+   property string barClockFormat: ""
+   property string notificationsRaw: ""
+   property string weatherRaw: ""
++  // "Charging · 1,234 mA" from the lock's battery (LockBattery), or "".
++  property string chargeText: ""
+   readonly property double now: clock.date.getTime()
+   readonly property bool twelveHour: Glance.twelveHour(barClockFormat)
+   // Swiped away: hidden at once by file name, until a read no longer finds
+@@ -461,6 +463,20 @@ Item {
+           elide: Text.ElideRight
+         }
+ 
++        Text {
++          objectName: "lockGlanceCharge"
++          width: parent.width
++          topPadding: Style.space(6)
++          visible: glance.chargeText.length > 0
++          horizontalAlignment: Text.AlignHCenter
++          textFormat: Text.PlainText
++          text: glance.chargeText
++          color: Commons.Color.lock.placeholder
++          font.family: Style.font.family
++          font.pixelSize: Style.font.title
++          elide: Text.ElideRight
++        }
++
+         Text {
+           objectName: "lockGlanceWeather"
+           width: parent.width
+diff --git i/shell/plugins/lock/LockView.qml w/shell/plugins/lock/LockView.qml
+index 87af89b..8eca4ea 100644
+--- i/shell/plugins/lock/LockView.qml
++++ w/shell/plugins/lock/LockView.qml
+@@ -577,11 +577,13 @@ Item {
+       anchors.fill: parent
+       lock: root
+       pinTop: root.keypadClearsSensor ? keypadHint.y : inputField.y
++      chargeText: lockBattery.chargeText
+     }
+ 
+     // The battery, top right, over the glance and the PIN view alike; shown
+     // only on a device that has one.
+     LockBattery {
++      id: lockBattery
+       objectName: "lockBattery"
+       anchors.top: parent.top
+       anchors.right: parent.right
