@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Install s2idle as the default suspend path on dodge.
+# Idle suspend is requested from the session with systemctl suspend
+# (logind), matching omamobile-sleepd. No world-writable trigger
+# directory. Run as root. UNTESTED (needs phone).
+set -eu
+SRC=${1:-$(dirname "$0")}
+log() { echo "dodge-suspend-install: $*"; }
+[ "$(id -u)" = 0 ] || { log "run as root"; exit 1; }
+
+install -D -m 755 "$SRC/omamobile-dodge-wake-enable" /usr/local/sbin/omamobile-dodge-wake-enable
+install -D -m 755 "$SRC/omamobile-dodge-system-sleep" /usr/lib/systemd/system-sleep/omamobile-dodge-system-sleep
+install -D -m 644 "$SRC/omamobile-dodge-wake-enable.service" /etc/systemd/system/omamobile-dodge-wake-enable.service
+install -D -m 644 "$SRC/sleep.conf" /etc/systemd/sleep.conf.d/10-omamobile-dodge.conf
+install -D -m 644 "$SRC/../idle/omamobile-idle-off/shell.qml" /usr/share/omamobile/idle-off/shell.qml
+
+systemctl daemon-reload
+systemctl enable omamobile-dodge-wake-enable.service
+log "installed; s2idle is the default suspend"
+log "UNTESTED (needs phone)"

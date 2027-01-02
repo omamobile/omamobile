@@ -38,7 +38,7 @@ DTB_OPTS="${DTB_OPTS:-splash fb}"
 STAGE2_IMAGE="${STAGE2_IMAGE:-${STAGE2_OUT:+$STAGE2_OUT/arch/arm64/boot/Image}}"
 STAGE2_DTB_IN="${STAGE2_DTB_IN:-}"
 STAGE2_INITRD="${STAGE2_INITRD:-${STAGE2_OUT:+$STAGE2_OUT/initramfs.cpio.lz4}}"
-STAGE2_CMDLINE="${STAGE2_CMDLINE:-rdinit=/init clk_ignore_unused pd_ignore_unused panic=10 console=tty0 omamobile.ufs-probe}"
+STAGE2_CMDLINE="${STAGE2_CMDLINE:-rdinit=/init clk_ignore_unused pd_ignore_unused panic=10 console=tty0 omamobile.ufs-probe mem_sleep_default=s2idle}"
 # Stage 1 must not enable LPIs: a GIC that already turned them on will not
 # give stage 2 a clean ITS.
 STAGE1_CMDLINE="rdinit=/omamobile/init panic=10 irqchip.gicv3_nolpi=1"

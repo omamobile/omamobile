@@ -1,0 +1,74 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Enable s2idle wake sources on dodge. Writes only sysfs power/wakeup
+# and /sys/power/mem_sleep. Never opens a block device or a partition.
+# Matches only the board wakeup-source nodes named in the dodge DTS
+# snapshot (power key, volume-down gpio-keys, RTC, USB dwc3,
+# pmic-glink, IPA, MPSS, PCIe) plus the documented Wi-Fi endpoint
+# 17cb:110e. Unrelated PCI and USB devices are left alone.
+# UNTESTED (needs phone).
+set -eu
+
+log() { echo "omamobile-dodge-wake-enable: $*"; }
+
+SYS=${OMAMOBILE_SYSFS:-/sys}
+
+if [ -w "$SYS/power/mem_sleep" ]; then
+	if grep -w s2idle "$SYS/power/mem_sleep" >/dev/null; then
+		echo s2idle > "$SYS/power/mem_sleep"
+		log "mem_sleep=s2idle"
+	fi
+fi
+
+enable_wakeup() {
+	dev=$1
+	f=$dev/power/wakeup
+	[ -e "$f" ] || return 0
+	if [ ! -w "$f" ]; then
+		log "wakeup not writable: $f"
+		return 1
+	fi
+	echo enabled > "$f"
+}
+
+driver_of() {
+	dev=$1
+	if [ -L "$dev/driver" ]; then
+		basename "$(readlink "$dev/driver")"
+	fi
+}
+
+status=0
+# Platform devices whose drivers match the dodge DTS wakeup-source
+# nodes. Driver names are the mainline platform_driver names.
+for d in "$SYS/bus/platform/devices/"*; do
+	[ -e "$d" ] || continue
+	driver=$(driver_of "$d")
+	case "$driver" in
+		pm8941-pwrkey|gpio-keys|rtc-pm8xxx|dwc3|dwc3-qcom|qcom_pmic_glink|ipa|qcom_q6v5_pas|qcom-pcie)
+			enable_wakeup "$d" || status=1
+			;;
+	esac
+done
+
+# RTC class covers the PMIC RTC alarm even if the platform walk missed it.
+for d in "$SYS/class/rtc/"*; do
+	[ -e "$d" ] || continue
+	enable_wakeup "$d" || status=1
+done
+
+# PCI Wi-Fi endpoint 17cb:110e (WCN7860 / peach), as in
+# omamobile-wifi-ath12k. Other PCI devices are not touched.
+for d in "$SYS/bus/pci/devices/"*; do
+	[ -r "$d/vendor" ] || continue
+	if [ "$(cat "$d/vendor")" = 0x17cb ] && [ "$(cat "$d/device")" = 0x110e ]; then
+		enable_wakeup "$d" || status=1
+	fi
+done
+
+if [ "$status" != 0 ]; then
+	log "one or more wakeup writes failed"
+	exit 1
+fi
+
+log "wake sources enabled"

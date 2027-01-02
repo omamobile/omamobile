@@ -1,0 +1,64 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Offline test for omamobile-dodge-wake-enable against a fake sysfs.
+set -eu
+
+ROOT=$(unset CDPATH; cd -- "$(dirname -- "$0")" && pwd)
+HELPER=$ROOT/omamobile-dodge-wake-enable
+fail() { echo "not ok - $*" >&2; exit 1; }
+pass() { echo "ok - $*"; }
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+SYS=$TMP/sys
+
+mkdev() {
+	# mkdev CLASS NAME DRIVER
+	class=$1 name=$2 driver=$3
+	mkdir -p "$SYS/$class/$name/power" "$SYS/bus/drivers-placeholder"
+	echo disabled > "$SYS/$class/$name/power/wakeup"
+	if [ -n "$driver" ]; then
+		mkdir -p "$SYS/drivers/$driver"
+		ln -s "$SYS/drivers/$driver" "$SYS/$class/$name/driver"
+	fi
+}
+
+mkdir -p "$SYS/power" "$SYS/bus/platform/devices" "$SYS/class/rtc" "$SYS/bus/pci/devices"
+echo 's2idle [deep]' > "$SYS/power/mem_sleep"
+
+mkdev bus/platform/devices pwrkey pm8941-pwrkey
+mkdev bus/platform/devices unrelated-usb usb_storage
+mkdev bus/platform/devices wifi-pci ath12k_pci
+mkdev class/rtc rtc0 rtc-pm8xxx
+
+# Unrelated PCI device and the documented Wi-Fi endpoint.
+mkdir -p "$SYS/bus/pci/devices/0000:00:00.0/power" "$SYS/bus/pci/devices/0000:01:00.0/power"
+echo 0x8086 > "$SYS/bus/pci/devices/0000:00:00.0/vendor"
+echo 0x1234 > "$SYS/bus/pci/devices/0000:00:00.0/device"
+echo disabled > "$SYS/bus/pci/devices/0000:00:00.0/power/wakeup"
+echo 0x17cb > "$SYS/bus/pci/devices/0000:01:00.0/vendor"
+echo 0x110e > "$SYS/bus/pci/devices/0000:01:00.0/device"
+echo disabled > "$SYS/bus/pci/devices/0000:01:00.0/power/wakeup"
+
+OMAMOBILE_SYSFS=$SYS "$HELPER" >"$TMP/out"
+
+[ "$(cat "$SYS/power/mem_sleep")" = s2idle ] || fail "mem_sleep was not set to s2idle"
+[ "$(cat "$SYS/bus/platform/devices/pwrkey/power/wakeup")" = enabled ] || fail "pwrkey wakeup not enabled"
+[ "$(cat "$SYS/class/rtc/rtc0/power/wakeup")" = enabled ] || fail "rtc wakeup not enabled"
+[ "$(cat "$SYS/bus/pci/devices/0000:01:00.0/power/wakeup")" = enabled ] || fail "Wi-Fi PCI wakeup not enabled"
+[ "$(cat "$SYS/bus/platform/devices/unrelated-usb/power/wakeup")" = disabled ] \
+	|| fail "unrelated USB driver wakeup was enabled"
+[ "$(cat "$SYS/bus/pci/devices/0000:00:00.0/power/wakeup")" = disabled ] \
+	|| fail "unrelated PCI wakeup was enabled"
+pass "wake-enable matches only documented sources"
+
+# A wakeup path that cannot be written must fail, not be swallowed.
+# Replacing the file with a directory makes the write fail even as root.
+rm -f "$SYS/bus/platform/devices/pwrkey/power/wakeup"
+mkdir "$SYS/bus/platform/devices/pwrkey/power/wakeup"
+if OMAMOBILE_SYSFS=$SYS "$HELPER" >"$TMP/out2" 2>"$TMP/err2"; then
+	fail "failed wakeup write succeeded"
+fi
+pass "failed wakeup write propagates"
+
+echo "ok - omamobile-dodge-wake-enable offline tests"

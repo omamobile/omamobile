@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+# UNTESTED (needs phone).
+[Unit]
+Description=Enable dodge s2idle wake sources
+After=local-fs.target sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/omamobile-dodge-wake-enable
+
+[Install]
+WantedBy=multi-user.target
