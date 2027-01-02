@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""On-phone check that a hidden on-screen keyboard comes back on a tap.
+
+packages/hyprland, patch 0004 (#1655). Run it in the session of the phone's
+user, in a terminal or over SSH with the session's environment:
+
+  tools/osk-tap-test
+
+It opens a full-screen GTK 4 window with one text field, taps the field with a
+virtual touchscreen (uinput) and reads the keyboard's Visible over D-Bus
+(sm.puri.OSK0, which squeekboard has):
+
+  - the keyboard is up once the field has the focus and a tap (the focus alone
+    may bring it up);
+  - hidden with SetVisible false, a tap on the same field, which still has the
+    focus, brings it up again (three times);
+  - taps on the field while it is up don't make it go away and come back. Hiding
+    and showing it with SetVisible first must be seen on the bus, or the check
+    can't run;
+  - hidden, it stays hidden while the app asks for it with no tap.
+
+Without the patch the second one fails: the keyboard stays hidden.
+
+It takes over the screen for about 40 seconds, so announce it. The screen must
+be on and the phone unlocked, with nothing over the window. It needs
+python-evdev, python-gobject, and write access to /dev/uinput.
+
+Each check prints ok or not ok. The exit status is 0 when all passed, 1 when
+one failed, and 2 when the check could not run.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+OSK = ["sm.puri.OSK0", "/sm/puri/OSK0", "sm.puri.OSK0"]
+SIZE = 1000  # the virtual touchscreen's range, stretched over the screen
+
+
+def window(kind):
+    """The window, as a process of its own: `field` or `asks`."""
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk
+
+    def activate(app):
+        win = Gtk.ApplicationWindow(application=app, title="osk-tap-test")
+        if kind == "field":
+            field = Gtk.TextView()
+        else:
+            # A field that asks for the keyboard every second, tapped or not.
+            field = Gtk.DrawingArea(focusable=True)
+            im = Gtk.IMMulticontext()
+            im.set_client_widget(field)
+            keys = Gtk.EventControllerKey()
+            keys.set_im_context(im)
+            field.add_controller(keys)
+            focus = Gtk.EventControllerFocus()
+            focus.connect("enter", lambda *_: im.focus_in())
+            focus.connect("leave", lambda *_: im.focus_out())
+            field.add_controller(focus)
+            GLib.timeout_add(1000, lambda: im.activate_osk(None) or True)
+        win.set_child(field)
+        win.fullscreen()
+        win.present()
+        field.grab_focus()
+
+    app = Gtk.Application(application_id="org.omamobile.OskTapTest." + kind)
+    app.connect("activate", activate)
+    return app.run([])
+
+
+def busctl(*args):
+    return subprocess.run(["busctl", "--user", *args], capture_output=True, text=True)
+
+
+def visible():
+    out = busctl("get-property", *OSK, "Visible")
+    if out.returncode:
+        raise RuntimeError("no keyboard on the bus: " + out.stderr.strip())
+    return out.stdout.split() == ["b", "true"]
+
+
+def set_visible(on):
+    busctl("call", *OSK, "SetVisible", "b", "true" if on else "false")
+    time.sleep(1)
+
+
+class Watch:
+    """Counts the keyboard's Visible changes on the bus."""
+
+    def __init__(self):
+        self.out = tempfile.TemporaryFile()
+        self.monitor = subprocess.Popen(["busctl", "--user", "monitor", "--match",
+                                         "type=signal,path=%s,member=PropertiesChanged" % OSK[1]],
+                                        stdout=self.out, stderr=subprocess.DEVNULL)
+
+    def changes(self):
+        if self.monitor.poll() is not None:
+            raise RuntimeError("busctl monitor ended early")
+        # pread: the monitor writes at the file's shared offset.
+        size = os.fstat(self.out.fileno()).st_size
+        return os.pread(self.out.fileno(), size, 0).count(b'"Visible"')
+
+    def stop(self):
+        self.monitor.terminate()
+        self.monitor.wait()
+        self.out.close()
+
+
+class Touch:
+    def __init__(self):
+        from evdev import AbsInfo, UInput, ecodes as e
+        axis = AbsInfo(0, 0, SIZE - 1, 0, 0, 10)
+        self.e = e
+        self.id = 0
+        self.dev = UInput({
+            e.EV_KEY: [e.BTN_TOUCH],
+            e.EV_ABS: [(e.ABS_X, axis), (e.ABS_Y, axis),
+                       (e.ABS_MT_SLOT, AbsInfo(0, 0, 1, 0, 0, 0)),
+                       (e.ABS_MT_TRACKING_ID, AbsInfo(0, 0, 65535, 0, 0, 0)),
+                       (e.ABS_MT_POSITION_X, axis), (e.ABS_MT_POSITION_Y, axis)],
+        }, name="osk-tap-test", input_props=[e.INPUT_PROP_DIRECT])
+        time.sleep(2)  # until the compositor has it
+
+    def tap(self):
+        """A tap in the upper half, clear of the keyboard."""
+        e, x, y = self.e, SIZE // 2, SIZE // 3
+        self.id += 1
+        for code, value in ((e.ABS_MT_SLOT, 0), (e.ABS_MT_TRACKING_ID, self.id),
+                            (e.ABS_MT_POSITION_X, x), (e.ABS_MT_POSITION_Y, y),
+                            (e.ABS_X, x), (e.ABS_Y, y)):
+            self.dev.write(e.EV_ABS, code, value)
+        self.dev.write(e.EV_KEY, e.BTN_TOUCH, 1)
+        self.dev.syn()
+        time.sleep(0.08)
+        self.dev.write(e.EV_ABS, e.ABS_MT_TRACKING_ID, -1)
+        self.dev.write(e.EV_KEY, e.BTN_TOUCH, 0)
+        self.dev.syn()
+        time.sleep(1.5)
+
+
+def main():
+    failed = 0
+
+    def check(ok, what):
+        nonlocal failed
+        failed += not ok
+        print(("ok - " if ok else "not ok - ") + what, flush=True)
+
+    def opened(kind):
+        child = subprocess.Popen([sys.executable, __file__, "--window", kind])
+        time.sleep(4)
+        if child.poll() is not None:
+            raise RuntimeError("the test window did not open")
+        return child
+
+    child = watch = None
+    try:
+        visible()
+        touch = Touch()
+        child = opened("field")
+        touch.tap()
+        check(visible(), "the keyboard is up once the field has the focus and a tap")
+        for n in range(1, 4):
+            set_visible(False)
+            if visible():
+                raise RuntimeError("SetVisible false did not hide the keyboard")
+            touch.tap()
+            check(visible(), "hidden, a tap on the same field brings it back (%d of 3)" % n)
+        watch = Watch()
+        time.sleep(1)  # until it listens
+        set_visible(False)
+        set_visible(True)
+        seen = watch.changes()
+        if not seen:
+            raise RuntimeError("the monitor did not see SetVisible hide and show the keyboard")
+        touch.tap()
+        touch.tap()
+        flips = watch.changes() - seen
+        check(visible() and not flips, "taps while it is up leave it up "
+              "(%d changes, %d seen from SetVisible before)" % (flips, seen))
+        child.terminate()
+        child.wait()
+
+        child = opened("asks")
+        touch.tap()
+        check(visible(), "it is up in the window that asks by itself")
+        set_visible(False)
+        time.sleep(5)
+        check(not visible(), "hidden, it stays hidden when the app asks with no tap")
+    except (ImportError, OSError, RuntimeError) as err:
+        print("not run: %s" % err, file=sys.stderr)
+        return 2
+    finally:
+        if watch:
+            watch.stop()
+        if child:
+            child.terminate()
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--window"]:
+        sys.exit(window(sys.argv[2]))
+    if len(sys.argv) > 1:
+        print(__doc__)
+        sys.exit(0 if sys.argv[1] in ("-h", "--help") else 2)
+    sys.exit(main())

@@ -42,6 +42,13 @@
 #  - pkgrel 3.7: no source change, a rebuild against Arch Linux ARM's
 #    hyprgraphics 0.8.0 (libhyprgraphics.so=7, built 2026-12-06), which
 #    replaced 0.7.0 (so=6); 3.5 still needed so=6 (#1302).
+#  - 0004-input-method-show-the-keyboard-again-on-a-second-tap.patch: a tap on
+#    a text field that already has the focus makes GTK enable its text input
+#    again, which Hyprland passed on as an ordinary commit, so squeekboard
+#    kept a keyboard the user had hidden hidden (#1655). After a touch or a
+#    click on that app the input method is now deactivated and activated
+#    again. Chromium 159, Qt 6 and foot send no second enable, so they don't
+#    change. pkgrel 3.8 (3.7 is published).
 #  - arch=(aarch64) only.
 #  - build() runs the two cmake steps of `make release` itself, with
 #    CMAKE_SKIP_RPATH (Arch's Makefile sed) and the job count from MAKEFLAGS
@@ -52,8 +59,8 @@
 
 pkgname=(hyprland hyprpm)
 pkgver=0.57.0
-pkgrel=3.7
-pkgdesc='a highly customizable dynamic tiling Wayland compositor (Omamobile: DPMS retry, rotation hold, lock surface follows a turn)'
+pkgrel=3.8
+pkgdesc='a highly customizable dynamic tiling Wayland compositor (Omamobile: DPMS retry, rotation hold, lock surface follows a turn, keyboard back on a second tap in GTK apps)'
 arch=(aarch64)
 url="https://github.com/hyprwm/Hyprland"
 license=(BSD-3-Clause)
@@ -121,14 +128,16 @@ source=("$_archive.tar.gz::$url/releases/download/v$pkgver/source-v$pkgver.tar.g
         monitor-rule-vrr.patch
         0001-dpms-keep-retrying-a-refused-dpms-commit.patch
         0002-render-hold-the-last-frame-across-a-rotation.patch
-        0003-session-lock-configure-the-lock-surface-on-a-turn.patch)
+        0003-session-lock-configure-the-lock-surface-on-a-turn.patch
+        0004-input-method-show-the-keyboard-again-on-a-second-tap.patch)
 sha256sums=('82d006ba9264fe67266c7d583c16f1a6c64d51424dbdc472c3e9c9d5ddfcd559'
             '26d62139b8ae55e286bcdff1838a6bc01a021d8f1039b40b8fa523df83f61610'
             '8fa0f57dc1b3246ab4e30ae81419150f4af7767fb31e739e36c824c6d99fab73'
             'c14fb0ec02d97100bcfa4e5c8daaf524972fa5c665e04960619744ba01c73c39'
             'a5670d9a6cdee3f3990a81cdecfd5e1f95771ebd1d7b1e2622ac7187684b8836'
             'c69e64fe55a25a7baa2751ff795ae1f8a1ddfc1d162b9b35f9d821675be02bb7'
-            '3849c832de8fbbacf344bcb1601f2d25789c2f4e87e44f12a6f88f74dafd482b')
+            '3849c832de8fbbacf344bcb1601f2d25789c2f4e87e44f12a6f88f74dafd482b'
+            'ad92752c3f36ab8ae0a09a85c175f0918a0fa2f462f52041b700ae3ce5a90c51')
 
 prepare() {
 	ln -sf hyprland-source "$_archive"
@@ -145,6 +154,8 @@ prepare() {
 	patch -Np1 --fuzz=0 -i "$srcdir/0002-render-hold-the-last-frame-across-a-rotation.patch"
 	# Omamobile: a monitor that is only turned configures its lock surface again
 	patch -Np1 --fuzz=0 -i "$srcdir/0003-session-lock-configure-the-lock-surface-on-a-turn.patch"
+	# Omamobile: a tap on a GTK text field that already has the focus shows a hidden on-screen keyboard again
+	patch -Np1 --fuzz=0 -i "$srcdir/0004-input-method-show-the-keyboard-again-on-a-second-tap.patch"
 	sed -i -e '/find_package.glaze/s/7...<8 //' {.,hyprpm,start}/CMakeLists.txt
 }
 

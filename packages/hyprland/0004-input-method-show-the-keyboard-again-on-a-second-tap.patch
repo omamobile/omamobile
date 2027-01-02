@@ -1,0 +1,177 @@
+Subject: [PATCH] input-method: show the keyboard again on a second tap
+
+Against Hyprland v0.57.0 (src/managers/input/InputMethodRelay.{cpp,hpp},
+src/managers/input/TextInput.{cpp,hpp}, src/protocols/TextInputV3.{cpp,hpp}).
+
+A tap on a text field that already has the focus makes GTK 3 and GTK 4 send
+enable and commit again, which is how a client asks for the on-screen
+keyboard in text-input-v3 version 1. Hyprland compared only enabled with
+enabled, found no change and passed it on as an ordinary commit: the input
+method got the text and a done, the same as after a typed letter.
+squeekboard forgets that the user hid it only when the input method goes
+inactive or active, so a hidden keyboard stayed hidden on that field (#1655).
+
+Tell a repeated enable apart, and when a touch or a click on that client came
+just before it, deactivate the input method and activate it again, each with
+its done. Without one it stays an ordinary commit, so an app that enables
+again on its own doesn't bring the keyboard back.
+
+--- a/src/managers/input/InputMethodRelay.cpp
++++ b/src/managers/input/InputMethodRelay.cpp
+@@ -1,4 +1,6 @@
+ #include "InputMethodRelay.hpp"
++#include "InputManager.hpp"
++#include "../SeatManager.hpp"
+ #include "../../desktop/state/FocusState.hpp"
+ #include "../../event/EventBus.hpp"
+ #include "../../protocols/TextInputV3.hpp"
+@@ -12,6 +14,15 @@
+     m_listeners.newTIV3 = PROTO::textInputV3->m_events.newTextInput.listen([this](const auto& input) { onNewTextInput(input); });
+     m_listeners.newTIV1 = PROTO::textInputV1->m_events.newTextInput.listen([this](const auto& input) { onNewTextInput(input); });
+     m_listeners.newIME  = PROTO::ime->m_events.newIME.listen([this](const auto& ime) { onNewIME(ime); });
++
++    const auto PRESSED = [this](bool touch) {
++        m_lastPress         = std::chrono::steady_clock::now();
++        m_lastPressWasTouch = touch;
++    };
++
++    m_listeners.touchDown   = Event::bus()->m_events.input.touch.down.listen([PRESSED](ITouch::SDownEvent, Event::SCallbackInfo&) { PRESSED(true); });
++    m_listeners.touchUp     = Event::bus()->m_events.input.touch.up.listen([PRESSED](ITouch::SUpEvent, Event::SCallbackInfo&) { PRESSED(true); });
++    m_listeners.mouseButton = Event::bus()->m_events.input.mouse.button.listen([PRESSED](IPointer::SButtonEvent, Event::SCallbackInfo&) { PRESSED(false); });
+ }
+ 
+ void CInputMethodRelay::onNewIME(SP<CInputMethodV2> pIME) {
+@@ -160,6 +171,14 @@
+     }
+ }
+ 
++bool CInputMethodRelay::pressedRecentlyOn(wl_client* client) {
++    if (std::chrono::steady_clock::now() - m_lastPress > std::chrono::milliseconds(800))
++        return false;
++
++    const auto SURFACE = m_lastPressWasTouch ? g_pInputManager->m_touchData.touchFocusSurface.lock() : g_pSeatManager->m_state.pointerFocus.lock();
++    return SURFACE && SURFACE->client() == client;
++}
++
+ CInputPopup* CInputMethodRelay::popupFromCoords(const Vector2D& point) {
+     for (auto const& p : m_inputMethodPopups) {
+         if (p->shouldBeRendered() && p->isVecInPopup(point))
+--- a/src/managers/input/InputMethodRelay.hpp
++++ b/src/managers/input/InputMethodRelay.hpp
+@@ -7,6 +7,7 @@
+ #include "TextInput.hpp"
+ #include "InputMethodPopup.hpp"
+ #include <any>
++#include <chrono>
+ 
+ class CInputManager;
+ namespace Render {
+@@ -37,6 +38,9 @@
+     CInputPopup*       popupFromCoords(const Vector2D& point);
+     CInputPopup*       popupFromSurface(const SP<CWLSurfaceResource> surface);
+ 
++    // whether the last touch or click was a moment ago, on a surface of this client
++    bool               pressedRecentlyOn(wl_client* client);
++
+     void               updateAllPopups();
+ 
+     WP<CInputMethodV2> m_inputMethod;
+@@ -47,6 +51,10 @@
+ 
+     WP<CWLSurfaceResource>       m_lastKbFocus;
+ 
++    // when a finger or a button last went down or up
++    std::chrono::steady_clock::time_point m_lastPress         = {};
++    bool                                  m_lastPressWasTouch = false;
++
+     struct {
+         CHyprSignalListener newTIV3;
+         CHyprSignalListener newTIV1;
+@@ -54,6 +62,9 @@
+         CHyprSignalListener commitIME;
+         CHyprSignalListener destroyIME;
+         CHyprSignalListener newPopup;
++        CHyprSignalListener touchDown;
++        CHyprSignalListener touchUp;
++        CHyprSignalListener mouseButton;
+     } m_listeners;
+ 
+     friend class Render::IHyprRenderer;
+--- a/src/managers/input/TextInput.cpp
++++ b/src/managers/input/TextInput.cpp
+@@ -19,6 +19,7 @@
+         const auto INPUT = m_v3Input.lock();
+ 
+         m_listeners.enable  = INPUT->m_events.enable.listen([this] { onEnabled(); });
++        m_listeners.enableAgain = INPUT->m_events.enableAgain.listen([this] { onEnabledAgain(); });
+         m_listeners.disable = INPUT->m_events.disable.listen([this] { onDisabled(); });
+         m_listeners.commit  = INPUT->m_events.onCommit.listen([this] { onCommit(); });
+         m_listeners.reset   = INPUT->m_events.reset.listen([this] { onReset(); });
+@@ -170,6 +171,28 @@
+     });
+ }
+ 
++void CTextInput::onEnabledAgain() {
++    auto& relay = g_pInputManager->m_relay;
++
++    if (relay.m_inputMethod.expired())
++        return;
++
++    // Enabled while it already was: with text-input-v3 version 1 that is how a
++    // client asks for the on-screen keyboard when its focused field is tapped
++    // (GTK 3 and 4; mutter shows the keyboard on it). An input method that
++    // is active already sees no change, so a keyboard the user had hidden
++    // stayed hidden. Send it a deactivation and an activation, each with its
++    // done. Only after a touch or a click on this client: a client enabling
++    // again on its own must not bring back a hidden keyboard.
++    if (relay.getFocusedTextInput() == this && relay.pressedRecentlyOn(client())) {
++        relay.deactivateIME(this);
++        relay.activateIME(this);
++        return;
++    }
++
++    relay.commitIMEState(this);
++}
++
+ bool CTextInput::isV3() {
+     return m_v3Input && !m_v1Input;
+ }
+--- a/src/managers/input/TextInput.hpp
++++ b/src/managers/input/TextInput.hpp
+@@ -25,6 +25,7 @@
+     void                   updateIMEState(SP<CInputMethodV2> ime);
+ 
+     void                   onEnabled(SP<CWLSurfaceResource> surfV1 = nullptr);
++    void                   onEnabledAgain();
+     void                   onDisabled();
+     void                   onCommit();
+     void                   onReset();
+@@ -48,6 +49,7 @@
+ 
+     struct {
+         CHyprSignalListener enable;
++        CHyprSignalListener enableAgain;
+         CHyprSignalListener disable;
+         CHyprSignalListener reset;
+         CHyprSignalListener commit;
+--- a/src/protocols/TextInputV3.cpp
++++ b/src/protocols/TextInputV3.cpp
+@@ -30,6 +30,8 @@
+             m_events.enable.emit();
+         else if (m_current.enabled.value && m_current.enabled.isEnablePending && m_current.enabled.isDisablePending)
+             m_events.reset.emit();
++        else if (m_current.enabled.value && m_current.enabled.isEnablePending)
++            m_events.enableAgain.emit();
+         else
+             m_events.onCommit.emit();
+ 
+--- a/src/protocols/TextInputV3.hpp
++++ b/src/protocols/TextInputV3.hpp
+@@ -29,6 +29,7 @@
+     struct {
+         CSignalT<> onCommit;
+         CSignalT<> enable;
++        CSignalT<> enableAgain;
+         CSignalT<> disable;
+         CSignalT<> reset;
+         CSignalT<> destroy;
