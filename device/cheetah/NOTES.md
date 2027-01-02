@@ -75,6 +75,25 @@ stopped (it had failed its SIM wait):
   The preview and delete prompts had never worked on a terminal: Python's
   `open('/dev/tty', 'r+')` needs a seekable file, so they read as "no".
 
+## 2026-12-07: the sleep targets were masked for nine days on a contributor's 7 Pro
+
+A contributor's Pixel 7 Pro (not the reference phone), its journal read on
+2026-12-13 (`7.3.0-rc6-omamobile-g00860bdedea4`), shows `suspend.target` and
+`sleep.target` masked by hand from a root shell: `systemctl mask sleep.target
+suspend.target` at 09:48 on 2026-11-28 (unmasked at 09:52), then again at
+16:50 the same day with `hibernate.target` and `hybrid-sleep.target`. Why
+was not recorded. From then logind answered every `omamobile-sleepd` request
+with "Unit suspend.target is masked, refusing operation" ("Access denied" to
+the client), once every 30 s: 40 to 1,972 a day from 2026-11-28 to 12-07.
+The mask was found and removed on 2026-12-07 at 11:23 (`systemctl unmask
+sleep.target suspend.target hibernate.target hybrid-sleep.target`); both
+targets read `static` since, and no denial is logged after it.
+
+That phone could not sleep in that window, so none of its sleep, suspend or
+power results from 2026-11-28 to 2026-12-07 counts. The watcher's 30 s retry
+loop it exposed is fixed in `omamobile-shell` (a growing wait after a denial,
+and a masked target reported as a refusal).
+
 ## 2026-11-25: the 2026.11.24 test install
 
 The release's signed bundle, `omamobile-cheetah-2026.11.24`, installed on the

@@ -84,7 +84,7 @@ reset; watch 100
 [[ $(suspends) -ge 1 ]] || fail "screen off and locked: it sleeps"
 at=$(first_at); ((at >= 1030 && at <= 1034)) || fail "the first sleep comes 30 s after the screen went off (at $at)"
 grep -c 'sleeping (screen off and locked for 30 s)' "$t/out" >/dev/null || fail "the sleep is logged with its cause"
-[[ $(sed -n 1p "$t/log") == "omarchy-shell lock dark at $at" && $(sed -n 2p "$t/log") == "systemctl suspend at $at" ]] \
+[[ $(grep -v '^systemctl is-enabled' "$t/log" | sed -n 1p) == "omarchy-shell lock dark at $at" && $(grep -v '^systemctl is-enabled' "$t/log" | sed -n 2p) == "systemctl suspend at $at" ]] \
   || fail "the lock hears the screen is dark (back to its glance) just before the suspend"
 reset; watch 100 OMAMOBILE_SLEEP_AFTER_OFF=12
 at=$(first_at); ((at >= 1012 && at <= 1016)) || fail "OMAMOBILE_SLEEP_AFTER_OFF sets the wait (at $at)"
@@ -226,6 +226,76 @@ grep -c 'the suspend failed (last failed device: 0000:01:00.0)' "$t/out" >/dev/n
 mapfile -t ats < <(sed -n 's/^systemctl suspend at //p' "$t/log")
 ((${#ats[@]} >= 2 && ats[1] - ats[0] >= 30)) || fail "a failed request is retried after 30 s, not at every poll (${ats[*]})"
 echo "ok - sleepd: dark resumes sleep again after the grace (longer after a network wake), power-key wakes stay awake, failures are retried slowly"
+
+# A request logind turns down ("Access denied", as while suspend.target was masked): systemctl's status is
+# seen through the sed, and the next request comes after 30 s, then 60, 120 ... up to 600 s, with only quiet
+# polls between. $T/denied makes it deny; $T/masked makes is-enabled say masked.
+fake systemctl 'echo "systemctl $* at $(cat "$T/clock")" >>"$T/log"
+case "$*" in
+  suspend)
+    c=$(cat "$T/clock")
+    if [[ -f $T/kfail ]] && (( c >= $(sed -n 1p "$T/kfail") && c < $(sed -n 2p "$T/kfail") )); then
+      echo $(( $(cat "$T/sys/power/suspend_stats/fail") + 1 )) >"$T/sys/power/suspend_stats/fail"; exit 0; fi
+    if [[ -f $T/denied ]]; then echo "Call to Suspend failed: Access denied" >&2; exit 1; fi
+    echo $(( $(cat "$T/sys/power/suspend_stats/success") + 1 )) >"$T/sys/power/suspend_stats/success"
+    echo 145 >"$T/sys/power/pm_wakeup_irq"; echo $(( $(cat "$T/clock") + 600 )) >"$T/clock"; exit 0 ;;
+  "is-enabled suspend.target sleep.target") if [[ -f $T/masked ]]; then echo masked; echo static; exit 1; fi; echo static; echo static ;;
+  "--user --quiet is-active omamobile-sleepd.service") [[ -f $T/active ]] ;;
+esac'
+gaps() { mapfile -t ats < <(sed -n 's/^systemctl suspend at //p' "$t/log"); local i g=(); for ((i = 1; i < ${#ats[@]}; i++)); do g+=($((ats[i] - ats[i-1]))); done; echo "${g[*]}"; }
+reset; touch "$t/denied"; watch 1600
+[[ $(gaps) =~ ^3[0-3]\ 6[0-3]\ 12[0-3]\ 24[0-3]\ 48[0-3]\ 60[0-3]$ ]] || fail "denied: the requests back off 30, 60, 120, 240, 480, then 600 s (gaps: $(gaps))"
+grep -c 'systemctl: Call to Suspend failed: Access denied' "$t/out" >/dev/null || fail "denied: systemctl's answer is logged"
+grep -c 'the suspend request failed (1 in a row): asking again in 30 s' "$t/out" >/dev/null || fail "denied: the failure is logged with the next wait"
+grep -c 'the suspend request failed (6 in a row): asking again in 600 s' "$t/out" >/dev/null || fail "denied: the wait is capped at 600 s"
+# The first 30 s (the screen-off wait) polls in full, then two asks per request: about 800 before.
+n=$(grep -c . "$t/lockcalls" || true)
+((n <= 32)) || fail "denied: the shell was asked about the lock $n times in 1600 s (twice per request, not every 2 s)"
+# A USR1 or a resume signal inside a backoff: the power key asks once at once, and the polls after it stay
+# quiet until the backoff ends (no full checks every 2 s).
+reset; touch "$t/denied"; echo 1200 >"$t/now_at"; watch 400
+mapfile -t ats < <(sed -n 's/^systemctl suspend at //p' "$t/log")
+[[ " ${ats[*]} " == *" 1200 "* || " ${ats[*]} " == *" 1202 "* ]] || fail "denied: a power-key press inside the backoff asks once at once (${ats[*]})"
+grep -c 'sleeping (power key, during the backoff)' "$t/out" >/dev/null || fail "denied: the power key's try is logged"
+reset; touch "$t/denied"; watch 1000
+base=$(grep -c . "$t/lockcalls" || true)
+reset; touch "$t/denied"; echo 1100 >"$t/now_at"; watch 1000
+n=$(grep -c . "$t/lockcalls" || true)
+((n <= base + 6)) || fail "denied: a power key inside a backoff doesn't bring back full checks every 2 s ($n lock asks, $base without it)"
+# A USR2 (logind's resume signal with no resume behind it) inside a backoff: the same
+reset; touch "$t/denied"
+fake busctl 'if [[ " $* " == *" wait "* ]]; then [[ -f $T/usr2_sent ]] && exec /usr/bin/sleep 30; until (( $(cat "$T/clock") >= 1150 )); do /usr/bin/sleep 0.05; done; touch "$T/usr2_sent"; echo "{\"type\":\"b\",\"data\":[false]}"; exit 0; fi
+printf "{\"type\":\"a(ssssuu)\",\"data\":[[%s]]}\n" "$(cat "$T/inhibitors")"'
+rm -f "$t/usr2_sent"; watch 1000
+fake busctl '# the resume listener (busctl wait): a FIFO stands in for the logind signals; none: it fails and the poll carries on
+if [[ " $* " == *" wait "* ]]; then echo "$*" >"$T/wait-args"; [[ -p $T/evt ]] || exit 1; exec cat "$T/evt"; fi
+printf "{\"type\":\"a(ssssuu)\",\"data\":[[%s]]}\n" "$(cat "$T/inhibitors")"'
+[[ -f $t/usr2_sent ]] || fail "denied: the test's resume signal was sent"
+n=$(grep -c . "$t/lockcalls" || true)
+((n <= base + 3)) || fail "denied: a resume signal inside a backoff doesn't bring back full checks every 2 s ($n lock asks, $base without it)"
+[[ $(gaps) =~ ^3[0-3]\ 6[0-3]\ 12[0-3]\ 24[0-3]\ 48[0-3]$ ]] || fail "denied: a resume signal with no resume keeps the backoff (gaps: $(gaps))"
+# A lit screen, or a resume, starts again at 30 s.
+reset; touch "$t/denied"; echo 1300 >"$t/lit_at"; echo 1310 >"$t/off_at"; watch 500
+mapfile -t ats < <(sed -n 's/^systemctl suspend at //p' "$t/log" | awk '$1 >= 1310')
+((${#ats[@]} >= 2 && ats[0] >= 1340 && ats[1] - ats[0] <= 33)) || fail "denied: after a lit screen the backoff starts again at 30 s (${ats[*]})"
+reset; touch "$t/denied"; echo 145 >"$t/wake_irq"; echo 1250 >"$t/woke_at"; watch 400
+mapfile -t ats < <(sed -n 's/^systemctl suspend at //p' "$t/log" | awk '$1 >= 1250')
+grep -c 'resumed, woken by' "$t/out" >/dev/null || fail "denied: the resume is seen"
+((${#ats[@]} >= 2 && ats[0] <= 1260 && ats[1] - ats[0] <= 33)) || fail "denied: after a resume the backoff starts again at 30 s (${ats[*]})"
+# A request logind accepts ends the backoff, even when the suspend then fails in the kernel: denied at
+# 1030 and 1060, accepted at 1120 (the kernel fails it), then 30 s again before the next.
+reset; touch "$t/denied"; printf '1100\n1130\n' >"$t/kfail"; watch 300
+rm -f "$t/kfail"
+[[ $(gaps) =~ ^3[0-3]\ 6[0-3]\ 3[0-3]\ 3[0-3]\ 6[0-3] ]] || fail "denied: an accepted request starts the backoff again at 30 s (gaps: $(gaps))"
+# A masked suspend.target (or sleep.target) is a refusal: logged once, no request, check names it.
+reset; touch "$t/masked" "$t/denied"; watch 200
+[[ $(suspends) == 0 ]] || fail "masked: no request while suspend.target is masked"
+[[ $(grep -cF "not sleeping: suspend.target is masked (by hand or by a device's guard; unmask only if that was not on purpose)" "$t/out") == 1 ]] || fail "masked: logged once"
+n=$(grep -c '^systemctl is-enabled' "$t/log" || true); ((n <= 8)) || fail "masked: checked again every 30 s, not every 2 s ($n checks in 200 s)"
+out=$(sleepd check) && fail "masked: check exits 1"
+[[ $out == "not sleeping: suspend.target is masked (by hand or by a device's guard; unmask only if that was not on purpose)" ]] || fail "masked: check names it ($out)"
+rm -f "$t/masked" "$t/denied"
+echo "ok - sleepd: a request logind turns down backs off 30 s to 10 min with quiet polls between, a power key asks once, a resume or a lit screen starts again, a masked sleep target is a refusal"
 
 # The power key: "now" ends the 30 s wait 2 s after the request.
 fake systemctl 'echo "systemctl $* at $(cat "$T/clock")" >>"$T/log"

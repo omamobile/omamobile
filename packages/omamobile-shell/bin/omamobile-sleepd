@@ -27,6 +27,12 @@
 # between read only the backlight and the count of completed suspends, so a
 # refusal that lasts (a modem's inhibitor) costs next to nothing, its end is
 # seen within that time, and a resume logind didn't announce is seen at once.
+# A request logind turns down ("Call to Suspend failed: Access denied", as
+# while suspend.target was masked: 2550 of them in one boot, every 30 s, with
+# the full checks every 2 s between them) is asked again after 30 s, then 60,
+# 120 and so on up to 10 minutes, with only the quiet polls in between; a
+# resume, a lit screen or an accepted request starts again at 30 s, and a
+# power-key press during the wait asks once at once.
 #
 # Never while:
 #   - the toggle is off, the screen is on, or the lock isn't secure;
@@ -34,7 +40,9 @@
 #   - an SSH session is open (the USB link drops while the phone sleeps);
 #   - something holds a logind sleep inhibitor in block mode (a call, GNSS,
 #     systemd-inhibit --what=sleep);
-#   - a PipeWire sink is RUNNING (media playing).
+#   - a PipeWire sink is RUNNING (media playing);
+#   - suspend.target or sleep.target is masked (logind then only answers
+#     "Access denied").
 set -u
 
 int() { [[ $1 =~ ^[0-9]+$ ]] && echo "$1" || echo "$2"; }
@@ -57,9 +65,11 @@ idle_poll=5
 # full checks run every 2 s with the screen off, about 20 processes each
 # (the lock's state from the shell, the inhibitors, SSH): 8 % of a core.
 recheck=$(int "${OMAMOBILE_SLEEP_RECHECK:-30}" 30)
-# A request that didn't lead to a sleep (logind refused, or the suspend failed)
-# is repeated no sooner than this.
+# A request that didn't lead to a sleep (the suspend failed in the kernel) is
+# repeated no sooner than this. One logind turned down is repeated after this,
+# then after twice as long each time, up to backoff_max.
 retry=30
+backoff_max=600
 # Test hooks: a fake /sys and /proc, a clock file, and when to stop watching.
 sys=${OMAMOBILE_SLEEP_SYSFS:-/sys}
 proc=${OMAMOBILE_SLEEP_PROCFS:-/proc}
@@ -141,7 +151,22 @@ refusal() {
   [[ -n $who ]] && { echo "a sleep inhibitor is held ($who)"; return 0; }
   who=$(playing)
   [[ -n $who ]] && { echo "audio is playing ($who)"; return 0; }
+  who=$(masked)
+  [[ -n $who ]] && { echo "$who masked (by hand or by a device's guard; unmask only if that was not on purpose)"; return 0; }
   return 1
+}
+
+# The sleep targets that are masked ("suspend.target is", "sleep.target is",
+# "suspend.target and sleep.target are"); nothing when neither is. logind
+# needs both, and answers a request with "Access denied" when one is masked.
+masked() {
+  local -a st
+  mapfile -t st < <(systemctl is-enabled suspend.target sleep.target 2>/dev/null)
+  case "${st[0]:-}:${st[1]:-}" in
+    masked*:masked*) echo "suspend.target and sleep.target are" ;;
+    masked*:*) echo "suspend.target is" ;;
+    *:masked*) echo "sleep.target is" ;;
+  esac
 }
 
 count() { local v=; read -r v 2>/dev/null <"$sys/power/suspend_stats/$1"; echo "${v:-0}"; }
@@ -196,7 +221,10 @@ request() {
   # next wake finds the glance, and a touch that wakes it only wakes it.
   # Bounded: a stuck shell must not hold the watcher up.
   timeout 3 omarchy-shell lock dark >/dev/null 2>&1
+  # systemctl's own status, not sed's: a request logind turned down
+  # ("Access denied") must read as failed, or it is asked again every 30 s.
   systemctl suspend 2>&1 | sed 's/^/omamobile-sleepd: systemctl: /'
+  return "${PIPESTATUS[0]}"
 }
 
 # Waits, but a USR1 (omamobile-sleepd now) ends the wait early, and so does a
@@ -254,7 +282,10 @@ listen() {
 want_now=0
 evt=0
 watch() {
-  local t ok fail woke last_ok last_fail off_since= deadline=0 requested=-1 cause= said= reason now_at= refused_at=
+  local t ok fail woke last_ok last_fail off_since= deadline=0 requested=-1 cause= said= reason now_at= quiet_until=
+  # Requests logind turned down in a row, the wait before the next one, and a
+  # power-key press that may ask once before that wait is over.
+  local fails=0 backoff=$retry bypass=0
   local last_pmic_keys pmic_keys pmic_key_woke
   last_ok=$(count success)
   last_fail=$(count fail)
@@ -268,16 +299,17 @@ watch() {
   while :; do
     now
     [[ -n ${OMAMOBILE_SLEEPD_STOP_AT:-} ]] && ((t >= OMAMOBILE_SLEEPD_STOP_AT)) && return 0
-    # Sleep refused not long ago, the screen still dark, no power key and no
-    # resume since: nothing to check yet. The resume is looked for twice: by
-    # logind's signal (evt) and in suspend_stats, since a raw freeze sends no
-    # signal and a power-key wake after one must light the PIN pad now, not
-    # at the next full check.
-    if [[ -n $refused_at ]] && ((!evt && t < refused_at + recheck)) && dark && no_resume; then
+    # Sleep refused not long ago (or a request turned down, and its backoff
+    # not over), the screen still dark, no power key and no resume since:
+    # nothing to check yet. The resume is looked for twice: by logind's signal
+    # (evt) and in suspend_stats, since a raw freeze sends no signal and a
+    # power-key wake after one must light the PIN pad now, not at the next
+    # full check.
+    if [[ -n $quiet_until ]] && ((!evt && t < quiet_until)) && dark && no_resume; then
       pause "$poll"
       continue
     fi
-    evt=0 refused_at=
+    evt=0 quiet_until=
     read_count success ok
     read_count fail fail
     if [[ $ok != "$last_ok" ]]; then
@@ -314,6 +346,7 @@ watch() {
       else
         off_since=$t deadline=$((t + grace)) cause="dark resume, ${grace} s grace" requested=-1 said=
       fi
+      fails=0 backoff=$retry bypass=0
     fi
     if [[ $fail != "$last_fail" ]]; then
       last_fail=$fail
@@ -321,10 +354,11 @@ watch() {
     fi
     # A power-key request stays good for a few seconds: the panel may still
     # be powering off when it comes.
-    if ((want_now)); then want_now=0 now_at=$t; fi
+    # During a backoff it may ask once at once.
+    if ((want_now)); then want_now=0 now_at=$t; ((fails)) && bypass=1; fi
     [[ -n $now_at ]] && ((t - now_at > 5)) && now_at=
     if ! enabled || ! screen_off || ! secure; then
-      off_since= said= requested=-1
+      off_since= said= requested=-1 fails=0 backoff=$retry bypass=0
       if [[ -n $last_pmic_keys ]] && no_resume; then read_pmic_keys; last_pmic_keys=${pmic_keys:-$last_pmic_keys}; fi
       if [[ -n $now_at ]]; then pause "$poll"; else pause "$idle_poll"; fi
       continue
@@ -333,17 +367,29 @@ watch() {
       off_since=$t deadline=$((t + after_off)) cause="screen off and locked for ${after_off} s"
     fi
     if [[ -n $now_at ]]; then
-      if ((now_at + now_delay < deadline)); then deadline=$((now_at + now_delay)) cause="power key"; fi
+      if ((now_at + now_delay < deadline)); then deadline=$((now_at + now_delay)) cause="power key"
+      elif ((bypass)); then cause="power key, during the backoff"; fi
       now_at=
     fi
     if ((t >= deadline)); then
       if reason=$(refusal); then
         [[ $reason == "$said" ]] || log "not sleeping: $reason"
-        said=$reason refused_at=$t
-      elif ((requested < 0 || t - requested >= retry)); then
-        said=
+        said=$reason quiet_until=$((t + recheck))
+      elif ((bypass || requested < 0 || t - requested >= backoff)); then
+        said= bypass=0
         requested=$t
-        request "$cause"
+        if request "$cause"; then
+          fails=0 backoff=$retry
+        else
+          ((++fails > 1)) && backoff=$((backoff * 2 > backoff_max ? backoff_max : backoff * 2))
+          log "the suspend request failed ($fails in a row): asking again in ${backoff} s (doubling each time, up to ${backoff_max} s)"
+          quiet_until=$((t + backoff))
+        fi
+      elif ((fails)); then
+        # Inside a backoff after a full check (a power key that already had
+        # its try, a resume signal): back to the quiet polls until it ends,
+        # not full checks every 2 s.
+        quiet_until=$((requested + backoff))
       fi
     fi
     if [[ -n $last_pmic_keys ]] && no_resume; then read_pmic_keys; last_pmic_keys=${pmic_keys:-$last_pmic_keys}; fi
@@ -365,7 +411,7 @@ case "${1:-}" in
       if reason=$(refusal); then
         log "not sleeping: $reason"
       else
-        request "power key, no watcher running"
+        request "power key, no watcher running" || log "the suspend request failed"
       fi
     fi
     ;;
