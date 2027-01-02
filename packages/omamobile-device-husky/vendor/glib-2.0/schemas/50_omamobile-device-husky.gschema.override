@@ -1,0 +1,5 @@
+# feedbackd's own limit is 1.0, and its default theme goes up to that (a call
+# at 0.5, a cell broadcast at 1.0). 0.2 is what a Pixel 8 Pro has been running
+# with. A user's own setting wins.
+[org.sigxcpu.feedbackd]
+max-haptic-strength=0.2

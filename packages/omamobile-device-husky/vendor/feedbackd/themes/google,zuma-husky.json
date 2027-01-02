@@ -1,0 +1,15 @@
+{
+  "name": "$device",
+  "parent-name": "default",
+  "profiles": [
+    {
+      "name": "quiet",
+      "feedbacks": [
+        { "event-name": "button-pressed", "type": "VibraPattern", "magnitudes": [ 0.015 ], "durations": [ 15 ] },
+        { "event-name": "key-pressed", "type": "VibraPattern", "magnitudes": [ 0.015 ], "durations": [ 15 ] },
+        { "event-name": "button-released", "type": "Dummy", "duration": 0 },
+        { "event-name": "key-released", "type": "Dummy", "duration": 0 }
+      ]
+    }
+  ]
+}
