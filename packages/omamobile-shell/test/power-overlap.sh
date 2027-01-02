@@ -16,6 +16,7 @@ export XDG_RUNTIME_DIR="$t/run" T="$t" OMAMOBILE_KEYS_SYSFS="$t/sys"
 # the press lock about 5.2 s natively on a Pixel 7 Pro (each poll is 0.1 s plus
 # the stand-in's start-up) and 7.8 s under qemu-user, against the second
 # press's 5 s wait: the 0.2 s case was left with 0.04 to 0.2 s to spare.
+# NEVER_SECURE turns that off, for the slow-status case at the end.
 echo 512 >"$t/brightness"; echo true >"$t/dpms"
 cat >"$t/bin/hyprctl" <<'STUB'
 #!/bin/bash
@@ -24,7 +25,8 @@ STUB
 cat >"$t/bin/omarchy-shell" <<'STUB'
 #!/bin/bash
 [[ $2 == isLocked ]] && echo false
-[[ $1 == lock && $2 == status && -e $T/locking ]] && echo '{"secure":true}'
+[[ $1 == lock && $2 == status ]] && sleep "${STATUS_DELAY:-0}"
+[[ $1 == lock && $2 == status && -z ${NEVER_SECURE:-} && -e $T/locking ]] && echo '{"secure":true}'
 exit 0
 STUB
 cat >"$t/bin/omarchy-hw-display" <<'STUB'
@@ -116,3 +118,23 @@ keys power-down; sleep 0.1; keys power-up
   echo 'not ok - power key failed to recover after lock release' >&2; exit 1;
 }
 echo 'ok - blocked press is dropped after five seconds; next press works after release'
+
+# A slow lock status must not stretch the wait for a secure lock: it is
+# bounded by the clock (3 s), not by 30 polls (30 x 0.4 s here = 12 s).
+rm -rf "$t/run/omamobile-keys"
+echo 512 >"$t/brightness"; echo true >"$t/dpms"
+# Under qemu-user (arm64 builds on x86, where this shell's cmdline starts with
+# qemu-aarch64) each poll is slower, so only the lower bound holds there.
+max=7000
+[[ $(while IFS= read -r -d '' arg; do printf '%s ' "$arg"; done </proc/$$/cmdline) =~ ^/[^\ ]*/qemu-aarch64(-static)?\  ]] && max=60000
+export LOCK_DELAY=0 STATUS_DELAY=0.3 NEVER_SECURE=1
+keys power-down; sleep 0.1
+start=$(ms)
+keys power-up
+elapsed=$(( $(ms) - start ))
+unset LOCK_DELAY STATUS_DELAY NEVER_SECURE
+if [[ $elapsed -lt 3000 || $elapsed -ge $max || $(cat "$t/dpms") != false ]]; then
+  echo "not ok - lock wait with a slow status took ${elapsed} ms" >&2
+  exit 1
+fi
+echo 'ok - the wait for a secure lock is bounded by the clock when lock status is slow'
