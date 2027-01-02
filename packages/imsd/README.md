@@ -37,6 +37,8 @@ Patches on 1.2.5 (dodge):
   self AOR, P-Associated-URIs and phone numbers become `<redacted>`), and
   DTMF tones, non-SMS SIP `MESSAGE` bodies, and raw RP/TPDU hex bytes log
   only their tone or byte count. Covered by `tests/Util` and `tests/Engine`.
+  Logs still show the local account name used for call audio and the
+  phone's IPv6 address. Review logs and remove these before sharing them.
 - **0004** (pkgrel 7) remove the hardcoded `+31` Dutch rewrite for 0-prefixed
   numbers in `RuriFor`, so non-Dutch national numbers (such as UK `07700...`)
   are not dialled as `+31...`. National-to-E.164 conversion belongs in the
