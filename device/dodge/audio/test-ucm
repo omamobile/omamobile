@@ -1,0 +1,123 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Offline checks for dodge HiFi and Voice Call UCM. No phone is used.
+# UNTESTED (needs phone) for live routing.
+# shellcheck disable=SC1007 # CDPATH= is the portable empty assignment
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+UCM=$ROOT/ucm2/OnePlus/dodge
+fail() { echo "dodge-ucm: $*" >&2; exit 1; }
+
+[ -f "$UCM/HiFi.conf" ] || fail "missing HiFi.conf"
+[ -f "$UCM/VoiceCall.conf" ] || fail "missing VoiceCall.conf"
+[ -f "$UCM/OnePlus-dodge.conf" ] || fail "missing OnePlus-dodge.conf"
+
+grep -q 'SectionUseCase."Voice Call"' "$UCM/OnePlus-dodge.conf" \
+	|| fail "card conf missing Voice Call"
+grep -q 'VoiceCall.conf' "$UCM/OnePlus-dodge.conf" \
+	|| fail "card conf does not include VoiceCall.conf"
+
+for dev in Earpiece Speaker Headphones Mic Headset; do
+	grep -q "SectionDevice.\"$dev\"" "$UCM/HiFi.conf" \
+		|| fail "HiFi missing $dev"
+	grep -q "SectionDevice.\"$dev\"" "$UCM/VoiceCall.conf" \
+		|| fail "VoiceCall missing $dev"
+done
+
+# PipeWire names profiles after every device; truncated names are wrong.
+if grep -E 'Voice Call \((Earpiece|Speaker|Headphones)\)' "$UCM/VoiceCall.conf" \
+	"$UCM/OnePlus-dodge.conf" >/dev/null; then
+	fail "truncated Voice Call profile name"
+fi
+grep -q 'Voice Call (Earpiece, Mic)' "$UCM/VoiceCall.conf" \
+	|| fail "VoiceCall.conf should document the full PipeWire earpiece name"
+
+# Every HiFi mixer control must also be written by Voice Call, so a call
+# does not inherit leftover TX_DEC volumes or ADC modes.
+python3 - "$UCM/HiFi.conf" "$UCM/VoiceCall.conf" <<'PY'
+import re, sys
+hifi, voice = sys.argv[1], sys.argv[2]
+
+def controls(path):
+    text = open(path, encoding="utf-8").read()
+    found = set()
+    for m in re.finditer(r"cset \"name='([^']+)' ([^\"]+)\"", text):
+        found.add((m.group(1), m.group(2)))
+    return found
+
+def amp_values(path):
+    text = open(path, encoding="utf-8").read()
+    vals = []
+    for m in re.finditer(r"cset \"name='((?:Left|Right) Amp Volume)' ([0-9]+)\"", text):
+        vals.append((m.group(1), int(m.group(2))))
+    return vals
+
+h, v = controls(hifi), controls(voice)
+missing = sorted(h - v)
+if missing:
+    print("VoiceCall.conf omits HiFi mixer settings:", file=sys.stderr)
+    for name, value in missing:
+        print(f"  {name} = {value}", file=sys.stderr)
+    sys.exit(1)
+
+required = [
+    ("TX_DEC0 Volume", "100"),
+    ("TX_DEC1 Volume", "100"),
+    ("TX0 MODE", "ADC_ULP"),
+    ("TX3 MODE", "ADC_ULP"),
+    ("TX1 MODE", "ADC_LP"),
+    ("TX_DEC0 Volume", "84"),
+]
+for item in required:
+    if item not in v:
+        print(f"VoiceCall.conf missing {item[0]} = {item[1]}", file=sys.stderr)
+        sys.exit(1)
+
+for path in (hifi, voice):
+    for name, value in amp_values(path):
+        if value > 703:
+            print(f"{path}: {name} {value} exceeds amp cap 703", file=sys.stderr)
+            sys.exit(1)
+        if name == "Left Amp Volume" and value not in (0, 703):
+            # 0 is unused on dodge; 703 is the cap. Any other non-zero
+            # playback level would bypass the documented cap.
+            if value != 703:
+                print(f"{path}: {name} {value} is not the cap 703", file=sys.stderr)
+                sys.exit(1)
+print("mixer controls match HiFi.conf; amp cap 703")
+PY
+
+# WirePlumber must not become a second Voice Call switcher.
+WP=$ROOT/wireplumber
+grep -q 'hooks.device.profile.find-voice-call = disabled' \
+	"$WP/61-dodge-no-voice-call-autoswitch.conf" \
+	|| fail "WirePlumber voice-call autoswitch is not disabled"
+grep -q 'dodge-no-voice-call-restore.lua' \
+	"$WP/62-dodge-no-voice-call-restore.conf" \
+	|| fail "Voice Call restore guard missing"
+
+# alsaucm parses the verbs when the system UCM library is present.
+if command -v alsaucm >/dev/null 2>&1 && [ -r /usr/share/alsa/ucm2/ucm.conf ]; then
+	tmp=$(mktemp -d)
+	trap 'rm -rf "$tmp"' EXIT
+	mkdir -p "$tmp/ucm2/conf.virt.d" "$tmp/ucm2/OnePlus"
+	cp -R /usr/share/alsa/ucm2/ucm.conf /usr/share/alsa/ucm2/lib "$tmp/ucm2/"
+	cp -R "$UCM" "$tmp/ucm2/OnePlus/dodge"
+	cp "$UCM/OnePlus-dodge.conf" "$tmp/ucm2/conf.virt.d/dodgetest.conf"
+	# shellcheck disable=SC2016 # replace the UCM ${CardId} token literally
+	sed -i 's/\${CardId}/0/g' "$tmp/ucm2/OnePlus/dodge/HiFi.conf" \
+		"$tmp/ucm2/OnePlus/dodge/VoiceCall.conf"
+	ucm() { ALSA_CONFIG_UCM2=$tmp/ucm2 alsaucm -c dodgetest "$@" 2>&1; }
+	verbs=$(ucm list _verbs) || fail "alsaucm could not list verbs: $verbs"
+	echo "$verbs" | grep -q HiFi || fail "alsaucm: HiFi verb missing: $verbs"
+	echo "$verbs" | grep -q 'Voice Call' || fail "alsaucm: Voice Call verb missing: $verbs"
+	devs=$(ucm list '_devices/Voice Call') || fail "alsaucm Voice Call devices: $devs"
+	for dev in Earpiece Speaker Headphones Mic Headset; do
+		echo "$devs" | grep -q "$dev" || fail "alsaucm Voice Call missing $dev: $devs"
+	done
+	echo "alsaucm: HiFi and Voice Call parse"
+else
+	echo "alsaucm: skipped (alsa-ucm-conf or alsaucm not installed)"
+fi
+
+echo "dodge-ucm: ok"

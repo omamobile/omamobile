@@ -21,6 +21,15 @@ if mountpoint -q /usr/local/lib/omamobile 2>/dev/null; then
 	rmdir "$tmp"
 	trap - EXIT
 fi
+install -Dm644 ucm2/OnePlus/dodge/OnePlus-dodge.conf /usr/share/alsa/ucm2/OnePlus/dodge/OnePlus-dodge.conf
+install -Dm644 ucm2/OnePlus/dodge/HiFi.conf /usr/share/alsa/ucm2/OnePlus/dodge/HiFi.conf
+install -Dm644 ucm2/OnePlus/dodge/VoiceCall.conf /usr/share/alsa/ucm2/OnePlus/dodge/VoiceCall.conf
+mkdir -p /usr/share/alsa/ucm2/conf.d/sm8750
+ln -sfn ../../OnePlus/dodge/OnePlus-dodge.conf /usr/share/alsa/ucm2/conf.d/sm8750/OnePlus-dodge.conf
+install -Dm644 wireplumber/60-dodge-speaker-volume.conf /etc/wireplumber/wireplumber.conf.d/60-dodge-speaker-volume.conf
+install -Dm644 wireplumber/61-dodge-no-voice-call-autoswitch.conf /etc/wireplumber/wireplumber.conf.d/61-dodge-no-voice-call-autoswitch.conf
+install -Dm644 wireplumber/62-dodge-no-voice-call-restore.conf /etc/wireplumber/wireplumber.conf.d/62-dodge-no-voice-call-restore.conf
+install -Dm644 wireplumber/scripts/dodge-no-voice-call-restore.lua /usr/share/wireplumber/scripts/dodge-no-voice-call-restore.lua
 systemctl daemon-reload
 systemctl enable omamobile-dodge-audio.service || true
 echo "installed omamobile-dodge-audio"
