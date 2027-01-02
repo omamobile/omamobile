@@ -3,6 +3,24 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-746. A no-wake reported from the laptop side is not a data point until that boot's journal shows what started the sleep.** From the laptop, a sleep with no alarm and a hang look the same: on kernel #224 a silent USB link at the 94th sleep was reported as the hang and corrected eight hours later, when the journal showed `omamobile-sleepd` putting a dark resume back to sleep with no alarm armed. *Check:* ask for the boot's last `PM: suspend entry` with the requester's line before it, whether auto-sleep was on and whether a block inhibitor was held between cycles; hold the count until then. Extends L-345. *From:* kernel #224 with #659, round 51, 2026-11-11.
+- **L-724. A contributor's test table is read with its screenshots, and each
+  row for whether its fixture could show the failure.** #553's "hardware test"
+  was simulated touch (uinput), said only in the images; "drag from the last
+  network scrolls" ran with three networks, where nothing scrolls; and its two
+  fails started on the home pill, outside the surface under test. *Check:*
+  open one image per kind of scenario, name the state that would make the bug
+  visible and whether the picture shows it, and find which surface owns the
+  touched pixels before blaming the PR. Extends L-29 and L-454. *From:* #553,
+  round 50.
+- **L-723. Before a long-running plan PR merges, its "what is left" list is
+  read against today's merges and the author's other threads, though no round
+  diff touches it.** #409's list still said a hook "waits for its merge" (#591
+  had merged that day) and that sleep with the modem up was "never run with
+  the fixes", while the author's #601 recorded 25 such requests. *Check:* `gh
+  pr view` each PR an item names, and search the author's open PRs and issues
+  for each item's subject. Extends L-559 and L-435. *From:* #409 with #601,
+  round 50.
 - **L-693. A restored record of a protected write is checked against what the
   named tool could have done.** #436's notes say device-lynx 0.2.0's
   `omamobile-bootctl` changed byte `0x35` on a 3.11 unit; 0.2.0 refuses 3.11,
@@ -407,31 +425,3 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
   fork. *Check:* `git log -1 --format=%cI <head>` against the promise, and
   `git ls-remote --tags <fork>`. *From:* kernel #153, #157, #158,
   2026-10-31.
-- **L-361. A file swap into an older installed package tests the files in
-  that old context only.** #193's phone check swapped five files into shell
-  0.2.12, 33 versions behind main. *Check:* for a shared package, ask for
-  (or run) the head installed on the reference phone. *From:* #193,
-  2026-10-31.
-- **L-362. A gotcha that blames a stale per-user file is checked against the
-  package's own per-login repair first.** #243 blamed stale plugin links, but
-  `omamobile-setup-user.service` re-links them at every login; the fault was
-  the service not running because its profile marker was missing. *Check:*
-  `git grep` the package for a unit or script that rewrites the file, read its
-  `Condition*=` lines and ask whether it ran. *From:* #243, 2026-11-01.
-- **L-363. A new fact about what unmarks a boot slot is walked through the
-  recovery path the same gotcha prescribes.** #224's "a plain fastboot flash
-  unmarks B" turns the gotcha's own fastboot recovery into an unmark while
-  marking is on hold. Extends L-284. *From:* #224, 2026-11-01.
-- **L-364. Review ref names are unique per run, not per device.** Two
-  parallel reviewers both used `review/prN-r1-tegu` and deleted each other's
-  refs. *Check:* `git branch --list "review/*-<topic>"` is empty before the
-  first fetch. Extends L-43 and L-127. *From:* the 2026-11-01 round.
-- **L-365. A new device descriptor's `BRINGUP_PROBE` is checked against the
-  SoC its addresses were written for.** #231 (kodiak) kept an initramfs probe
-  that reads gs201 watchdog and DPP addresses on any board whose
-  `COMPATIBLE` matches. Also, `DTBO_BOARD_ID` is never `dtbo_idx`. *From:*
-  #231, 2026-11-01.
-- **L-366. A stop added to a detached phone tool is checked for where its
-  message goes.** `power-ab --detach` discards stderr, so #226's new stop
-  explained itself to nobody. *Check:* ask for the reason in the output file.
-  *From:* #226, 2026-11-01.

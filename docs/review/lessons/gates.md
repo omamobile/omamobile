@@ -3,6 +3,119 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-1524. A local suite started in the background ignores SIGINT, and a test
+  that interrupts its own child then fails.** *Why:* `tests/install-phone`
+  failed on two pull requests at "an interrupt on the other slot's screen";
+  main failed the same way with SIGINT ignored, and both passed with the
+  default. *Check:* `grep SigIgn /proc/<pid>/status` (bit 0x2), and run the
+  suite on main with the same mask before blaming the pull request. Extends
+  C-49 and L-30. *From:* #1820 and #1827, round 103, 2027-01-01.
+- **L-1523. In a rebase-merged pull request, a `Fixes:` tag must not name a
+  commit of the same pull request.** *Why:* the rebase changes the hash, so
+  the tag points at nothing. *Check:* for each `Fixes:` hash, `git merge-base
+  --is-ancestor <hash> <base>`; squash the fix into its commit otherwise.
+  *From:* kernel #543, round 103, 2027-01-01.
+- **L-1522. Before asking for a phone boot, check that the changed file is in
+  our build.** *Why:* #526 and a reviewer both asked for a Tensor boot of the
+  FF-A driver, which our config does not build, so the boot would have passed
+  without testing anything. *Check:* find the file's Kconfig symbol and look
+  for it in the release kernel's final `.config`, not only in the PR text.
+  *From:* kernel #526, round 103, 2027-01-01.
+- **L-1521. When a patch-id differs from the list's version, apply the list
+  patch and compare trees before calling it changed.** *Why:* git versions and
+  diff settings lay out the same change differently. In #522 patch 2 had
+  another patch-id and a line diff that looked like moved code, and I nearly
+  told the contributor their "unchanged" was wrong; the trees were identical.
+  *Check:* `git read-tree PARENT`, `git apply --cached`, `git write-tree` in a
+  temporary index, then compare with the commit's tree. *From:* kernel #522,
+  round 103, 2027-01-01.
+- **L-1520. A package's first `test/all` is run on the other open PRs'
+  versions of that package before the merge order is chosen.** *Why:* #1759
+  adds Mesa's first test, which wants a `*From:*` and a `diff --git` line in
+  every patch and the version marker equal to the pkgrel; #1780, green on its
+  own, fails all of it, so main would have turned red on the second merge.
+  *Check:* when a PR adds `packages/<p>/test/all`, list the open PRs touching
+  `packages/<p>`, apply each on top and run the new test. Extends L-104 and
+  L-424. *From:* #1759 with #1780, round 103, 2027-01-01.
+- **L-1519. A "the list is complete" check is fed a list cut in the middle of
+  its last line.** *Why:* bash's `while read` skips a last line without a
+  newline, so a truncated `modules.order` passed as whole. *Check:* `printf
+  'a\nb' > list` with `b` missing, and expect a refusal; also try a last line
+  that names a folder, since `-s` is true for one. *From:* #1815 (found by
+  @davidsilvasmith), round 103, 2027-01-01.
+- **L-1518. A package index is read from both `desc` and `depends`.** *Why:*
+  Arch Linux ARM's databases keep `%PROVIDES%` and `%DEPENDS%` in a separate
+  `depends` file, so a parser that reads only `desc` shows every library as
+  missing. *Check:* if a soname check says nothing provides anything, list the
+  files of one package in the index first. *From:* #1800, round 103,
+  2027-01-01.
+- **L-1517. A background test run is finished when its own exit line is in the
+  log, not when the last line reads OK.** *Why:* `test/all` prints a unittest
+  `OK` about three quarters of the way through; it was taken for the end, and
+  a tree was removed under a running suite. *Check:* append `FINISHED rc=$?`
+  and wait for that line. *From:* #1817 and the group's merge trial, round
+  103, 2027-01-01.
+- **L-1516. A stand-in for a command whose option matters answers differently
+  without the option.** *Why:* #1817's `hyprctl` stub looked at `$1` only, so
+  dropping `all` passed. *Check:* delete the option from the script and run
+  the test. *From:* #1817, round 103, 2027-01-01.
+- **L-1515. Before reporting that a test misses a mutation, check that the
+  mutated line ran.** *Why:* `omamobile-keys` has two `short_press` functions,
+  one per setting of `OMAMOBILE_POWER_KEY_ANDROID`. I removed the debounce
+  from the copy this test doesn't use, and it looked as if #1802 had lost the
+  debounce check. *Check:* `grep -n '^<fn>() '` for a second definition, and a
+  `bash -x` trace or a marker line showing the changed line was reached.
+  Extends L-921. *From:* #1802, round 103, 2027-01-01.
+- **L-1514. A test that skips where a package isn't installed is checked
+  against the machine that publishes.** *Why:* #1788's version check guards
+  copied layout files against an upstream update, but neither the publisher's
+  host nor CI has that package, so it can only fail for someone who builds on
+  a phone. *Check:* for each `pacman -Q X` or `command -v X` skip, find X in
+  `test/host-tools`, CI's package list and the publisher's host. *From:*
+  #1788, round 103, 2027-01-01.
+- **L-1513. "Git reports one conflict" is not the list of conflicts for a Rust
+  branch: the resolved merge is compiled before the list is given to anyone.**
+  *Why:* omatel#22 added a field to a struct that #21 builds in two new
+  places; git merged the file cleanly and the result failed with E0063. omatel
+  has no CI to catch it. *Check:* resolve, run `scripts/check.sh` on the
+  merge, and list its errors beside `git merge-tree`'s. Extends L-968. *From:*
+  omatel #21 with #22, round 102, 2026-12-31.
+- **L-1512. A smoke report for a device package PR is checked for the
+  package's own name in its package list.** *Why:* `tools/phone-smoke` lists
+  installed `omamobile-*` packages; #1708's report lacked the package under
+  review, so the phone ran on hand copies. *Check:* find
+  `omamobile-device-<codename>` and its version in the report. *From:* #1708,
+  round 102, 2026-12-31.
+- **L-1511. A pull request with no checks at all is looked at for a conflict
+  before anyone waits for CI.** *Why:* #1733 conflicted with main in
+  `version`, so its workflow never started and "no failures" meant "not run".
+  *Check:* `gh pr checks N` with no rows, then `gh pr view N --json
+  mergeable`; resolve the conflict first and read CI afterwards. *From:*
+  #1733, round 101, 2026-12-30.
+- **L-1510. A test that filters "module not installed" is also run where the
+  module is installed.** *Why:* #1687 passed in CI and failed on a desktop
+  with Quickshell, where the engine reports a plugin that can't be loaded
+  instead. *Check:* run a new test in `tests/all` once in the CI container and
+  once on an Omarchy desktop. *From:* #1687, round 101, 2026-12-30.
+- **L-1509. A test that waits a fixed time for a script to reach a stub also
+  stubs the slow commands before it.** *Why:* #1306's test waited 5 s for
+  `modprobe`, and the real `sync -f` before it took about 9 s on a busy disk.
+  *Check:* list the real commands between the script's start and the stub the
+  test waits for (`sync`, `journalctl`, `udevadm settle`) and stub each.
+  *From:* #1306, round 101, 2026-12-30.
+- **L-1508. Two PRs that merge without a conflict are run together when one
+  adds an attribute in `__init__` and the other's tests build the object with
+  `__new__`.** *Why:* #1713 and #1743 each pass CI, and merged they give three
+  errors. *Check:* `git grep -n '__new__(' -- <package>/test` on each head,
+  and the package's `test/all` on the merged tree. Extends L-478. *From:*
+  #1713 with #1743, round 101, 2026-12-30.
+- **L-1507. A check added to `omamobile-omarchy`'s `test/patches.py` is looked
+  for in the output of a run against the real 4.5 package.** *Why:* helpers
+  such as `lock_glance()` are reached only on the 4.0.6 path, so #1715's three
+  checks never ran on 4.5 and crashed on 4.0.6, while CI and `test/all` were
+  green. *Check:* run `test/patches.py` with `OMARCHY_PKG` set to each cached
+  version, and grep the log for the new check's words. Extends L-1089. *From:*
+  #1715, round 101, 2026-12-30.
 - **L-1403. A package whose own build script fetches a compiler is read one
   level down, in the tarball, not only in the PKGBUILD.** *Why:* #1576's
   PKGBUILD pins its source by sha256, and its `prepare()` runs a script from
@@ -299,122 +412,3 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
   | sort | uniq -c`; a mismatch is a tool finding for the maintainer, not a
   request to the author. Extends L-30 and L-452. *From:* kernel #279, round
   66, 2026-11-23.
-- **L-1115. A tool that gains a refusal is fed the real inputs it will meet
-  before it merges: every released bundle for an installer, the repository's
-  own file for a publish tool.** #968's new size refusal was answered for
-  seven released bundles on the review laptop by `stat` against each bundle's
-  own `device.conf`, with no installer run and no phone; #969 makes the
-  nightly `repo-publish` die on a malformed `omamobile-revoked`, and the
-  helper called on main's actual file returned cleanly, which is what makes
-  the stop safe to land. *Check:* for a refusal keyed on a file's size, magic
-  or name, list `out/bundle/*/images/` and compare with each bundle's
-  descriptor, where one mismatch means a published release would be stopped;
-  for a stop on a tracked file, source the helper from the head and call it on
-  a worktree of `origin/main`. Extends L-778, L-420 and L-893. *From:* #968
-  and #969, round 65, 2026-11-21.
-- **L-1114. A per-commit scanner is fed the two histories its range arithmetic
-  can skip: a side commit dropped by an `-s ours` merge, and a head that is
-  only a merge of base commits.** Both passed #966's suite with the rule
-  removed, and the second passed main's tool as "no commits to check".
-  *Check:* `git merge -s ours <side with a finding>` on the branch, and `git
-  commit-tree <tree with a finding> -p <base> -p <base>~1`; run the tool on
-  each and mutate `--full-history` and the empty-range condition. Extends
-  L-684 and L-742. *From:* #966, round 65, 2026-11-21.
-- **L-1113. A gate that moves from `git diff` to `git log` is run under the
-  `log.*` settings a user can have, a root commit in the range included.**
-  #966's per-commit scan lost a root commit's patch under `log.showRoot=false`
-  (reachable through a merge of an unrelated history), where main's `git diff`
-  was immune; its explicit options held against ten other settings. *Check:*
-  build one scratch repository with `GIT_CONFIG_GLOBAL=/dev/null`, then run
-  the old and the new tool with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=<setting>
-  GIT_CONFIG_VALUE_0=<value>` for `log.showRoot`, `log.showSignature`,
-  `diff.noprefix`, `diff.mnemonicPrefix`, `diff.renames` and `color.ui`, and
-  compare the results. Extends L-155 and L-896. *From:* #966, round 65,
-  2026-11-21.
-- **L-1100. A wide mechanical replacement is proved by applying the stated
-  rule to the base by script and comparing with the head, then by reading only
-  for what the rule can't know.** For #962 (no pipe into `head` under
-  pipefail) a ten-line script showed 20 files equal to "main with the rule
-  applied", which left one question per site: `head` returns after N lines and
-  `sed -n` reads to the end, so a writer that never ends would hang. *Check:*
-  `re.sub` the rule over `git show <base>:<file>` and compare with `git show
-  <head>:<file>`; then list each pipeline's first command and look for `-f`,
-  `-w`, `monitor`, device nodes and commands without their own end. Extends
-  L-896 and L-69. *From:* #962, round 64, 2026-11-21.
-- **L-1099. A rule tightened in one branch of a matcher can wake up a later
-  branch that the old rule short-circuited.** #959 changed only which first
-  octets of an address are exempt, yet 63 of its new reports were follow-up
-  addresses behind a date-shaped value that main had exempted by its bit
-  before the timestamp step ran. *Check:* in the old-against-new corpus run of
-  L-896, group the added values by the branch that reported them, not only by
-  the property the PR names, and explain each group. Extends L-896. *From:*
-  #959, round 64, 2026-11-21.
-- **L-1089. A test suite reached from only one of two version-selected paths
-  stops testing when phones move to the other.** omamobile-omarchy's
-  `test/lock-glance` (57 cases) is called on the 4.0.6 path only; since the
-  move to 4.5 it runs against no shipped family, one of its cases fails on
-  4.5, and a first-time contributor found both. *Check:* for each test file
-  under a package with selected families, `grep -n '<basename>'` the runner
-  and name the family each call reaches; run it once by hand against the
-  family phones run. Extends L-586 and L-476. *From:* #920 with #924, round
-  63, 2026-11-20.
-- **L-1055. A CI log that prints one `ok` per package hides that package's
-  skips; a failure recorded in a commit message can be the only evidence a
-  block ran.** #771's CI line is `ok - omamobile-install-link`, while its
-  `test/all` has seven skip paths (no compiler, no source, no cargo, no
-  `systemd-analyze`); that the render tests ran on CI is known only from an
-  earlier "no font" failure. *Check:* `grep -n 'skip' packages/<p>/test/all`,
-  and ask that `tests/packages` print a package's skip lines even when it
-  passes. Extends L-103 and L-513. *From:* #771, round 63, 2026-11-20.
-- **L-1036. When a lint PR is reviewed, the open PRs it will turn red are
-  listed in that review, with file and line, from their diffs.** For #907, `gh
-  pr diff N` over the 106 open PRs that touch `tests/` or `packages/*/test/`,
-  filtered to added lines matching the lint's own pattern, took a few minutes
-  and found eight PRs (26 lines); their CI is green and will not rerun.
-  *Check:* `gh pr list --json number,files`, then per PR `gh pr diff N | awk`
-  on `^+` lines of test paths with the lint's regex; put the list in the
-  lint's review and in each listed PR's review of the same round. Extends
-  L-769 and L-680. *From:* #907, round 63, 2026-11-20.
-- **L-1032. A change on the signing path that only deletes is judged by what
-  the consumer does without the file.** #944 removes a cached `.sig`; the
-  question was not "is the delete right" but "what does pacman do with an
-  archive whose signature is missing or is the new one over old bytes", and
-  both answers are a re-fetch and a verify, or a stop. *Check:* for every `rm`
-  of a signature, checksum or stamp a PR adds, name the reader of that file
-  and its behaviour when the file is absent and when it no longer matches the
-  data; a reader that proceeds without it is the finding. Extends L-422 and
-  L-632. *From:* #944, round 63, 2026-11-20.
-- **L-1027. A change that adds a mode to a shared checker is proved neutral
-  for the other mode by running the base's test file against the head's
-  tool.** #916's own test gained fixtures in the same commit, so its green
-  says the new code agrees with the new expectations; main's
-  `tests/phone-smoke`, copied over the head's and run against the head's tool,
-  showed every Pixel row unchanged. *Check:* `git show origin/main:tests/<t> >
-  tests/<t>` in a scratch worktree, run it, restore; then force the new mode's
-  detection off and see the head's new case fail. Extends L-145 and L-454.
-  *From:* #916, round 63, 2026-11-20.
-- **L-1016. A sparse review worktree makes `tests/grep-q-pipes` fail on a
-  pathspec that isn't checked out.** "the pathspec 'bin' matches a pipefail
-  script" on #932 was the worktree, not the PR. *Check:* the sparse set holds
-  every pathspec the lint names (bin, device, initramfs, rootfs, tools, tests,
-  packages) before its result is read. Extends L-30, L-194 and L-683. *From:*
-  #932, round 63, 2026-11-20.
-- **L-1001. A rule a fix commit adds is mutated on its own line, even when the
-  commit also adds a replay test.** #946's second commit added "the 58 C step
-  never reaches the lowest level" and a 300-tick replay of the phone's night;
-  the replay passes with the rule removed, because one 58 C tick in twenty
-  never gets near the floor. *Check:* for each rule in a fix commit's message,
-  change its condition and run the suite; a replay of the incident is not a
-  test of the rule. Extends L-419 and L-684. *From:* #946, round 63,
-  2026-11-20.
-- **L-998. Image files a package PR adds are parsed chunk by chunk and one is
-  compared with its cited source; `tools/pr-check` passes them unread.** #945
-  added thirty PNGs to a device package; a 20-line reader gave each file's
-  chunk list, CRCs, size and any bytes after `IEND`, and the frame the PR
-  calls "Omarchy's logo unchanged" matched the blob in the signed
-  `omarchy-settings` package. *Check:* `git diff --stat base...head | grep -E
-  '\.(png|webp|jpg|svg)'`; for each, the chunk list (nothing but `IHDR`,
-  `PLTE`, `tRNS`, `IDAT`, `IEND` unless explained) and no trailing bytes; for
-  a file "copied from" a package, `gpgv` the package and compare `git
-  hash-object`; open two of them. Extends L-682 and L-647. *From:* #945, round
-  63, 2026-11-20.

@@ -3,6 +3,33 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-1541. "This does nothing until #N is built" is checked against main
+  again each round.** *Why:* kernel #344 was reviewed as inert, and
+  omamobile#938 merged two weeks later, so the same unchanged commit would now
+  switch a feature on for every 7 Pro. *Check:* `git grep -n '<CONFIG symbol>'
+  origin/main -- kernel/configs` for each symbol a kernel PR's message calls
+  unbuilt. Extends L-1038. *From:* kernel #344, round 102, 2026-12-31.
+- **L-1540. A results PR for a phone is read against that phone's own gates,
+  not only for overclaims.** *Why:* #1691 was modest about support, yet
+  recorded a writable `userdata` root and "deep suspend" that the merged
+  kodiak plans defer or exclude. *Check:* for each result, grep the device's
+  plans for `deferred`, `not part of`, `requires human` and unticked boxes,
+  and ask which gate it passed. Extends L-445 and L-486. *From:* #1691, round
+  101, 2026-12-30.
+- **L-1539. A change to phone number parsing is compared on main and on the
+  head with a table of local spellings from several regions.** *Why:* omatel
+  #17's own tests use one US number; the table showed the plain numbers
+  unchanged and also turned up two emergency spellings neither version
+  catches. *Check:* a small test that prints key, dial string, display and
+  `is_emergency` for each number with each prefix, run on both, then `diff`.
+  *From:* omatel #17, round 101, 2026-12-30.
+- **L-1538. "Shared by the Pixel phones" is checked per GPU before a
+  regression risk is written down.** *Why:* #495 was handed over as shared
+  PowerVR code, but only the Pixel 10 family has a PowerVR GPU; the 7 Pro's is
+  a Mali, so the driver never binds there. *Check:* list the driver's
+  `of_match_table`, then `git grep` each compatible in the reference phone's
+  device tree on the published branch, and say "built" and "bound" separately.
+  *From:* kernel #495, round 101, 2026-12-30.
 - **L-1413. A fix's "the old code did X" is checked on main before the fix is
   judged.** *Why:* #1565 described a one-time connector check that existed only
   in the author's local package. Against main, the change removed an
@@ -388,31 +415,3 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
   enables the path, and what open decision the run would step into; ask
   instead for the read from the triggering state. Extends L-612 and L-440.
   *From:* kernel #261, round 63, 2026-11-20.
-- **L-1075. A notes entry's package list is checked against each version's
-  merge date, even in a docs-only PR.** #928's entry pairs a shell from 11-09
-  with a device package merged on the day of the test and calls the set
-  "published packages"; the dates show they can't have come from one update.
-  *Check:* `git log -S'<version>' origin/main -- packages/<p>/version` for
-  each version an entry names, and compare the dates with the entry's own date
-  and the nightly publish. Extends L-358 and L-436. *From:* #928, round 63,
-  2026-11-20.
-- **L-1074. A matrix cell a contributor rewrites in their own words is run
-  through the site's `parseCell` regex, not only read.** #871's reworded cell
-  (`WIP ([link](...)). Sentences ... [link](...).`) reads fine on GitHub, but
-  the parser's bracket group is greedy to the cell's last `)`, so the final
-  link lost its closing bracket; round 60 had checked only the form we
-  suggested. *Check:* cut the changed cell out with `awk -F'|'`, run
-  `devices.ts`'s regex on it in `node`, and read the detail string for a link
-  without its `)`; a cell with text after the bracket must not end in a link.
-  Extends L-197 and L-66. *From:* #871, round 63, 2026-11-20.
-- **L-1051. A "later images have the fix" sentence written while a PR waits is
-  checked against the releases cut since.** #633's plan line said images after
-  2026.11.08 mask the unit; two releases shipped without it while the PR was
-  open. *Check:* `git tag -l 'release-*'` and `ls docs/release-notes` against
-  every release name a diff uses as a boundary. Extends L-774 and L-653.
-  *From:* #633, round 63, 2026-11-20. (Extended 2026-11-25: the mirror case,
-  kernel tags. #1028 wrote "not in any release tag yet" for its minimum kernel
-  on 11-24, and `kernel-2026.11.24`, tagged that evening, carries half of it
-  (#289). Run `git -C <kernel> tag --contains <commit> 'kernel-*'` for each PR
-  a minimum-kernel line names, at every round the PR stays open. Extends
-  L-774. *From:* #1028, round 68.)

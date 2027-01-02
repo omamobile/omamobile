@@ -3,6 +3,233 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-1056. `status = "disabled"` on a Samsung pin bank node removes the bank
+  from the driver's view; it does not park its interrupts.** Kernel #273
+  disabled `&gpa8` "to hold the TCPC's interrupt inactive".
+  `samsung_banks_node_get()` iterates available children only, so the bank
+  logs "Missing node for bank gpa8 - invalid DTB" and registers its GPIO chip
+  without a node, and `dtbs_check` says nothing. *Check:* `grep -n -B10
+  'status = "disabled"' <board files> | grep '&gp[a-z][0-9]* {'`; compare with
+  the merged same-SoC sibling's bank, and ask for the dmesg line. Extends
+  L-306 and L-239. *From:* kernel #273, round 63, 2026-11-20.
+- **L-1022. `DTC_FLAGS_<board> += -@` is a size change on boards with a
+  bootloader limit.** Kernel #249's Makefile line grew one board's DTB by 37 %
+  (106 to 145 kB). *Check:* build the board's DTB with and without the flag
+  using the build's own `dtc`, and put the two sizes in the review when the
+  device's notes mention a kernel or image size limit. *From:* kernel #249,
+  round 63, 2026-11-20.
+- **L-1010. A userspace frequency floor is checked against the thermal cap in
+  the governor's range code.** For #922's devfreq `min_freq`,
+  `devfreq_get_freq_range()` clamps the minimum to the maximum, so the cooling
+  device wins. *Check:* read the range function on the published branch for
+  which of QoS min and max wins, and find the board's cooling map for the
+  device; for cpufreq the same question is `freq_qos`. *From:* #922, round 63,
+  2026-11-20.
+- **L-997. New `dev_pm_ops` in a shared driver are read hook by hook for what
+  runs before the board test.** Kernel #267's suspend hook gated its float
+  step on the husky table but disabled the guard work for every board, and its
+  resume hook queued a guard run for every board, while the message said other
+  boards were unchanged; the object differs either way, so only reading shows
+  it. *Check:* for each new `.suspend`, `.resume` and `.shutdown`, list the
+  statements above the first board or match-data test, and say what each does
+  on the reference phone at every sleep and wake (the 7 Pro wakes every few
+  minutes with the modem up). Extends L-206 and L-627. *From:* kernel #267 and
+  #277, round 63, 2026-11-20.
+- **L-996. When a split moves commits to a new PR, re-list what the remaining
+  PR's reference-phone run no longer covers.** Kernel #266's 7 Pro run was
+  planned for seven commits, one of which added a `.shutdown` that stops the
+  guard work on every board; after the split that hunk sits in kernel #277,
+  behind a "husky" title, and the planned run of #266 doesn't exercise it.
+  *Check:* `git diff <old head> <new head of the remaining PR>` for removed
+  hunks outside the board's own gate (`grep -n 'of_machine_is_compatible'` and
+  the board's table name around each), and carry each ungated one into the new
+  PR's review as its own reference-phone point. Extends L-610 and L-665.
+  *From:* kernel #266 with #277, round 63, 2026-11-20.
+- **L-903. A disabled PCIe endpoint node is still read for its DMA
+  confinement, because the overlay that enables it is written from the node as
+  merged.** Kernel #255's `wifi@0,0` met "disabled behind an overlay", but
+  nothing confined it, and the bench runs it records connected to a network
+  with the chip able to reach all RAM. *Check:* for each new endpoint node,
+  `grep -n 'memory-region\|iommus'` in it and its controller, compare with the
+  reference phone's node, and ask for the confinement in the same commit even
+  when `status = "disabled"`; where the pool goes is C-55's question.
+  Extends L-777. *From:* kernel #255 with #822, round 61, 2026-11-18.
+- **L-902. An "optional" call from a generic driver into a SoC driver's
+  exported symbol is a module dependency for every board that loads the
+  generic driver.** Kernel #253's check returns 0 without the DT property, but
+  `pwrseq-qcom-wcn.ko` would still depend on `aoc_core.ko`, so the 7a's
+  Bluetooth and the SDM845 phones would load the AoC core at boot (kernel #254
+  did the same to the reference phone's Wi-Fi controller); a blacklist doesn't
+  stop that. *Check:* for each new cross-subsystem call, find the exporting
+  module (`obj-$(CONFIG_...)` in its Makefile) and both symbols' values in the
+  built `.config`; if both are `m`, list the boards whose DT loads the caller
+  (`git grep '<caller compatible>' arch/`) and what the callee's load does
+  there. Extends L-20, L-238 and L-393. *From:* kernel #253 and #254, round
+  61, 2026-11-18.
+- **L-901. "Driver X already owns this range" in a commit message is checked
+  against the published DTs for a second node on that address.** Kernel #252
+  dropped the AoC's claim of `0x10000000` because exynos-chipid "already owns"
+  it; on `github/omamobile` no gs201 or zumapro node but the AoC's names that
+  range, so the conflict lived only in the author's test tree. *Check:* `git
+  grep -n '<address>' <base> -- arch/arm64/boot/dts/exynos/google/` and the
+  claiming driver's match table against the compatibles those nodes carry.
+  Extends L-314 and L-489. *From:* kernel #252, round 61, 2026-11-18.
+- **L-900. A driver that calls `set_dma_ops()` works on arm64 only while Xen
+  is configured, and nothing says so.** `ARCH_HAS_DMA_OPS` is selected by
+  arm64 only `if XEN`; elsewhere `set_dma_ops()` is an empty inline. Our
+  Trusty transport hands Trusty its buffer ids through such ops, and
+  `drivers/trusty/Kconfig` has no dependency on it, so a config without Xen
+  would pass kernel addresses instead, silently. *Check:* `git grep -n
+  set_dma_ops drivers/` on the base; for each hit on a phone's path, `grep
+  ARCH_HAS_DMA_OPS` in the built `.config` and the driver's Kconfig for a
+  dependency. Extends L-20 and L-238. *From:* kernel #251, round 61,
+  2026-11-18.
+- **L-898. A branch that a probe-time table lookup keeps dead goes live when
+  another PR adds a matching row, and the rebase onto that PR is its first
+  run.** Kernel #202's panel-modes branch needs `dc->dsim`, which survives
+  only for timers in `gs_dsim_rates[]`; kernel #181 adds the Pixel 7's row,
+  and the 7a's bootloader pair is the same, so the rebase turns on a path no
+  boot has taken, with a 90 Hz mode the DECON refuses. *Check:* when a PR is
+  to be rebased onto another, `git diff <base> <other head>` for new rows in
+  every table the PR's gating pointer depends on, and compare each new row
+  with the PR's own board values. Extends L-490 and L-730. *From:* kernel #202
+  with #181, round 61, 2026-11-18.
+- **L-883. A first board file with its only link disabled is a build
+  artifact, not a first light, and the review says "don't flash it" in
+  words.** Kernel #273 disabled USB pending a glue PR; with our init's
+  no-USB-host panic and a marked slot B, booting it means a reset loop and the
+  buttons. *Check:* for a new board, find the node that carries the link
+  (`&usb` and its PHYs) and read its `status` in the built DTB; if it is
+  disabled, the draft comment says not to boot it and names the PR that
+  settles how it is enabled. Extends L-28, L-158 and L-31. *From:* kernel #273
+  with #271, round 61, 2026-11-18.
+- **L-882. Google publishes a device-tree repository per Pixel 9 family
+  device too.** `kernel/devices/google/comet` (branch
+  `android-gs-caimito-6.1-android16`) has `dts/zuma-comet-camera.dtsi`,
+  `-hall-sensor.dtsi`, `-usb.dtsi` and the `zumapro-comet-*.dts` boards, which
+  settled kernel #272's power order and shared reset and #273's board id.
+  *Check:* `git ls-remote
+  https://android.googlesource.com/kernel/devices/google/<codename>`, then
+  `.../+/<commit>/dts/<file>?format=TEXT | base64 -d`. Extends L-177 and
+  L-220. *From:* kernel #272 and #273, round 61, 2026-11-18.
+- **L-881. Before calling an ungated fix "another phone's", grep the reference
+  phone's logs for its error line.** `ak7375_vcm_resume I2C failure: -6` was
+  in a 7 Pro log from three days before kernel #272, which turned "gate it on
+  the Fold" into "a 7 Pro change with a 7 Pro reason: run it there". *Check:*
+  `grep -rh '<the message>' logs/ | sed 's/^.*kernel: //' | sort | uniq -c`,
+  and read which code path prints it. Extends L-565 and L-493. *From:* kernel
+  #272, round 61, 2026-11-18. (Extended 2026-11-23: the evidence can also be
+  in the commit message of the code the fix changes. "Every boot of a Pixel 7
+  Pro starts with no reading" in `1a9d1d4e9289` made kernel #290 a 7 Pro fix
+  with a 7 Pro reason, while the review laptop's logs had no such line; read
+  `git log --format=%B -3 -- <file>` or `git log -L` for the touched function
+  before writing "another phone's fix". *From:* kernel #290, round 66.)
+- **L-880. "Nothing changes for existing boards" for a media driver is
+  checked against the reference phone's overlays and its camera start, not the
+  board DTS's `status`.** Kernel #272 read as a Fold-only PR, but cheetah's
+  `DTB_OVERLAYS` enable the IMX386 and both ak7375 nodes and
+  `omamobile-camera-start` loads the modules at every boot, so an ungated 1 ms
+  wait in `ak7375_vcm_resume()` and a changed endpoint parse were 7 Pro
+  changes. *Check:* `git grep -n '<compatible>' <base> --
+  arch/arm64/boot/dts/exynos/google/`, then `grep DTB_OVERLAYS
+  device/cheetah/device.conf` and the blacklist's comment for who loads the
+  module. Extends L-49, L-206 and L-348. *From:* kernel #272, round 61,
+  2026-11-18.
+- **L-879. A binding's `then:` is fed the SoC dtsi's own node.** Kernel
+  #271's schema demanded a clock name the SoC description doesn't use, so the
+  "one-line board follow-up" would have failed `dtbs_check`; a hand-made node
+  with the dtsi's names showed it in a minute. *Check:* copy the dtsi node,
+  change only the compatible, compile it and `dt-validate` it against the PR's
+  processed schema. Extends L-102 and L-236. *From:* kernel #271, round 61,
+  2026-11-18.
+- **L-878. A dwc3 glue built on `dwc3_core_probe()` is checked for the
+  runtime PM callbacks the core expects.** The core enables runtime PM itself;
+  a glue with only sleep callbacks leaves a device that userspace can mark
+  runtime-suspended with no resume path, and the gadget then disables its own
+  interrupt. *Check:* `grep -n 'RUNTIME_PM_OPS\|pm_runtime' <glue>` against
+  `dwc3-generic-plat.c`, and `grep -n 'pm_runtime_suspended'
+  drivers/usb/dwc3/gadget.c` for what a suspended status does. *From:* kernel
+  #271, round 61, 2026-11-18.
+- **L-877. A glue driver that orders a PHY before its core is checked against
+  how the same-SoC sibling's board node solves it, and against the PHY
+  driver's history for the hang it names.** Kernel #271 initialises the USB2
+  PHY before `dwc3_core_probe()` and holds it powered across sleep; the 9a's
+  merged node gives plain `snps,dwc3` the sub-control clock for exactly that
+  early register access, and `da56cbe9ff2f` had already fixed the zuma hang in
+  the PHY's exit, with a measured A/B that contradicts the PR's reasoning.
+  *Check:* `git grep -n -B6 -A12 '^&usb {' <base> --
+  arch/arm64/boot/dts/exynos/google/<soc>-*.dts`, `git log <base> --
+  drivers/phy/samsung/phy-exynos5-usbdrd.c` for the words of the hang, and ask
+  for one boot on the published base with the sibling's node before a second
+  compatible for the same block. Extends L-105, L-113 and L-116. *From:*
+  kernel #271, round 61, 2026-11-18.
+- **L-876. A fix for a warning is checked for whether any published board can
+  raise it.** The `gpiolib.c` warning kernel #270 fixed needs a GPIO shared by
+  two DT nodes; no board on `omamobile` has one and 1,051 logs have no such
+  line, so the patch had no user on the base and no test there. *Check:* grep
+  `logs/` for the warning's file:line, and name the DT construct that triggers
+  it and the PR that brings it. Extends L-317 and L-489. *From:* kernel #270,
+  round 61, 2026-11-18.
+- **L-875. Adding a gpiolib callback to a shared `gpio_chip` is read through
+  every gpiolib call site that tests for it, registration first.** Kernel
+  #270's `get_direction()` looked like "one read when the proxy asks", but
+  `gpiochip_add_data_with_key()` calls it for every line of every bank at
+  probe, `gpiod_request_commit()` on every request, and
+  `gpiochip_lock_as_irq()` starts refusing outputs, which
+  `exynos_irq_request_resources()` calls before it sets the EINT function.
+  *Check:* `git grep -n '->get_direction' <base> -- drivers/gpio/gpiolib*.c`
+  (the same for any new `gpio_chip` or `pinctrl_ops` member), list what each
+  caller now does on the reference phone, and for a new probe-time register
+  read walk every enabled controller of every SoC against AGENTS' "registers
+  that abort" list (gs101's `pinctrl_gsactrl` is enabled in `gs101.dtsi`).
+  Extends L-465, L-206 and L-51. *From:* kernel #270, round 61, 2026-11-18.
+- **L-866. A change from "round up" to "round down" on a linear-range lookup
+  is checked at the top of the range and for the caller's "property missing"
+  value.** `linear_range_get_selector_low_array()` returns the highest
+  selector, with no error, for any value above the range, where the `_high_`
+  variant with `found` refused it; kernel #266's rounding commit so turned a
+  battery node without `constant-charge-current-max-microamp` (`-EINVAL`
+  copied into a `u32`) from a failed probe into a 4 A charge current. *Check:*
+  read both helpers' out-of-range returns in `lib/linear_ranges.c`, feed the
+  setter `(u32)-EINVAL`, max + 1 and min - 1 (by reading or a KUnit case) and
+  compare with the base; `git grep -n 'get_battery_info' <driver>` for fields
+  copied without a `>= 0` test. Extends L-208 and L-52. *From:* kernel #266,
+  round 61, 2026-11-18.
+- **L-865. "As stock does" for an end-of-charge rule is read at the vendor's
+  tier test as well as its margin.** Kernel #267 copied `max77759_is_full()`'s
+  50 mV and 200 mV but acted only in the last tier, where stock's function
+  returns false for every other tier; the vendor's own comment names the
+  small-adapter case the PR's phone was in. *Check:* list the vendor
+  function's early returns and what each means for the caller, and compare
+  with the new code's `DONE_NONE` paths. Extends L-542 and L-77. *From:*
+  kernel #267, round 60, 2026-11-17.
+- **L-864. State that a PR resets "per plug-in" is traced to the event that
+  resets it, on the board the feature is for.** Kernel #267's restart budget
+  was cleared by a flag set only from the `tcpm-source` notifier, and husky's
+  Type-C node is disabled, so "five per plug-in" was five per boot. *Check:*
+  `grep -n '<flag> = true'`, follow the caller to its trigger, and read that
+  trigger's node status in the board DTS. Extends L-438 and L-396. *From:*
+  kernel #267, round 60, 2026-11-17.
+- **L-863. A guard that reads another supply is checked on a unit running the
+  published device tree, not the author's.** Kernel #267's temperature tiers
+  read the gauge; the author's 8 Pro had a local gauge model and read 37-39 C,
+  while a second 8 Pro on the published kernel read 22.0 C in 2450 samples.
+  *Check:* name the supply and property each guard input comes from, read the
+  published DTS for what configures it (a model, a thermistor setting), and
+  search the device's issues for another owner's log of that property; a
+  constant input is a blind guard. Extends L-99, L-629 and L-169. *From:*
+  kernel #267 with #761, round 60, 2026-11-17.
+- **L-862. A float voltage in a battery node is checked against three places
+  in the vendor's GPL data: the board maximum, the top of the step table, and
+  the aging schedule.** Kernel #267's 4.45 V for husky was "a bit under
+  stock"; Google's `fv-max-uv` and top tier are 4.48 V, and
+  `aafv-ref-cycles`/`aafv-ref-offset` in `zuma-husky-battery.dtsi` lower the
+  float 20 mV per 200 cycles to 4.38 V. *Check:* fetch
+  `<soc>-<board>-battery.dtsi` and `-charging.dtsi` from
+  `kernel/devices/google/<device>`, grep `fv-max-uv`, `chg-cv-limits`, `aafv`
+  and `aact`, read `gbms_aafv_get_offset()` for how the schedule indexes, and
+  ask for the unit's `cycle_count`; the DTS comment cites the file. Extends
+  L-52, L-100 and L-208. *From:* kernel #267, round 60, 2026-11-17.
 - **L-861. A charge limit or defender polled by a work item is asked "what
   happens asleep on the charger" before its settings page is reviewed.**
   Kernel #266's thresholds run from the guard's delayed work, which s2idle
@@ -183,237 +410,3 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
   the core completes requests from it (`ntf.c`, `rsp.c`); prefer leaving the
   request pending until the notification arrives. Extends L-61. *From:* kernel
   #131, round 29.
-- **L-330. A board that reuses a shared pin group for a different part
-  inherits the reference phone's pulls.** Panther's touch node uses gs201's
-  `ts_irq` (`PULL_NONE`, cheetah's), while Google's `gs201-panther-touch.dtsi`
-  overrides `&ts_irq` to pull-up for the FT3658. *Check:* for each shared
-  pinctrl label a board PR references, `grep -n '&<label> {'` in the device's
-  stock touch, common and board dtsi files; an override goes in the board DTS,
-  never in the shared group. Extends L-75 and the tegu GPA5 pull gotcha.
-  *From:* kernel #134, round 29.
-- **L-329. Before telling a contributor that a controller DMAs, read the board
-  node in our DT and the driver's DMA condition.** gs201's USI SPI nodes have
-  no `dmas`, so `spi-s3c64xx` runs in polling mode (`polling` is set when the
-  node has no `dmas` property); stock adds `dmas` in its board files. For a
-  DMA-safe buffer inside a struct on arm64, `____cacheline_aligned` (64 bytes)
-  is below `ARCH_DMA_MINALIGN` (128): suggest `__aligned(ARCH_DMA_MINALIGN)`.
-  *Check:* `dmas` in our board's node, the driver's `can_dma` path, then the
-  alignment macro. See C-20. *From:* kernel #109 and #133, round 29.
-- **L-308. An out-of-tree module installed under `updates/` disappears with
-  every kernel push.** #136's runbook put a regulator module in
-  `/usr/lib/modules/$(uname -r)/updates`, and the charger and TCPC wait for
-  that regulator through DT supply links, so the next `push` boots without
-  them. *Check:* grep runbooks for `updates/`, trace the DT consumers of the
-  module's nodes, and require the runbook to say what boots without it and to
-  reinstall it after each `push`. *From:* #136, round 28.
-- **L-307. A per-function object diff ends each function at its symbol size
-  and normalises absolute branch targets.** With inline alternatives, arm64's
-  readl replacement pool sits after the last function in `.text`, so new
-  readls elsewhere "changed" `gs_dsim_wait_fifo`; unstripped `0x… <fn+off>`
-  targets flagged two more. *Check:* cut each function at its `llvm-nm -S`
-  size (or treat a trailing `dmb osh`/`ldar` block as the pool), and first
-  check the normaliser reproduces a known result (base to #88). Extends L-153
-  and L-247. *From:* kernel #125, round 28.
-- **L-306. A provider merged as `status = "disabled"` turns a board's `&label`
-  reference into a silent runtime defer.** `dtc` and `dt-validate` both pass
-  the lynx draft without `&pinctrl_hsi2 { status = "okay"; }`. *Check:* for
-  every `&bank` or `&provider` a board PR references, read the provider node's
-  status in the dtsi at the base, and require the board to enable it. Extends
-  L-240. *From:* kernel #98 with #123, round 27.
-- **L-305. When a driver swallows a provider's `-EPROBE_DEFER` and falls back,
-  follow the fallback's own lookups before calling the result unpowered.**
-  hci_qca drops `pwrseq_get()`'s defer, but its fallback asks for regulators
-  that point at the PMU's `ldo` nodes, which nothing registers, so
-  `of_regulator_dev_lookup()` defers anyway. *Check:* for each supply phandle
-  in the fallback path, find who registers that node; a node with no regulator
-  device defers, and only a missing property falls back to a dummy. *From:*
-  kernel #98, round 27.
-- **L-304. A devm action that uses a resource is registered after that
-  resource is acquired.** Devres unwinds in reverse, so #124's restore action,
-  registered before `devm_regulator_get_optional()`, ran after
-  `regulator_put()` had freed the boost: a use-after-free on unbind with host
-  mode on. *Check:* when a commit adds a resource that an earlier devm action
-  or `.remove` uses, list the devm registrations in order, confirm each action
-  comes after everything it touches, and read any "unwound in reverse" comment
-  against that order. *From:* kernel #124, round 27.
-- **L-269. A power sequencer keeps a shared supply up only while another of
-  its targets has a consumer.** `pwrseq-qcom-wcn` reference-counts its
-  regulators across the Bluetooth and Wi-Fi targets; with Bluetooth as the
-  only consumer (lynx has no PCIe Wi-Fi node), Bluetooth off still drops the
-  buck. *Check:* read the sequencer's unit dependencies and the core's
-  `enable_count`, then list which targets have a consumer in that board's DT.
-  Corrects L-241's advice; see C-16. *From:* kernel #98, round 25.
-- **L-236. A binding's numeric constraints are checked against the stock
-  value of every phone that may use the property, the reference phone
-  first.** #95's `multipleOf: 47000` rejects stock cheetah's
-  `cirrus,vpbr-thld-uv = <3000000>`, which Google's driver rounds down.
-  *Check:* `grep -rn <property>` in the stock live DTs, then feed that value
-  through dt-validate. Extends L-52 and L-102. *From:* kernel #95, round 23.
-- **L-237. Before accepting a per-compatible constant for a firmware layout,
-  check whether the vendor driver reads it from the device.** #93's 14-byte
-  GT9895 record is right, but Google's driver takes it from
-  `point_struct_len` in the IC info goodix-berlin already parses. *Check:*
-  grep the vendor driver for where the value comes from before agreeing to
-  match data. Extends L-53 and L-72. *From:* kernel #93, round 23.
-- **L-238. A Kconfig `select` of a symbol that doesn't exist is silent, and a
-  sibling that selects the right one hides it.** #114 selects `CS_DSP` (the
-  symbol is `FW_CS_DSP`); it built because cs40l26-vibra and the CS35L41
-  codec select the real one. *Check:* `git grep -n '^config <SYM>$'` for
-  every selected symbol, then build with the siblings off. Extends L-20 and
-  L-143. *From:* kernel #114, round 24.
-- **L-239. A board DT is checked against the condition its binding text
-  states.** Raven's DSIM got `google,decon` ("when no KMS driver runs it") in
-  the commit that enabled gs-decon's KMS on that DECON, leaving two drivers
-  doing unlocked read-modify-writes of `TRIG_CON`. *Check:* for each optional
-  property a board sets, read its binding description and confirm the board
-  meets it. *From:* kernel #116, round 24.
-- **L-240. A board PR is built against the published branch's labels, not
-  the author's tree.** #98 references `&gph2`, which gs201 has only on the
-  integration branch. *Check:* for every `&label` a board PR adds, `git grep
-  '<label>:' github/omamobile -- arch/arm64/boot/dts/`; if missing, `git log
-  -S` on `omamobile-int` for the owner. Extends L-149 and C-10. *From:*
-  kernel #98, round 24.
-- **L-241. A supply shared by two radios is checked for what each driver does
-  at power-off.** hci_qca's WCN6855 path disables every supply when Bluetooth
-  goes down, so a fixed regulator on lynx's shared buck drops Wi-Fi with it;
-  Google's driver never drops that pin. *Check:* read each consumer's
-  power-off and runtime-PM paths, compare with the vendor driver, and prefer
-  the upstream power sequencer (`qcom,wcn6855-pmu`). Extends C-9 and L-67.
-  *From:* kernel #98, round 24. *Corrected 2026-10-28:* the sequencer keeps
-  the buck up only while Wi-Fi is also its consumer (L-269, C-16).
-- **L-242. A firmware-naming driver can pick different files for two
-  revisions of one chip.** btqca adds a `g` NVM variant for some `soc_id`
-  values, so lynx's two revisions load different files; one phone's
-  "tested" covers one. *Check:* compute the file names from each owner's
-  reported version. *From:* kernel #98, round 24.
-- **L-243. "Clock gating with Hibern8 as gs101 does" needs the PHY's Hibern8
-  hooks too.** gs101's PHY carries Google's `post_h8_enter`/`pre_h8_exit`
-  tables, zumapro's doesn't. *Check:* `git grep cfgs_hibern8
-  drivers/phy/samsung/` for the PHY the board binds, against the vendor's
-  tables. Extends L-77 and L-113. *From:* kernel #99, round 24.
-- **L-244. A hunk inserted right after a block comment leaves the comment
-  describing the wrong code.** #104 and #119 did this; checkpatch doesn't
-  see it. *Check:* for each hunk, a closing `*/` on the line above its first
-  `+` line means it split a comment from its code. *From:* kernel #104,
-  #119, round 24.
-- **L-245. A ramoops node is checked against stock's sizes and the siblings',
-  not only its address.** `record-size` puts a dmesg zone first and moves the
-  console zone, while the bootloader writes its log at stock's offset.
-  *Check:* stock's reserved-memory DT and `git grep -A4 '"ramoops"'
-  arch/arm64/boot/dts/exynos/google`. *From:* kernel #106, round 24.
-- **L-18. Check every commit for a human `Signed-off-by:`.** Three PRs at
-  once came without one, while their bodies said "checkpatch clean": it was
-  run on a diff, where the sign-off check can't fire. `tools/kernel-pr-check`
-  checks it now. *From:* kernel #10, #11, #12.
-- **L-19. Clock fixes belong in the clock driver's field description, not
-  in a DT override.** `assigned-clock-parents` on a mux the driver describes
-  at the wrong bit writes a reserved bit. *Check:* the mux's shift and width
-  in `clk-gs101.c`/`clk-gs201.c` against Google's CMUCAL `cmucal-sfr.c`
-  (`SFR_ACCESS(..._SELECT, shift, width, ...)`) for that SoC; CMU_APM is the
-  ACPM firmware's own clock block, so prefer read-only there. *From:*
-  kernel #6 (gs101 APM_FUNC: driver bit 4, Google bits [1:0]).
-- **L-20. Kconfig `depends on` must cover every bus the driver registers
-  on.** A driver that calls `spi_register_driver()` unconditionally with
-  `depends on I2C` fails to link with `CONFIG_SPI=n`; our config has SPI on,
-  so we'd never see it. *From:* kernel #8.
-- **L-21. No wildcard compatibles** (`samsung,s6sy79x`): name the real part.
-  *From:* kernel #8.
-- **L-22. Power domains: follow the upstream series, and leave live
-  co-processors alone.** A `google,gs101-pd` that differs from André
-  Draszik's pending upstream series (domains as PMU children,
-  `domain-supply`, the EL3 DTZPC call around every power change) will
-  conflict; without the DTZPC call a domain powered back on comes up with
-  its TrustZone settings reset. Powering off the AoC's domain while the AoC
-  runs, with no handshake, belongs to the AoC series. *From:* kernel #9.
-- **L-23. Thermal: the hardware trip is the last line of defence.** A driver
-  that sends ACPM's TMU init must show the firmware's hardware thermal trip
-  survives it; blocks with only a 110 °C critical trip need a reason.
-  *From:* kernel #7.
-- **L-24. Alive pin banks have no power-down configuration.**
-  `samsung,pin-con-pdn`/`pin-pud-pdn` on an alive bank (gpa*) return -EINVAL,
-  which `samsung_pinconf_group_set()` ignores, so the DT describes a sleep
-  state that's never applied. *From:* kernel #12.
-- **L-25. A regmap without a read table exposes the whole block through
-  debugfs.** On gs201 one PMU read crashed the phone; a PMU regmap should
-  list the offsets it uses (`rd_table`/`wr_table`). *From:* kernel #15.
-- **L-26. A hall sensor reported as `SW_LID` makes logind treat a folded
-  phone as a closed lid** (suspend by default). Fine in the kernel; the
-  device's userspace must handle it. *From:* kernel #12.
-- **L-27. gs101 and gs201 numbers differ.** Interrupts, sysreg offsets and
-  EINT numbering (gs201 skips EINT19) must come from that SoC's stock DT or
-  Google's tree for it, never from the other SoC. *Check:* compare against
-  stock's node (USI6 on gs201: GIC SPI 679, `0x1014`). *From:* kernel #10
-  (correct).
-- **L-52. Regulator nodes use the stock board's voltage, min = max.** A full
-  selector range lets any consumer set any voltage; min = max also means
-  registering writes nothing when the rail is already there. *Check:* the
-  stock board dtsi's `regulator-min/max-microvolt`. *From:* kernel #27.
-- **L-53. Identical driver data calls for a binding fallback, not a driver
-  match.** A new SoC whose block is the same as an older one's gets
-  `items: [new, old]` in the binding and no driver change; upstream expects
-  it, and stock zumapro itself uses the zuma compatibles. *From:* kernel
-  #29, #30, #31.
-- **L-54. Diff a new SoC's stock dtsi against the file it includes.** That
-  is where its overrides hide (zumapro's `phy_eusb_version` 0x701 over
-  zuma's 0x700). *From:* kernel #29.
-- **L-55. When a driver hands chip select to the SPI core, its own transfer
-  path must stop driving it.** Otherwise it re-asserts on every transfer and
-  overrides the core's `cs_off`. *From:* kernel #21.
-- **L-56. Google sometimes ships more than one driver for the same chip;
-  check which one the board builds** (`BUILD.bazel` under
-  `kernel/devices/google/<board>`). Cheetah's and tegu's S3908 drivers
-  power the supplies in opposite orders. *From:* kernel #26.
-- **L-57. On arm64 a divide-by-zero guard changes nothing observable.**
-  UDIV by zero returns 0 without trapping; disassemble before and after
-  before calling such a patch a behaviour change or a hidden bug. *From:*
-  kernel #25.
-- **L-58. Google's `soc/gs` tree is one tree for every Pixel, and CMUCAL's
-  `OSCCLK_* = 26 MHz` is nominal.** G4 builds from zuma sources, so a zuma
-  citation for a G4 block can be right; and work out a PLL table entry
-  before accepting a 26 MHz input (the real oscillator is 24.576 MHz).
-  *From:* kernel #19, #23.
-- **L-68. Narrowing a regulator to min = max writes nothing if the rail is
-  already there.** `of_regulator` sets `apply_uV` for any range, but the
-  core only moves a rail that is out of range, so a test made with the wider
-  range still stands. *Check:* the measured voltage is an exact selector
-  (min + n × step, n < n_voltages). *From:* kernel #27, round 3.
-- **L-72. A chip id the vendor driver checks belongs in the compatible's
-  match data, not in a DT property.** Google keeps `st,dchip_id` because one
-  `st,fts` compatible serves two parts (`36 40` SALIXP, `36 48` ALIX).
-  *Check:* grep the vendor header for every value the property takes; name
-  the part (L-21). *From:* kernel #32.
-- **L-74. A Tensor PMU binding without `syscon` is a safety property.**
-  With `syscon`, a consumer that probes before the PMU driver gets a plain
-  MMIO regmap, where PMU writes are silently ignored (AGENTS.md section 1);
-  without it, the lookup defers until the SMC-backed regmap exists. *Check:*
-  new Tensor PMU bindings and board nodes leave `syscon` out, even though
-  stock DTs have it. *From:* kernel #31, round 2 (for #22).
-- **L-75. Map every property of a cited vendor block to its upstream
-  equivalent.** Stock tegu's touch `controller-data` also has
-  `cs-clock-delay = <2>`, a 2 µs CS-to-clock wait, which upstream spells
-  `spi-cs-setup-delay-ns`. *Check:* read the whole block, not only the
-  property the PR cites, and say why each one is or isn't needed. *From:*
-  kernel #21, round 2.
-- **L-77. A vendor CAL's version switch is narrower than the function it
-  sits in.** Google's eUSB2 init gates only the charge-pump bias clear on
-  the revision; the rest runs for every version, so "0x701's sequence"
-  overstated it. *Check:* list which writes are actually inside the version
-  test before accepting a per-revision claim. *From:* kernel #33.
-- **L-78. Balancing a shared PHY child's init count turns a once-per-boot
-  init into one that runs every cycle.** *Check:* list every board that
-  binds the wrapper, open DT PRs included, and ask for one boot with an
-  unbind/bind on one of them (L-51). *From:* kernel #33 (Pixel 8 Pro).
-- **L-79. Check linux-next for the same function before accepting a fix to
-  a shared driver.** It showed #33's coming conflict, and an upstream change
-  to cheetah's PIPE3 path that our next base move will bring (an L-51
-  event). *From:* kernel #33.
-- **L-83. A `Fixes:` id that CI calls `UNKNOWN_COMMIT_ID` may still be
-  right.** CI's clone holds only our squashed base; a clone with the upstream
-  remote resolves it. *Check:* `git log -1 <id>` there (or git.kernel.org),
-  and confirm it introduced the code being fixed (extends L-30). *From:*
-  kernel #33, round 2.
-- **L-84. For a rebased series, compare the preimages as well as the
-  results.** Identical blobs at both heads *and* both bases mean earlier
-  object comparisons (L-8) still hold without a rebuild; matching results on
-  a moved base mean they must be redone (extends L-69). *From:* kernel #33,
-  round 2.

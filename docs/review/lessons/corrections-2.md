@@ -3,6 +3,22 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **C-8 (2026-10-27). Our 2026-10-26 comments on issue #36 accepted a
+  contributor's reading of stock's log, "the very first cold cycle already
+  passes auth", and built a request on it; the vendor driver's sequence
+  contradicts it.** cnss2's probe powers the chip on, enumerates it and
+  powers it off before the first BHI, and `wlan_buck_enable` logs on every
+  power-on, so the first cycle in the log is the probe's and the auth most
+  likely came from the second. No existing lesson was wrong; the gap was
+  that no lesson asked for the re-derivation. *Lesson:* L-204 (with L-203
+  for the rail history the read needed). *From:* issue #36, round 21.
+- **C-9 (2026-10-27). Our 2026-10-26 comment on issue #36 said lynx has no
+  BT_EN, XO-clock or bootstrap GPIO, after reading only the Wi-Fi node.**
+  Stock's Bluetooth node names the Wi-Fi buck pin as its `xo-clk-gpio`, reads
+  WLAN_EN and powers the chip's Bluetooth side before the first Wi-Fi load.
+  *Lesson:* a pin's role is read from every stock DT node that names it
+  (`grep -rn` the pin across the device's DTs, then each consumer's driver).
+  Extends L-94 and L-190. *From:* issue #36, round 22.
 - **C-10 (2026-10-27). Our 14:50Z comment on kernel #56 asked for a rebase
   onto the BCM4389 series because its ID commit was on `omamobile`; nine
   functions and fields the PR builds on exist only in `omamobile-int`.**

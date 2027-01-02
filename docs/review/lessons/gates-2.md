@@ -3,6 +3,125 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-1115. A tool that gains a refusal is fed the real inputs it will meet
+  before it merges: every released bundle for an installer, the repository's
+  own file for a publish tool.** #968's new size refusal was answered for
+  seven released bundles on the review laptop by `stat` against each bundle's
+  own `device.conf`, with no installer run and no phone; #969 makes the
+  nightly `repo-publish` die on a malformed `omamobile-revoked`, and the
+  helper called on main's actual file returned cleanly, which is what makes
+  the stop safe to land. *Check:* for a refusal keyed on a file's size, magic
+  or name, list `out/bundle/*/images/` and compare with each bundle's
+  descriptor, where one mismatch means a published release would be stopped;
+  for a stop on a tracked file, source the helper from the head and call it on
+  a worktree of `origin/main`. Extends L-778, L-420 and L-893. *From:* #968
+  and #969, round 65, 2026-11-21.
+- **L-1114. A per-commit scanner is fed the two histories its range arithmetic
+  can skip: a side commit dropped by an `-s ours` merge, and a head that is
+  only a merge of base commits.** Both passed #966's suite with the rule
+  removed, and the second passed main's tool as "no commits to check".
+  *Check:* `git merge -s ours <side with a finding>` on the branch, and `git
+  commit-tree <tree with a finding> -p <base> -p <base>~1`; run the tool on
+  each and mutate `--full-history` and the empty-range condition. Extends
+  L-684 and L-742. *From:* #966, round 65, 2026-11-21.
+- **L-1113. A gate that moves from `git diff` to `git log` is run under the
+  `log.*` settings a user can have, a root commit in the range included.**
+  #966's per-commit scan lost a root commit's patch under `log.showRoot=false`
+  (reachable through a merge of an unrelated history), where main's `git diff`
+  was immune; its explicit options held against ten other settings. *Check:*
+  build one scratch repository with `GIT_CONFIG_GLOBAL=/dev/null`, then run
+  the old and the new tool with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=<setting>
+  GIT_CONFIG_VALUE_0=<value>` for `log.showRoot`, `log.showSignature`,
+  `diff.noprefix`, `diff.mnemonicPrefix`, `diff.renames` and `color.ui`, and
+  compare the results. Extends L-155 and L-896. *From:* #966, round 65,
+  2026-11-21.
+- **L-1100. A wide mechanical replacement is proved by applying the stated
+  rule to the base by script and comparing with the head, then by reading only
+  for what the rule can't know.** For #962 (no pipe into `head` under
+  pipefail) a ten-line script showed 20 files equal to "main with the rule
+  applied", which left one question per site: `head` returns after N lines and
+  `sed -n` reads to the end, so a writer that never ends would hang. *Check:*
+  `re.sub` the rule over `git show <base>:<file>` and compare with `git show
+  <head>:<file>`; then list each pipeline's first command and look for `-f`,
+  `-w`, `monitor`, device nodes and commands without their own end. Extends
+  L-896 and L-69. *From:* #962, round 64, 2026-11-21.
+- **L-1099. A rule tightened in one branch of a matcher can wake up a later
+  branch that the old rule short-circuited.** #959 changed only which first
+  octets of an address are exempt, yet 63 of its new reports were follow-up
+  addresses behind a date-shaped value that main had exempted by its bit
+  before the timestamp step ran. *Check:* in the old-against-new corpus run of
+  L-896, group the added values by the branch that reported them, not only by
+  the property the PR names, and explain each group. Extends L-896. *From:*
+  #959, round 64, 2026-11-21.
+- **L-1089. A test suite reached from only one of two version-selected paths
+  stops testing when phones move to the other.** omamobile-omarchy's
+  `test/lock-glance` (57 cases) is called on the 4.0.6 path only; since the
+  move to 4.5 it runs against no shipped family, one of its cases fails on
+  4.5, and a first-time contributor found both. *Check:* for each test file
+  under a package with selected families, `grep -n '<basename>'` the runner
+  and name the family each call reaches; run it once by hand against the
+  family phones run. Extends L-586 and L-476. *From:* #920 with #924, round
+  63, 2026-11-20.
+- **L-1055. A CI log that prints one `ok` per package hides that package's
+  skips; a failure recorded in a commit message can be the only evidence a
+  block ran.** #771's CI line is `ok - omamobile-install-link`, while its
+  `test/all` has seven skip paths (no compiler, no source, no cargo, no
+  `systemd-analyze`); that the render tests ran on CI is known only from an
+  earlier "no font" failure. *Check:* `grep -n 'skip' packages/<p>/test/all`,
+  and ask that `tests/packages` print a package's skip lines even when it
+  passes. Extends L-103 and L-513. *From:* #771, round 63, 2026-11-20.
+- **L-1036. When a lint PR is reviewed, the open PRs it will turn red are
+  listed in that review, with file and line, from their diffs.** For #907, `gh
+  pr diff N` over the 106 open PRs that touch `tests/` or `packages/*/test/`,
+  filtered to added lines matching the lint's own pattern, took a few minutes
+  and found eight PRs (26 lines); their CI is green and will not rerun.
+  *Check:* `gh pr list --json number,files`, then per PR `gh pr diff N | awk`
+  on `^+` lines of test paths with the lint's regex; put the list in the
+  lint's review and in each listed PR's review of the same round. Extends
+  L-769 and L-680. *From:* #907, round 63, 2026-11-20.
+- **L-1032. A change on the signing path that only deletes is judged by what
+  the consumer does without the file.** #944 removes a cached `.sig`; the
+  question was not "is the delete right" but "what does pacman do with an
+  archive whose signature is missing or is the new one over old bytes", and
+  both answers are a re-fetch and a verify, or a stop. *Check:* for every `rm`
+  of a signature, checksum or stamp a PR adds, name the reader of that file
+  and its behaviour when the file is absent and when it no longer matches the
+  data; a reader that proceeds without it is the finding. Extends L-422 and
+  L-632. *From:* #944, round 63, 2026-11-20.
+- **L-1027. A change that adds a mode to a shared checker is proved neutral
+  for the other mode by running the base's test file against the head's
+  tool.** #916's own test gained fixtures in the same commit, so its green
+  says the new code agrees with the new expectations; main's
+  `tests/phone-smoke`, copied over the head's and run against the head's tool,
+  showed every Pixel row unchanged. *Check:* `git show origin/main:tests/<t> >
+  tests/<t>` in a scratch worktree, run it, restore; then force the new mode's
+  detection off and see the head's new case fail. Extends L-145 and L-454.
+  *From:* #916, round 63, 2026-11-20.
+- **L-1016. A sparse review worktree makes `tests/grep-q-pipes` fail on a
+  pathspec that isn't checked out.** "the pathspec 'bin' matches a pipefail
+  script" on #932 was the worktree, not the PR. *Check:* the sparse set holds
+  every pathspec the lint names (bin, device, initramfs, rootfs, tools, tests,
+  packages) before its result is read. Extends L-30, L-194 and L-683. *From:*
+  #932, round 63, 2026-11-20.
+- **L-1001. A rule a fix commit adds is mutated on its own line, even when the
+  commit also adds a replay test.** #946's second commit added "the 58 C step
+  never reaches the lowest level" and a 300-tick replay of the phone's night;
+  the replay passes with the rule removed, because one 58 C tick in twenty
+  never gets near the floor. *Check:* for each rule in a fix commit's message,
+  change its condition and run the suite; a replay of the incident is not a
+  test of the rule. Extends L-419 and L-684. *From:* #946, round 63,
+  2026-11-20.
+- **L-998. Image files a package PR adds are parsed chunk by chunk and one is
+  compared with its cited source; `tools/pr-check` passes them unread.** #945
+  added thirty PNGs to a device package; a 20-line reader gave each file's
+  chunk list, CRCs, size and any bytes after `IEND`, and the frame the PR
+  calls "Omarchy's logo unchanged" matched the blob in the signed
+  `omarchy-settings` package. *Check:* `git diff --stat base...head | grep -E
+  '\.(png|webp|jpg|svg)'`; for each, the chunk list (nothing but `IHDR`,
+  `PLTE`, `tRNS`, `IDAT`, `IEND` unless explained) and no trailing bytes; for
+  a file "copied from" a package, `gpgv` the package and compare `git
+  hash-object`; open two of them. Extends L-682 and L-647. *From:* #945, round
+  63, 2026-11-20.
 - **L-985. A generator's pinned input from a distribution package is verified
   by regenerating it from that package, in scratch.** #952 pins five files
   extracted from an upstream tarball by URL and sum; the review laptop had the
@@ -299,97 +418,3 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
   `make` for `--build` since the device-tree comparison. *Check:* `grep -n
   'stand-in\|fake' tests/<the tool's test>` before accepting that a path can't
   be tested. Extends L-454. *From:* #851, round 60, 2026-11-17.
-- **L-780. A gate fallback for "this file can't be checked the usual way" is
-  fed a file that is simply broken, on the real build, and the summary line is
-  read for what it counts.** #851 built an included `.c` through its includer;
-  a decoy that can't compile, included under `#if 0`, first passed as "ok -
-  W=1 builds of 2 touched C files". Its suite fakes the compiler and writes
-  its own `.cmd`, so whether the tool reads kbuild's real one (absolute paths,
-  `$(wildcard ...)` tokens, a separate output directory) showed only in the
-  container. *Check:* for each new branch of a gate, make a throwaway commit
-  that takes it (a temporary index and `git commit-tree`, no checkout
-  touched), run main's tool and the PR's on it in the project container, each
-  in its own output directory, and require that anything not compiled appears
-  as `# SKIP`, not in the ok count. Extends L-102, L-103 and L-145. *From:*
-  #851, rounds 60 and 61, 2026-11-18.
-- **L-779. A hyphen-joined MAC pattern also matches a `YY-MM-DD-hh-mm-ss` name,
-  and whether it is reported depends on the year.** The locally administered
-  exemption passes a first field of 26 or 27 and reports 25, 28 and 29.
-  *Check:* feed a new separator form a timestamp-shaped name for several years
-  before calling its false-hit rate measured. Extends L-633. *From:* #842,
-  round 60, 2026-11-17.
-- **L-778. A stricter identifier pattern is run over the last release's real
-  inputs before it merges, and they are on the review laptop.** #842's author
-  could test fixtures only; the last release's root image, its
-  `out/release/<version>/rootfs-files.txt` and MANIFEST were enough to show
-  that main's and the PR's scanners agree. *Check:* decompress the image into
-  the review's scratch folder, `debugfs rdump` `/etc`, `/root`,
-  `/usr/share/omamobile` and `/var/lib/omamobile` each under its own parent
-  (as the identifiers stage does), run both versions of the scanner with a
-  one-word identifiers file, and feed both a known address first so that an
-  empty result means something; the dump is read-only, so `chmod -R u+w`
-  before deleting it. Extends L-538, L-634 and L-102. *From:* #842, round 60,
-  2026-11-17. (Extended 2026-11-24: a scanner that gains a new input kind is
-  run with that kind counted, so "nothing found" is a number. #1031 starts
-  reading symlink targets; the 2026.11.15 dump holds 1,036 links (`find <dump>
-  -type l | wc -l`), and main's and the head's scans agreed on zero findings
-  there next to a control link only the head reports; put the count and the
-  control in the review. *From:* #1031, round 67.)
-- **L-771. `tools/pr-check` doesn't read licence headers, so a file moved in
-  from the kernel tree is checked for the SPDX line it brought along.**
-  #666's `tools/ncm-transfer` arrived as `GPL-2.0` in an MIT repository.
-  *Check:* `git diff --diff-filter=A base...head | grep -n 'SPDX'` against
-  CONTRIBUTING §7. Extends L-221. *From:* #666, round 52, 2026-11-11.
-- **L-770. Nothing in CI reads Markdown reference links, so a docs diff that
-  changes a `[label]` is checked for its definition line.** #505 changed
-  BRINGUP-M1's `[the notes PR #330]` to `[NOTES.md]` and deleted the old
-  definition without adding one, so the link renders as bracketed text.
-  *Check:* for each `[label]` without parentheses that a diff adds, `grep -n
-  '^\[label\]:' <file>` at the head. Extends L-262. *From:* #505, round 52,
-  2026-11-11.
-- **L-769. A lint that lands on main turns open PRs written before it red at
-  their next rebase, and a red `tests/all` hides the package suites.** #346's
-  package was unchanged, yet its rebase failed on `tests/grep-q-pipes`, and
-  CI stopped before `tests/packages`, so the package's own test never ran.
-  *Check:* when a new lint merges, run it on each open PR's merge with main
-  and hand each author the line; when `tests/all` fails, say that
-  `tests/packages` didn't run, and run the touched package's `test/all` by
-  hand. Extends L-195 and L-103. *From:* #346, round 52, 2026-11-11.
-- **L-768. A non-passing CI check is read down to the step that ended it.**
-  `gh pr checks` showed kernel #241's job as "fail" after an hour; the run
-  was `cancelled` in its "Tools" step, before `tools/kernel-pr-check`
-  started, so there was neither a failure of the PR nor a `dtbs_check` result
-  for the new head. *Check:* `gh run view <id> --json conclusion,jobs` and
-  name the step; when the gate step never ran, say "CI did not run on this
-  head", list what stays unchecked locally (dtschema), and re-run instead of
-  holding the PR to it. Extends L-30 and L-38. *From:* kernel #241, round 52,
-  2026-11-11.
-- **L-767. A known-failure feed for a new compatible needs `dt-validate
-  -m`.** On kernel #243 the head DTB against the base's schemas printed
-  nothing for `"google,zuma-vgpio2ap-sysreg", "syscon"`: an unknown compatible
-  selects no schema, and without `-m` dt-validate is silent about such a
-  node, so the feed read as "the validator doesn't bite". *Check:* for a
-  binding commit that only adds a compatible to an enum, run the feed with
-  `-m` and grep for the node's unit address ("failed to match any schema with
-  compatible" at the base, gone at the head). Extends L-102, L-178 and L-293.
-  *From:* kernel #243, round 52 (a near miss), 2026-11-11.
-- **L-744. A CI run we approve after posting a review is read at the next round, even when the head hasn't moved.** #555's run was approved after our comment and failed on shellcheck (SC2206), which the local test run didn't have; nobody told the contributor. *Check:* every round, `gh pr checks N`, and compare each run's `headSha` with the head; for package tests run locally, note whether shellcheck was installed. Extends L-480 and L-281. *From:* #555, round 51, 2026-11-11.
-- **L-743. A commit message is read to its last line after every rebase: a diff pasted into it passes every gate.** Kernel #181's rebased enable commit carried 77 lines of `diff --git` between `Assisted-by:` and `Signed-off-by:`; `kernel-pr-check` said "signed off" and checkpatch was clean. *Check:* `git log --format=%B base..head | grep -n '^diff --git\|^@@ \|^index [0-9a-f]'` is empty, and `git interpret-trailers --parse` lists the sign-off for every commit; `kernel-pr-check` could refuse both. Extends L-475 and L-585. *From:* kernel #181, round 51, 2026-11-11.
-- **L-742. A mutation that changes a shared constant can be caught by an earlier test and prove nothing about the new one.** Setting `VERIFIED_VER_MINOR` to 14 failed lynx's suite at the `cmp` against cheetah's copy and, with both copies changed, at the 3.15 dry run, before #436's new 3.14 refusal ever ran. *Check:* read which `not ok` line a mutation produces; if it isn't the test under review, mutate the condition that test names (here an extra accepted minor in both pinned copies). Extends L-419 and L-454. *From:* #436, round 51, 2026-11-11.
-- **L-717. A PR pushed while it conflicted can read "mergeable, clean" with no
-  CI run at all.** #610's second commit came while `version` conflicted (no
-  workflow); #632 then took the same 0.1.41, both sides became identical, and
-  GitHub showed CLEAN with "no checks reported". *Check:* for a mergeable PR
-  with no checks, `gh api "repos/<r>/actions/runs?head_sha=<head>"`; a count
-  of 0 means run the touched suites on a scratch merge, compare `version` with
-  main's, and grep the PR's docs for the old number. Extends L-405 and L-404.
-  *From:* #610 with #632, round 50.
-- **L-685. A fake phone encodes its author's assumptions about the bootloader;
-  write the opposite fake.** #639's fake kept `current-slot` and the active
-  flag apart and always left the bus at the first poll, so two mutations of
-  the wait passed; with a fake whose `current-slot` follows the active flag
-  and whose restart never happens, the installer reported a measured match for
-  a slot that differed. *Check:* list each bootloader behaviour the fake
-  models, find the note that measured it, and flip each unmeasured one in a
-  scratch copy and rerun the happy path. Extends L-419 and L-454. *From:*
-  #639, round 49, 2026-11-10.

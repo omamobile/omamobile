@@ -3,6 +3,164 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-206. Shared drivers leave the Pixel 7 Pro unchanged by construction
+  (CONTRIBUTING §6.2).** New behaviour sits behind the contributor's own match
+  data; a deliberate cheetah change needs a reason that holds on cheetah and a
+  run on the maintainer's phone before merge. Where a flag is tested inside a
+  shared function (#57's `UNGATE_POST_CHANGE` in `exynos_ufs_setup_clocks()`),
+  the object can't be byte-identical: accept a per-function object diff plus a
+  flag table showing cheetah's path unchanged (L-111). Per-SoC data also
+  reaches every board that binds it through a fallback compatible (#83's
+  `zumapro_ufs_drvs` is zuma's too). *Check:* cheetah's objects before and
+  after, function by function where they differ; `git grep '"<compatible>"'
+  arch/` for every board listing the data's compatible, fallbacks included,
+  and those boards' plans for statements the change falsifies. Extends L-151.
+  *From:* kernel #57, #82, #83, #88, round 22.
+- **L-207. A gs101/gs201 device package carries the s2idle drop-in.** Cheetah
+  and raven ship `sleep.conf.d/10-omamobile.conf`; felix and lynx don't, so
+  Omarchy's Suspend enters `deep`, which never wakes on gs201. *Check:* `git
+  ls-tree -r origin/main packages/ | grep sleep.conf` for every such device
+  package, and `mem_sleep_default` in the board's bootargs. *From:* #88,
+  round 22.
+- **L-348. A shared driver's change is judged against every user of it on
+  `omamobile-int`, not only on `omamobile`.** Kernel #150 (spi-s3c64xx) has
+  one SPI user on the published base (touch) but three on the integration
+  line the 7 Pro runs (touch, both CS35L41 amplifiers, the BCM4775 GNSS).
+  *Check:* list the bus's consumers in the int tree's DT before writing the
+  7 Pro test, and exercise each one. *From:* kernel #150, 2026-10-31.
+- **L-349. A board pin group is checked against every stock user of those
+  pins.** Kernel #151 gave SPI21 the gpp22 pins, which Google's tegu tree uses
+  as SPI15 for the eSE. *Check:* grep the pin bank and number across Google's
+  device repository for the board (not only the SoC's), and confirm the
+  controller's USI block and the pin bank's block agree. *From:* kernel #151,
+  2026-10-31.
+- **L-413. "Booted" or "known good" is a fact about the partitions since this boot, not a tool's record, and a guard that reads a tool's own state is walked through every other writer.** #320 first read `current/RELEASE`, which `bin/omamobile flash` (the documented recovery) and `push` never update, so after the recovery preflight refused every update. Its `save_previous` also treated slot B as booted with no record, a stale record or a record naming the running release; each can hold a set written in this boot (the hook's own same-release write, a half push), so the only recovery copy became a never-booted set marked `BOOTED=yes`. *Check:* list every way the thing can change after boot (the tool itself at the same version, fastboot, push, rollback's no-op branch, partial writes), run each in the package's fake root and then call preflight; prefer the kernel's evidence (`/sys/block/*/<part>/stat` write counters) over a record. Extends L-284 and L-363. *From:* #320, rounds 38 and 38b, 2026-11-02.
+- **L-414. A counter that proves "nothing happened" needs the mechanism that counts to be on.** #320's partition write counters stay 0 when `queue/iostats` is off, which turned the fail-safe back into the original bug. *Check:* for any "zero means unchanged" signal, find the switch that disables it and ask that "off" counts as "changed"; ask for one read on the phone that the counter rises after a known write and is zero after a fresh boot (C-1). *From:* #320, round 38c, 2026-11-02.
+- **L-415. Whether a check refuses or proceeds depends on where it runs relative to the irreversible step.** A refusal in a post-transaction hook (pacman has already removed the old modules) leaves a half-applied update; the same condition in the pre-transaction preflight costs only a restart. *Check:* when asking a hook to refuse, ask whether what it protects still exists at that point, and move the refusal to the earliest read-only gate when it doesn't. *From:* #320, round 38c, 2026-11-02.
+- **L-416. A packing change is a boot change.** #320's reproducible cpio dropped the `.` entry, so the initramfs root stayed at tmpfs's 1777 instead of 0755; the commit proved byte reproducibility and nothing about what the kernel unpacks. *Check:* diff both archives' listings with modes (`cpio -itv`), root entry included, and ask for one boot with `tools/phone-smoke`. *From:* #320, round 38b, 2026-11-02.
+- **L-446. An upgrade message in a shared package is scoped to the phones
+  whose default changed.** #416's first draft told every phone to "set card
+  = auto"; on the 9a that opts into an experimental speakerphone route, on
+  the 6 Pro into an unverified one, and it printed even when there was no
+  line to change. *Check:* for each `.install` echo that suggests a value,
+  ask which devices it is safe on, and gate the echo on the file's actual
+  content. Extends L-162. *From:* #416 (its review), round 39, 2026-11-03.
+- **L-449. A new "supported state" in one daemon is checked against the
+  units another PR starts at boot.** #373 made "no internet APN" a normal
+  state; #398 starts sit-data at every boot, which then waits 60 s, fails
+  and restarts every 70 s all boot, never reaching the start limit. *Check:*
+  for each new non-error state, list the units that `Requires=` or start the
+  daemon with `Restart=on-failure` and read what each does in that state.
+  Extends L-174. *From:* #373 with #398 (commit review), round 39,
+  2026-11-03.
+- **L-450. A new configuration layer is checked against every reader that
+  parses the file itself.** #416's device defaults sit before
+  `/etc/omamobile/modem-sit.conf`, but omamobile-mmd and the shell read
+  `[network]` and `[data]` from `/etc` directly and would never see a device
+  value there; the layer was limited to `[audio]`. *Check:* `git grep` the
+  config path across packages, list the sections each reader uses, and limit
+  the layer to those, or share the loader. Extends L-233. *From:* #416 (its
+  review), round 39, 2026-11-03.
+- **L-461. A device package that copies the reference phone's boot-time
+  radio start also copies, or answers for, its sleep handling of that
+  radio.** #419 took cheetah's Wi-Fi start, unit and blacklist but not
+  `omamobile-sleep`, which unloads Wi-Fi around s2idle by default and falls
+  back after a failed D3. *Check:* for each radio a device package starts at
+  boot, `git grep` the reference package's `system-sleep/` and `bin/*sleep*`
+  for that radio's modules, and ask for the hook or a sleep result. *From:*
+  #419, round 40, 2026-11-04.
+- **L-462. A change to how one surface reads a shared state is checked
+  against every other surface that shows it, and the reason each gives.**
+  #421 moved the bar to the battery's reported state, while the lock (patch
+  0026) uses charger-online on purpose and promises the bar's glyph.
+  *Check:* `git grep` the state across the shell plugins and the Omarchy
+  patch series, read each one's comment for its reasoning, and name the
+  disagreement the PR creates. *From:* #421, round 40, 2026-11-04.
+- **L-463. A file under `backup=` that another tool also writes gets an
+  upgrade message that doesn't blame the user.** omarchy-apply-lock rewrites
+  `/etc/pam.d/omarchy-lock-fingerprint` without our header, so pacman sees
+  it as edited; #440's first message said "your file was changed". Check the
+  other writer's text on main, not the text a pending PR will give it.
+  *Check:* `git grep` the path across packages and the Omarchy series before
+  writing any `.install` message about it. Extends L-450 and L-446. *From:*
+  #440, round 41, 2026-11-05.
+- **L-464. A quirk keyed on a SoC-level compatible is a reference-phone
+  change, whatever the PR's board.** #202's 32-bit DMA clamp for lynx
+  matched `google,gs201-mali`, the GPU in `gs201.dtsi` that the 7 Pro
+  enables. *Check:* for every `of_device_is_compatible()` or match entry a
+  board PR adds to a shared driver, `git grep '"<compatible>"' arch/` and
+  see which boards carry it. Extends L-206. *From:* kernel #202, round 41,
+  2026-11-05.
+- **L-465. A new controller node in a shared SoC dtsi is checked against
+  every board that includes it, first-light boards too.** #200 added
+  `pinctrl_hsi1` enabled in `zuma.dtsi`, so the 8a's first-light board
+  probes it untested, and gpiolib reads bank registers at registration.
+  *Check:* `git grep -l '"<soc>.dtsi"' arch/arm64/boot/dts/` for each new
+  node without `status`, and ask for `disabled` plus a board enable unless
+  every board has run it. Extends L-206 and L-306. *From:* kernel #200,
+  round 41, 2026-11-05.
+- **L-466. A new call with arguments can make the compiler un-specialise a
+  shared function on the reference phone's path.** #194's one
+  `DISABLE_REPORT` call with a payload changed `tcm_command`'s machine code
+  for every 7 Pro command, though the source path is the same. *Check:* the
+  per-function object diff names each changed function; for one the PR
+  didn't touch, read whether only argument setup changed. Extends L-301.
+  *From:* kernel #194, round 40, 2026-11-04.
+- **L-489. A per-SoC flag keyed on a compatible is checked for that
+  compatible's existence on the base.** Kernel #203 gated AoC behaviour on
+  `google,zuma-aoc`, which nothing on `omamobile` or in an open PR carries; it
+  came from a 132-commit test tree. *Check:* `git grep '"<compatible>"'` on
+  the base and open heads; if absent, hold the PR for the series that adds it.
+  Extends L-149 and L-189. *From:* kernel #203, round 42, 2026-11-07.
+- **L-490. A shared-path change gated on a pointer a probe-time table lookup
+  can clear runs only on boards in that table.** #202's panel-mode path needs
+  `dc->dsim`, which survives only for the 7 Pro's and 9a's DSIM timers
+  (`gs_dsim_rates[]`), so it changed the reference phones and never ran on
+  lynx. *Check:* trace which boards reach each new branch, and ask for the
+  dmesg line proving the board under test took it. Extends L-206 and L-464.
+  *From:* kernel #202, round 42, 2026-11-07.
+- **L-491. A compositor or shell patch that changes what every phone shows is
+  a reference-phone change, even when it fixes a bug the 7 Pro probably has.**
+  #446's rotation hold is untested at 120 Hz. *Check:* for patches to
+  `packages/hyprland`, `quickshell` or the shell, ask for a per-device switch
+  the contributor's device package sets, until the 7 Pro has run it. Extends
+  L-206. *From:* #446, round 42, 2026-11-07.
+- **L-492. A contributor's finding on one device's guard is checked against
+  the same rule on the reference phone.** #372's hold (the latch cleared
+  whatever the unit's result) is what the 7 Pro's `omamobile-modem-start
+  --stopped` does on main, as the script's comment credits. *Check:* open code
+  a guard comment cites ("as on the Pixel 7 Pro"); if the finding applies
+  there, it is a separate cheetah change with its own run. Extends L-444.
+  *From:* #372, round 42, 2026-11-07.
+- **L-493. A "no-op on cheetah" premise is checked against the reference
+  phone's logs, not a plan table, and a runbook's Expect is not a result.** On
+  kernel #116 we said the bootloader leaves MIF at 3172 MHz, from ACPM-PLAN's
+  ECT table and A2's Expect line; the A2 run and all 332 gs-decon probes in
+  `logs/` read 2028 MHz. *Check:* `grep -rh '<driver>.*<rate>' logs/ | sort |
+  uniq -c`, and the plan's dated result rather than its expectation. See C-31.
+  *From:* kernel #116, round 42, 2026-11-07.
+- **L-494. A link constraint one PR documents for a shared C source is checked
+  against every open PR editing that file.** #459 found the no-bootctl
+  initramfs links `reboot-to` against musl without compiler builtins, so the
+  printf family doesn't link, while #403 adds `snprintf` to the same file.
+  *Check:* `gh pr list` for PRs touching the file, grep their heads for
+  `printf`/`strto*`, and build a no-bootctl device's initramfs. Extends L-104
+  and L-423. *From:* #459 with #403, round 42, 2026-11-07.
+- **L-534. A tuning-file change is cheetah-neutral when the file's name is a
+  sensor model only another board's compatible produces.** libcamera picks
+  `<model>.yaml` by the subdev name, which `s5kgn1.c` takes from the match
+  data's `model`. *Check:* the driver's `v4l2_i2c_subdev_set_name` argument,
+  the match table, and `git grep` of the compatible in the gs201 DTs. Extends
+  L-206. *From:* #494, round 44, 2026-11-08.
+- **L-565. An error-path-only fix in a shared driver is cheetah-neutral in
+  behaviour only while that error never happens, and its object still
+  changes.** Kernel #222's one `break` reallocated registers across
+  `s3c64xx_spi_transfer_one` (and moved the readl pool into `runtime_resume`'s
+  last line), and the 7 Pro has three SPI users that chunk in PIO. *Check:*
+  grep `logs/` for the error line the new branch follows (`I/O Error: rx-`: 0
+  in 1000 logs) before calling the change invisible, and let the 7 Pro run
+  record "not exercised" with that count rather than "the fix works". Extends
+  L-51, L-206 and L-440. *From:* kernel #222, round 45, 2026-11-08.
 - **L-566. A doc change we ask for in a shared package's plan is checked for
   which phone it claims.** On #376 we asked that the 7 Pro's MODEM-PLAN stop
   saying "a second start isn't supported" once the code changed; the reworded

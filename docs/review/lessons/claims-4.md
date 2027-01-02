@@ -3,6 +3,34 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-361. A file swap into an older installed package tests the files in
+  that old context only.** #193's phone check swapped five files into shell
+  0.2.12, 33 versions behind main. *Check:* for a shared package, ask for
+  (or run) the head installed on the reference phone. *From:* #193,
+  2026-10-31.
+- **L-362. A gotcha that blames a stale per-user file is checked against the
+  package's own per-login repair first.** #243 blamed stale plugin links, but
+  `omamobile-setup-user.service` re-links them at every login; the fault was
+  the service not running because its profile marker was missing. *Check:*
+  `git grep` the package for a unit or script that rewrites the file, read its
+  `Condition*=` lines and ask whether it ran. *From:* #243, 2026-11-01.
+- **L-363. A new fact about what unmarks a boot slot is walked through the
+  recovery path the same gotcha prescribes.** #224's "a plain fastboot flash
+  unmarks B" turns the gotcha's own fastboot recovery into an unmark while
+  marking is on hold. Extends L-284. *From:* #224, 2026-11-01.
+- **L-364. Review ref names are unique per run, not per device.** Two
+  parallel reviewers both used `review/prN-r1-tegu` and deleted each other's
+  refs. *Check:* `git branch --list "review/*-<topic>"` is empty before the
+  first fetch. Extends L-43 and L-127. *From:* the 2026-11-01 round.
+- **L-365. A new device descriptor's `BRINGUP_PROBE` is checked against the
+  SoC its addresses were written for.** #231 (kodiak) kept an initramfs probe
+  that reads gs201 watchdog and DPP addresses on any board whose
+  `COMPATIBLE` matches. Also, `DTBO_BOARD_ID` is never `dtbo_idx`. *From:*
+  #231, 2026-11-01.
+- **L-366. A stop added to a detached phone tool is checked for where its
+  message goes.** `power-ab --detach` discards stderr, so #226's new stop
+  explained itself to nobody. *Check:* ask for the reason in the output file.
+  *From:* #226, 2026-11-01.
 - **L-367. A userspace limit driven by a freezable poll stops during
   s2idle.** #230's charge limit follows max77779-battery change events from a
   30 s poll on `system_freezable_wq`. *Check:* the workqueue of the driver's
@@ -400,38 +428,3 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
   `createdAt`, then list every fact the reply adds and ask for it in the file.
   Extends L-109 and L-591. *From:* #330 with #499 and #505, round 46,
   2026-11-09.
-- **L-649. A tool's documentation isn't a record of a run, and a console that
-  ends at the confirm prompt doesn't show the write.** Kodiak's "both slots"
-  came from the installer's online description, through the contributor's
-  assistant; the correction's evidence then ended at "Flash these images? …
-  ^C". *Check:* for any "the installer wrote X" or "didn't write Y", ask for
-  the run's own write lines (`install.log`, the `fastboot flash` output), and
-  read a pasted console to its last step before accepting it as evidence of a
-  write. Extends L-29 and L-562. *From:* #511, round 46, 2026-11-09.
-- **L-650. A phone run in an app's preview or demo mode is checked for what
-  the mode skips.** #526's `--preview` replaces the device reads with
-  fictional data and skips the D-Bus registration, so the phone screenshot and
-  smoke report covered neither the real About page nor the single-instance
-  path, and the contributor's private app owned the same bus name. *Check:*
-  `grep -n 'preview\|demo' main.*` for every branch the flag skips, and ask
-  for the run on a phone where no other owner of the app's bus name or files
-  is installed. Extends L-361 and L-567. *From:* #526, round 46, 2026-11-09.
-- **L-651. A shell page with a pluggable backend is tested on the backend the
-  repository ships, not only on a private one.** #539 ran on the 9a against an
-  off-tree hostapd backend; NetworkManager, what every other phone gets, ran
-  only against a fake `nmcli`. *Check:* `git grep` the hook path
-  (`hotspot-backend`) on main and the open heads; if no shipped backend
-  implements it, ask for a phone run of the default path and a README line on
-  where a device's backend comes from. Extends L-61 and L-567. *From:* #539,
-  round 46, 2026-11-09.
-- **L-652. "Stopped after X" in a report about an upstream script is checked
-  against that script's order at the version the phone runs.** #548's body
-  and #549's known issue said `omarchy update` "stops after updating" in
-  `omarchy-update-dev`, but Omarchy 4.0.6's `omarchy-update` calls
-  `omarchy-update-dev` before `omarchy-update-system-pkgs`, so nothing was
-  installed, and that decides what the user is told. *Check:* extract the
-  pinned package
-  (`~/.cache/omamobile-rootfs/pkg/omarchy-<ver>-aarch64.pkg.tar.zst`, reading
-  its own `usr/bin` per L-498), then `grep -n` the failing step's
-  position in the caller. Extends L-29 and L-499. *From:* #548 with #549,
-  round 46, 2026-11-09.

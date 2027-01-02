@@ -3,6 +3,105 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-214. Stacked or un-rebased heads are gated on today's main and the
+  combined tree, not pairwise.** #87's CI failed on a compatible that its
+  sibling #86 documents (merged, zero messages); #72, left un-rebased while
+  #70 and #78 were, conflicted with main and got no CI, and `merge-tree`
+  between heads on different bases reported conflicts that weren't real.
+  *Check:* `git merge-base` and `git merge-tree origin/main <head>` per PR
+  first; `git grep` open PR heads for a compatible a failure names; give the
+  merge order and the resolved hunk. Extends L-73, L-104, L-165 and L-196.
+  *From:* kernel #87 with #86, #72, round 22.
+- **L-420. A per-package check that `alarm_die`s the whole build stops every phone's publish.** #320's `stage-boot-files --check` covers all of `initramfs/`, so any device-package bump after any shared init change would hold the development channel until the maintainer staged again. *Check:* for a new gate in `build-packages` or `repo-publish`, ask whether skipping that package (non-zero exit at the end) is as safe, and grep for versioned dependencies on it. Related to L-259. *From:* #320, round 38, 2026-11-02.
+- **L-421. A hard-coded list of another tool's outputs is re-checked against that tool at the same head, after every merge of main.** #324's identifiers stage named make-bundle's files; #317, merged between rounds, added `INSTALL.md` and `tools/*`, so the stage would refuse every real bundle, and its test set the stage's result by hand. *Check:* `git log origin/main --since=<proof date> -- <producing tool>`, then run the allowlist on a bundle from `tests/make-bundle`'s fixture. *From:* #324 (and seen on #326), round 38, 2026-11-02.
+- **L-422. A new signature or artifact is checked for a consumer before it is shipped.** #324 wrote `<rootfs>.sha256.sig`, but the installer trusts only the signed MANIFEST, release-upload doesn't upload it, and it sat next to a different copy of the image. *Check:* grep the installer, uploader and flasher for the new file; if nothing reads it, ask to drop it. *From:* #324, round 38, 2026-11-02.
+- **L-452. The prefix gate checks that a prefix exists, not that it is the
+  file's own.** Kernel #152 passed with `firmware: exynos-acpm:` while the
+  file's history, ours and mainline's, is `firmware: samsung: acpm:`.
+  *Check:* `git log --oneline -5 github/omamobile -- <file>` for each
+  touched file against each subject; the gate could compare with the file's
+  last subjects. Extends L-18. *From:* kernel #152, round 39, 2026-11-03.
+- **L-455. A cross-repository CI token is judged by everything its
+  permission grants, against the target's branch protection, and its trigger
+  matches what the consumer reads.** #404's `repository_dispatch` needs
+  Contents: write, which also writes files, and the website's unprotected
+  `main` deploys on every push; the existing `workflow_dispatch` needs only
+  Actions: write. The trigger also fired on NOTES.md, which the site never
+  reads. *Check:* read the fine-grained permission's other endpoints and
+  `branches/<b>` protection on the target, prefer an endpoint that can't
+  change code, and grep the consumer and its checkout for the files `paths:`
+  names. *From:* #404 with omamobile-website #1, round 39, 2026-11-03.
+- **L-475. The sign-off check reads the whole message, so a sign-off outside
+  the trailer block passes.** #194's `Signed-off-by:` sat above a blank line
+  and a `Co-Authored-By:`, so git's trailer block held only the co-author;
+  our gate and checkpatch both found the sign-off by grep. *Check:* `git log
+  -1 --format=%B <c> | git interpret-trailers --parse` lists the author's
+  sign-off; `kernel-pr-check` should parse trailers. Extends L-119 and L-18.
+  *From:* kernel #194, round 40, 2026-11-04.
+- **L-476. A patch test that lives inside the real-package block is skipped
+  on CI.** omamobile-omarchy's patch checks run from `real_package()`, and
+  CI has no Omarchy package, so its green says nothing about a new patch.
+  *Check:* `gh run view --log | grep -E 'SKIP.*(omarchy package|bsdtar)'` on
+  every omamobile-omarchy PR, and rely on (or re-run) a local run with
+  `OMARCHY_PKG`. Extends L-103. *From:* #431, round 41, 2026-11-05.
+- **L-510. Agent identities and session trailers on every commit are a finding
+  `tools/pr-check` doesn't catch.** #466, #467, #468 and #470 were authored
+  and committed as `codex@openai.com`/`codex@local.invalid` throughout, so a
+  squash leaves no human; #98 ended with a `Claude-Session:` link to a private
+  session. *Check:* `git log --format='%an <%ae> / %cn <%ce>%n%B' base..head`
+  for agent domains, `*.invalid` and `https?://…(session|chat|share)`. Extends
+  L-271 and L-312. *From:* #466, #467, #98, round 42, 2026-11-07.
+- **L-511. A `| grep -q` flake that never shows on CI is reproduced with an
+  unbuffered writer.** A block-buffered Python pipe hides L-15's race; with
+  `PYTHONUNBUFFERED=1` `omamobile-modem`'s NV-overlay test failed 10 of 10.
+  *Check:* rerun with `PYTHONUNBUFFERED=1` before calling a failure
+  machine-specific, and grep tests for `| *grep -q` fed by Python. Extends
+  L-15 and L-346. *From:* issue #457, round 42, 2026-11-07.
+- **L-512. A package without `test/all` gets its patch series applied by hand
+  in review.** CI's green on #446 never touched Hyprland. *Check:* for
+  PKGBUILD-only packages (hyprland, mesa, libfprint), check each `source=`
+  sha256 and apply the patches in `prepare()` order with `--fuzz=0`. Extends
+  L-333 and L-60. *From:* #446, round 42, 2026-11-07.
+- **L-513. A package test that skips without the repository can skip the
+  assertion the fix adds.** In `omamobile-telephony-tegu` alone, 3 of 23 tests
+  skip, the `ExecCondition` one among them. *Check:* run with `-v` from a tree
+  with the sibling packages, and confirm the covering test ran. Extends L-334.
+  *From:* #371, round 42, 2026-11-07.
+- **L-514. A refused-method test entry a random string would also pass tests
+  nothing about the device.** `tests/boot-method` builds a probe descriptor,
+  so `android-v0` passes as `unknown` does. *Check:* ask for the shipped
+  descriptor to go through the refusal, as for flame. Extends L-454. *From:*
+  #445, round 42, 2026-11-07.
+- **L-515. A gate is checked for who creates its precondition in the product,
+  not in the test.** #471 needs the exact archive in pacman's cache; nothing
+  in the updater downloads it, `test/prospective.py` puts it there. *Check:*
+  `git grep` the shipped code for each required file's writer; a fixture that
+  creates it hints nothing else does. Extends L-454. *From:* #471, round 42,
+  2026-11-07.
+- **L-516. A plan check whose failure falls back to a plain list says "ok" for
+  the case it exists to catch.** `pending_updates()` ignores `pacman -Sup`'s
+  exit status and uses checkupdates' lines. *Check:* run it against a fake
+  root whose plan fails and expect a blocker. Extends L-161. *From:* issue
+  #433, round 42, 2026-11-07.
+- **L-517. A migration hold list is run over the release's real migrations and
+  checked against the holds we promised.** #469 held 23 of 4.5's 98 new
+  migrations, but not the titlebars one promised on #433. *Check:* run the
+  wrapper with a fake runner over `migrations/`, the old set marked done, and
+  grep threads for promised holds. *From:* #469 and #471, round 42,
+  2026-11-07.
+- **L-518. A test that greps a tool's source for an implementation detail
+  proves nothing about behaviour.** `tests/stage-boot-files` broke on #289's
+  rewrite of a pathspec that behaved the same. *Check:* test what the tool
+  does, and when replacing a filter, compare old and new outputs on real data.
+  Extends L-454. *From:* #289, round 42, 2026-11-07.
+- **L-548. CI skips the real-Omarchy run of `omamobile-omarchy`'s patch test,
+  so a new Omarchy patch is gated only by its author's run.** "the real
+  Omarchy package # SKIP no omarchy package (OMARCHY_PKG=...)" is in every CI
+  log. *Check:* apply the series with main's `omamobile-omarchy-patches apply
+  --root <tmp> --series <pr>/patches` to the matching Omarchy package from the
+  pacman cache (the shell's files are arch-independent), and `diff -r` the
+  trees with and without the new patch. Extends L-103. *From:* #420, round 44,
+  2026-11-08.
 - **L-549. Every PR that adds a suite to `tests/all`'s one-line loop conflicts
   with every other such PR.** #491 and #492 each appended to the same line and
   comment, and both were green alone. *Check:* `git merge-tree` each open pair

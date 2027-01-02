@@ -3,6 +3,34 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-1075. A notes entry's package list is checked against each version's
+  merge date, even in a docs-only PR.** #928's entry pairs a shell from 11-09
+  with a device package merged on the day of the test and calls the set
+  "published packages"; the dates show they can't have come from one update.
+  *Check:* `git log -S'<version>' origin/main -- packages/<p>/version` for
+  each version an entry names, and compare the dates with the entry's own date
+  and the nightly publish. Extends L-358 and L-436. *From:* #928, round 63,
+  2026-11-20.
+- **L-1074. A matrix cell a contributor rewrites in their own words is run
+  through the site's `parseCell` regex, not only read.** #871's reworded cell
+  (`WIP ([link](...)). Sentences ... [link](...).`) reads fine on GitHub, but
+  the parser's bracket group is greedy to the cell's last `)`, so the final
+  link lost its closing bracket; round 60 had checked only the form we
+  suggested. *Check:* cut the changed cell out with `awk -F'|'`, run
+  `devices.ts`'s regex on it in `node`, and read the detail string for a link
+  without its `)`; a cell with text after the bracket must not end in a link.
+  Extends L-197 and L-66. *From:* #871, round 63, 2026-11-20.
+- **L-1051. A "later images have the fix" sentence written while a PR waits is
+  checked against the releases cut since.** #633's plan line said images after
+  2026.11.08 mask the unit; two releases shipped without it while the PR was
+  open. *Check:* `git tag -l 'release-*'` and `ls docs/release-notes` against
+  every release name a diff uses as a boundary. Extends L-774 and L-653.
+  *From:* #633, round 63, 2026-11-20. (Extended 2026-11-25: the mirror case,
+  kernel tags. #1028 wrote "not in any release tag yet" for its minimum kernel
+  on 11-24, and `kernel-2026.11.24`, tagged that evening, carries half of it
+  (#289). Run `git -C <kernel> tag --contains <commit> 'kernel-*'` for each PR
+  a minimum-kernel line names, at every round the PR stays open. Extends
+  L-774. *From:* #1028, round 68.)
 - **L-1046. A comment or upgrade message that names another package's version
   or behaviour goes stale while the PR waits.** #440's "once omamobile-omarchy
   0.1.34 is installed: it writes the same line" described a plan for the 4.5
@@ -354,21 +382,3 @@ Part of [the review lessons](../LESSONS.md), which says how they are used and ho
 - **L-749. When a fix makes a silent path audible, every trigger of that path is listed, and a proof by a stand-in event names which trigger it used.** #389's crash notice had never reached a session, so nobody saw that the watcher takes the same branch on a clean stop; the contributor proved the fix with a stop, and the proof was the bug: "The modem crashed" on every deliberate stop. *Check:* read the condition that fires the notice and list the ordinary events that satisfy it (stop, reboot, suspend); ask for the marker that tells them apart. Extends L-564 and L-298. *From:* #389 with issue #532, round 51, 2026-11-11.
 - **L-748. On a rebase-merged PR, test claims are read in the commit messages and compared with the description.** Kernel #242's description reported a hardware run that two of its commit messages said had not happened ("has not been exercised on hardware"); the description never lands, the messages do. *Check:* grep each commit body for "not exercised", "untested" and "tested", set it against the description's test section, and ask for one account with the kernel release. Extends L-341 and L-29. *From:* kernel #242, round 51, 2026-11-11.
 - **L-747. An A/B run on local plugin copies is void unless the shell was restarted between the sides.** The shell's local-plugin reload keeps the component it compiled first (AGENTS "Quickshell plugins"), so #658's first measurements compared a switcher with itself; the author withdrew them. *Check:* for every on-phone comparison of two plugin versions, look for `omarchy-restart-shell` before each run in the description, and ask when it's missing. Extends L-392. *From:* #658, round 51, 2026-11-11.
-- **L-746. A no-wake reported from the laptop side is not a data point until that boot's journal shows what started the sleep.** From the laptop, a sleep with no alarm and a hang look the same: on kernel #224 a silent USB link at the 94th sleep was reported as the hang and corrected eight hours later, when the journal showed `omamobile-sleepd` putting a dark resume back to sleep with no alarm armed. *Check:* ask for the boot's last `PM: suspend entry` with the requester's line before it, whether auto-sleep was on and whether a block inhibitor was held between cycles; hold the count until then. Extends L-345. *From:* kernel #224 with #659, round 51, 2026-11-11.
-- **L-724. A contributor's test table is read with its screenshots, and each
-  row for whether its fixture could show the failure.** #553's "hardware test"
-  was simulated touch (uinput), said only in the images; "drag from the last
-  network scrolls" ran with three networks, where nothing scrolls; and its two
-  fails started on the home pill, outside the surface under test. *Check:*
-  open one image per kind of scenario, name the state that would make the bug
-  visible and whether the picture shows it, and find which surface owns the
-  touched pixels before blaming the PR. Extends L-29 and L-454. *From:* #553,
-  round 50.
-- **L-723. Before a long-running plan PR merges, its "what is left" list is
-  read against today's merges and the author's other threads, though no round
-  diff touches it.** #409's list still said a hook "waits for its merge" (#591
-  had merged that day) and that sleep with the modem up was "never run with
-  the fixes", while the author's #601 recorded 25 such requests. *Check:* `gh
-  pr view` each PR an item names, and search the author's open PRs and issues
-  for each item's subject. Extends L-559 and L-435. *From:* #409 with #601,
-  round 50.

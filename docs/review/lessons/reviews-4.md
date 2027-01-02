@@ -3,6 +3,89 @@
 
 Part of [the review lessons](../LESSONS.md), which says how they are used and how they grow.
 
+- **L-183. "I took the point" is checked against the code, not the reply,
+  one request at a time.** #57's new head changed only its subject and
+  message while the comment said the blocking request was taken; #40's
+  rework followed a merged sibling's convention (#34's TOP table) and so
+  dropped one offset we had asked for, without a word. *Check:* for every
+  force-push after a review, `git diff <old head> <new head> -- <dir>` per
+  touched file (L-166 gives the old id), tick each request off against that
+  diff, and for a dropped one name the merged precedent and say which wins.
+  Extends L-34, L-123 and L-166. *From:* kernel #57, #40, round 20. **Also
+  (kernel #162, round 39):** an alternative offered instead of a requested
+  split is checked against the reason we gave for the split, not only
+  against the gates: two bindings that pass dtbs_check still documented the
+  unprefixed names we split the card out to avoid.
+  **Also (#409, round 46):** a "the script records X" claim is checked by
+  finding the line that does it: #409's `sleep-series-loop.sh` had no ext4
+  line, and its cap was per invocation, not the per-night cap the condition
+  named.
+- **L-184. When we tell a contributor how to resolve a conflict, derive the
+  resolution from the file, and better, hand over the resolved hunk.** Rounds
+  18 and 19 said "keep both lines in both lists" for
+  `samsung,exynos-sysreg.yaml`, but the new compatible lives in the `clocks:
+  false` branch, and adding it to the clocks-required list would have failed
+  husky; the contributor caught it. *Check:* build the resolved file (`git
+  merge-tree` tree plus the PR's hunk), run the schema and board validation
+  on it, and attach it. Extends L-31 and L-104. *From:* kernel #39 with #60,
+  round 20.
+- **L-185. A rule can change between our comment and the contributor's
+  push.** AGENTS' `userdata`-through-`install-phone` exception (`10daf5f`)
+  landed after our follow-up on #25 and before its next push, so a PR that
+  did everything asked now broke a rule its author never saw. *Check:* `git
+  log --since=<our last comment> -- AGENTS.md CONTRIBUTING.md` before judging
+  a re-push, and say in the comment which rule is new. Extends L-31 and
+  L-124. *From:* #25, round 20.
+- **L-196. A stack of N PRs is gated once at its top and read N times.**
+  Kernel #73-#79 are one linear chain on today's base; `kernel-pr-check
+  --build --merge` on each head rebuilt the same objects seven times, while
+  the per-commit builds (L-179) and the parent-name audit (L-193) on the top
+  head covered everything in one pass. *Check:* `git log base..headN` for
+  each PR to prove the chain, gate the top head, build the chain commit by
+  commit, and give one merge plan (merge the top PR, close the rest) next to
+  the one-by-one order. *From:* kernel #73-#79, round 21.
+- **L-197. A status word we ask for is checked against the legend and the
+  site's parser before we post it.** Our "the matrix row says 'in review'"
+  on #52 produced a row whose every cell the website renders as "no"
+  (`devices.ts` `parseCell`). *Check:* `grep` the legend in DEVICES.md and
+  `STATUS_WORDS` in `omamobile-website/src/lib/devices.ts` for any status
+  wording we prescribe. Extends L-31 and L-66. *From:* #52, round 21.
+- **L-198. When the contributor says the record doesn't exist, the file
+  records that it doesn't, and a baseline taken over an unexplained change
+  is downgraded, not adopted.** #35's reply gave a negative record (no date,
+  tool, partition list or boot list) and accepted the hold, while the plan
+  still said "the new baseline" and "a Linux slot A boot does not run the
+  modem stack". *Check:* the negative facts land in NOTES and Risks in the
+  contributor's words; the unexplained copy is "current contents, cause
+  unknown"; the baseline becomes the backup after the next stock boot.
+  Extends L-34, L-168 and L-186. *From:* #35, round 21.
+- **L-199. A read point we prescribe is named relative to the driver's last
+  write, not to a phase.** "Right after link-up, before MHI power-up" under
+  ath11k is after `ath11k_pci_soc_global_reset()`, and the read hung; the
+  same phase on stock (`linkup`, no reset) read fine six times. *Check:*
+  before asking for a register read, list the driver's writes to the block
+  up to that point in both trees, and name the read as "after write X,
+  before write Y". Extends L-135 and C-7. *From:* issue #36, round 21.
+- **L-215. A vendor-kernel A/B outranks host-side hypotheses.** On issue
+  #36 the stock kernel stalled exactly like mainline, retiring every
+  host-driver difference at once, while we were still asking for host-side
+  changes. *Check:* before asking for one, ask whether the stock kernel ran in
+  the failing shape, and list what differs between the stock run that works
+  and the one that doesn't. Extends L-204. *From:* issue #36, round 22.
+  (Corrected 2026-10-28, C-12: "a vendor-kernel A/B" means a one-variable
+  A/B; a stock run that differs in host and timing at once rules out
+  neither.)
+- **L-216. A re-push that answers our requests is trailer-checked on every
+  commit.** #77's re-push appended our sentence below its `Link:`, turning the
+  trailer into body text. *Check:* `git interpret-trailers --parse` on each
+  commit of the new head against the old head's. Extends L-119 and L-183.
+  *From:* kernel #77, round 22. (Extended 2026-11-23: a trailer can also
+  vanish. Every commit of #931 to #936 lost its `Co-Authored-By` line in one
+  re-push, and the new sibling #974 had none; neither `tools/pr-check` nor a
+  range-diff summary flags a removed trailer. Compare `git log --format='%h
+  %(trailers:only,unfold)'` on the old and new heads for every PR of the
+  author, and ask once for the series. *From:* #931 to #936 with #974, round
+  66.)
 - **L-217. A version we ask a contributor to take can be taken by main
   first.** We asked #78 for 0.2.30; #90 shipped it an hour after his push.
   *Check:* list the maintainer's open and local branches' versions of the
