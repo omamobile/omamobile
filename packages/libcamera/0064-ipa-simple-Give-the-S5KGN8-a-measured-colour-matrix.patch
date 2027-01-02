@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Magnus Eickhoff <me@magn.cc>
+Date: Wed, 9 Dec 2026 10:32:45 +0100
+Subject: [PATCH] ipa: simple: Give the S5KGN8 a measured colour matrix
+
+The S5KGN8, the main camera of the Pixel 9a and the Pixel 10a, ran
+with no colour matrix and no look, so its pictures kept the sensor's
+own pale colours.
+
+The matrix is fitted on a Pixel 10a: a raw frame of the 24-patch colour
+chart's published sRGB values shown full screen on a laptop, the 21
+patches that didn't clip, white balance from the fit and each row
+scaled to sum to one. Its mean dE76 on the chart's colours is 5.9,
+against 9.1 with the Pixel 7 Pro main camera's hand-tuned matrix and
+20.5 with none. A screen's primaries are narrower than real surfaces'
+colours, so a printed chart under daylight should replace it.
+
+Also a gentle Look (vibrance 0.2, a shadow lift, no hue shifts) and a
+lens shading estimate of about 1.8x at the corner: the chart frames mix
+the lens's fall-off with the screen's, so it is kept below what they
+suggest.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ src/ipa/simple/data/s5kgn8.yaml | 32 ++++++++++++++++++++++++++++----
+ 1 file changed, 28 insertions(+), 4 deletions(-)
+
+diff --git a/src/ipa/simple/data/s5kgn8.yaml b/src/ipa/simple/data/s5kgn8.yaml
+index c6a3d22..88ba95c 100644
+--- a/src/ipa/simple/data/s5kgn8.yaml
++++ b/src/ipa/simple/data/s5kgn8.yaml
+@@ -1,18 +1,42 @@
+ # SPDX-License-Identifier: CC0-1.0
+ #
+-# Samsung S5KGN8 (the Pixel 9a's main camera), not calibrated yet. The
+-# black level comes from the sensor's helper. No colour matrix until one is
+-# fitted on daylight shots.
++# Samsung S5KGN8 (the main camera of the Pixel 9a and the Pixel 10a). The
++# black level comes from the sensor's helper.
++#
++# The colour matrix is fitted on a Pixel 10a: a raw frame of the 24-patch
++# colour chart's published sRGB values shown on a laptop screen, the 21
++# patches that didn't clip, white balance taken from the fit and each row
++# scaled to sum to one (mean dE76 5.9 on the colours, against 9.1 with the
++# Pixel 7 Pro main camera's matrix and 20.5 with none). A screen's
++# primaries are narrower than real surfaces' colours, so a printed chart
++# under daylight should replace it.
+ %YAML 1.1
+ ---
+ version: 1
+ algorithms:
+   - BlackLevel:
++  # Vignetting: about 1.8x at the corner, an estimate (the chart frames mix
++  # the lens's fall-off with the screen's)
++  - LensShading:
++      k1: [ 0.8, 0.8, 0.8 ]
+   - Awb:
++  - Ccm:
++      ccms:
++        - ct: 6500
++          ccm: [ 1.6618, -0.3790, -0.2828,
++                 -0.2438,  1.3955, -0.1517,
++                 -0.1101, -0.5872,  1.6973 ]
++  # A gentle lift of dull colours and the shadows, no hue shifts
++  - Look:
++      #          0  30  60  90 120 150 180 210 240 270 300 330
++      hueShift: [ 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0 ]
++      vibrance: [ 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2 ]
++      vibranceLimit: 1.0
++      toneLift: 0.3
+   # Defaults for applications that do not set the controls.
+   - Adjust:
+       contrast: 1.2
+-      saturation: 1.1
++      saturation: 1.0
+   # Luma and chroma noise reduction and sharpening, scaled with the gain
+   - Detail:
+       sharpen: 0.6
+-- 
+2.56.1
+

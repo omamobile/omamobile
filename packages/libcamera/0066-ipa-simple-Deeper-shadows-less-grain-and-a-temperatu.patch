@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Magnus Eickhoff <me@magn.cc>
+Date: Wed, 9 Dec 2026 10:46:41 +0100
+Subject: [PATCH] ipa: simple: Deeper shadows, less grain and a temperature
+ curve for the S5KGN8
+
+On the Pixel 10a the owner found the main camera's blacks grey and
+grainy. Its toneLift of 0.3 lifted the shadows more than the 0.45 the
+other sensors take (a smaller value lifts more): take 0.45, and a
+contrast of 1.3. Indoors the Pixel 7 Pro's noise reduction and
+sharpening left a grain in dark areas: sharpen 0.45, denoise 0.025,
+chroma denoise 0.06.
+
+The ctCurve is the measured matrix and white balance (the screen's
+white, taken as 6500 K) run backwards from sRGB: an estimate until it is
+measured under real lights. With it the white balance holds a screen
+showing a purple and pink picture, which the grey world turned yellow
+and green, and stays where it was on ordinary indoor scenes, which sat
+up to about 0.1 off the curve: hence a maxOffCurve of 0.08. It also
+gives the camera the ColourTemperature control.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ src/ipa/simple/data/s5kgn8.yaml | 31 ++++++++++++++++++++++++-------
+ 1 file changed, 24 insertions(+), 7 deletions(-)
+
+diff --git a/src/ipa/simple/data/s5kgn8.yaml b/src/ipa/simple/data/s5kgn8.yaml
+index 88ba95c..421a759 100644
+--- a/src/ipa/simple/data/s5kgn8.yaml
++++ b/src/ipa/simple/data/s5kgn8.yaml
+@@ -19,29 +19,46 @@ algorithms:
+   # the lens's fall-off with the screen's)
+   - LensShading:
+       k1: [ 0.8, 0.8, 0.8 ]
++  # The colour of a grey under black-body light: the measured matrix and
++  # white balance (the screen's white, taken as 6500 K) run backwards from
++  # sRGB, an estimate until it is measured under real lights. Indoor scenes
++  # sat up to about 0.1 off it, hence the tint allowed.
+   - Awb:
++      ctCurve: [ 2500, 0.7223, 0.3469,
++                 2850, 0.6623, 0.3729,
++                 3200, 0.6174, 0.4015,
++                 3800, 0.5618, 0.4533,
++                 4500, 0.5163, 0.5140,
++                 5200, 0.4841, 0.5711,
++                 6000, 0.4576, 0.6310,
++                 6500, 0.4446, 0.6653,
++                 7500, 0.4245, 0.7270,
++                 9000, 0.4034, 0.8040 ]
++      maxOffCurve: 0.08
+   - Ccm:
+       ccms:
+         - ct: 6500
+           ccm: [ 1.6618, -0.3790, -0.2828,
+                  -0.2438,  1.3955, -0.1517,
+                  -0.1101, -0.5872,  1.6973 ]
+-  # A gentle lift of dull colours and the shadows, no hue shifts
++  # A gentle lift of dull colours and the shadows, no hue shifts (a smaller
++  # toneLift lifts more: 0.3 left blacks grey, 0.45 as the other sensors)
+   - Look:
+       #          0  30  60  90 120 150 180 210 240 270 300 330
+       hueShift: [ 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0 ]
+       vibrance: [ 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2 ]
+       vibranceLimit: 1.0
+-      toneLift: 0.3
++      toneLift: 0.45
+   # Defaults for applications that do not set the controls.
+   - Adjust:
+-      contrast: 1.2
++      contrast: 1.3
+       saturation: 1.0
+-  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  # Luma and chroma noise reduction and sharpening, scaled with the gain:
++  # indoors the 7 Pro's values left a grain in dark areas
+   - Detail:
+-      sharpen: 0.6
+-      denoise: 0.015
+-      chromaDenoise: 0.03
++      sharpen: 0.45
++      denoise: 0.025
++      chromaDenoise: 0.06
+   - Agc:
+   # Contrast autofocus through the module's LC898129 lens (0-4095), with
+   # the scan steps of the Pixel 7 Pro's main camera

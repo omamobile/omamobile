@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Magnus Eickhoff <me@magn.cc>
+Date: Wed, 9 Dec 2026 10:46:41 +0100
+Subject: [PATCH] ipa: simple: awb: Draw the estimate towards the temperature
+ curve
+
+The grey world, even over grey candidates, takes the colour of a scene
+filled with one colour for the light's: a screen showing a purple and
+pink picture came out yellow and green on the Pixel 10a's main camera.
+Lights, though, lie near the black-body curve, and a tuning file that
+gives the sensor's ctCurve now draws an automatic estimate to its
+nearest point on the curve, keeping up to maxOffCurve of tint (natural
+log units of R/G and B/G, default 0.05), so such a scene reads as a
+warmer or cooler light rather than a green or magenta one, within the
+curve's range of temperatures.
+
+Without a ctCurve nothing changes.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ src/ipa/simple/algorithms/awb.cpp | 48 ++++++++++++++++++++++++++++++-
+ src/ipa/simple/algorithms/awb.h   |  3 ++
+ 2 files changed, 50 insertions(+), 1 deletion(-)
+
+diff --git a/src/ipa/simple/algorithms/awb.cpp b/src/ipa/simple/algorithms/awb.cpp
+index 39a2506..71e3af4 100644
+--- a/src/ipa/simple/algorithms/awb.cpp
++++ b/src/ipa/simple/algorithms/awb.cpp
+@@ -53,6 +53,15 @@ int Awb::init(IPAContext &context, const ValueNode &tuningData)
+ 		}
+ 	}
+ 
++	/*
++	 * With a curve, an automatic estimate is drawn to the nearest light on
++	 * it, keeping up to "maxOffCurve" of tint (green or magenta, in natural
++	 * log units of R/G and B/G): a scene full of warm or cool objects then
++	 * reads as a warmer or cooler light rather than a cyan or purple one,
++	 * and stays within the curve's range of temperatures.
++	 */
++	maxOffCurve_ = tuningData["maxOffCurve"].get<double>().value_or(0.05);
++
+ 	context.ctrlMap[&controls::AwbEnable] = ControlInfo(false, true, true);
+ 	context.ctrlMap[&controls::ColourGains] = ControlInfo(kGainMin, kGainMax, 1.0f);
+ 	if (!ctCurve_.empty())
+@@ -93,6 +102,41 @@ RGB<float> Awb::gainsForTemperature(unsigned int temperatureK) const
+ 		   std::clamp(static_cast<float>(1.0 / b), kGainMin, kGainMax) } };
+ }
+ 
++RGB<float> Awb::towardsCurve(const RGB<float> &gains) const
++{
++	/* The estimate's grey, R/G and B/G, in log units */
++	const double pr = std::log(1.0 / gains.r());
++	const double pb = std::log(1.0 / gains.b());
++
++	double bestDist = INFINITY, qr = 0, qb = 0;
++	for (size_t i = 0; i + 1 < ctCurve_.size(); i++) {
++		const double r1 = std::log(std::get<1>(ctCurve_[i]));
++		const double b1 = std::log(std::get<2>(ctCurve_[i]));
++		const double dr = std::log(std::get<1>(ctCurve_[i + 1])) - r1;
++		const double db = std::log(std::get<2>(ctCurve_[i + 1])) - b1;
++		const double len = dr * dr + db * db;
++		const double t = len > 0 ? std::clamp(((pr - r1) * dr + (pb - b1) * db) / len, 0.0, 1.0) : 0.0;
++		const double cr = r1 + t * dr, cb = b1 + t * db;
++		const double dist = std::hypot(pr - cr, pb - cb);
++		if (dist < bestDist) {
++			bestDist = dist;
++			qr = cr;
++			qb = cb;
++		}
++	}
++
++	double r = pr, b = pb;
++	if (bestDist > maxOffCurve_) {
++		const double k = maxOffCurve_ / bestDist;
++		r = qr + (pr - qr) * k;
++		b = qb + (pb - qb) * k;
++	}
++
++	return { { std::clamp(static_cast<float>(std::exp(-r)), kGainMin, kGainMax),
++		   1.0f,
++		   std::clamp(static_cast<float>(std::exp(-b)), kGainMin, kGainMax) } };
++}
++
+ void Awb::queueRequest(typename Module::Context &context,
+ 		       [[maybe_unused]] const uint32_t frame,
+ 		       [[maybe_unused]] typename Module::FrameContext &frameContext,
+@@ -194,11 +238,13 @@ void Awb::process(IPAContext &context,
+ 	 * Calculate red and blue gains for AWB.
+ 	 * Clamp max gain at 4.0, this also avoids 0 division.
+ 	 */
+-	const RGB<float> target = { {
++	RGB<float> target = { {
+ 		sum.r() <= sum.g() / 4 ? 4.0f : static_cast<float>(sum.g()) / sum.r(),
+ 		1.0,
+ 		sum.b() <= sum.g() / 4 ? 4.0f : static_cast<float>(sum.g()) / sum.b(),
+ 	} };
++	if (ctCurve_.size() >= 2)
++		target = towardsCurve(target);
+ 
+ 	/*
+ 	 * Move part of the way each time, in proportion (a geometric step),
+diff --git a/src/ipa/simple/algorithms/awb.h b/src/ipa/simple/algorithms/awb.h
+index 92bd971..f7fac5a 100644
+--- a/src/ipa/simple/algorithms/awb.h
++++ b/src/ipa/simple/algorithms/awb.h
+@@ -40,9 +40,12 @@ public:
+ 
+ private:
+ 	RGB<float> gainsForTemperature(unsigned int temperatureK) const;
++	RGB<float> towardsCurve(const RGB<float> &gains) const;
+ 
+ 	/* (colour temperature, R/G, B/G) of a grey under that light */
+ 	std::vector<std::tuple<double, double, double>> ctCurve_;
++	/* How far an estimate may sit off the curve, in natural log units */
++	double maxOffCurve_ = 0.05;
+ };
+ 
+ } /* namespace ipa::soft::algorithms */
