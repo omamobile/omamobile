@@ -22,8 +22,15 @@
 # charging (the driver has no .remove and leaves mode 0x5 on), so the undo
 # restores the saved current/voltage/input limits and then sets the mode to
 # 0x4 (BUCK_ON: the phone runs from USB, the battery is not charged), through
-# OFF. The mode that was saved is only logged. After an undo reboot before
-# another b3-charger: the MFD's register cache no longer matches the chip.
+# OFF. The mode that was saved is only logged, then 0xc5 and 0xbf are written
+# back. The undo does not put everything back: the driver's probe also clears
+# WDTEN in 0xcb (CNFG_18) and changes FCHGTIME in 0xba (CNFG_01), and both stay
+# that way until a reboot. That is harmless with charging off (mode 0x4). Both
+# are saved before the step (charger.saved, the log) and dump shows the live
+# values, so the change can be seen. After an undo, reboot before another
+# b3-charger: the MFD's regmap cache (REGCACHE_FLAT, 0xbf/0xc5 not volatile)
+# survives modprobe -r and no longer matches the chip, so a reload in the same
+# boot would skip the WCINSEL clear.
 #
 # Usage (normally started by tools/husky-deadman):
 #   husky-deadman-phone run STEP [--confirm S] [--grace S] [--ilim UA] [--soak S]
@@ -41,7 +48,8 @@
 #               from the port; the guard only trips on battery voltage,
 #               current and temperature.
 #
-# The only charger writes are in restore_charger (the undo path).
+# The only charger writes are in restore_charger and the restore_prot it
+# calls (the undo path).
 set -u
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -114,15 +122,19 @@ charger_blocked() {
 # ---- charger registers: saved before the step, written back by the undo ----
 # 0xbb CHG_CNFG_02 (fast-charge current), 0xbd CNFG_04 (float voltage),
 # 0xc2 CNFG_09 (input current limit): written back. 0xb9 CNFG_00 (mode): only
-# logged. 0xbf (CHGPROT), 0xc5 CNFG_12 and 0xcb CNFG_18 are also written by
-# the driver's probe but need the CHGPROT unlock; they are recorded, never
-# written, so a person can compare them (dump).
+# logged. 0xc5 CNFG_12 (the driver clears WCINSEL, bit 6) is behind CHGPROT
+# (0xbf CNFG_06 bits 3:2, 0b11 = unlocked), so the undo unlocks CHGPROT,
+# writes 0xc5 back, then writes 0xbf back as saved (the driver's probe leaves
+# it locked, 0x00). 0xcb CNFG_18 (WDTEN) and 0xba CNFG_01 (FCHGTIME) are
+# recorded only, never written (the probe clears WDTEN and FCHGTIME), so a
+# person can compare the saved values with dump's live ones.
 SAVE_RESTORE="0xbb 0xbd 0xc2"
-SAVE_ONLY="0xb9 0xbf 0xc5 0xcb"
+SAVE_PROT="0xbf 0xc5"
+SAVE_ONLY="0xb9 0xba 0xcb"
 save_charger() {
   local r v
-  rm -f $D/charger.saved
-  for r in $SAVE_RESTORE $SAVE_ONLY; do
+  rm -f $D/charger.saved $D/charger.saved.tmp   # a killed run can leave a .tmp
+  for r in $SAVE_RESTORE $SAVE_PROT $SAVE_ONLY; do
     v=$(rd $CHG $r)
     hexok "$v" || { log "cannot read charger register $r (got '$v')"; rm -f $D/charger.saved.tmp; return 1; }
     echo "$r $v" >> $D/charger.saved.tmp
@@ -131,10 +143,51 @@ save_charger() {
   log "saved charger registers: $(tr '\n' ' ' < $D/charger.saved)"
 }
 
+# 0xc5 under the CHGPROT unlock, then 0xbf as saved. Failures are logged, not
+# fatal: the undo's job is charging off, checked by the mode. The 0xbf write is
+# retried once; returns 2 only if 0xbf still differs and the saved value had
+# CHGPROT locked (bits 3:2 not 0b11), i.e. the undo left CHGPROT unlocked.
+restore_prot() {
+  local p c cur nc np
+  p=$(awk '$1 == "0xbf" {print $2}' $D/charger.saved)
+  c=$(awk '$1 == "0xc5" {print $2}' $D/charger.saved)
+  hexok "$p" && hexok "$c" || { log "no saved 0xbf/0xc5: not restored"; return 0; }
+  cur=$(rd $CHG 0xbf)
+  hexok "$cur" || { log "cannot read 0xbf (got '$cur'): 0xbf/0xc5 not restored"; return 0; }
+  wr $CHG 0xbf "$(printf '0x%02x' $(( cur | 0x0c )))" || log "CHGPROT unlock write to 0xbf failed"
+  wr $CHG 0xc5 "$c" || log "write to 0xc5 failed"
+  nc=$(rd $CHG 0xc5)
+  [[ $nc == "$c" ]] || log "MISMATCH: 0xc5 reads $nc, saved $c"
+  wr $CHG 0xbf "$p" || log "write to 0xbf failed"
+  np=$(rd $CHG 0xbf)
+  if [[ $np != "$p" ]]; then
+    log "MISMATCH: 0xbf reads $np, saved $p; retrying once"
+    wr $CHG 0xbf "$p" || log "write to 0xbf failed (retry)"
+    np=$(rd $CHG 0xbf)
+  fi
+  log "0xc5 now $nc (saved $c), 0xbf now $np (saved $p)"
+  if [[ $np != "$p" ]]; then
+    log "MISMATCH: 0xbf reads $np, saved $p after the retry"
+    if (( (p & 0x0c) != 0x0c )); then
+      log "CHGPROT left unlocked: 0xbf reads $np, saved $p was locked"
+      return 2
+    fi
+  fi
+  return 0
+}
+
 # limits first, then the mode through OFF to BUCK_ON (0x4): the system runs
-# from USB and the battery is not charged
+# from USB and the battery is not charged; 0xc5/0xbf after the mode, so
+# WCINSEL is set back with charging already off, and only if the mode reads
+# back 0x4. "restore_charger noprot" skips 0xc5/0xbf (the driver is still
+# bound). 0xba (CHG_CNFG_01, FCHGTIME) is changed by the probe and not restored.
+# The MFD's regmap cache (drivers/mfd/max77759.c, REGCACHE_FLAT; 0xbf/0xc5 are
+# not volatile) survives modprobe -r max77759_charger and still holds the
+# driver's values, so reloading the charger in the same boot would skip the
+# WCINSEL clear: reboot before loading it again.
+# Returns 0 ok, 1 mode not confirmed 0x4, 2 CHGPROT left unlocked.
 restore_charger() {
-  local r v cur
+  local r v cur ok
   if [[ -f $D/charger.saved ]]; then
     while read -r r v; do
       case " $SAVE_RESTORE " in *" $r "*) hexok "$v" && wr $CHG "$r" "$v" ;; esac
@@ -149,7 +202,16 @@ restore_charger() {
   wr $CHG 0xb9 $(printf '0x%02x' $(( (cur & 0xf0) | 0x4 )))
   cur=$(rd $CHG 0xb9)
   log "charger mode now $cur (0x4 = system from USB, no charging)"
-  hexok "$cur" && (( (cur & 0xf) == 4 ))
+  ok=0; hexok "$cur" && (( (cur & 0xf) == 4 )) || ok=1
+  if [[ ${1:-} == noprot ]]; then
+    log "driver still bound: 0xbf/0xc5 not restored"
+  elif (( ok != 0 )); then
+    log "mode is not 0x4: 0xbf/0xc5 not restored"
+  elif [[ -f $D/charger.saved ]]; then
+    restore_prot || ok=$?
+  fi
+  log "reboot before loading max77759_charger again: the MFD regmap cache still holds the driver's 0xbf/0xc5"
+  return $ok
 }
 
 # ---- preconditions: any failure means nothing is applied ----
@@ -207,8 +269,10 @@ apply() {
   esac
 }
 
-# revert STEP; returns 1 if the module would not unload (caller must reset)
+# revert STEP; non-zero (caller must reset): 1 the module would not unload or
+# the mode is not 0x4, 2 the undo left CHGPROT unlocked
 revert() {
+  local rc
   log "reverting step $1 (udc $(udc_state))"
   case "$1" in
     b3-charger)
@@ -216,10 +280,12 @@ revert() {
       modprobe -r max77759_charger
       if charger_loaded; then
         log "max77759_charger did NOT unload; forcing charging off anyway"
-        restore_charger
+        restore_charger noprot
         return 1
       fi
-      restore_charger || { log "charging is NOT confirmed off (mode readback is not 0x4)"; return 1; } ;;
+      restore_charger; rc=$?
+      (( rc == 1 )) && { log "charging is NOT confirmed off (mode readback is not 0x4)"; return 1; }
+      (( rc == 2 )) && { log "undo left CHGPROT unlocked (0xbf not back to the saved value)"; return 2; } ;;
   esac
   return 0
 }
@@ -418,7 +484,7 @@ dump() {
   [[ -f $D/guard.last ]] && echo "guard last: $(cat $D/guard.last)"
   if [[ -n "$BUS" ]]; then
     echo "charger 0x69 (read only):"
-    for r in 0xb5 0xb6 0xb9 0xbb 0xbd 0xbf 0xc2 0xc5 0xcb; do echo "  $r = $(rd $CHG $r)"; done
+    for r in 0xb5 0xb6 0xb9 0xba 0xbb 0xbd 0xbf 0xc2 0xc5 0xcb; do echo "  $r = $(rd $CHG $r)"; done
   fi
 }
 

@@ -1,0 +1,131 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# tools/husky-deadman-phone's undo restores the limits, sets the mode through
+# OFF to 0x4, reads it back, and only then unlocks CHGPROT, writes 0xc5 back
+# and writes 0xbf back as saved (aninmucek's 8a run on #867: 0xbf 0x0c->0x00
+# and 0xc5 0x6a->0x2a were left as the driver wrote them). Runs save_charger
+# and restore_charger against a fake register file; nothing touches i2c.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
+pass() { printf 'ok - %s\n' "$1"; }
+
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+src=tools/husky-deadman-phone
+# the register lists and the three functions, nothing that runs
+{
+  grep -E '^(SAVE_RESTORE|SAVE_PROT|SAVE_ONLY)=' "$src"
+  grep -E '^hexok\(\)' "$src"
+  for fn in save_charger restore_prot restore_charger; do
+    awk -v fn="$fn" '$0 ~ "^"fn"\\(\\) \\{" {p=1} p {print} p && /^}/ {exit}' "$src"
+  done
+} > "$tmp/fns"
+grep -q '^restore_prot()' "$tmp/fns" || fail "restore_prot extracted"
+
+# run CASE: bootloader values, the driver's probe, then the undo; prints the
+# undo's return code. Fake wr: FAILW="0xc5" makes writes to a register return
+# 1 without changing it; STUCK="0xbf" makes them return 0 without changing it;
+# ONCE="0xbf" lets only the first write stick; BF0 is the bootloader's 0xbf;
+# BADRD="0xbf" makes reads of it fail; BADMODE=1 makes the mode never change.
+run() {
+  local c=$1; shift
+  env "$@" CASE=$c D=$tmp/d CHG=0x69 REGS=$tmp/regs WLOG=$tmp/writes LLOG=$tmp/log bash -c '
+    set -u
+    rm -rf "$D"; mkdir -p "$D"; : > "$WLOG"; : > "$LLOG"
+    printf "%s\n" "0xb9 0x05" "0xba 0x92" "0xbb 0x1d" "0xbd 0x23" "0xbf ${BF0:-0x0c}" "0xc2 0x13" "0xc5 0x6a" "0xcb 0x01" > "$REGS"
+    ARMED=
+    rd() { [[ $ARMED && ${BADRD:-} == "$2" ]] && { echo xx; return; }; awk -v r="$2" "\$1 == r {print \$2}" "$REGS"; }
+    wr() { echo "$2 $3" >> "$WLOG"
+           if [[ $ARMED ]]; then
+             [[ " ${FAILW:-} " == *" $2 "* ]] && return 1
+             [[ " ${STUCK:-} " == *" $2 "* ]] && return 0
+             [[ ${ONCE:-} == "$2" ]] && { [[ -e $D/once ]] && return 0; : > "$D/once"; }
+             [[ ${BADMODE:-} && $2 == 0xb9 ]] && return 0
+           fi
+           awk -v r="$2" -v v="$3" "\$1 == r {\$2 = v} {print}" "$REGS" > "$REGS.n"; mv "$REGS.n" "$REGS"; }
+    log() { echo "$*" >> "$LLOG"; }
+    source "'"$tmp"'/fns"
+    [[ $CASE == staletmp ]] && printf "%s\n" "0xbf 0x00" "0xc5 0x2a" > "$D/charger.saved.tmp"
+    save_charger
+    for rv in "0xba 0x90" "0xcb 0x00" "0xbb 0x13" "0xbd 0x14" "0xbf 0x00" "0xc5 0x2a" "0xb9 0x05"; do wr $CHG $rv; done
+    : > "$WLOG"; ARMED=1
+    [[ $CASE == nosaved ]] && sed -i "/^0x\(bf\|c5\) /d" "$D/charger.saved"
+    rc=0
+    if [[ $CASE == noprot ]]; then restore_charger noprot || rc=$?; else restore_charger || rc=$?; fi
+    echo $rc
+  '
+}
+reg() { awk -v r="$1" '$1 == r {print $2}' "$tmp/regs"; }
+writes() { awk '{printf "%s=%s ", $1, $2}' "$tmp/writes"; }
+haslog() { grep -qF -- "$1" "$tmp/log"; }
+noprotwrites() { ! grep -qE '^0x(bf|c5) ' "$tmp/writes"; }
+
+rc=$(run clean); [[ $rc == 0 ]] || fail "clean: restore_charger returned $rc"
+[[ $(reg 0xbf) == 0x0c && $(reg 0xc5) == 0x6a ]] || fail "0xbf/0xc5 restored ($(reg 0xbf) $(reg 0xc5))"
+[[ $(reg 0xbb) == 0x1d && $(reg 0xbd) == 0x23 ]] || fail "0xbb/0xbd restored"
+[[ $(reg 0xb9) == 0x04 ]] || fail "mode ends at 0x04"
+pass "0xbb 0xbd 0xc2 0xbf 0xc5 back to the saved values, mode 0x04"
+[[ $(writes) == "0xbb=0x1d 0xbd=0x23 0xc2=0x13 0xb9=0x00 0xb9=0x04 0xbf=0x0c 0xc5=0x6a 0xbf=0x0c " ]] ||
+  fail "write order: limits, mode, then unlock 0xbf, 0xc5, 0xbf as saved (got: $(writes))"
+pass "mode set to 0x4 first, then CHGPROT unlocked, 0xc5, 0xbf written back"
+haslog MISMATCH && fail "no MISMATCH on a clean restore"
+haslog 'reboot before loading max77759_charger again' || fail "reboot note logged"
+pass "no MISMATCH on a clean restore, reboot note logged"
+grep -qE "^0x(cb|ba) " "$tmp/writes" && fail "0xcb/0xba are never written"
+pass "0xcb/0xba are not in the write log (recorded only)"
+grep -qx "0xba 0x92" "$tmp/d/charger.saved" && grep -qx "0xcb 0x01" "$tmp/d/charger.saved" || fail "0xba/0xcb saved before the probe"
+[[ $(reg 0xba) == 0x90 && $(reg 0xcb) == 0x00 ]] || fail "0xba/0xcb left as the probe wrote them"
+pass "0xba/0xcb saved before the probe, left as the probe wrote them"
+grep -qE "^ *for r in .*0xba .*0xcb; do" "$src" || fail "dump shows 0xba"
+pass "dump lists 0xba"
+
+rc=$(run staletmp); [[ $rc == 0 ]] || fail "staletmp: rc $rc"
+[[ $(grep -c '^0xbf ' "$tmp/d/charger.saved") == 1 && $(reg 0xbf) == 0x0c && $(reg 0xc5) == 0x6a ]] || fail "staletmp: stale .tmp ignored ($(reg 0xbf) $(reg 0xc5))"
+pass "a leftover charger.saved.tmp from a killed run is not merged into the save"
+
+rc=$(run noprot); [[ $rc == 0 && $(reg 0xb9) == 0x04 ]] || fail "noprot: rc $rc, mode $(reg 0xb9)"
+noprotwrites || fail "noprot: 0xbf/0xc5 written"
+haslog 'driver still bound: 0xbf/0xc5 not restored' || fail "noprot: logged"
+pass "noprot: mode 0x04, 0xbf/0xc5 not touched, logged"
+
+rc=$(run nosaved); [[ $rc == 0 && $(reg 0xb9) == 0x04 ]] || fail "nosaved: rc $rc, mode $(reg 0xb9)"
+noprotwrites || fail "nosaved: 0xbf/0xc5 written"
+haslog 'no saved 0xbf/0xc5: not restored' || fail "nosaved: logged"
+pass "nosaved: mode 0x04, 0xbf/0xc5 not touched, logged"
+
+rc=$(run badbf BADRD=0xbf); [[ $rc == 0 && $(reg 0xb9) == 0x04 ]] || fail "badbf: rc $rc, mode $(reg 0xb9)"
+noprotwrites || fail "badbf: 0xbf/0xc5 written"
+haslog 'cannot read 0xbf' || fail "badbf: logged"
+pass "badbf: unreadable 0xbf, 0xbf/0xc5 not touched, logged"
+
+rc=$(run wrfail FAILW=0xc5); [[ $rc == 0 ]] || fail "wrfail: rc $rc"
+haslog 'write to 0xc5 failed' && haslog 'MISMATCH: 0xc5 reads 0x2a, saved 0x6a' || fail "wrfail: 0xc5 failure and MISMATCH logged"
+[[ $(reg 0xbf) == 0x0c ]] || fail "wrfail: 0xbf still written back ($(reg 0xbf))"
+pass "0xc5 write fails: logged, MISMATCH, 0xbf still written back"
+
+rc=$(run c5stuck STUCK=0xc5); [[ $rc == 0 ]] || fail "c5stuck: rc $rc"
+haslog 'MISMATCH: 0xc5 reads 0x2a, saved 0x6a' || fail "c5stuck: MISMATCH logged"
+[[ $(writes) == *"0xc5=0x6a 0xbf=0x0c "* && $(reg 0xbf) == 0x0c ]] || fail "c5stuck: 0xbf attempted after 0xc5 ($(writes))"
+pass "0xc5 does not stick: MISMATCH logged, 0xbf still written back"
+
+rc=$(run bfstuck STUCK=0xbf); [[ $rc == 0 ]] || fail "bfstuck: rc $rc (saved 0x0c is unlocked)"
+n=$(grep -c '^0xbf 0x0c$' "$tmp/writes" || true); [[ $n == 3 ]] || fail "bfstuck: unlock + write + one retry, got $n"
+haslog 'retrying once' && haslog 'after the retry' || fail "bfstuck: retry and MISMATCH logged"
+haslog 'CHGPROT left unlocked' && fail "bfstuck: no CHGPROT line when the saved 0xbf was unlocked"
+pass "0xbf does not stick, saved unlocked: retried once, MISMATCH, return 0"
+
+rc=$(run bflocked BF0=0x00 ONCE=0xbf); [[ $rc == 2 ]] || fail "bflocked: rc $rc, want 2"
+[[ $(reg 0xbf) == 0x0c && $(reg 0xc5) == 0x6a ]] || fail "bflocked: unlock stuck, 0xc5 written ($(reg 0xbf) $(reg 0xc5))"
+[[ $(grep -c '^0xbf 0x00$' "$tmp/writes") == 2 ]] || fail "bflocked: write + one retry of 0x00 ($(writes))"
+haslog 'CHGPROT left unlocked: 0xbf reads 0x0c, saved 0x00 was locked' || fail "bflocked: CHGPROT line"
+pass "0xbf does not lock again: retried once, CHGPROT line, return 2"
+
+rc=$(run bfwrfail BF0=0x00 FAILW=0xbf); [[ $rc == 0 ]] || fail "bfwrfail: rc $rc"
+haslog 'CHGPROT unlock write to 0xbf failed' && haslog 'write to 0xbf failed' || fail "bfwrfail: logged"
+haslog 'retrying once' && fail "bfwrfail: no retry when 0xbf already reads as saved"
+pass "0xbf writes fail (CHGPROT never unlocked, reads as saved): logged, no retry, return 0"
+
+rc=$(run badmode BADMODE=1); [[ $rc == 1 ]] || fail "badmode: rc $rc, want 1"
+noprotwrites || fail "badmode: 0xbf/0xc5 written ($(writes))"
+haslog 'mode is not 0x4: 0xbf/0xc5 not restored' || fail "badmode: logged"
+pass "mode does not read back 0x4: no 0xbf/0xc5 writes, return 1"

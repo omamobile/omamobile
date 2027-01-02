@@ -106,7 +106,7 @@ case "$cmd" in
   dump) install_phone; phone 'husky-deadman-phone dump'; exit $? ;;
   log) phone 'cat /var/log/husky-deadman.log'; exit $? ;;
   undo) install_phone; phone "husky-deadman-phone undo ${1:?STEP}"; rc=$?
-        if ((rc)); then warn "the undo did not finish cleanly (charger may still be loaded, with charging forced off): reboot the phone"; recovery; fi
+        if ((rc)); then warn "the undo did not finish cleanly (charger may still be loaded with charging forced off, or CHGPROT left unlocked): reboot the phone"; recovery; fi
         exit $rc ;;
   noop|wd-drill|b3-charger) step="$cmd" ;;
   *) usage 1 ;;
