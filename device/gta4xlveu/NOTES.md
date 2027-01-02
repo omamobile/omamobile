@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Samsung Galaxy Tab S6 Lite (2022 Wi-Fi, `gta4xlveu`) bring-up notes
 
-One owner's Samsung Galaxy Tab S6 Lite (2022 Wi-Fi, `SM-P613`), newest first.
+Tested on a single Samsung Galaxy Tab S6 Lite (2022 Wi-Fi, `SM-P613`); other
+units may differ. Newest entries first.
 Everything here ran on that one tablet, on a kernel outside linux-omamobile
 ([Kernel](#kernel)). No serial numbers, addresses, network names or account
 names are quoted. Raw captures and partition copies stay off the repository.
@@ -65,14 +66,18 @@ show that the parts are fitted.
 - **Stock Android is not on the tablet.** It ran an unofficial LineageOS build
   before this port; its recovery is still installed, and is the way back in use.
 - `recovery`, `vbmeta` and `vbmeta_system` were not written by this port.
-- **The backup is not complete.** Before the first mainline flash, 70 of the 74
-  partitions other than `userdata` and `super` were copied off the tablet and
-  checked with checksums on both sides. The copy went by name, so partitions
-  that share a name were missed: `sdc1`, `sdc2` (the second `xbl` and
-  `xbl_config`), `sdd3` and `sde36` (`pad`). The `boot` in that copy is an
-  earlier experiment, **not stock**.
-- The matching stock firmware was downloaded and checked once, but the archive
-  has since been deleted. A return to stock has not been rehearsed.
+- **Backup:** before the first mainline flash, 70 of the 74 partitions other than
+  `userdata` and `super` were copied off the tablet. That copy went by name, so
+  it missed partitions that share one: `sdc1`, `sdc2` (the second `xbl` and
+  `xbl_config`), `sdd3` and `sde36` (`pad`). On 2026-12-27 all 74 were read by
+  device node from the recovery, and each file matches the tablet's own checksum
+  from before and after the read. The second `xbl` and `xbl_config` differ from
+  the first. `efs`, `sec_efs`, `persist`, `modemst1`, `modemst2`, `fsg` and `fsc`
+  are the same in both copies. The `boot` in the first copy is an earlier
+  experiment, **not stock**; in the second it is the mainline one.
+- The stock firmware for this bootloader (`P613XXS8CYE1`, region XAC) was
+  downloaded again on 2026-12-27 and kept. Its checksums match. A return to stock
+  has not been rehearsed.
 - After the first start from `userdata`, `dtbo`, `recovery`, `vbmeta`,
   `vbmeta_system`, `modemst1`, `modemst2`, `fsg`, `fsc`, `persist` and `efs`
   still matched. `rmtfs` runs with `-r`, so modem writes stay in RAM.

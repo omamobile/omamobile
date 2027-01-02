@@ -195,6 +195,11 @@ cmd_pack() {
   python3 -I "$CHAINLOAD_DIR/stage2-dtb.py" \
     "$STAGE2_DTB_IN" "$LIVE_DTB" "$work/stage2.dtb" $DTB_OPTS
 
+  say "Live reservations against the stage 2 DTB"
+  # Advisory: neither tree changes, and a failed check doesn't stop the pack
+  python3 -I "$ROOT/tools/dtb-reservations.py" "$LIVE_DTB" "$work/stage2.dtb" ||
+    echo "warning: the reservation check is incomplete; packing goes on" >&2
+
   say "Live memory reg for stage-1 cmp"
   save_live_memory_reg "$work/memory.reg"
 

@@ -152,7 +152,8 @@ TestCase {
 
   function init() {
     WakeLink.clear()
-    Quickshell.clockMs = 1700000000000 // 2023-11-14T22:13:20Z
+    // 22:13 local time, so that the 25 h below cross one midnight in every time zone
+    Quickshell.clockMs = new Date(2023, 10, 14, 22, 13, 20).getTime()
   }
 
   function make(c, props) {

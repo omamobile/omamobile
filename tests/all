@@ -97,6 +97,8 @@ echo "# tests/phone-demo-notes"
 tests/phone-demo-notes
 echo "# tests/phone-demo-display"   # the screen-capture display check, against a made-up /sys
 tests/phone-demo-display
+echo "# tests/perf-compare.py"   # the speed comparison, against a made-up Hyprland and adb
+python3 tests/perf-compare.py
 echo "# tests/install-guided"   # the guided install, against stand-ins for the phone and this computer's network
 tests/install-guided
 echo "# tests/chroot-extractors"
@@ -119,3 +121,5 @@ echo "# tests/malibu-stock-kms-probe"
 tests/malibu-stock-kms-probe
 echo "# tests/husky-deadman-blocked"   # the charger check reads modprobe's configuration, not the files
 tests/husky-deadman-blocked
+echo "# tests/dtb-reservations.py"   # the packer's warning about live reservations the stage 2 DTB lacks, on made-up trees
+python3 tests/dtb-reservations.py

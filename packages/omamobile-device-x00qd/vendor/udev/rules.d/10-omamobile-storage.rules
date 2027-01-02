@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Defense-in-depth storage guard for the single-slot eMMC layout on X00QD.
+# Kernel builds for RAM bring-up already disable CONFIG_MMC; if any MMC/SD
+# device ever appears in a later test, force read-only and hide it from udisks.
+SUBSYSTEM=="block", KERNEL=="mmcblk*", MODE="0000", ENV{UDISKS_IGNORE}="1", RUN+="/usr/bin/blockdev --setro /dev/%k"

@@ -267,10 +267,16 @@ if command -v dbus-run-session >/dev/null; then
     PYTHONPATH=lib python3 -c "import pwd, sys, types, sensor_proxy
 home = sys.argv[-1]; pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=home)
 sys.argv[1:] = [\"--backend\", \"test\", \"--session\"]; sensor_proxy.main()" "$1/gesture-home" 2> "$1/gesture-proxy.log" & p=$!
-    sleep 1; python3 test/gesture.py "$1/gesture-home/.config/omamobile/pickup-wake" > "$1/gesture.txt" 2>&1 || echo FAILED >> "$1/gesture.txt"
+    gdbus wait --session --timeout 20 net.hadess.SensorProxy; python3 test/gesture.py "$1/gesture-home/.config/omamobile/pickup-wake" > "$1/gesture.txt" 2>&1 || echo FAILED >> "$1/gesture.txt"
+    # The script left with a claim running: the proxy stops detecting once it sees that, and writes no more. (While
+    # claimed it stops and starts again every 300 ms, so the last line alone does not tell.)
+    sleep 1; n=$(wc -l < "$1/gesture-proxy.log"); sleep 1
+    (( n == $(wc -l < "$1/gesture-proxy.log") )) || touch "$1/gesture-running"
+    tail -n 1 "$1/gesture-proxy.log" > "$1/gesture-last"   # before the kill: the proxy writes as it goes
     kill $p' _ "$tmp" || true
   if grep -q FAILED "$tmp/gesture.txt"; then cat "$tmp/gesture.txt" "$tmp/gesture-proxy.log" >&2; fail "the pickup gesture"; fi
-  [[ $(tail -n 1 "$tmp/gesture-proxy.log") == "test backend: pickup stopped" ]] || fail "the last claim's end stops the gesture"
+  [[ ! -e $tmp/gesture-running && $(cat "$tmp/gesture-last") == "test backend: pickup stopped" ]] ||
+    fail "the last claim's end stops the gesture"
   pass "the pickup gesture over D-Bus"
   PYTHONPATH=lib python3 -B test/gesture_retry.py 2>/dev/null || fail "a gesture the hub refused is tried again"
   pass "a gesture the hub refused is tried again"

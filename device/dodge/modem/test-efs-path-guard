@@ -1,0 +1,69 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Offline test for refuse_if_partition in omamobile-modem.
+# Uses userspace files plus /dev/null and path strings under /dev.
+# Does not require root and does not open a real block device.
+set -eu
+
+ROOT=$(unset CDPATH; cd -- "$(dirname -- "$0")" && pwd)
+fail() { echo "not ok - $*" >&2; exit 1; }
+pass() { echo "ok - $*"; }
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+# Source only the path guard.
+# shellcheck source=omamobile-modem
+OMAMOBILE_MODEM_LIB=1 . "$ROOT/omamobile-modem"
+
+# Regular userspace directory and files pass.
+mkdir -p "$TMP/efs"
+echo copy > "$TMP/efs/modem_fs1"
+refuse_if_partition "$TMP/efs" || fail "userspace directory was refused"
+refuse_if_partition "$TMP/efs/modem_fs1" || fail "userspace file was refused"
+pass "regular userspace directory and files pass"
+
+# /dev/* path rejected, including a name that need not exist.
+if refuse_if_partition /dev/sda; then
+	fail "/dev/sda was accepted"
+fi
+if refuse_if_partition /dev; then
+	fail "/dev was accepted"
+fi
+pass "/dev and /dev/* paths rejected"
+
+# Char device /dev/null rejected.
+if refuse_if_partition /dev/null; then
+	fail "/dev/null was accepted"
+fi
+pass "/dev/null char device rejected"
+
+# Symlink to /dev/* rejected.
+ln -s /dev/sda "$TMP/link-sda"
+if refuse_if_partition "$TMP/link-sda"; then
+	fail "symlink to /dev/sda was accepted"
+fi
+pass "symlink to /dev/* rejected"
+
+# Symlink to a char device rejected.
+ln -s /dev/null "$TMP/link-null"
+if refuse_if_partition "$TMP/link-null"; then
+	fail "symlink to /dev/null was accepted"
+fi
+pass "symlink to char device rejected"
+
+# Relative symlink to /dev/null rejected.
+ln -s ../link-null "$TMP/efs/rel-null"
+if refuse_if_partition "$TMP/efs/rel-null"; then
+	fail "relative symlink to a device was accepted"
+fi
+pass "relative symlink to device rejected"
+
+# Non-existent target whose parent resolves under /dev.
+ln -s /dev "$TMP/devdir"
+if refuse_if_partition "$TMP/devdir/no-such-efs-copy"; then
+	fail "missing path under a /dev parent was accepted"
+fi
+pass "missing path whose parent resolves under /dev rejected"
+
+echo "ok - refuse_if_partition offline tests"

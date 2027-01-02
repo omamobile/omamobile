@@ -953,7 +953,9 @@ Item {
 
     Text {
       width: infoItem.width - infoGlyph.width - infoItem.spacing
-      anchors.verticalCenter: infoGlyph.verticalCenter
+      // The first line sits level with the glyph, and wrapped lines go down:
+      // centred as a whole, a long text ran up over the row above.
+      y: Math.max(0, (infoGlyph.height - height / Math.max(1, lineCount)) / 2)
       textFormat: Text.PlainText
       text: infoItem.text
       color: infoItem.urgent ? Commons.Color.urgent : infoItem.foreground

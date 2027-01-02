@@ -38,6 +38,11 @@ immediately.** See [return risks](#return-risks) before staging.
 
 ## Before every trial
 
+Before starting a new series, post its question and stopping condition
+on [Grizzly issue #26](https://github.com/omamobile/omamobile/issues/26)
+and agree on both with the maintainers before the first boot. Record
+who approved each attempt, including retries and aborted rescues.
+
 - Stop before reboot or staging if the backup volume has less than
   20 GB free. Follow the [shared modem backup procedure](bringup/NV-STORE.md)
   when using a private store. Take a fresh standalone backup alongside
@@ -53,7 +58,7 @@ immediately.** See [return risks](#return-risks) before staging.
   Keep Android off between rescue and trial. See the [backup decision](https://github.com/omamobile/omamobile/pull/1002#issuecomment-7171826035).
 - Keep both returns attended. Record B counters before selecting A,
   verify A before rebooting and check Android after recovery. Report
-  each rescue and trial on [PR #1002](https://github.com/omamobile/omamobile/pull/1002)
+  each rescue and trial on [#26](https://github.com/omamobile/omamobile/issues/26)
   the same day. Update this summary and the appropriate log.
 
 ## Return risks
